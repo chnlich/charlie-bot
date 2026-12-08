@@ -1,6 +1,6 @@
 ---
 name: feishu
-description: This skill should be used when the user asks to read, create, or edit Feishu/Lark documents, search docs in their Feishu workspace, or fetch content from a Feishu wiki or docx URL.
+description: This skill should be used when the user asks to read, create, or edit Feishu/Lark documents, search docs in their Feishu workspace, fetch content from a Feishu wiki or docx URL, read chat messages, or read the meeting notes that AI Notes Assistant sends (docx, wiki or Minutes link).
 version: 2.1.0
 ---
 
@@ -95,13 +95,38 @@ After a recorded meeting, Feishu stores AI notes and the transcript in the meeti
 - Search returns only notes the user owns or the owner shared with the user.
 - When the notes of a meeting that another person owns are not visible, ask the user for the notes link.
 
+### Read Chat Messages and Meeting Notes (on demand)
+
+Use this only when the user asks to read the latest meeting notes or names a meeting in a task. It is a read path: no call in it sends a message, adds a member or changes a chat. Send each call through `charliebot feishu request` as the user.
+
+**Unverified:** the chat and Minutes calls are written from Feishu's API docs and stay unverified until a live read passes. Until the scopes in OAuth2 Re-authorization are granted they fail with `99991679`. Feishu's docs also list bot capability as a prerequisite of the chat message list and get calls.
+
+**Find the message.** Any one of these reads finds it. The AI Notes Assistant message sits in the user's single chat with that bot:
+- Message search: `POST https://open.feishu.cn/open-apis/search/v2/message`, body `query` (a keyword such as the meeting title or 智能纪要), optionally `chat_type` (`p2p_chat` or `group_chat`) and `start_time` / `end_time`. Scope `search:message`. Returns `data.items` (message ids), `has_more` and `page_token`. It covers only messages the user can see.
+- Chat list: `GET https://open.feishu.cn/open-apis/im/v1/chats`. Scope `im:chat:readonly`. It lists group chats only; single chats never appear in it.
+- Message list in one chat: `GET https://open.feishu.cn/open-apis/im/v1/messages?container_id_type=chat&container_id=<chat_id>`. Scope `im:message:readonly`, plus `im:message.p2p_msg:get_as_user` for a single chat or `im:message.group_msg:get_as_user` for a group chat.
+- Get one message: `GET https://open.feishu.cn/open-apis/im/v1/messages/<message_id>`. Same scopes as the message list. The message is at `data.items[0]`, with `chat_id`, `msg_type` and `body.content`.
+
+Search returns ids only, so fetch each id with the get call to read its content.
+
+**Extract the notes link.** `body.content` is a JSON string whose shape depends on `msg_type`. Search the whole string for these link forms, because a card or post nests the link inside its structure:
+- `https://<tenant>.feishu.cn/docx/<doc_token>`: a notes document.
+- `https://<tenant>.feishu.cn/wiki/<node_token>`: resolve it as in Read a Wiki Page, then read the document it points to when `obj_type` is `docx`.
+- `https://<tenant>.feishu.cn/minutes/<minute_token>`: a Minutes recording. `minute_token` is the last path segment, 24 characters long.
+
+**Read the linked notes.**
+- docx: `GET https://open.feishu.cn/open-apis/docx/v1/documents/<doc_token>/raw_content`. Scope `docx:document`; this read already works with the current token.
+- Minutes: `GET https://open.feishu.cn/open-apis/minutes/v1/minutes/<minute_token>` for the title, owner, duration and url. Scope `minutes:minutes:readonly`. Then `GET https://open.feishu.cn/open-apis/minutes/v1/minutes/<minute_token>/transcript` for the text. Scope `minutes:minutes.transcript:export`. Optional query `need_speaker`, `need_timestamp` and `file_format`. The transcript endpoint returns a file stream, not JSON. Error `2091003` means transcription is not finished yet; `2091005` means the user cannot read that minute.
+
+A notes document or minute that the user cannot see fails on permission, not on scope. Ask the user for access instead of retrying.
+
 ### Public Permission
 
 Use this to inspect or update the public-sharing policy for a docx document:
 
 ```
-GET https://open.feishu.cn/open-apis/drive/v1/permissions/{token}/public?type=docx
-PATCH https://open.feishu.cn/open-apis/drive/v1/permissions/{token}/public?type=docx
+GET https://open.feishu.cn/open-apis/drive/v2/permissions/{token}/public?type=docx
+PATCH https://open.feishu.cn/open-apis/drive/v2/permissions/{token}/public?type=docx
 Content-Type: application/json
 
 {
@@ -272,24 +297,31 @@ The user access token expires every **2 hours**. `charliebot feishu request` han
 
 If the refresh itself fails, the command exits 1 and leaves `credentials.yaml` unchanged.
 
-The refresh token lasts **30 days**. If it expires, ask the user to re-authorize via OAuth.
+The refresh token's lifetime is the `refresh_token_expires_in` value in the token response; it is not a fixed period. If it expires, ask the user to re-authorize via OAuth.
 
 ## OAuth2 Re-authorization
 
-When the refresh token expires or new scopes are needed, the user must re-authorize:
+When the refresh token expires or new scopes are needed, the user must re-authorize. Request the complete scope list below in one `consent-url` call. A re-consent lists every scope the token keeps, and a scope left out of the call is not requested again. The list is every user scope that this skill's sections name; when a section adds a scope, add it here.
 
-1. Print the authorize URL and open it in a browser: `charliebot feishu consent-url --scope <scope>…` (repeat `--scope` or list several scopes after one flag). The URL carries the app id and redirects to `http://localhost:9999/callback`.
+```bash
+charliebot feishu consent-url --scope search:docs:read docx:document wiki:wiki:readonly docs:permission.setting:read docs:permission.setting:write_only im:message:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:chat:readonly search:message minutes:minutes:readonly minutes:minutes.transcript:export offline_access
+```
+
+1. Print the authorize URL with `consent-url` and open it in a browser. The URL carries the app id and redirects to `http://localhost:9999/callback`.
 2. User authorizes and gets redirected to `http://localhost:9999/callback?code=XXX`.
 3. Exchange the code: `charliebot feishu exchange-code XXX`. The command gets an app access token from `app_id` and `app_secret` and stores the new `user_access_token` and `refresh_token` in the `feishu` section of `credentials.yaml`. It prints no token.
 4. Confirm with a request, for example `charliebot feishu request GET https://open.feishu.cn/open-apis/authen/v1/user_info`.
 
-Current scopes depend on what your app has been granted; check your token's actual granted scopes.
+- Each scope must be enabled for the app in the Feishu console before the authorization; otherwise it fails with error `20027`.
+- `offline_access` is required to receive a `refresh_token`. Without it the user access token cannot be refreshed after it expires.
+- Feishu does not report which scopes a user token holds, so this command's list is the record of the scopes the token should keep.
 
 ## URL Parsing
 
 Extract tokens from Feishu URLs:
 - `https://<tenant>.feishu.cn/wiki/WIKINODETOKENEXAMPLE0123` → node_token = `WIKINODETOKENEXAMPLE0123` (wiki, needs 2-step)
 - `https://<tenant>.feishu.cn/docx/DOCTOKENEXAMPLE0123` → doc_token = `DOCTOKENEXAMPLE0123` (direct read)
+- `https://<tenant>.feishu.cn/minutes/<minute_token>` → minute_token = the last path segment, 24 characters (Minutes, see Read Chat Messages and Meeting Notes)
 
 ## Linking with Linear
 

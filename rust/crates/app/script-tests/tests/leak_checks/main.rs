@@ -1207,7 +1207,8 @@ fn a_code_style_pr_create_refuses_each_rule_line_that_does_not_match_the_pinned_
     (format!("* {}", js_rule_citation(line, &words)), "is not the rule line form".to_string()),
     (format!("1. {}", js_rule_citation(line, &words)), "is not the rule line form".to_string()),
   ];
-  for (index, (cited, named)) in refusals.iter().enumerate() {
+  let indexed_refusals = refusals.iter().enumerate();
+  for (index, (cited, named)) in indexed_refusals {
     let body = body_file(
       &sandbox,
       &format!("refused-{index}.md"),
@@ -1819,7 +1820,8 @@ fn write_extra_shots(evidence: &Path) {
 /// `events.ndjson`: a `Read` call on an assistant event, answered on the next user event by its result.
 fn write_review_record(path: &Path, reads: &[String]) {
   let mut lines = Vec::new();
-  for (index, name) in reads.iter().enumerate() {
+  let indexed_reads = reads.iter().enumerate();
+  for (index, name) in indexed_reads {
     let id = format!("toolu_{index}");
     lines.push(
       serde_json::json!({"type": "assistant", "message": {"content": [
@@ -5297,7 +5299,8 @@ fn gh_calls(script: &str) -> Vec<GhCall> {
         continue;
       }
       let definition = Regex::new(&format!(r"\b{name}\+?=\(")).unwrap();
-      for other in lines.iter().filter(|other| definition.is_match(other)) {
+      let matching_lines = lines.iter().filter(|other| definition.is_match(other));
+      for other in matching_lines {
         text.push(' ');
         text.push_str(other);
         pending.extend(array_names(&array, other));

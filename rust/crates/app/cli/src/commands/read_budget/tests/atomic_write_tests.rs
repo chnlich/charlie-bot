@@ -38,6 +38,8 @@ fn a_failed_state_write_keeps_the_previous_state() {
       "--nocapture",
     ])
     .env(CHILD_RUN_DIR, &home.run_dir);
+  // SAFETY: the closure runs in the forked child before exec, captures nothing, and calls only
+  // setrlimit and signal, which allocate nothing.
   unsafe {
     std::os::unix::process::CommandExt::pre_exec(&mut command, || {
       let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };

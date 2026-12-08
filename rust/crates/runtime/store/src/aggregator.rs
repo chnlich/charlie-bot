@@ -12,7 +12,10 @@ use crate::event_text::event_str;
 use crate::hooks::EventRenderer;
 use crate::listener_render::render_listener;
 use crate::message_events;
-use crate::metadata::{BASE_BRANCH_FIELD, PARENT_SESSION_ID, TASK_STATE};
+use crate::metadata::{
+  BASE_BRANCH_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
+  PARENT_SESSION_ID, REPO_PATH_FIELD, TASK_STATE,
+};
 use crate::run_display_state::RunDisplayState;
 use crate::streaming::{APPEND, LENGTH, THINKING_APPEND, THINKING_LENGTH};
 use crate::tool_rows::{SubagentStatus, ToolRow, ToolRows, Usage, tool_preview};
@@ -948,12 +951,12 @@ fn render_builtin<E: EventFields>(
         TASK_STATE: task_state,
         "completed": event.field(TASK_STATE).and_then(EventFields::as_str_field) == Some("completed"),
         (event_types::RESULT_REFS): event.field(event_types::RESULT_REFS).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!([])),
-        "raw_log_ref": event.field("raw_log_ref").filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
-        "events_ref": event.field("events_ref").filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
-        "result_ref": event.field("result_ref").filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
-        "repo_path": event.field("repo_path").filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
+        (OBSERVATION_RAW_LOG_REF): event.field(OBSERVATION_RAW_LOG_REF).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
+        (OBSERVATION_EVENTS_REF): event.field(OBSERVATION_EVENTS_REF).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
+        (OBSERVATION_RESULT_REF): event.field(OBSERVATION_RESULT_REF).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
+        (REPO_PATH_FIELD): event.field(REPO_PATH_FIELD).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
         (BASE_BRANCH_FIELD): event.field(BASE_BRANCH_FIELD).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
-        "branch_name": event.field("branch_name").filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
+        (OBSERVATION_BRANCH_NAME): event.field(OBSERVATION_BRANCH_NAME).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
         (event_types::RUN_ID): event.field(event_types::RUN_ID).filter(|value| is_truthy(*value)).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
       })
     }

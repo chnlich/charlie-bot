@@ -340,3 +340,58 @@ test('a frame hold queues the displayed session’s frames and renders them in o
   h.context.endFrameHold();
   assert.equal(h.messages.includes('dropped'), false, 'a dropped hold renders nothing');
 });
+
+// The stale-copy open: the page paints a stored first screen, subscribes from its position, finds the replay larger
+// than the copy, fetches the network first screen and subscribes again from that position. The server sends the rest
+// of the first replay before it answers the second subscribe.
+test('a re-subscribe of the displayed session drops the replay it supersedes', () => {
+  const h = buildContext('session-a');
+  h.context.connectWS();
+  const socket = lastSocket(h);
+  socket.emitOpen();
+
+  h.context.holdSessionFrames('session-b');
+  h.context.SESSION_ID = 'session-b';
+  h.context.beginFrameHold();
+  h.context.requestSessionSubscription('session-b', 6, {from_session: 'session-a', generation: 1});
+  socket.emitMessage({type: 'subscribed', session_id: 'session-b', subscription: 1});
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'stale replay head', event_index: 6}});
+
+  // The copy is set aside: the hold restarts and the view asks for the network first screen's position.
+  h.context.beginFrameHold();
+  h.context.eventCursor = 900;
+  h.context.requestSessionSubscription('session-b', 900, null);
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'stale replay tail', event_index: 7}});
+  socket.emitMessage({type: 'catchup_complete', session_id: 'session-b', subscription: 1, event_total: 900});
+  assert.deepEqual(catchups(h), [], 'the superseded replay’s end completes no catch-up');
+  assert.equal(h.context.eventCursor, 900, 'a superseded frame moves no cursor');
+
+  socket.emitMessage({type: 'subscribed', session_id: 'session-b', subscription: 2});
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'current', event_index: 900}});
+  socket.emitMessage({type: 'catchup_complete', session_id: 'session-b', subscription: 2, event_total: 901});
+  assert.deepEqual(catchups(h).map((c) => c.subscription), [2], 'the new subscription’s replay completes the catch-up');
+  h.context.endFrameHold();
+  assert.deepEqual(h.messages, ['current'], 'the hold renders the new replay only');
+});
+
+test('a handshake from an older position than the pending subscribe is taken over by it', () => {
+  const h = buildContext('session-a');
+  h.context.eventCursor = 6;
+  h.context.connectWS();
+  const socket = lastSocket(h);
+  assert.match(socket.url, /\/ws\/sessions\/session-a\?cursor=6/);
+
+  // The first screen moved past the handshake's position while the socket was still connecting.
+  h.context.eventCursor = 900;
+  h.context.requestSessionSubscription('session-a', 900, null);
+  socket.emitOpen();
+  assert.deepEqual(subscribeFrames(socket), [
+    {type: 'subscribe', session_id: 'session-a', cursor: 900, subscription: 1},
+  ], 'the subscribe rides the opened socket');
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'handshake replay', event_index: 6}});
+  assert.deepEqual(h.messages, [], 'the handshake’s replay drops');
+
+  socket.emitMessage({type: 'subscribed', session_id: 'session-a', subscription: 1});
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'current', event_index: 900}});
+  assert.deepEqual(h.messages, ['current']);
+});

@@ -99,11 +99,6 @@ fn inherited_backend_id(cfg: &CharlieBotConfig, session_meta: &SessionMetadata) 
     .map_err(|error| value_error(error.to_string()))
 }
 
-/// Resolve the backend id the session's own defaults use for verify's excluded candidate.
-pub fn session_backend_id(cfg: &CharlieBotConfig, session_meta: &SessionMetadata) -> anyhow::Result<String> {
-  resolve_session_default_backend_model(cfg, session_meta).map(|(backend_id, _)| backend_id)
-}
-
 /// The backends of one delegation: the child session's backend and the backend its work run launches on. A pool keeps
 /// its id on the child session, and the work run names the member the pool selected, so the run never names a pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,7 +263,11 @@ mod tests {
       resolve_session_default_backend_model(&cfg, &meta).unwrap(),
       ("synthetic".to_string(), Some("model-1".to_string()))
     );
-    assert_eq!(session_backend_id(&cfg, &meta).unwrap(), "synthetic", "verify excludes the member the turn runs on");
+    assert_eq!(
+      session_current_member(&cfg, &meta).unwrap(),
+      "synthetic",
+      "verify excludes the member the turn runs on"
+    );
   }
 
   #[test]

@@ -181,6 +181,8 @@ impl UsageFold {
           | event_types::IMPROVE_COMPLETED
           | event_types::IMPROVE_STOPPED
           | event_types::LAST_PROMPT
+          // A listener move names a listener's place and its waiting inputs, not a usage figure.
+          | event_types::LISTENER_MOVED
           | event_types::MODE
           | event_types::OBSERVATION
           | event_types::PERMISSION_MODE
@@ -257,6 +259,8 @@ impl UsageFold {
         | event_types::HOOK_RESPONSE
         | event_types::HOOK_STARTED
         | event_types::INFORMATIONAL
+        // A listener arrival names a listener's kind and count, not a usage figure.
+        | event_types::LISTENER_SUBTYPE
         | event_types::MODEL_CONSENT_FALLBACK
         | event_types::MODEL_REFUSAL_FALLBACK
         | event_types::PERMISSION_DENIED
@@ -977,6 +981,7 @@ pub(crate) mod tests {
       event_types::IMPROVE_COMPLETED,
       event_types::IMPROVE_STOPPED,
       event_types::LAST_PROMPT,
+      event_types::LISTENER_MOVED,
       event_types::MODE,
       event_types::OBSERVATION,
       event_types::PERMISSION_MODE,
@@ -994,6 +999,7 @@ pub(crate) mod tests {
       event_types::HOOK_RESPONSE,
       event_types::HOOK_STARTED,
       event_types::INFORMATIONAL,
+      event_types::LISTENER_SUBTYPE,
       event_types::MODEL_CONSENT_FALLBACK,
       event_types::MODEL_REFUSAL_FALLBACK,
       event_types::PERMISSION_DENIED,

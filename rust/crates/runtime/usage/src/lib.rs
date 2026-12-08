@@ -11,6 +11,8 @@
 //! - The *compaction line* is the context fill at which a compaction happens, reported as `context_compact_at`.
 
 mod usage;
+#[cfg(test)]
+mod usage_unnamed_tests;
 mod window;
 #[cfg(test)]
 mod window_tests;

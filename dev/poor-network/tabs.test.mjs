@@ -85,6 +85,19 @@ test('a row that is neither painted nor behind its group\'s toggle fails the ste
   assert.equal(page.toggles, 0);
 });
 
+test('a Show all click is recorded with its session and time, and a painted row records none', async () => {
+  const page = sidebarPage({ group: 'g', painted: PREVIEW, hidden: ['row-6', 'row-7', 'row-8'], full: FULL });
+  const before = Date.now();
+  assert.equal(await page.tab.showRow({ id: 'row-2', group: 'g' }), false);
+  assert.deepEqual(page.tab.showAllClicks, [], 'a painted row needs no click');
+  assert.equal(await page.tab.showRow({ id: 'row-7', group: 'g' }), true);
+  const after = Date.now();
+  assert.equal(page.tab.showAllClicks.length, 1);
+  const [click] = page.tab.showAllClicks;
+  assert.equal(click.sessionId, 'row-7');
+  assert.ok(click.at >= before && click.at <= after, 'the click is timed while showRow runs');
+});
+
 test('the tab records a request the host\'s network change dropped, and leaves other failures out', () => {
   const tab = new Tab('open', { evaluate: async () => null });
   const request = (requestId, url) => ({

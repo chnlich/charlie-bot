@@ -84,6 +84,7 @@ jobs:
             $suites ../dev/integration-selection/select.test.mjs ../dev/week-review/test/review.test.mjs \
             ../dev/remote-wake/plan.test.mjs \
             ../dev/poor-network/aa.test.mjs ../dev/poor-network/before-store.test.mjs \
+            ../dev/poor-network/byte-records.test.mjs \
             ../dev/poor-network/chrome.test.mjs ../dev/poor-network/foryou-shots.test.mjs \
             ../dev/poor-network/proxy.test.mjs \
             ../dev/poor-network/reply-text.test.mjs ../dev/poor-network/report.test.mjs \

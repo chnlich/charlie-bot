@@ -64,6 +64,7 @@ test('a whole-map answer that repeats the state it held counts as an unchanged 2
   assert.equal(counts.answered304, 1);
   assert.equal(counts.firstBodies, 1, 'the first answer names a row set the tab held no state for');
   assert.equal(counts.unchangedBodies, 1, 'the second resent the state with no row changed');
+  assert.deepEqual(counts.unchangedBodyTexts, [body], 'the unchanged answer keeps its body text');
   assert.equal(counts.changedBodies, 0);
 });
 
@@ -204,7 +205,7 @@ test('a held repetition with a failed request before its blackout is invalid and
     settle: () => failRequest(visible, 'api', FAILED_URL, 'net::ERR_SSL_PROTOCOL_ERROR'),
   });
   const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
-  assert.deepEqual(Object.keys(record), ['invalid', 'failedRequests']);
+  assert.deepEqual(Object.keys(record), ['invalid', 'failedRequests', 'showAllClicks']);
   assert.equal(record.invalid, true);
   assert.deepEqual(
     record.failedRequests.map(({ source, url, error, invalidates }) => ({ source, url, error, invalidates })),
@@ -271,6 +272,7 @@ test('an aborted request before the blackout leaves the held repetition timed', 
     'blackoutProxyBytes',
     'trace',
     'failedRequests',
+    'showAllClicks',
   ]);
   assert.equal(record.supersededServerBytes, 4 * 500, 'each of the four superseded bootstraps counts its wire bytes');
   assert.deepEqual(

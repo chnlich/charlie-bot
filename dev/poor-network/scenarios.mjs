@@ -10,6 +10,7 @@ import fs from 'node:fs';
 
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { startTaskTreeDriver, startTriggerChurn, startTurnChurn } from './api.mjs';
+import { bytesByUrl, frameTextRecords } from './byte-records.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
@@ -235,7 +236,7 @@ function statusStateAfter(state, text) {
 // `unchangedBodies` repeated it, and `firstBodies` answered a row set the tab held no state for. `changedFields`
 // counts, per field, the polls in which it changed for any row, and `changedRows` does the same by the role `roles`
 // gives an id. `bytes200` and `bytes304` are the median bytes the tab received per answer of that status, headers
-// included.
+// included. `unchangedBodyTexts` holds the body text of each unchanged 200.
 export function statusPollCounts(tab, from, to, minutes, roles = new Map()) {
   const counts = {
     perMinute: 0,
@@ -245,6 +246,7 @@ export function statusPollCounts(tab, from, to, minutes, roles = new Map()) {
     noWireStatus: 0,
     changedBodies: 0,
     unchangedBodies: 0,
+    unchangedBodyTexts: [],
     firstBodies: 0,
     changedFields: {},
     changedRows: {},
@@ -298,6 +300,7 @@ export function statusPollCounts(tab, from, to, minutes, roles = new Map()) {
     const { fields, ids } = changedStatusFields(previous, next);
     if (fields.size === 0) {
       counts.unchangedBodies += 1;
+      counts.unchangedBodyTexts.push(request.body);
       continue;
     }
     counts.changedBodies += 1;
@@ -421,6 +424,7 @@ async function measureWindow(proxy, tab, hidden, roles) {
   return {
     receivedKbPerMin: received,
     receivedByEndpoint: byEndpoint,
+    receivedBytesByUrl: bytesByUrl([tab, ...hidden], windowStart, windowEnd),
     statusPoll: statusPollCounts(tab, windowStart, windowEnd, minutes, roles),
     sidebarSpin: probe && {
       repaints: probe.repaints,
@@ -533,6 +537,7 @@ export async function backgroundRep(ctx, repetition) {
       sendFloorMs: ROUND_TRIP_MS + processing,
       sendState,
       serverProcessingMs: processing,
+      showAllClicks: tab.showAllClicks,
     };
   });
 }
@@ -675,13 +680,13 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
   let beforeBlackout = heldFailures(tabs);
   for (const target of clicks) {
     if (beforeBlackout.invalid) {
-      return { invalid: true, failedRequests: beforeBlackout.failedRequests };
+      return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.showAllClicks };
     }
     await tab.showRow(target);
     beforeBlackout = heldFailures(tabs);
   }
   if (beforeBlackout.invalid) {
-    return { invalid: true, failedRequests: beforeBlackout.failedRequests };
+    return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.showAllClicks };
   }
   const restoreAt = Date.now() + LINK.blackoutSeconds * 1000;
   proxy.blackout({ seconds: LINK.blackoutSeconds, mode: 'hold' });
@@ -729,6 +734,7 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
     trace: traceInWindow(tab.traceFrom(restoreAt), tabs.workerTrace(restoreAt), shownAt - restoreAt),
     // The failed requests before the blackout, none of which invalidates: an aborted one is listed, not counted.
     failedRequests: beforeBlackout.failedRequests,
+    showAllClicks: tab.showAllClicks,
   };
 }
 
@@ -802,6 +808,7 @@ export async function longStreamRep(ctx, repetition) {
       socketBytes,
       replyTextBytes: ctx.replyBytes + noticeBytes,
       frameBreakdown: tab.frameBreakdown(sentAt, finished.at),
+      frameTexts: frameTextRecords(frames),
     };
   });
 }

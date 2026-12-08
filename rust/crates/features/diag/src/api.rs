@@ -34,6 +34,7 @@ use crate::reload_events;
 use crate::resource_timing_fields::{
   REQUEST_START_FIELD, RESPONSE_END_FIELD, RESPONSE_START_FIELD, TRANSFER_SIZE_FIELD,
 };
+use crate::send_fields::{CLICK_TO_ECHO_MS_FIELD, CLICK_TO_RESPONSE_MS_FIELD, RETRIES_FIELD};
 use crate::socket_fields::{
   CATCHUP_AT_FIELD, CATCHUP_BYTES_FIELD, CLOSE_CODE_FIELD, DISCONNECT_AT_FIELD, RECONNECT_AT_FIELD,
   RECONNECT_COUNT_FIELD, RETURN_AT_FIELD, SUBSCRIPTION_FIELD,
@@ -141,9 +142,9 @@ const SWITCH_BODY: BodyModel = BodyModel::required(SWITCH_FIELDS).forbid_extra()
 const SEND_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&[EventKind::Send.as_str()])),
   Field::required(event_types::REQUEST_ID, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("click_to_response_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("click_to_echo_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("retries", FieldType::Integer).ge(Bound::Int(0)),
+  Field::optional(CLICK_TO_RESPONSE_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(CLICK_TO_ECHO_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(RETRIES_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 const SEND_BODY: BodyModel = BodyModel::required(SEND_FIELDS).forbid_extra();
@@ -274,9 +275,9 @@ impl ClientEvent<'_> {
     tracing::info!(
       kind = EventKind::Send.as_str(),
       request_id = %text_field(values, event_types::REQUEST_ID),
-      click_to_response_ms = %LogValue::of_int(integer_field(values, "click_to_response_ms")),
-      click_to_echo_ms = %LogValue::of_int(integer_field(values, "click_to_echo_ms")),
-      retries = %integer_field(values, "retries").expect("a required integer validates to a value"),
+      click_to_response_ms = %LogValue::of_int(integer_field(values, CLICK_TO_RESPONSE_MS_FIELD)),
+      click_to_echo_ms = %LogValue::of_int(integer_field(values, CLICK_TO_ECHO_MS_FIELD)),
+      retries = %integer_field(values, RETRIES_FIELD).expect("a required integer validates to a value"),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
       message = CLIENT_EVENT_LOG_MESSAGE

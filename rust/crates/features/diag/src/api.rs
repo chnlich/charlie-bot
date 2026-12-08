@@ -34,6 +34,10 @@ use crate::reload_events;
 use crate::resource_timing_fields::{
   REQUEST_START_FIELD, RESPONSE_END_FIELD, RESPONSE_START_FIELD, TRANSFER_SIZE_FIELD,
 };
+use crate::socket_fields::{
+  CATCHUP_AT_FIELD, CATCHUP_BYTES_FIELD, CLOSE_CODE_FIELD, DISCONNECT_AT_FIELD, RECONNECT_AT_FIELD,
+  RECONNECT_COUNT_FIELD, RETURN_AT_FIELD, SUBSCRIPTION_FIELD,
+};
 
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
@@ -153,15 +157,15 @@ const SEND_BODY: BodyModel = BodyModel::required(SEND_FIELDS).forbid_extra();
 /// back, and null when the replay finished while the page was still hidden.
 const SOCKET_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&[EventKind::Socket.as_str()])),
-  Field::optional("disconnect_at", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("close_code", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("reconnect_at", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("reconnect_count", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("subscription", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(DISCONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
+  Field::optional(CLOSE_CODE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(RECONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
+  Field::optional(RECONNECT_COUNT_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(SUBSCRIPTION_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::optional("session_id", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("catchup_at", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("catchup_bytes", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("return_at", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
+  Field::optional(CATCHUP_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
+  Field::optional(CATCHUP_BYTES_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(RETURN_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 const SOCKET_BODY: BodyModel = BodyModel::required(SOCKET_FIELDS).forbid_extra();
@@ -283,15 +287,15 @@ impl ClientEvent<'_> {
     let values = self.values;
     tracing::info!(
       kind = EventKind::Socket.as_str(),
-      disconnect_at = %LogValue::of(optional_text_field_ref(values, "disconnect_at")),
-      close_code = %LogValue::of_int(integer_field(values, "close_code")),
-      reconnect_at = %LogValue::of(optional_text_field_ref(values, "reconnect_at")),
-      reconnect_count = %LogValue::of_int(integer_field(values, "reconnect_count")),
-      subscription = %LogValue::of_int(integer_field(values, "subscription")),
+      disconnect_at = %LogValue::of(optional_text_field_ref(values, DISCONNECT_AT_FIELD)),
+      close_code = %LogValue::of_int(integer_field(values, CLOSE_CODE_FIELD)),
+      reconnect_at = %LogValue::of(optional_text_field_ref(values, RECONNECT_AT_FIELD)),
+      reconnect_count = %LogValue::of_int(integer_field(values, RECONNECT_COUNT_FIELD)),
+      subscription = %LogValue::of_int(integer_field(values, SUBSCRIPTION_FIELD)),
       session_id = %LogValue::of(optional_text_field_ref(values, "session_id")),
-      catchup_at = %LogValue::of(optional_text_field_ref(values, "catchup_at")),
-      catchup_bytes = %LogValue::of_int(integer_field(values, "catchup_bytes")),
-      return_at = %LogValue::of(optional_text_field_ref(values, "return_at")),
+      catchup_at = %LogValue::of(optional_text_field_ref(values, CATCHUP_AT_FIELD)),
+      catchup_bytes = %LogValue::of_int(integer_field(values, CATCHUP_BYTES_FIELD)),
+      return_at = %LogValue::of(optional_text_field_ref(values, RETURN_AT_FIELD)),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
       message = CLIENT_EVENT_LOG_MESSAGE

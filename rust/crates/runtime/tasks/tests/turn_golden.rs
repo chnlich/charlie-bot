@@ -1257,7 +1257,10 @@ async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_remind
   let records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
   assert_eq!(records.len(), 1);
   for name in ["web-status", "status-reread"] {
-    assert_eq!(entry_result(records[0], name), &json!({"name": name, "result": "pass"}));
+    let mut result = entry_result(records[0], name).clone();
+    assert!(result["duration_ms"].is_u64(), "each result carries its duration: {result}");
+    result.as_object_mut().expect("a result is an object").remove("duration_ms");
+    assert_eq!(result, json!({"name": name, "result": "pass"}));
   }
   let messages = events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
   assert_eq!(messages, 1, "the waking message is the session's only agent message: {events:?}");

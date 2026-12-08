@@ -8,6 +8,7 @@
 //! across disk IO, and never nested with the index cache's mutex in either order.
 
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -52,6 +53,9 @@ pub(crate) struct TreeIndexFlight {
   done: Condvar,
   /// Whether foreground misses share one build, as the switch set when the store opened.
   pub(crate) shared_foreground: bool,
+  /// The callers that have waited for a build in flight since the store opened. A rebuild reads the change over its
+  /// walk.
+  waited: AtomicU64,
   #[cfg(test)]
   waiters: std::sync::atomic::AtomicUsize,
   /// Runs in the leader's build before it walks the home, so a test can hold the build open or make it fail.
@@ -100,6 +104,7 @@ impl TreeIndexFlight {
       state: Mutex::new(IndexBuildFlight::default()),
       done: Condvar::new(),
       shared_foreground,
+      waited: AtomicU64::new(0),
       #[cfg(test)]
       waiters: std::sync::atomic::AtomicUsize::new(0),
       #[cfg(test)]
@@ -130,6 +135,7 @@ impl TreeIndexFlight {
   /// Wait until no build is in flight, and report true. Report false as soon as `should_stop` holds, leaving the leader
   /// running.
   pub(crate) fn wait_idle(&self, should_stop: &mut impl FnMut() -> bool) -> bool {
+    self.waited.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     self.waiters.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let idle = loop {
@@ -145,6 +151,11 @@ impl TreeIndexFlight {
     #[cfg(test)]
     self.waiters.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     idle
+  }
+
+  /// The number of callers that have waited for a build in flight since the store opened.
+  pub(crate) fn callers_waited(&self) -> u64 {
+    self.waited.load(Ordering::Relaxed)
   }
 
   #[cfg(test)]

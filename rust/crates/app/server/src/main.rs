@@ -24,6 +24,7 @@ mod auth;
 mod buildinfo;
 mod connection;
 mod cookies;
+mod env_switch;
 mod etag;
 mod gzip;
 mod home_fence;
@@ -33,6 +34,7 @@ mod packages;
 mod request_log;
 mod request_path;
 mod routes;
+mod runtime_lag_probe;
 #[cfg(test)]
 mod startup_conversion_tests;
 mod state;
@@ -200,9 +202,16 @@ fn run_server() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
+  let runtime_lag_probe_log = match runtime_lag_probe::enabled_from_env() {
+    Ok(enabled) => enabled,
+    Err(message) => {
+      eprintln!("charliebot-server: {message}");
+      return ExitCode::from(EXIT_CONFIG);
+    }
+  };
   logging::init();
   let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
-  runtime.block_on(run(repo_root, agent_base, use_inherited_listener, memory_accounting_log))
+  runtime.block_on(run(repo_root, agent_base, use_inherited_listener, memory_accounting_log, runtime_lag_probe_log))
 }
 
 async fn run(
@@ -210,6 +219,7 @@ async fn run(
   agent_base: AgentBaseEnvironment,
   use_inherited_listener: bool,
   memory_accounting_log: bool,
+  runtime_lag_probe_log: bool,
 ) -> ExitCode {
   let mut stop = match StopSignal::install() {
     Ok(stop) => stop,
@@ -387,6 +397,7 @@ async fn run(
   }
   // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind logs no reading.
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
+  runtime_lag_probe::start(runtime_lag_probe_log);
 
   let service = axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<ConnectionInfo>(
     app::build(state),

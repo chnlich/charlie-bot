@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::event_types::{TURN_HOOKS, WEB_STATUS};
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::audit::web_turn_checks_apply;
+use crate::pending_wake_timing::{SLOW_CHECK, StepTimes};
 use crate::status_record::WAITING_FIELD;
 
 /// The check's name in the turn-end check list.
@@ -70,15 +72,27 @@ struct TreePage {
 
 /// Answers the check for one turn of a turn-end run.
 pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
+  check_pending_wake_slow_after(features, input, SLOW_CHECK).await
+}
+
+/// Answers the check, and logs its step timings when the check takes at least `slow_after`.
+async fn check_pending_wake_slow_after(
+  features: &Arc<FeatureContext>,
+  input: &TurnInput,
+  slow_after: Duration,
+) -> anyhow::Result<CheckResult> {
   if !web_turn_checks_apply(input) {
     return Ok(CheckResult::Pass);
   }
+  let started = Instant::now();
+  let steps = Arc::new(StepTimes::default());
   let wake = if direct_pending_wake_enabled_from_env() {
-    wake_found_blocking(features, input).await?
+    wake_found_blocking(features, input, Arc::clone(&steps)).await
   } else {
-    wake_found(features, input).await?
+    wake_found(features, input, &steps).await
   };
-  if wake {
+  steps.log_if_slow(&input.session_id, started.elapsed(), slow_after);
+  if wake? {
     return Ok(CheckResult::Pass);
   }
   if blocked_before(&input.turn) {
@@ -112,45 +126,65 @@ fn blocked_before(turn: &[Value]) -> bool {
   })
 }
 
-/// Whether the session or an open descendant holds a wake.
-async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<bool> {
-  if waiting_on_user(&input.status)? {
+/// Whether the session or an open descendant holds a wake. Each step is timed into `steps`.
+async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &StepTimes) -> anyhow::Result<bool> {
+  if steps.timed("status", || waiting_on_user(&input.status))? {
     return Ok(true);
   }
-  if dir_wake(features, &input.session_id)? {
+  if steps.timed("metadata", || dir_wake(features, &input.session_id))? {
     return Ok(true);
   }
-  let scheduled = (features.registry.bound_next_fire_reader()?)(features, UtcDateTime::now())?;
-  if scheduled.contains(&input.session_id) || pending_trigger_count(features, &input.session_id).await? > 0 {
+  let reader = features.registry.bound_next_fire_reader()?;
+  let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
+  if scheduled.contains(&input.session_id)
+    || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0
+  {
     return Ok(true);
   }
-  subtree_holds_wake(features, &input.session_id, &scheduled).await
+  subtree_holds_wake(features, &input.session_id, &scheduled, steps).await
 }
 
-/// The direct wake answer, with every synchronous metadata, schedule, trigger and tree read on a blocking thread.
-async fn wake_found_blocking(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<bool> {
+/// The direct wake answer, with every synchronous metadata, schedule, trigger and tree read on a blocking thread. The
+/// time the read waits for a blocking thread is recorded first, as `blocking_pool_wait`.
+async fn wake_found_blocking(
+  features: &Arc<FeatureContext>,
+  input: &TurnInput,
+  steps: Arc<StepTimes>,
+) -> anyhow::Result<bool> {
   let features = Arc::clone(features);
   let session_id = input.session_id.clone();
   let status = input.status.clone();
-  tokio::task::spawn_blocking(move || wake_found_direct(&features, &session_id, &status))
-    .await
-    .context("join the pending-wake read")?
+  let queued = Instant::now();
+  tokio::task::spawn_blocking(move || {
+    steps.record_since("blocking_pool_wait", queued);
+    wake_found_direct(&features, &session_id, &status, &steps)
+  })
+  .await
+  .context("join the pending-wake read")?
 }
 
 /// Whether the session or an open descendant holds a wake, read from one task-tree snapshot and no tree-page rows.
-fn wake_found_direct(features: &Arc<FeatureContext>, session_id: &str, status: &Value) -> anyhow::Result<bool> {
-  if waiting_on_user(status)? {
+fn wake_found_direct(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  status: &Value,
+  steps: &StepTimes,
+) -> anyhow::Result<bool> {
+  if steps.timed("status", || waiting_on_user(status))? {
     return Ok(true);
   }
-  if dir_wake(features, session_id)? {
+  if steps.timed("metadata", || dir_wake(features, session_id))? {
     return Ok(true);
   }
-  let scheduled = (features.registry.bound_next_fire_reader()?)(features, UtcDateTime::now())?;
-  if scheduled.contains(session_id) || pending_trigger_count_sync(features, session_id)? > 0 {
+  let reader = features.registry.bound_next_fire_reader()?;
+  let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
+  if scheduled.contains(session_id)
+    || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0
+  {
     return Ok(true);
   }
-  let snapshot = features.store.task_tree_snapshot()?;
-  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled)
+  let snapshot = steps.timed("tree_snapshot", || features.store.task_tree_snapshot())?;
+  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled, steps)
 }
 
 /// Whether the turn's stored status lists a Waiting on you item. A turn with no stored status lists none.
@@ -200,34 +234,53 @@ fn subtree_holds_wake_direct(
   snapshot: &TaskTreeSnapshot,
   parent_id: &str,
   scheduled: &HashSet<String>,
+  steps: &StepTimes,
 ) -> anyhow::Result<bool> {
   snapshot.meta(parent_id)?;
   let parent_archived = snapshot.archived(parent_id)?;
-  let mut open = Vec::new();
-  for child_id in snapshot.child_ids(Some(parent_id)) {
-    if features.store.task_state_fast(child_id)? != OPEN {
-      continue;
+  let Some(open) = steps.timed("subtree_children", || -> anyhow::Result<Option<Vec<String>>> {
+    let mut open = Vec::new();
+    for child_id in snapshot.child_ids(Some(parent_id)) {
+      if features.store.task_state_fast(child_id)? != OPEN {
+        continue;
+      }
+      if features.store.task_tree_activity(child_id)?.work_state == RUNNING {
+        return Ok(None);
+      }
+      if !parent_archived || snapshot.has_running_descendant(&features.store, child_id)? {
+        open.push(child_id.clone());
+      }
     }
-    if features.store.task_tree_activity(child_id)?.work_state == RUNNING {
-      return Ok(true);
+    Ok(Some(open))
+  })?
+  else {
+    return Ok(true);
+  };
+  let metadata_wake = steps.timed("subtree_metadata", || -> anyhow::Result<bool> {
+    for child_id in &open {
+      if dir_wake(features, child_id)? || scheduled.contains(child_id) {
+        return Ok(true);
+      }
     }
-    if !parent_archived || snapshot.has_running_descendant(&features.store, child_id)? {
-      open.push(child_id.clone());
-    }
+    Ok(false)
+  })?;
+  if metadata_wake {
+    return Ok(true);
   }
-  for child_id in &open {
-    if dir_wake(features, child_id)? || scheduled.contains(child_id) {
-      return Ok(true);
+  let trigger_wake = steps.timed("subtree_triggers", || -> anyhow::Result<bool> {
+    for child_id in &open {
+      if pending_trigger_count_sync(features, child_id)? > 0 {
+        return Ok(true);
+      }
     }
-  }
-  for child_id in &open {
-    if pending_trigger_count_sync(features, child_id)? > 0 {
-      return Ok(true);
-    }
+    Ok(false)
+  })?;
+  if trigger_wake {
+    return Ok(true);
   }
   for child_id in &open {
     if !snapshot.child_ids(Some(child_id)).is_empty()
-      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled)?
+      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled, steps)?
     {
       return Ok(true);
     }
@@ -242,11 +295,12 @@ async fn subtree_holds_wake(
   features: &Arc<FeatureContext>,
   parent_id: &str,
   scheduled: &HashSet<String>,
+  steps: &StepTimes,
 ) -> anyhow::Result<bool> {
   let mut open = Vec::new();
   let mut cursor: Option<String> = None;
   loop {
-    let page = subtree_page(features, parent_id, cursor.take()).await?;
+    let page = steps.timed_async("subtree_page", subtree_page(features, parent_id, cursor.take())).await?;
     let open_rows = page.items.into_iter().filter(|row| row.task_state == OPEN);
     for row in open_rows {
       if row.work_state == RUNNING {
@@ -270,7 +324,7 @@ async fn subtree_holds_wake(
     }
   }
   for row in &open {
-    if row.open_descendant_count > 0 && Box::pin(subtree_holds_wake(features, &row.id, scheduled)).await? {
+    if row.open_descendant_count > 0 && Box::pin(subtree_holds_wake(features, &row.id, scheduled, steps)).await? {
       return Ok(true);
     }
   }
@@ -297,10 +351,12 @@ async fn subtree_page(
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeMap;
   use std::env::VarError;
   use std::fs;
 
   use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
+  use charliebot_core::test_support::{RecordedEvents, install_events};
   use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
   use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
   use serde_json::json;
@@ -612,9 +668,11 @@ mod tests {
       }
       let scheduled = if wake == "schedule" { HashSet::from([child.clone()]) } else { HashSet::new() };
       let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
-      let direct =
-        subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled).expect("the direct subtree answers");
-      let legacy = subtree_holds_wake(&home.features, &root, &scheduled).await.expect("the tree-page subtree answers");
+      let steps = StepTimes::default();
+      let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &steps)
+        .expect("the direct subtree answers");
+      let legacy =
+        subtree_holds_wake(&home.features, &root, &scheduled, &steps).await.expect("the tree-page subtree answers");
       assert_eq!(direct, legacy, "{wake}: the direct and tree-page inclusion rules differ");
       assert!(direct, "{wake}: the retained archived child's own wake is read");
       if wake != "schedule" {
@@ -635,9 +693,11 @@ mod tests {
     close_task(&home, &root).await;
     let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
     let scheduled = HashSet::new();
-    let direct =
-      subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled).expect("the direct subtree answers");
-    let legacy = subtree_holds_wake(&home.features, &root, &scheduled).await.expect("the tree-page subtree answers");
+    let steps = StepTimes::default();
+    let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &steps)
+      .expect("the direct subtree answers");
+    let legacy =
+      subtree_holds_wake(&home.features, &root, &scheduled, &steps).await.expect("the tree-page subtree answers");
     assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
     assert!(!direct);
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
@@ -707,7 +767,70 @@ mod tests {
     let home = new_home();
     let root = home.manager("root", None).await;
     add_pending_trigger(&home, &root, "t0");
-    assert!(wake_found(&home.features, &web_turn(&root)).await.expect("the legacy path answers"));
+    assert!(
+      wake_found(&home.features, &web_turn(&root), &StepTimes::default()).await.expect("the legacy path answers")
+    );
+  }
+
+  /// The events a check logged under `name`, each as its recorded fields with the Debug quotes removed.
+  fn logged(events: &[BTreeMap<String, String>], name: &str) -> Vec<BTreeMap<String, String>> {
+    let unquoted = |value: &String| value.trim_matches('"').to_string();
+    events
+      .iter()
+      .filter(|event| event.get("message").map(unquoted).as_deref() == Some(name))
+      .map(|event| event.iter().map(|(key, value)| (key.clone(), unquoted(value))).collect())
+      .collect()
+  }
+
+  /// The step names of the `pending_wake_step` events, in the order they were logged.
+  fn logged_steps(events: &[BTreeMap<String, String>]) -> Vec<String> {
+    logged(events, "pending_wake_step").iter().map(|event| event["step"].clone()).collect()
+  }
+
+  #[tokio::test]
+  async fn a_slow_check_logs_its_total_and_each_step_it_ran() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let recorded = RecordedEvents::default();
+    let _capture = install_events(Arc::new(recorded.clone()));
+
+    let answered =
+      check_pending_wake_slow_after(&home.features, &web_turn(&root), Duration::ZERO).await.expect("the check answers");
+
+    assert_eq!(answered, CheckResult::Block(BLOCK_REASON.to_string()));
+    let events = recorded.events();
+    assert_eq!(
+      logged_steps(&events),
+      [
+        "blocking_pool_wait",
+        "status",
+        "metadata",
+        "bound_next_fire",
+        "pending_triggers",
+        "tree_snapshot",
+        "subtree_children",
+        "subtree_metadata",
+        "subtree_triggers",
+      ]
+    );
+    let totals = logged(&events, "pending_wake_slow");
+    assert_eq!(totals.len(), 1, "one total line per slow check");
+    assert_eq!(totals[0]["session"], root);
+  }
+
+  #[tokio::test]
+  async fn a_check_under_the_slow_threshold_logs_no_step() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let recorded = RecordedEvents::default();
+    let _capture = install_events(Arc::new(recorded.clone()));
+
+    assert_eq!(
+      check_pending_wake(&home.features, &web_turn(&root)).await.expect("the check answers"),
+      CheckResult::Block(BLOCK_REASON.to_string())
+    );
+
+    assert!(logged_steps(&recorded.events()).is_empty());
   }
 
   #[test]

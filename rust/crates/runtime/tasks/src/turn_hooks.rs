@@ -11,7 +11,7 @@
 //! times. Every step is derived from the session's event log, so a restart resumes the step a crash interrupted.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::RepoRoot;
@@ -46,11 +46,12 @@ pub enum Outcome {
   Error { message: String },
 }
 
-/// One check's name and outcome.
+/// One check's name, outcome and the time it ran, in milliseconds.
 #[derive(Clone, Debug)]
 pub struct Ran {
   pub name: String,
   pub outcome: Outcome,
+  pub duration_ms: u64,
 }
 
 /// The applicable contribution that answers the turn-end check `name`, or `None` when none of them does.
@@ -69,11 +70,13 @@ pub async fn run_checks(
 ) -> Vec<Ran> {
   let mut ran = Vec::with_capacity(names.len());
   for name in names {
+    let started = Instant::now();
     let outcome = match answerer(contributions, name) {
       Some(contribution) => run_check(contribution.as_ref(), name, features, input, timeout).await,
       None => Outcome::Pass { notice: None },
     };
-    ran.push(Ran { name: name.clone(), outcome });
+    let duration_ms = started.elapsed().as_millis() as u64;
+    ran.push(Ran { name: name.clone(), outcome, duration_ms });
   }
   ran
 }
@@ -319,7 +322,7 @@ pub(crate) async fn checkpoint(
   // The blocks show their reasons before an error ends the turn, so a block that an error follows is not lost.
   show_reasons(features, session_id, &record_value, 0).await?;
 
-  if let Some(Ran { name, outcome: Outcome::Error { message } }) =
+  if let Some(Ran { name, outcome: Outcome::Error { message }, .. }) =
     ran.iter().find(|run| matches!(run.outcome, Outcome::Error { .. }))
   {
     let text = format!("Turn-end check {name} failed: {message}");
@@ -390,7 +393,7 @@ async fn show_error(features: &FeatureContext, session_id: &str, text: &str) -> 
 }
 
 fn result_json(run: &Ran) -> Value {
-  match &run.outcome {
+  let mut result = match &run.outcome {
     Outcome::Pass { notice } => {
       let mut result = json!({"name": run.name, "result": "pass"});
       if let Some(notice) = notice {
@@ -400,7 +403,9 @@ fn result_json(run: &Ran) -> Value {
     }
     Outcome::Block { reason } => json!({"name": run.name, "result": "block", "reason": reason}),
     Outcome::Error { message } => json!({"name": run.name, "result": "error", "reason": message}),
-  }
+  };
+  result["duration_ms"] = json!(run.duration_ms);
+  result
 }
 
 #[cfg(test)]
@@ -607,6 +612,7 @@ mod tests {
       run_checks(&["hangs".to_string()], &contributions, &features, &input(vec![]), Duration::from_millis(20)).await;
 
     assert!(matches!(&ran[0].outcome, Outcome::Error { message } if message.starts_with("timed out")), "{:?}", ran[0]);
+    assert!(ran[0].duration_ms >= 20, "the timed-out check ran for its limit: {:?}", ran[0]);
   }
 
   #[tokio::test]
@@ -686,6 +692,7 @@ mod tests {
     assert_eq!(count_of(&turn, AGENT_MESSAGE), 1);
     let last_record = turn.iter().rev().find(|event| event["type"] == TURN_HOOKS).unwrap();
     assert_eq!(last_record["results"][0]["result"], "pass");
+    assert!(last_record["results"][0]["duration_ms"].is_u64(), "each result carries its duration: {last_record}");
   }
 
   #[tokio::test]

@@ -17,6 +17,8 @@ use charliebot_store::Store;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+use crate::env_switch;
+
 /// The switch. Unset, `1` and `true` leave the log on; `0` and `false` (any case) turn it off. Any other value stops the
 /// server at startup.
 pub const ENABLE_MEMORY_ACCOUNTING_LOG: &str = "ENABLE_MEMORY_ACCOUNTING_LOG";
@@ -26,25 +28,7 @@ const READING_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Reads the switch from the environment. An unparseable value is an error that stops startup.
 pub fn enabled_from_env() -> Result<bool, String> {
-  enabled_from_value(std::env::var(ENABLE_MEMORY_ACCOUNTING_LOG))
-}
-
-fn enabled_from_value(value: Result<String, std::env::VarError>) -> Result<bool, String> {
-  let value = match value {
-    Ok(value) => value,
-    Err(std::env::VarError::NotPresent) => return Ok(true),
-    Err(std::env::VarError::NotUnicode(raw)) => {
-      return Err(format!("{ENABLE_MEMORY_ACCOUNTING_LOG} is not UTF-8: {raw:?}"));
-    }
-  };
-  let trimmed = value.trim();
-  if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
-    Ok(false)
-  } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
-    Ok(true)
-  } else {
-    Err(format!("{ENABLE_MEMORY_ACCOUNTING_LOG} must be 0, false, 1 or true, got {value:?}"))
-  }
+  env_switch::enabled_from_env(ENABLE_MEMORY_ACCOUNTING_LOG)
 }
 
 /// Starts the reading loop when `enabled`, and returns `None` when it is off. The loop's first tick is immediate, so its
@@ -155,7 +139,6 @@ fn allocator_totals() -> Option<AllocatorTotals> {
 
 #[cfg(test)]
 mod tests {
-  use std::env::VarError;
   use std::path::Path;
 
   use charliebot_core::test_support::{RecordedEvents, install_events, synthetic_config};
@@ -186,15 +169,6 @@ mod tests {
     let registry = Arc::new(crate::packages::registry().expect("the listed packages register"));
     let cfg = synthetic_config(home);
     Arc::new(crate::store_setup::create(cfg, registry).expect("the store opens"))
-  }
-
-  #[test]
-  fn the_switch_is_on_unless_it_is_0_or_false_and_another_value_is_an_error() {
-    assert_eq!(enabled_from_value(Err(VarError::NotPresent)), Ok(true));
-    assert_eq!(enabled_from_value(Ok("1".to_string())), Ok(true));
-    assert_eq!(enabled_from_value(Ok("0".to_string())), Ok(false));
-    assert_eq!(enabled_from_value(Ok(" FALSE ".to_string())), Ok(false));
-    assert!(enabled_from_value(Ok("no".to_string())).is_err());
   }
 
   #[test]

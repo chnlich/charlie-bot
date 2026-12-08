@@ -20,6 +20,7 @@ use std::time::Instant;
 use crate::task_tree::{TREE_INDEX_TTL, build_tree_index_until};
 use crate::task_tree_state::{CachedTreeIndex, TreeIndex};
 use crate::tree_index_flight_state::LeaderGuard;
+use crate::tree_index_rebuild_log::RebuildTimer;
 use crate::{Store, StoreResult};
 
 impl Store {
@@ -135,11 +136,13 @@ impl Store {
     expected: Option<Arc<TreeIndex>>,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    let timer = RebuildTimer::start(&self.tree_index_flight);
     let Some(built) = build_tree_index_until(self, should_stop)? else {
       return Ok(None);
     };
     #[cfg(test)]
     self.tree_index_flight.run_walk_hook()?;
+    timer.finish(&self.tree_index_flight, built.index.metas.len());
     if should_stop() {
       return Ok(None);
     }
@@ -195,6 +198,8 @@ mod tests {
   use std::thread::JoinHandle;
   use std::time::{Duration, Instant};
 
+  use charliebot_core::test_support::LogCapture;
+
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::{create_node, make_store};
   use crate::tree_index_flight_state::{USE_TREE_INDEX_SINGLE_FLIGHT, switch_on};
@@ -237,6 +242,19 @@ mod tests {
     hold
   }
 
+  /// Hold the leader's walk open: the walk reports `reached`, then waits until the test sets `released`. A rebuild's
+  /// timer runs across the walk hook, so a caller that waits while the walk is held is counted in its line.
+  fn hold_walk(store: &Store) -> Hold {
+    let hold = Hold { reached: Arc::new(AtomicBool::new(false)), released: Arc::new(AtomicBool::new(false)) };
+    let (reached, released) = (Arc::clone(&hold.reached), Arc::clone(&hold.released));
+    store.tree_index_flight.set_walk_hook(move || {
+      reached.store(true, Ordering::Release);
+      wait_until("the test to release the walk", || released.load(Ordering::Acquire));
+      Ok(())
+    });
+    hold
+  }
+
   fn spawn_snapshot(store: &Arc<Store>) -> JoinHandle<StoreResult<crate::task_tree::TaskTreeSnapshot>> {
     let store = Arc::clone(store);
     std::thread::spawn(move || store.task_tree_snapshot())
@@ -268,6 +286,34 @@ mod tests {
     }
     assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "exactly one walk ran for the cold build");
     assert!(!store.tree_index_flight.in_flight());
+  }
+
+  #[tokio::test]
+  async fn a_rebuild_logs_the_callers_that_waited_on_its_walk() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    create_node(&store, "rebuild-log", None, TaskProfile::Manager).await;
+    store.invalidate_tree_index();
+    let hold = hold_walk(&store);
+    let logs = LogCapture::default();
+    let leader = {
+      let (store, logs) = (Arc::clone(&store), logs.clone());
+      std::thread::spawn(move || {
+        let _capture = logs.install();
+        store.task_tree_snapshot()
+      })
+    };
+    wait_until("the leader to hold the walk", || hold.reached.load(Ordering::Acquire));
+    let waiter = spawn_snapshot(&store);
+    wait_until("the waiter to wait", || store.tree_index_flight.waiters() == 1);
+
+    hold.released.store(true, Ordering::Release);
+    join_within(leader).unwrap().unwrap();
+    join_within(waiter).unwrap().unwrap();
+
+    let text = logs.text();
+    assert!(text.contains("task_tree_index_rebuilt"), "the rebuild logs its line: {text}");
+    assert!(text.contains("waiters=1"), "the line counts the one caller that waited: {text}");
   }
 
   #[tokio::test]

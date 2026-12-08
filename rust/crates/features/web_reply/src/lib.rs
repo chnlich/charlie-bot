@@ -15,6 +15,7 @@ pub mod metadata;
 mod now_claim;
 mod opening_gate;
 pub mod pending_wake;
+mod pending_wake_timing;
 mod plan_links;
 pub mod remaining_reminder;
 mod reply;

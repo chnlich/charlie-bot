@@ -26,6 +26,7 @@ const PLAN_PAGE_PATH = path.join(REPO_DIR, 'prompts', 'plan_template.html');
 const SESSION_ID = 'plans-session';
 const SESSIONS_ROOT_PATH = '/home/tester/.charliebot/sessions';
 const PLAN_FILE = 'artifacts/plan_01_v1.html';
+const PLAN_PATH = `/absolute_filepath${SESSIONS_ROOT_PATH}/${SESSION_ID}/${PLAN_FILE}`;
 const VIEWPORTS = [{width: 1280, height: 800}, {width: 390, height: 844}];
 const SHOTS_PREFIX = process.env.CHARLIEBOT_PLANS_SHOTS || null;
 
@@ -102,7 +103,6 @@ function reply(res, status, contentType, body) {
 
 // Serves the page at /, the session's plan registry, the plan page at the viewer's address, and the static files.
 function startServer() {
-  const planUrl = `/absolute_filepath${SESSIONS_ROOT_PATH}/${SESSION_ID}/${PLAN_FILE}`;
   const server = http.createServer((req, res) => {
     const {pathname} = new URL(req.url, 'http://127.0.0.1');
     if (req.method !== 'GET') return reply(res, 405, 'text/plain; charset=utf-8', 'method not allowed');
@@ -110,7 +110,7 @@ function startServer() {
     if (pathname === `/api/sessions/${SESSION_ID}/plans`) {
       return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(REGISTRY));
     }
-    if (pathname === planUrl) return reply(res, 200, 'text/html; charset=utf-8', PLAN_PAGE);
+    if (pathname === PLAN_PATH) return reply(res, 200, 'text/html; charset=utf-8', PLAN_PAGE);
     const file = STATIC_FILES[pathname];
     if (!file) return reply(res, 404, 'text/plain; charset=utf-8', 'not found');
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
@@ -121,11 +121,12 @@ function startServer() {
   });
 }
 
-// Null until the viewer's plan page has loaded; then the number of its open forks.
+// Null until the viewer's document is the plan page and has loaded; then the number of its open forks. From the moment
+// the panel sets the frame's src until the navigation commits, the frame still holds its blank about:blank document,
+// which reports readyState complete, so the URL is what tells the plan page from it.
 const VIEWER_STATE = `(() => {
-  const viewer = document.getElementById('plan-viewer');
-  const doc = viewer.contentDocument;
-  if (!viewer.getAttribute('src') || !doc || doc.readyState !== 'complete') return null;
+  const doc = document.getElementById('plan-viewer').contentDocument;
+  if (!doc || doc.readyState !== 'complete' || doc.location.pathname !== ${JSON.stringify(PLAN_PATH)}) return null;
   const forks = [...doc.querySelectorAll('div.fork')];
   return {openForks: forks.filter((fork) => !fork.querySelector('p.resolved')).length};
 })()`;
@@ -162,10 +163,11 @@ async function checkPlansTab({width, height}) {
     await until(async () => page.evaluate(`typeof tabs !== 'undefined' && !!tabs['chat-plans']`),
       'the Plans tab to register');
     await page.evaluate(`switchTab('chat-plans')`);
-    await until(async () => (await page.evaluate(VIEWER_STATE)) !== null, 'the plan page in the viewer');
-    // The panel's load hook runs after the viewer's document loads; the wait lets it finish before the measurement.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const viewer = await page.evaluate(VIEWER_STATE);
+    let viewer = null;
+    await until(async () => {
+      viewer = await page.evaluate(VIEWER_STATE);
+      return viewer !== null;
+    }, 'the plan page in the viewer');
     const tab = await page.evaluate(TAB_BUTTONS);
     const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
     if (SHOTS_PREFIX) {

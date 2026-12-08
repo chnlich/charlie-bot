@@ -1321,6 +1321,7 @@ mod authenticated_commands {
     drop(listener);
     let home = home_for_linear();
     let output = invoke_linear(&home, proxy_port);
+    eprintln!("DIAG linear status={:?} stderr={}", output.status.code(), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());

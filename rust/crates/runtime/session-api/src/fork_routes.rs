@@ -30,6 +30,7 @@ use charliebot_tasks::dispatch::{self, Dispatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::api;
 use crate::route_support::store_error;
 use crate::write_routes::{config, resolve_requested_backend, typed};
 
@@ -251,8 +252,8 @@ async fn start_successor_run(
 /// The fork and elone routes, merged into the session router.
 pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
   Router::new()
-    .route("/api/sessions/{session_id}/fork", post_only(fork_session))
-    .route("/api/sessions/{session_id}/elone", post_only(elone_session))
+    .route(api::SESSION_FORK_PATH, post_only(fork_session))
+    .route(api::SESSION_ELONE_PATH, post_only(elone_session))
 }
 
 #[cfg(test)]

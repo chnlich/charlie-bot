@@ -36,14 +36,14 @@ const SET_GROUP_BODY: BodyModel = BodyModel::required(SET_GROUP_FIELDS);
 /// The fixed group routes, registered before the routes whose first segment is a session id.
 pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
   Router::new()
-    .route("/api/sessions/groups/rename", post_only(rename_group))
-    .route("/api/sessions/groups/delete", post_only(delete_group))
-    .route("/api/sessions/{session_id}/read", post_only(mark_session_read))
-    .route("/api/sessions/{session_id}/star", post_only(star_session))
-    .route("/api/sessions/{session_id}/unstar", post_only(unstar_session))
+    .route(api::SESSIONS_GROUPS_RENAME_PATH, post_only(rename_group))
+    .route(api::SESSIONS_GROUPS_DELETE_PATH, post_only(delete_group))
+    .route(api::SESSION_READ_PATH, post_only(mark_session_read))
+    .route(api::SESSION_STAR_PATH, post_only(star_session))
+    .route(api::SESSION_UNSTAR_PATH, post_only(unstar_session))
     .route(api::SESSION_GROUP_PATH, post_only(set_session_group))
-    .route("/api/sessions/{session_id}/rounds/{round_id}/rate", post_only(rate_round))
-    .route("/api/sessions/{session_id}/permanent", refuse_other_methods(delete(delete_session_permanently), "DELETE"))
+    .route(api::SESSION_ROUND_RATE_PATH, post_only(rate_round))
+    .route(api::SESSION_PERMANENT_PATH, refuse_other_methods(delete(delete_session_permanently), "DELETE"))
 }
 
 async fn rename_group(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {

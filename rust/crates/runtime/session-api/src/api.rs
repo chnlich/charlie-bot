@@ -13,6 +13,29 @@ pub const SESSION_GROUP_PATH: &str = "/api/sessions/{session_id}/group";
 pub const SESSION_RUNS_PATH: &str = "/api/sessions/{session_id}/runs";
 pub const SESSION_PENDING_TRIGGERS_PATH: &str = "/api/sessions/{session_id}/pending-triggers";
 
+/// The fixed session collection routes. A router registers them before the routes whose first segment is a session id.
+pub const SESSIONS_ARCHIVED_PATH: &str = "/api/sessions/archived";
+pub const SESSIONS_STARRED_PATH: &str = "/api/sessions/starred";
+pub const SESSIONS_GROUPS_PATH: &str = "/api/sessions/groups";
+pub const SESSIONS_GROUPS_RENAME_PATH: &str = "/api/sessions/groups/rename";
+pub const SESSIONS_GROUPS_DELETE_PATH: &str = "/api/sessions/groups/delete";
+pub const SESSIONS_STATUS_PATH: &str = "/api/sessions/status";
+pub const SESSIONS_SEARCH_PATH: &str = "/api/sessions/search";
+
+/// The per-session routes: a write, a read, a fork or a detail, each with its `{session_id}` parameter.
+pub const SESSION_BACKEND_PATH: &str = "/api/sessions/{session_id}/backend";
+pub const SESSION_READ_PATH: &str = "/api/sessions/{session_id}/read";
+pub const SESSION_STAR_PATH: &str = "/api/sessions/{session_id}/star";
+pub const SESSION_UNSTAR_PATH: &str = "/api/sessions/{session_id}/unstar";
+pub const SESSION_ROUND_RATE_PATH: &str = "/api/sessions/{session_id}/rounds/{round_id}/rate";
+pub const SESSION_PERMANENT_PATH: &str = "/api/sessions/{session_id}/permanent";
+pub const SESSION_FORK_PATH: &str = "/api/sessions/{session_id}/fork";
+pub const SESSION_ELONE_PATH: &str = "/api/sessions/{session_id}/elone";
+pub const SESSION_USAGE_PATH: &str = "/api/sessions/{session_id}/usage";
+pub const SESSION_TRANSCRIPT_PATH: &str = "/api/sessions/{session_id}/transcript";
+pub const SESSION_TASK_INPUTS_PENDING_PATH: &str = "/api/sessions/{session_id}/task-inputs/pending";
+pub const SESSION_EFFECTIVE_PROMPT_PATH: &str = "/api/sessions/{session_id}/effective-prompt";
+
 /// The session-tree query's keys: the parent to root the page at, the archived switch and the keyset cursor.
 /// `SESSION_TREE_PATH`'s route reads them and the CLI sends them, so each is spelled once. The page size is
 /// `charliebot_cli_common::fields::LIMIT`, which the session read routes and the CLI share.

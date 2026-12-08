@@ -17,13 +17,12 @@ use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::{self, PromptEnv, TaskPromptError};
 use serde_json::{Value, json};
 
+use crate::api;
 use crate::route_support::store_error;
 
 /// The prompt route below `/api/sessions`.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new()
-    .route("/api/sessions/{session_id}/effective-prompt", get_only(effective_prompt))
-    .with_state(Arc::clone(features))
+  Router::new().route(api::SESSION_EFFECTIVE_PROMPT_PATH, get_only(effective_prompt)).with_state(Arc::clone(features))
 }
 
 /// Whether a path falls under the prompt route, for the trailing-slash redirect.

@@ -78,12 +78,12 @@ pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
   Router::new()
     .route(api::SESSION_PENDING_TRIGGERS_PATH, get_only(pending_triggers))
     .route(api::SESSION_BOOTSTRAP_PATH, get_only(session_bootstrap))
-    .route("/api/sessions/{session_id}/usage", get_only(session_usage))
+    .route(api::SESSION_USAGE_PATH, get_only(session_usage))
     .route(api::SESSION_EVENTS_PATH, get_only(session_events))
-    .route("/api/sessions/{session_id}/transcript", get_only(session_transcript))
+    .route(api::SESSION_TRANSCRIPT_PATH, get_only(session_transcript))
     .route(api::SESSION_EVENTS_JSONL_PATH, get_only(events_jsonl))
     .route(api::SESSION_RUNS_PATH, get_only(session_runs))
-    .route("/api/sessions/{session_id}/task-inputs/pending", get_only(pending_task_inputs))
+    .route(api::SESSION_TASK_INPUTS_PENDING_PATH, get_only(pending_task_inputs))
 }
 
 /// A session page's bootstrap payload as the page carries it.

@@ -15,6 +15,10 @@ use crate::{StoreError, StoreResult};
 /// draft from a session bootstrap, a page context or a transcript body, so each of those reads it through this const.
 pub const PENDING_DRAFT_FIELD: &str = "pending_draft";
 
+/// The JSON key of a session's chat event count, the number of events in its transcript. The session bootstrap and the
+/// chat page's context write it, and the session reader reads it, each through this const.
+pub const EVENT_COUNT_FIELD: &str = "event_count";
+
 /// Memoized, turn-aligned message history for one live session.
 pub struct MessageProjection {
   offset: usize,

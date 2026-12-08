@@ -11,7 +11,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::timefmt;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::projection::PENDING_DRAFT_FIELD;
+use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{Store, StoreError, StoreResult, path_error};
 use serde_json::{Map, Value};
 
@@ -123,7 +123,7 @@ pub fn build_bootstrap_payload(
   let mut base = Map::new();
   base.insert("session".to_string(), listing::metadata_value(store, &response_meta)?);
   base.insert(PENDING_DRAFT_FIELD.to_string(), pending_draft.unwrap_or(Value::Null));
-  base.insert("event_count".to_string(), Value::from(event_count));
+  base.insert(EVENT_COUNT_FIELD.to_string(), Value::from(event_count));
   if let Some(summary) = worker_summary {
     base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
   }

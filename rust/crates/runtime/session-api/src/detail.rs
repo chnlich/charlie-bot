@@ -31,7 +31,7 @@ use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::projection::PENDING_DRAFT_FIELD;
+use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{HostBoot, RunFacts, RunOrder, RunRecord};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
@@ -140,7 +140,7 @@ pub fn page_bootstrap(
     text: Arc::new(charliebot_compat::jinja::tojson_text(&payload.value)),
     session: Arc::new(payload.value["session"].clone()),
     pending_draft: payload.value[PENDING_DRAFT_FIELD].clone(),
-    event_count: payload.value["event_count"].clone(),
+    event_count: payload.value[EVENT_COUNT_FIELD].clone(),
   };
   if let Some(inputs) = inputs {
     let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");

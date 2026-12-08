@@ -308,7 +308,8 @@ impl Store {
     *self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned").get(session_id).unwrap_or(&0)
   }
 
-  async fn event_lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
+  /// The session's event lock. Each append-and-broadcast, subscription and recycle holds it, so they run in order.
+  pub(crate) async fn event_lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
     let lock = async_lock_for(&self.session_events.event_locks, session_id);
     lock.lock_owned().await
   }

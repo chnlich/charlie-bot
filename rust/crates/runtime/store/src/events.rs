@@ -6,15 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
-use charliebot_core::{fsutil, str_methods, text_repr};
 use memchr::{memchr_iter, memchr2, memchr2_iter};
 use serde_json::Value;
 
-use crate::archive_write;
 #[cfg(test)]
 use crate::chat_events::append_event;
-use crate::chat_events::{decode_line, is_chat_events_archive};
+use crate::chat_events::is_chat_events_archive;
 use crate::compact::CompactValue;
 use crate::event_state::{
   LINE_INDEX_STRIDE, LIVE_RANGE_WALK_BYTE_BUDGET, LineIndex, LiveRangeMemo, ParsedLiveLine, SharedLiveLines,
@@ -24,6 +23,7 @@ pub(crate) use crate::event_types::FileIdentity;
 pub use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::layout;
 use crate::lock::lock;
+#[cfg(test)]
 use crate::metadata::{SessionMetadata, UtcDateTime};
 use crate::ndjson;
 use crate::read_memos::{FileSignature, file_signature};
@@ -66,6 +66,21 @@ pub(crate) enum LiveHistory {
 }
 
 pub(crate) type LiveEventSnapshot = (u64, Arc<()>, Arc<Vec<SharedChatEvent>>);
+
+impl LiveHistory {
+  /// The history that a caller holding the session's event cache lock sees: the cached list, or the log identity while
+  /// the cache is cold.
+  pub(crate) fn under_cache_lock(cache: &Option<CachedChatEvents>, identity: Option<FileIdentity>) -> Self {
+    match cache {
+      Some(cached) => LiveHistory::Cached {
+        generation: cached.generation,
+        identity: Arc::clone(&cached.identity),
+        events: Arc::clone(&cached.events),
+      },
+      None => LiveHistory::Cold(identity),
+    }
+  }
+}
 
 /// A stable cache identity plus either the full event list or its newly appended suffix.
 pub struct ChatEventsDelta {
@@ -1002,86 +1017,6 @@ impl Store {
     cache.as_ref().map(|cached| Arc::clone(&cached.events))
   }
 
-  /// Archive the oldest consecutive events before `cutoff` and advance metadata `archive_offset`.
-  ///
-  /// The live log is decoded as strict UTF-8 before any write. Invalid
-  /// UTF-8, a non-object line, or a truthy non-string `timestamp` before the split point fails before any write, so
-  /// the live log, the archive and `archive_offset` stay unchanged.
-  pub async fn archive_events_before(&self, session_id: &str, cutoff: UtcDateTime) -> StoreResult<Option<PathBuf>> {
-    let live_path = self.chat_events_path(session_id);
-    let previous_identity = FileIdentity::read(&live_path)?;
-    let previous_archived = self.read_archive_offset(session_id)?;
-    let previous_live_events = self.status_fact_coverage(session_id, previous_identity, previous_archived)?;
-    let raw = match fs::read(&live_path) {
-      Ok(raw) => raw,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(crate::path_error(&live_path, error)),
-    };
-    let text = std::str::from_utf8(&raw).map_err(|error| {
-      StoreError::new(format!("{}: invalid UTF-8 at byte {}", live_path.display(), error.valid_up_to()))
-    })?;
-    // Universal newlines: `\r\n` and a lone `\r` end a line as `\n` does. `split_terminator` keeps a final line
-    // without a terminator and drops the empty tail after a terminated one.
-    let normalized = str_methods::universal_newlines(text);
-    let mut archived_raw = Vec::new();
-    let mut kept_raw = Vec::new();
-    let mut split_reached = false;
-    let numbered_lines = normalized.split_terminator('\n').enumerate();
-    for (index, line) in numbered_lines {
-      if split_reached {
-        kept_raw.push(line);
-        continue;
-      }
-      if str_methods::strip(line).is_empty() {
-        continue;
-      }
-      if archives_line(line, cutoff, &live_path, index + 1)? {
-        archived_raw.push(line);
-      } else {
-        split_reached = true;
-        kept_raw.push(line);
-      }
-    }
-    if archived_raw.is_empty() {
-      return Ok(None);
-    }
-    let date = cutoff.into_inner().date();
-    let (iso_year, iso_week, _) = date.to_iso_week_date();
-    let archive_dir = live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
-    fs::create_dir_all(&archive_dir).map_err(|error| crate::path_error(&archive_dir, error))?;
-    let archive_path = archive_dir.join(format!("chat_events.{iso_year}-W{iso_week:02}.jsonl"));
-    archive_write::append_archive_lines(&archive_path, &archived_raw)?;
-    let mut replacement = String::new();
-    for line in kept_raw {
-      replacement.push_str(line);
-      replacement.push('\n');
-    }
-    let rewritten =
-      fsutil::atomic_write_text(&live_path, &replacement).map_err(|error| crate::path_error(&live_path, error));
-    // The count moves after every attempt: a rewrite whose later step fails can still have replaced the log.
-    self.note_history_change();
-    rewritten?;
-    let archived_count = archived_raw.len() as i64;
-    self
-      .mutate_fresh(session_id, false, true, |meta: &mut SessionMetadata| {
-        meta.archive_offset += archived_count;
-        Ok(true)
-      })
-      .await?;
-    if let Some(previous_live_events) = previous_live_events {
-      self.rebase_status_facts_after_archive(
-        session_id,
-        previous_identity,
-        previous_archived,
-        previous_live_events,
-        archived_raw.len(),
-        FileIdentity::read(&live_path)?,
-      );
-    }
-    self.clear_chat_events_cache(session_id);
-    Ok(Some(archive_path))
-  }
-
   pub(crate) fn read_archive_offset(&self, session_id: &str) -> StoreResult<usize> {
     if let Some(meta) = lock(&self.metadata_cache, "metadata cache mutex").get(session_id) {
       return Ok(meta.value.archive_offset.max(0) as usize);
@@ -1682,34 +1617,6 @@ fn raw_line_spans(bytes: &[u8]) -> (Vec<(usize, usize)>, bool) {
     spans.push((start, bytes.len()));
   }
   (spans, ends_on_boundary)
-}
-
-/// Whether a non-blank line before the split point is an event older than `cutoff`. A line that is not JSON, or
-/// whose `timestamp` is missing, falsy or unparsable, is not archived and starts the kept part. A JSON value that
-/// is not an object, or a truthy `timestamp` that is not a string, fails the archive.
-fn archives_line(line: &str, cutoff: UtcDateTime, live_path: &Path, line_number: usize) -> StoreResult<bool> {
-  let Ok(event) = decode_line(str_methods::strip(line).as_bytes()) else {
-    tracing::debug!(path = %live_path.display(), line = line_number, "chat_event_archive_parse_skip");
-    return Ok(false);
-  };
-  let Value::Object(event) = event else {
-    return Err(StoreError::new(format!("{}:{line_number}: chat event is not a JSON object", live_path.display())));
-  };
-  let timestamp = match event.get("timestamp") {
-    Some(timestamp) if text_repr::is_truthy(timestamp) => timestamp,
-    _ => return Ok(false),
-  };
-  let Value::String(timestamp) = timestamp else {
-    return Err(StoreError::new(format!(
-      "{}:{line_number}: chat event timestamp is not a string",
-      live_path.display()
-    )));
-  };
-  let Ok(parsed) = UtcDateTime::parse(timestamp) else {
-    tracing::debug!(path = %live_path.display(), line = line_number, "chat_event_archive_ts_parse_skip");
-    return Ok(false);
-  };
-  Ok(parsed < cutoff)
 }
 
 #[cfg(test)]

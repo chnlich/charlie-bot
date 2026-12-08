@@ -805,6 +805,20 @@ impl Store {
     F: FnOnce(&mut SessionMetadata) -> StoreResult<bool>,
   {
     let _guard = self.lock_for(session_id).await;
+    self.mutate_fresh_locked(session_id, anchor_write, always_write, mutate)
+  }
+
+  /// [`Store::mutate_fresh`] for a caller that already holds the session's metadata lock.
+  pub(crate) fn mutate_fresh_locked<F>(
+    &self,
+    session_id: &str,
+    anchor_write: bool,
+    always_write: bool,
+    mutate: F,
+  ) -> StoreResult<Option<SessionMetadata>>
+  where
+    F: FnOnce(&mut SessionMetadata) -> StoreResult<bool>,
+  {
     let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
     let changed = mutate(&mut meta)?;
     if changed || always_write {

@@ -3,6 +3,7 @@
 pub mod aggregator;
 mod aggregator_hold;
 mod archive_cursor;
+mod archive_recycle;
 mod archive_write;
 mod boot_lifecycle;
 pub mod boot_proof;

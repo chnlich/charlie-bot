@@ -79,14 +79,7 @@ impl Store {
     let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
     let archived = self.read_archive_offset(session_id)?;
     let archive_marks = (archived > 0).then(|| self.archive_marks(session_id)).transpose()?;
-    let history = match cache.as_ref() {
-      Some(cached) => LiveHistory::Cached {
-        generation: cached.generation,
-        identity: Arc::clone(&cached.identity),
-        events: Arc::clone(&cached.events),
-      },
-      None => LiveHistory::Cold(identity),
-    };
+    let history = LiveHistory::under_cache_lock(&cache, identity);
     Ok(StatusCapture { history, identity, archived, archive_marks })
   }
 
@@ -157,20 +150,22 @@ impl Store {
     Ok(())
   }
 
+  /// The covered live-event count of a complete fact memo for the history that `history` names. The caller holds the
+  /// session's event cache lock and passes the history that lock holds, so this does not take that lock again.
   pub(crate) fn status_fact_coverage(
     &self,
     session_id: &str,
+    history: &LiveHistory,
     identity: Option<FileIdentity>,
     archived: usize,
-  ) -> StoreResult<Option<usize>> {
-    let Some(identity) = identity else { return Ok(None) };
-    let history = self.live_history(session_id)?;
+  ) -> Option<usize> {
+    let identity = identity?;
     let facts = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
-    let Some(entry) = facts.get(session_id) else { return Ok(None) };
+    let entry = facts.get(session_id)?;
     if entry.archived != archived {
-      return Ok(None);
+      return None;
     }
-    let complete = match (&history, entry.key) {
+    let complete = match (history, entry.key) {
       (LiveHistory::Cold(Some(cached)), NodeFactsKey::File(key)) => *cached == identity && key == identity,
       (
         LiveHistory::Cached { generation, identity: list_identity, events },
@@ -183,7 +178,7 @@ impl Store {
       }
       _ => false,
     };
-    Ok(complete.then_some(entry.covered))
+    complete.then_some(entry.covered)
   }
 
   /// Re-key a complete fact memo when archival only moves its covered live prefix into the archive.

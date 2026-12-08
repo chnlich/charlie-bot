@@ -7,7 +7,7 @@ use charliebot_compat::request_body::{
 use charliebot_compat::validation::Bound;
 use serde_json::Value;
 
-use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
+use crate::client_event_common::{EventKind, KIND_FIELD, LogValue, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::{CLIENT_EVENT_LOG_MESSAGE, PAGE_VERSION_FIELD, TAB_ID_FIELD};
 use crate::reload_fields::{
   CAUSE_FIELD, CONTENT_SOURCE_FIELD, CURRENT_MS_FIELD, DOM_CONTENT_LOADED_MS_FIELD, NAVIGATION_TYPE_FIELD,
@@ -62,7 +62,7 @@ const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forb
 /// and the first catch-up. Beside those sit the page's render-blocking and same-origin resource
 /// timings. The open case and the content source are null on a page without a session.
 const PAGE_LOAD_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&["page_load"])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::PageLoad.as_str()])),
   Field::required(RESPONSE_END_MS_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::required(DOM_CONTENT_LOADED_MS_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::optional(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
@@ -89,7 +89,7 @@ pub(crate) const PAGE_LOAD_BODY: BodyModel = BodyModel::required(PAGE_LOAD_FIELD
 
 /// The version-mismatch body: a mismatch the page handled without navigating.
 const VERSION_MISMATCH_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&["version_mismatch"])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::VersionMismatch.as_str()])),
   Field::required(TAB_ID_FIELD, FieldType::String).max_length(MAX_TAB_ID_CHARS),
   Field::required(CAUSE_FIELD, FieldType::Literal(VERSION_MISMATCH_CAUSES)),
   Field::required(PAGE_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
@@ -102,7 +102,7 @@ pub(crate) const VERSION_MISMATCH_BODY: BodyModel = BodyModel::required(VERSION_
 /// The one `diag_client` line of a page load, its reload context beside the timings the line already carried.
 pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_for: &str) {
   tracing::info!(
-    kind = "page_load",
+    kind = EventKind::PageLoad.as_str(),
     response_end_ms = %integer_field(values, RESPONSE_END_MS_FIELD).expect("a required integer validates to a value"),
     dom_content_loaded_ms = %integer_field(values, DOM_CONTENT_LOADED_MS_FIELD)
       .expect("a required integer validates to a value"),
@@ -131,7 +131,7 @@ pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_f
 /// The one `diag_client` line of a mismatch that stayed in place.
 pub(crate) fn log_version_mismatch(values: &serde_json::Map<String, Value>, forwarded_for: &str) {
   tracing::info!(
-    kind = "version_mismatch",
+    kind = EventKind::VersionMismatch.as_str(),
     tab_id = %text_field(values, TAB_ID_FIELD),
     cause = %text_field(values, CAUSE_FIELD),
     page_version = %LogValue::of(optional_text_field_ref(values, PAGE_VERSION_FIELD)),

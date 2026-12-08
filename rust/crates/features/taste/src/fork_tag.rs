@@ -1,14 +1,17 @@
-//! The fork tag of a taste-match spec's open decision: `[F1]` for the first listed question, `[F2]` for the second, and
-//! so on. The spec renders each tag, the delegation parser strips a tag from a listed question, and the gate reads a
-//! tag from a verdict claim, so all three share this one format.
+//! The numbering of a taste-match spec's open decisions. The spec renders each one under its fork tag: `[F1]` for the
+//! first listed question, `[F2]` for the second, and so on. A spec written by hand copies the numbering that the page
+//! shows in its `span.fn`, such as `[E]` or `[2]`, so a leading bracketed letter or number is numbering too. The
+//! delegation parser strips that numbering from a listed question, and the gate reads an `[F<n>]` tag from a verdict
+//! claim. The question text that remains must match the page's question exactly, after whitespace is collapsed.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-static LEADING_TAG: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^\[F[1-9][0-9]*\]\s+").expect("the leading tag pattern is a valid regex"));
+static LEADING_TAG: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^\[(?:F[1-9][0-9]*|[A-Za-z]|[0-9]+)\]\s+").expect("the leading tag pattern is a valid regex")
+});
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[F([0-9]+)\]").expect("the tag pattern is a valid regex"));
 
 /// The tag of the open decision at the 1-based `position` in the spec's list.
@@ -16,7 +19,8 @@ pub fn tag(position: usize) -> String {
   format!("[F{position}]")
 }
 
-/// The text after the tag that starts it, or the whole text when it starts with no tag.
+/// The text after the numbering that starts it (`[F<n>]`, or a page ordinal `[E]`, `[2]`), or the whole text when it
+/// starts with none.
 pub fn strip_leading(text: &str) -> &str {
   LEADING_TAG.find(text).map_or(text, |tag| &text[tag.end()..])
 }
@@ -34,6 +38,10 @@ mod tests {
   fn a_leading_tag_is_stripped_and_a_tag_elsewhere_is_kept() {
     assert_eq!(strip_leading("[F1] Which store?"), "Which store?");
     assert_eq!(strip_leading("[F12]  长问题"), "长问题");
+    assert_eq!(strip_leading("[E] 要不要把 9 次断开发给 Google 问？"), "要不要把 9 次断开发给 Google 问？");
+    assert_eq!(strip_leading("[2] Which store?"), "Which store?");
+    assert_eq!(strip_leading("[e] Which store?"), "Which store?");
+    assert_eq!(strip_leading("[0] Which store?"), "Which store?");
     assert_eq!(strip_leading("Which [F2] store?"), "Which [F2] store?");
     assert_eq!(strip_leading("Which store?"), "Which store?");
   }

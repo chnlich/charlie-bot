@@ -262,7 +262,7 @@ fn refusal(page: &Path, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::test_support::{Home, SESSION, active_row, delegation, registry, report};
+  use crate::test_support::{Home, SESSION, active_row, delegation, delegation_listing, registry, report};
 
   const CLEAN_OMISSION: &str =
     "mismatch | Which store? | omitted-taste; T1 | a plan precedent applies\nRESULT: 1 mismatch (0 approval)";
@@ -637,5 +637,57 @@ mod tests {
     let reason = gate(&home, &page).expect("the omission is refused, not the missing check");
 
     assert!(reason.contains("omits precedent(s) T1"), "{reason}");
+  }
+
+  /// Session 5b2e37ae, 12-08: check 9553ed74 completed with fork E as `mismatch`, its same spec was delegated again
+  /// and withheld, then check 96421612 completed with fork E as `confirmed`. The hand-written spec lists fork E as
+  /// `[E]`, the page's own ordinal. The verdict lines are the recorded ones: an anchor needs no `;`.
+  #[test]
+  fn the_recorded_check_listing_a_page_ordinal_passes_after_a_withheld_repeat() {
+    let home = Home::new();
+    home.rows(&[active_row("T1746")]);
+    let question = "要不要把 9 次断开发给 Google 问？";
+    let page = home.page(SESSION, "debug_gemini_neon_408_v1.html", "<p>Pick, as T1746 decided.</p>", &[question]);
+    let fork_e = format!("[E] {question}");
+    let mismatch =
+      format!("mismatch | {fork_e} | omitted-taste; T1746 | a precedent applies\nRESULT: 1 mismatch (0 approval)");
+    let anchor = "high-consequence T1470 T1746 T1903 T1921 T1914 T1507 T1509 T1560 T710";
+    let confirmed = format!("confirmed | {fork_e} | {anchor} | the send stays with the user\nRESULT: clean");
+    home.events(
+      SESSION,
+      &[
+        delegation_listing("9553", &page, &[fork_e.as_str()]),
+        report("9553", "completed", &mismatch),
+        delegation_listing("9553", &page, &[fork_e.as_str()]),
+        report("9553", "blocked", "launch withheld: task 9553 is completed"),
+        delegation_listing("96421612", &page, &[fork_e.as_str()]),
+        report("96421612", "completed", &confirmed),
+      ],
+    );
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_withheld_repeat_logged_after_a_newer_completed_check_does_not_shadow_it() {
+    let home = Home::new();
+    home.rows(&[active_row("T1746")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1746 decided.</p>", &["Which store?"]);
+    let settled =
+      "mismatch | [F1] Which store? | settled-by-taste; T1746 | a row answers it\nRESULT: 1 mismatch (0 approval)";
+    let confirmed = "confirmed | [F1] Which store? | high-consequence; T1746 | a boundary applies\nRESULT: clean";
+    home.events(
+      SESSION,
+      &[
+        delegation("c1", &page, &["Which store?"]),
+        report("c1", "completed", settled),
+        delegation("c2", &page, &["Which store?"]),
+        report("c2", "completed", confirmed),
+        delegation("c1", &page, &["Which store?"]),
+        report("c1", "blocked", "launch withheld: task c1 is completed"),
+      ],
+    );
+
+    assert_eq!(gate(&home, &page), None);
   }
 }

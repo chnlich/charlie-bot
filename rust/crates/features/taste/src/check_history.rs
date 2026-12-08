@@ -84,22 +84,26 @@ pub fn session_events(store: Option<&Store>, home: &Path, session_id: &str) -> a
 }
 
 /// The taste-match checks of the page's lineage in `events`, oldest first, each with its child's report when one
-/// exists.
+/// exists. A withheld repeat of a completed check is not a check of its own.
 pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
   let lineage = lineage_of(page);
   let mut checks: Vec<TasteCheck> = events
     .iter()
-    .filter(|event| event_type(event) == Some(event_types::TASK_DELEGATED))
-    .filter(|event| is_taste_match(event))
-    .filter(|event| {
+    .enumerate()
+    .filter(|(_, event)| event_type(event) == Some(event_types::TASK_DELEGATED))
+    .filter(|(_, event)| is_taste_match(event))
+    .filter(|(_, event)| {
       event
         .get("description")
         .and_then(Value::as_str)
         .and_then(source_file)
         .is_some_and(|path| lineage_of(Path::new(&path)) == lineage)
     })
-    .filter_map(|event| {
+    .filter_map(|(index, event)| {
       let child = event.get(event_types::CHILD_SESSION_ID)?.as_str()?.to_owned();
+      if completed_before(events, index, &child) {
+        return None;
+      }
       let description = event.get("description")?.as_str()?;
       Some(TasteCheck {
         child,
@@ -126,6 +130,17 @@ pub fn normalize(text: &str) -> String {
 
 fn event_type(event: &Value) -> Option<&str> {
   event.get("type").and_then(Value::as_str)
+}
+
+/// Whether `child` completed in an event before `index`. A delegation of a completed child is the server's withheld
+/// repeat (`launch withheld: task <child> is completed`): it starts no run, so it cannot move a completed check to a
+/// later place in the lineage.
+fn completed_before(events: &[Value], index: usize, child: &str) -> bool {
+  events[..index].iter().any(|event| {
+    event_type(event) == Some(event_types::CHILD_REPORT)
+      && event.get(event_types::CHILD_SESSION_ID).and_then(Value::as_str) == Some(child)
+      && event.get("outcome").and_then(Value::as_str) == Some(COMPLETED)
+  })
 }
 
 fn is_taste_match(event: &Value) -> bool {

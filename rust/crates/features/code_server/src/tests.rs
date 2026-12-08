@@ -49,6 +49,7 @@ fn bound_socket() -> (OwnedFd, u16) {
   assert_ne!(raw_fd, -1, "create the bound code-server test socket: {}", std::io::Error::last_os_error());
   // SAFETY: socket returned a new descriptor and ownership transfers to OwnedFd.
   let listener = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+  // SAFETY: `sockaddr_in` holds only integers and a byte array, so its all-zero bit pattern is a valid value.
   let mut address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
   address.sin_family = libc::AF_INET as libc::sa_family_t;
   address.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);

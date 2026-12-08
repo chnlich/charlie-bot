@@ -26,7 +26,8 @@ use crate::{login_dirs, options};
 /// option names one of them; with none listed, no option names one. The error names the option id and the label.
 pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   let logins = cfg.accounts.claude.iter().map(|account| account.label.as_str()).collect::<Vec<_>>();
-  for option in cfg.backends.options.iter().filter(|option| option.backend_type == backend_types::CC_CLAUDE) {
+  let claude_options = cfg.backends.options.iter().filter(|option| option.backend_type == backend_types::CC_CLAUDE);
+  for option in claude_options {
     let label = options::account(&option.type_fields)?;
     match (label, logins.is_empty()) {
       (None, false) => {

@@ -48,6 +48,7 @@ chrono.workspace = true
 clap.workspace = true
 fancy-regex.workspace = true
 getrandom.workspace = true
+libc.workspace = true
 nix.workspace = true
 percent-encoding.workspace = true
 proc-macro2.workspace = true
@@ -68,7 +69,6 @@ wait-timeout.workspace = true
 charliebot-cli-common = { workspace = true, features = ["test-support"] }
 charliebot-shell-harness.workspace = true
 futures-util.workspace = true
-libc.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

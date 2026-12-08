@@ -9,20 +9,21 @@
 # CHARLIEBOT_SERVE_PID_FILE in its environment. A command that restarts the server updates the pid file, which the
 # trial follows until every run ends and it stops the current server.
 # The server runs inside a systemd user scope with MemoryMax=16G, so a measurement cannot push the live server into
-# swap. A server that the scope's OOM killer ends fails the trial with a MemoryCap line that names the scope, and a
-# CAUSE line that states the scope's last memory sample and the killer its journals record, or the journal the trial
-# user cannot read. While the scope runs, a sampler appends the scope's memory counters to serve-memory-samples.tsv
-# in the evidence directory; a sample that cannot be read fails the side. A trial whose server still runs at
-# the end of its wait prints the scope's memory peak as SERVE PASS MemoryPeak. After the command ends the trial
-# waits until every run of the trial home has ended, stops the server, asserts that no process of the trial tree
-# remains, cleans up and runs sweep-check on the server log. The leftover check waits only for the processes that
-# carry the trial's environment, and each remaining one is named by pid, command line and parent chain: a launcher
-# that merely names a trial path in its command line is not a process of the trial. After a scoped server exits,
-# the trial waits up to SERVE_EXIT_WAIT_SECONDS for its scope to reach a terminal state before classifying the
-# exit. For a scoped serve, a runs-read error first waits up to the same bound for the server to exit. If either
-# wait cannot establish the state, the trial does not report a MemoryCap failure. In --in-caller-scope mode,
-# MemoryCap classification stays disabled and a runs-read error is reported as before. A server that does not exit
-# on SIGTERM within SERVER_STOP_WAIT_MS fails the side; its CAUSE line names its pid, binary and scope.
+# swap, and with ManagedOOMPreference=avoid, so systemd-oomd selects it only when no other cgroup is viable. A server
+# that the scope's OOM killer ends fails the trial with a MemoryCap line that names the scope, and a CAUSE line that
+# states the scope's last memory sample and the killer its journals record, or the journal the trial user cannot read.
+# While the scope runs, a sampler appends the scope's memory counters to serve-memory-samples.tsv in the evidence
+# directory; a sample that cannot be read fails the side. A trial whose server still runs at the end of its wait prints
+# the scope's memory peak as SERVE PASS MemoryPeak. After the command ends the trial waits until every run of the trial
+# home has ended, stops the server, asserts that no process of the trial tree remains, cleans up and runs sweep-check
+# on the server log. The leftover check waits only for the processes that carry the trial's environment, and each
+# remaining one is named by pid, command line and parent chain: a launcher that merely names a trial path in its
+# command line is not a process of the trial. After a scoped server exits, the trial waits up to SERVE_EXIT_WAIT_SECONDS
+# for its scope to reach a terminal state before classifying the exit. For a scoped serve, a runs-read error first waits
+# up to the same bound for the server to exit. If either wait cannot establish the state, the trial does not report a
+# MemoryCap failure. In --in-caller-scope mode, MemoryCap classification stays disabled and a runs-read error is
+# reported as before. A server that does not exit on SIGTERM within SERVER_STOP_WAIT_MS fails the side; its CAUSE line
+# names its pid, binary and scope.
 #
 # A side is ready only when the port's listener is this trial's server (or a process it started) and that server
 # answers its auth status with 200 after it logged server_ready. The release helper binds the selected port and hands
@@ -42,6 +43,9 @@
 # main's. It runs with session cgroups off (session_memory_max_mb 0), starts no agent and installs nothing, so it needs
 # no writable agents slice; the tmux and Chrome singleton sockets under its temp paths must keep their paths under the
 # socket-path limit, the sun_path size with the final NUL.
+#
+# The preflight's oomd probe lives in trial-oomd.sh. It refuses (exit 2, nothing started) unless user.oomd_avoid reads 1
+# on the cgroup that the serve scope gets.
 #
 # The config carries the live config's weight switches, server.enable_session_cpu_weight and
 # server.enable_session_io_weight, read by `release-helper session-weights`; an absent switch takes the server's
@@ -91,6 +95,7 @@ source "$SCRIPT_DIR/trial-holders.sh"
 source "$SCRIPT_DIR/trial-side-cli.sh"
 source "$SCRIPT_DIR/trial-seed-ledger.sh"
 source "$SCRIPT_DIR/trial-serve-memory.sh"
+source "$SCRIPT_DIR/trial-oomd.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -232,10 +237,7 @@ if (( IN_CALLER_SCOPE == 0 )); then
   if ! command -v systemd-run >/dev/null 2>&1; then
     preflight_fail 'systemd-run resolves on PATH for the serve scope'
   fi
-  if ! systemd-run --user --scope -p "MemoryMax=$SERVE_MEMORY_MAX" \
-    --unit="charliebot-release-trial-serve-probe-$$" true >/dev/null 2>&1; then
-    preflight_fail "systemd-run starts a MemoryMax=$SERVE_MEMORY_MAX user scope for the serve server"
-  fi
+  oomd_preflight
 fi
 
 if ! command -v ldd >/dev/null 2>&1; then
@@ -1225,10 +1227,12 @@ start_server() {
       "$TRIAL_CB_HOME/config.yaml" "$BINARY" >>"$SERVER_LOG" 2>&1 &
   else
     # The server runs inside a scope whose MemoryMax keeps a measurement beside the live server from pressing the host
-    # into swap.
+    # into swap. ManagedOOMPreference=avoid makes systemd-oomd pick this scope only when no other candidate is viable;
+    # trial-oomd.sh names the cgroups that it picks instead.
     SERVE_UNIT_STARTED=1
     SERVE_SCOPE_STARTED=$(date +%s)
-    CHARLIEBOT_RELEASE_TRIAL_PID=$$ systemd-run --user --scope -p "MemoryMax=$SERVE_MEMORY_MAX" --unit="$SERVE_UNIT" \
+    CHARLIEBOT_RELEASE_TRIAL_PID=$$ systemd-run --user --scope -p "MemoryMax=$SERVE_MEMORY_MAX" \
+      -p "ManagedOOMPreference=$SERVE_OOM_PREFERENCE" --unit="$SERVE_UNIT" \
       "$TRIAL_CLI" release-helper serve-on-free-port "$PORT_MIN" "$PORT_MAX" "$TRIAL_CB_HOME/config.yaml" \
       "$BINARY" >>"$SERVER_LOG" 2>&1 &
   fi

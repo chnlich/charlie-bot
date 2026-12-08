@@ -45,6 +45,7 @@ use time::OffsetDateTime;
 use time::macros::format_description;
 
 mod serve_server;
+mod xattr;
 
 /// The websocket frames and their signature list: raw UTF-8, compact separators.
 const COMPACT_JSON: JsonStyle =
@@ -86,6 +87,7 @@ const VERBS: &[(&str, &str)] = &[
   ("version-sha", "RESPONSE_PATH"),
   ("websocket", "BASE_URL SESSION CREDENTIALS_PATH OUTPUT_PATH"),
   ("write-message", "PROMPT_PATH OUTPUT_PATH"),
+  ("xattr", "PATH NAME"),
 ];
 
 /// Dispatch `release-helper <name> [args...]`. The scripts redirect most output and read the exit code, so a failure
@@ -154,6 +156,7 @@ fn dispatch(name: &str, args: &[String]) -> Result<i32, String> {
     "version-sha" => version_sha(args),
     "websocket" => websocket(args),
     "write-message" => write_message(args),
+    "xattr" => xattr::xattr_verb(args),
     other => Err(format!("unknown helper command: {other}")),
   }
 }

@@ -23,7 +23,10 @@ import {
   windowBytes,
   windowRecord,
 } from './byte-records.mjs';
-import { PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
+import { openDocumentPath } from './foryou.mjs';
+import { hostInterference } from './open.mjs';
+import { openLinkTabs } from './scenarios.mjs';
+import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs, redactTokenQuery } from './tabs.mjs';
 import {
   LIFECYCLE_EVENTS,
   OFFLINE_SHELL_WARM_EVENT,
@@ -631,17 +634,13 @@ test('the serialized worker lists hold no token, session id, URL key, body, cred
   }
 });
 
-test('a stored trace writes its socket by route template, so the access key never reaches it', () => {
-  const tab = new Tab('visible', null, () => contextOf([]));
-  // The socket URL carries the access key as `token=`. Every other trace value keeps its base value.
-  tab.sockets = [{ at: 5, url: `wss://front.test/ws/sessions/${UUID}?token=synthetic-token`, requestId: 'socket-1' }];
-  assert.deepEqual(tab.traceFrom(0), {
-    requests: [],
-    sockets: [{ at: 5, url: 'GET /ws/sessions/{id}?{param}', requestId: 'socket-1' }],
-    handshakes: [],
-    socketCloses: [],
-    frames: [],
-  });
+test('redactTokenQuery writes the value of each token parameter as REDACTED and keeps the rest of the URL', () => {
+  assert.equal(
+    redactTokenQuery(`wss://front.test/ws/sessions/${UUID}?token=${SYNTHETIC_ACCESS_KEY}`),
+    `wss://front.test/ws/sessions/${UUID}?token=REDACTED`,
+  );
+  assert.equal(redactTokenQuery(`${PAGE_URL}&token=abc&v=2`), `${PAGE_URL}&token=REDACTED&v=2`);
+  assert.equal(redactTokenQuery(PAGE_URL), PAGE_URL);
 });
 
 test('a stored trace request keeps the keys it had, so the worker tag and the failure time stay out of it', () => {
@@ -672,25 +671,41 @@ test('a failed worker request keeps the time it failed, and the path of its init
   assert.ok(request.failedAt >= before && request.failedAt <= after, 'failedAt is the time the failure arrived');
 });
 
-// A browser that records the commands it is sent, and delivers each message to the listener the tabs register.
+const WORKER_SESSION = 'worker-session';
+
+// A browser that records each command it is sent as {target, method, params}, where `target` is `browser` or the
+// session the command went to. It answers the worker's attach with a session, delivers each message to the listener
+// the tabs register, and gives each page it opens a session of its own (`page-1`, `page-2`, ...).
 function recordingBrowser() {
   const sent = [];
   let listener = null;
-  return {
-    sent,
-    browser: {
-      send: async (method) => {
-        sent.push(method);
-        return {};
-      },
-      sendTo: async () => ({}),
-      onMessage: (registered) => {
-        listener = registered;
-      },
-      newPage: async () => ({ targetId: 'page-1', send: async () => ({}) }),
+  let pages = 0;
+  const browser = {
+    send: async (method, params) => {
+      sent.push({ target: 'browser', method, params });
+      return method === 'Target.attachToTarget' ? { sessionId: WORKER_SESSION } : {};
     },
-    deliver: (message) => listener(message),
+    sendTo: async (sessionId, method, params) => {
+      sent.push({ target: sessionId, method, params });
+      return {};
+    },
+    onMessage: (registered) => {
+      listener = registered;
+    },
+    newPage: async () => {
+      pages += 1;
+      const sessionId = `page-${pages}`;
+      return {
+        targetId: sessionId,
+        sessionId,
+        send: async (method, params) => {
+          sent.push({ target: sessionId, method, params });
+          return {};
+        },
+      };
+    },
   };
+  return { sent, browser, deliver: (message) => listener(message) };
 }
 
 const workerVersionUpdated = (versions) => ({ method: 'ServiceWorker.workerVersionUpdated', params: { versions } });
@@ -705,7 +720,7 @@ test('with the worker record off, the browser gets no ServiceWorker command and 
   deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
   deliver(serviceWorkerTargetCreated());
   deliver(serviceWorkerTargetCreated());
-  assert.equal(sent.some((method) => method.startsWith('ServiceWorker.')), false);
+  assert.equal(sent.some(({ method }) => method.startsWith('ServiceWorker.')), false);
   assert.deepEqual(tabs.recordContext().lifecycle, []);
 });
 
@@ -714,7 +729,10 @@ test('with the worker record on, the browser enables ServiceWorker and keeps eac
   const tabs = new Tabs({
     browser, assets: new Map(), accessKey: 'k', origin: ORIGIN, cdn: 'link', enableWorkerTransferRecord: true,
   });
-  assert.ok(sent.includes('ServiceWorker.enable'), 'ServiceWorker.enable is sent on the browser session');
+  assert.ok(
+    sent.some(({ target, method }) => target === 'browser' && method === 'ServiceWorker.enable'),
+    'ServiceWorker.enable is sent on the browser session',
+  );
   deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
   deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }, { versionId: '1', status: 'installed' }]));
   deliver(workerVersionUpdated([{ versionId: '1', status: 'activating' }]));
@@ -724,4 +742,202 @@ test('with the worker record on, the browser enables ServiceWorker and keeps eac
     tabs.recordContext().lifecycle.map(({ event }) => event),
     ['install', 'activate', 'worker-restart'],
   );
+});
+
+const KEY_QUERY = `token=${SYNTHETIC_ACCESS_KEY}`;
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+// One window's events as Chrome sends them through the browser: a page with its requests, a socket, a request that a
+// network change failed and a response with no request entry; and the worker's warm, a POST, and an install transfer
+// that is aborted. The synthetic fixture puts the access key in every URL field that a stored trace keeps, so the
+// redaction is checked on each of them.
+async function captureWindow(enableWorkerTransferRecord) {
+  const fake = recordingBrowser();
+  const tabs = new Tabs({
+    browser: fake.browser,
+    assets: new Map(),
+    accessKey: SYNTHETIC_ACCESS_KEY,
+    origin: ORIGIN,
+    cdn: 'link',
+    enableWorkerTransferRecord,
+  });
+  const tab = await tabs.open('visible');
+  fake.deliver(serviceWorkerTargetCreated());
+  await settle();
+  const onPage = (message) => fake.deliver({ ...message, sessionId: tab.page.sessionId });
+  const onWorker = (message) => fake.deliver({ ...message, sessionId: WORKER_SESSION });
+  fake.deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
+  onPage({ method: 'Page.frameNavigated', params: { frame: { url: PAGE_URL, loaderId: 'L1' } } });
+  onPage({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'doc',
+      loaderId: 'L1',
+      type: 'Document',
+      request: { url: PAGE_URL, method: 'GET' },
+      initiator: { type: 'other' },
+    },
+  });
+  onPage({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'api',
+      loaderId: 'L1',
+      type: 'XHR',
+      request: { url: `${ORIGIN}/api/sessions/${UUID}/bootstrap?${KEY_QUERY}`, method: 'GET' },
+      initiator: { type: 'script', url: `${ORIGIN}/static/js/app.js?${KEY_QUERY}` },
+    },
+  });
+  onPage({ method: 'Network.responseReceived', params: { requestId: 'api', type: 'XHR', response: { status: 200 } } });
+  onPage({ method: 'Network.dataReceived', params: { requestId: 'api', encodedDataLength: 120 } });
+  onPage({ method: 'Network.loadingFinished', params: { requestId: 'api', encodedDataLength: 300 } });
+  onPage({
+    method: 'Network.webSocketCreated',
+    params: { requestId: 'ws', url: `wss://front.test/ws/sessions/${UUID}?${KEY_QUERY}` },
+  });
+  onPage({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'net',
+      loaderId: 'L1',
+      type: 'XHR',
+      request: { url: `${ORIGIN}/api/x?${KEY_QUERY}`, method: 'GET' },
+      initiator: { type: 'other' },
+    },
+  });
+  onPage({ method: 'Network.loadingFailed', params: { requestId: 'net', errorText: NETWORK_CHANGED_ERROR } });
+  onPage({
+    method: 'Network.responseReceived',
+    params: {
+      requestId: 'late',
+      type: 'Fetch',
+      response: { url: `${ORIGIN}/static/js/c.js?v=1&${KEY_QUERY}`, status: 200 },
+    },
+  });
+  onWorker({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'warm',
+      request: { url: PAGE_URL, method: 'GET' },
+      type: 'Fetch',
+      initiator: { type: 'script', stack: stackOf('installFetch', 'warmShell') },
+    },
+  });
+  onWorker({ method: 'Network.responseReceived', params: { requestId: 'warm', response: { status: 200 } } });
+  onWorker({ method: 'Network.dataReceived', params: { requestId: 'warm', encodedDataLength: 100 } });
+  onWorker({ method: 'Network.loadingFinished', params: { requestId: 'warm', encodedDataLength: 160 } });
+  onWorker({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'post',
+      request: { url: `${ORIGIN}/api/client-events`, method: 'POST' },
+      type: 'Fetch',
+      initiator: { type: 'other' },
+    },
+  });
+  onWorker({
+    method: 'Network.requestWillBeSent',
+    params: {
+      requestId: 'install-abort',
+      request: { url: `${ORIGIN}/static/js/d.js?v=1`, method: 'GET' },
+      type: 'Fetch',
+      initiator: { type: 'script', stack: stackOf('installFetch', 'storeOnDemandFiles') },
+    },
+  });
+  onWorker({ method: 'Network.loadingFailed', params: { requestId: 'install-abort', errorText: 'net::ERR_ABORTED' } });
+  return { tabs, tab };
+}
+
+test('a stored trace keeps each URL and writes only its token value as REDACTED, from the browser events', async () => {
+  const { tabs, tab } = await captureWindow(false);
+  const trace = tab.traceFrom(0);
+  const api = trace.requests.find((request) => request.id === 'api');
+  assert.equal(api.url, `${ORIGIN}/api/sessions/${UUID}/bootstrap?token=REDACTED`);
+  assert.equal(api.initiatorUrl, `${ORIGIN}/static/js/app.js?token=REDACTED`);
+  assert.deepEqual(trace.sockets.map(({ url }) => url), [`wss://front.test/ws/sessions/${UUID}?token=REDACTED`]);
+  assert.equal(tab.unmatchedResponses.get('late').url, `${ORIGIN}/static/js/c.js?v=1&token=REDACTED`);
+  assert.deepEqual(tab.networkChanged.map(({ url }) => url), [`${ORIGIN}/api/x?token=REDACTED`]);
+  assert.deepEqual(
+    tabs.failures().filter(({ source }) => source === 'visible').map(({ url }) => url),
+    [`${ORIGIN}/api/x?token=REDACTED`],
+  );
+});
+
+test('with the worker record on, a window holds its transfers and lifecycle, from the capture path', async () => {
+  const { tabs } = await captureWindow(true);
+  const record = workerRecordFields(tabs.recordContext(), 0);
+  assert.deepEqual(Object.keys(record), ['workerTransfers', 'workerLifecycle']);
+  // The POST takes its method from the browser's request, and the install transfer its path from its stack.
+  assert.deepEqual(record.workerTransfers.map(({ route, path, status, bytes }) => [route, path, status, bytes]), [
+    ['GET /?{param}', 'warm', 200, 160],
+    ['POST /api/client-events', 'no-stack', null, 0],
+    ['GET /{id}/{id}/{id}?{param}', 'install', null, 0],
+  ]);
+  for (const row of record.workerTransfers) {
+    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
+  }
+  assert.deepEqual(record.workerLifecycle.map(({ event }) => event), ['install', 'abort']);
+  for (const row of record.workerLifecycle) {
+    assert.deepEqual(Object.keys(row), ['atMs', 'event']);
+  }
+});
+
+test('the serialized capture holds no access key, no session id in the worker record, and no body', async () => {
+  const { tabs, tab } = await captureWindow(true);
+  const recordText = JSON.stringify(workerRecordFields(tabs.recordContext(), 0));
+  for (const forbidden of [UUID, SYNTHETIC_ACCESS_KEY, 'token=', 'Bearer', 'postData', 'body', 'callFrames', 'http']) {
+    assert.equal(recordText.includes(forbidden), false, `the worker record holds ${forbidden}`);
+  }
+  const traceText = JSON.stringify({
+    trace: tab.traceFrom(0),
+    workers: tabs.workerTrace(0),
+    failures: tabs.failures(),
+    networkChanged: tab.networkChanged,
+    navigations: tab.navigations,
+    unmatched: [...tab.unmatchedResponses.values()],
+  });
+  assert.equal(traceText.includes(SYNTHETIC_ACCESS_KEY), false, 'a stored trace holds the access key');
+  assert.equal(/token=(?!REDACTED)/.test(traceText), false, 'a stored trace holds a token value other than the marker');
+});
+
+test('the readers of a stored trace read the URLs the new code writes', async () => {
+  const { tabs, tab } = await captureWindow(false);
+  // foryou.mjs: a worker document request is found by the session id that ends its URL.
+  const documentPattern = new RegExp(`\\?session=${UUID}$`);
+  const workerRequests = tabs.workerTrace(0);
+  assert.equal(openDocumentPath({ documentBytes: 0, workerRequests, documentPattern, report: null }), 'network');
+  // open.mjs: a request that a network change dropped is named by its path and query, without the token value.
+  const cause = hostInterference({ openInHoldMs: null, networkChanged: tab.networkChanged, navigationError: null });
+  assert.match(cause, /\/api\/x\?token=REDACTED/);
+});
+
+// The link's three tabs, opened as a scenario opens them, on a fake browser. The warm script and the page binding go to
+// the visible tab only, under the switch, as withBackground passes them. Returns the commands the browser was sent.
+async function openedLinkWith(enableWorkerTransferRecord) {
+  const { sent, browser } = recordingBrowser();
+  const ctx = { assets: new Map(), api: { accessKey: 'k' }, origin: ORIGIN, enableWorkerTransferRecord };
+  const warmInit = enableWorkerTransferRecord ? workerWarmInit(PAGE_REPORT_BINDING) : null;
+  await openLinkTabs(browser, ctx, ['visible', 'hidden-1', 'hidden-2'], warmInit, {
+    reportBinding: enableWorkerTransferRecord,
+  });
+  return sent;
+}
+
+const isWarmScript = ({ method, params }) =>
+  method === 'Page.addScriptToEvaluateOnNewDocument' && params.source.includes(OFFLINE_SHELL_WARM_EVENT);
+
+test('with the worker record off, the link sends no ServiceWorker command, binding or warm script', async () => {
+  const sent = await openedLinkWith(false);
+  assert.equal(sent.some(({ method }) => method === 'ServiceWorker.enable'), false);
+  assert.equal(sent.some(({ method }) => method === 'Runtime.addBinding'), false);
+  assert.equal(sent.some(isWarmScript), false);
+});
+
+test('with the worker record on, each command is sent once, and the warm script only to the visible tab', async () => {
+  const sent = await openedLinkWith(true);
+  const targetsOf = (predicate) => sent.filter(predicate).map(({ target }) => target);
+  assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['browser']);
+  assert.deepEqual(targetsOf(({ method }) => method === 'Runtime.addBinding'), ['page-1']);
+  assert.deepEqual(targetsOf(isWarmScript), ['page-1']);
 });

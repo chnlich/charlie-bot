@@ -24,6 +24,20 @@ pub const AGENTS_SLICE: &str = "charliebot-agents.slice";
 pub const PROCS_FILE_NAME: &str = "cgroup.procs";
 /// The file under a process's `/proc` directory that sets its OOM priority to `SESSION_CGROUP_OOM_SCORE_ADJ`.
 pub const OOM_SCORE_ADJ_FILE_NAME: &str = "oom_score_adj";
+/// The control file that ends every process in a cgroup when it is written `1`.
+pub const KILL_FILE_NAME: &str = "cgroup.kill";
+/// The control file of a session cgroup's memory limit, in bytes.
+pub const MEMORY_MAX_FILE_NAME: &str = "memory.max";
+/// The control file of a session cgroup's swap limit, in bytes.
+pub const MEMORY_SWAP_MAX_FILE_NAME: &str = "memory.swap.max";
+/// The control file of a session cgroup's limit on processes and threads.
+pub const PIDS_MAX_FILE_NAME: &str = "pids.max";
+/// The control file of a session cgroup's cpu weight.
+pub const CPU_WEIGHT_FILE_NAME: &str = "cpu.weight";
+/// The control file of a session cgroup's io weight.
+pub const IO_WEIGHT_FILE_NAME: &str = "io.weight";
+/// The control file with a cgroup's memory counters, among them the `oom_kill` count.
+pub const MEMORY_EVENTS_FILE_NAME: &str = "memory.events";
 /// The same file of the calling process, for a child that sets its own priority before it execs.
 pub const SELF_OOM_SCORE_ADJ_PATH: &CStr = c"/proc/self/oom_score_adj";
 /// The launch environment variable naming the session cgroup.

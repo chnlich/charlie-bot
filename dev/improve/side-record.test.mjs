@@ -93,7 +93,7 @@ fs.writeFileSync(
   path.join(STUB_BIN, 'charliebot'),
   [
     '#!/usr/bin/env bash',
-    'if [[ "$*" == "screenshots check --pr-body "* ]]; then',
+    'if [[ "$*" == "screenshots check "* ]]; then',
     '  changed=$(cat)',
     '  if [[ -n "$changed" ]]; then',
     "    printf 'stub charliebot: refuses changed paths: %s\\n' \"$changed\" >&2",

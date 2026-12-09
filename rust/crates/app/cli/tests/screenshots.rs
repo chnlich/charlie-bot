@@ -69,6 +69,11 @@ fn check(dir: &Path, changed: &str, review: Option<&Path>) -> Output {
   if let Some(review) = review {
     command.arg("--pr-body").arg(review.join("pr-body.md")).arg("--review-record").arg(review.join("events.ndjson"));
   }
+  feed(command, changed)
+}
+
+/// Runs `command` with the changed paths on its standard input, and returns its output.
+fn feed(mut command: Command, changed: &str) -> Output {
   let mut child = command
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -82,6 +87,53 @@ fn check(dir: &Path, changed: &str, review: Option<&Path>) -> Output {
 
 fn text(output: &Output) -> String {
   format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+/// A listed Rust page source: a served function, then a test module that checks it.
+const PAGE: &str = "pub fn served() -> u8 {\n  1\n}\n\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn checks() {\n    \
+                    assert_eq!(super::served(), 1);\n  }\n}\n";
+const PAGE_PATH: &str = "rust/crates/features/files/src/error_page.rs";
+
+/// Runs `git` in `repo` under a fixed identity and returns its trimmed output. A failed command fails the test.
+fn git(repo: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"])
+    .args(args)
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+}
+
+/// A repository whose base commit holds the page source `PAGE`, and the base commit's id.
+fn page_repository() -> (TempDir, String) {
+  let dir = tempfile::tempdir().expect("a temporary directory");
+  git(dir.path(), &["init", "-q"]);
+  let file = dir.path().join(PAGE_PATH);
+  fs::create_dir_all(file.parent().expect("a file has a parent")).expect("the directory is created");
+  fs::write(&file, PAGE).expect("the page source is written");
+  git(dir.path(), &["add", "."]);
+  git(dir.path(), &["commit", "-q", "-m", "base"]);
+  let base = git(dir.path(), &["rev-parse", "HEAD"]);
+  (dir, base)
+}
+
+/// Commits `text` as the page source on top of HEAD.
+fn commit_page(repo: &Path, text: &str) {
+  fs::write(repo.join(PAGE_PATH), text).expect("the page source is written");
+  git(repo, &["commit", "-q", "-am", "edit"]);
+}
+
+/// Runs `screenshots check` in `repo` on its page source, with `--base` naming `base` when it is given.
+fn check_repo(repo: &Path, base: Option<&str>) -> Output {
+  let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+  command.current_dir(repo).args(["screenshots", "check", "--head", "HEAD"]);
+  if let Some(base) = base {
+    command.args(["--base", base]);
+  }
+  feed(command, &format!("{PAGE_PATH}\n"))
 }
 
 #[test]
@@ -109,7 +161,7 @@ fn a_web_page_change_whose_review_read_every_named_screenshot_passes_and_names_t
 
 #[test]
 #[ignore = "integration"]
-fn a_rust_page_source_is_a_web_page_change_that_names_itself() {
+fn a_rust_page_source_without_a_base_is_a_web_page_change_that_names_itself() {
   let dir = evidence_dir(2);
   let names = shot_names(2);
   let review = review_of(&names, &names);
@@ -117,6 +169,55 @@ fn a_rust_page_source_is_a_web_page_change_that_names_itself() {
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
   assert!(String::from_utf8_lossy(&output.stdout).contains("web page change: 1 path(s)"), "{}", text(&output));
+  assert!(text(&output).contains("no base revision was given"), "{}", text(&output));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_edit_inside_the_test_module_of_a_rust_page_source_passes_without_evidence() {
+  let (repo, base) = page_repository();
+  commit_page(repo.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
+
+  let output = check_repo(repo.path(), Some(base.as_str()));
+
+  assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+  assert!(output.stdout.is_empty(), "{}", text(&output));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_edit_to_served_code_of_a_rust_page_source_needs_evidence() {
+  let (repo, base) = page_repository();
+  commit_page(repo.path(), &PAGE.replace("  1\n}", "  2\n}"));
+
+  let output = check_repo(repo.path(), Some(base.as_str()));
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(text(&output).contains("alter a web page"), "{}", text(&output));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_test_gate_above_served_code_of_a_rust_page_source_needs_evidence() {
+  let (repo, base) = page_repository();
+  commit_page(repo.path(), &format!("#[cfg(test)]\n{PAGE}"));
+
+  let output = check_repo(repo.path(), Some(base.as_str()));
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(text(&output).contains("alter a web page"), "{}", text(&output));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_rust_page_edit_without_a_base_needs_evidence_and_names_the_reason() {
+  let (repo, _base) = page_repository();
+  commit_page(repo.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
+
+  let output = check_repo(repo.path(), None);
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(text(&output).contains("no base revision was given"), "{}", text(&output));
 }
 
 #[test]

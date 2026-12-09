@@ -139,13 +139,14 @@ live_session_views() {
   done < <(sed -n 's/^View:[[:space:]]*//p' -- "$1" | sed 's/[[:space:]]*$//')
 }
 
-# live_sessions_web_change <changed paths file>: exit 0 and print `web` when a changed path alters a CharlieBot web
-# page, and exit 0 with no output when none does. `charliebot screenshots check` passes a change that alters no web
-# page at once, and refuses a web page change that carries no screenshot directory with a message that names the web
-# page change. Any other failure exits 2 with the check's message.
+# live_sessions_web_change <changed paths file> <base rev> <head rev>: exit 0 and print `web` when a changed path alters
+# a CharlieBot web page, and exit 0 with no output when none does. `charliebot screenshots check` passes a change that
+# alters no web page at once, and refuses a web page change that carries no screenshot directory with a message that
+# names the web page change. The base and head revisions decide each listed Rust page source. Any other failure exits
+# 2 with the check's message.
 live_sessions_web_change() {
-  local changed=$1 err status=0
-  err=$(charliebot screenshots check < "$changed" 2>&1 >/dev/null) || status=$?
+  local changed=$1 base=$2 head=$3 err status=0
+  err=$(charliebot screenshots check --base "$base" --head "$head" < "$changed" 2>&1 >/dev/null) || status=$?
   if (( status == 0 )); then
     return 0
   fi
@@ -157,16 +158,17 @@ live_sessions_web_change() {
   return 2
 }
 
-# live_sessions_check <body file> <record file> <changed paths file>: exit 0 when the PR may go on. A PR whose View
-# lines name no session passes. A PR that names a session passes unless its changed paths alter a web page. A web page
-# PR needs the record: it stops when the record is missing, and it is refused for each session the record does not
-# list, with the session and the record's read time named. The callers print the outcome of the refusal.
+# live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev>: exit 0 when the PR may go
+# on. A PR whose View lines name no session passes. A PR that names a session passes unless its changed paths alter a
+# web page. A web page PR needs the record: it stops when the record is missing, and it is refused for each session the
+# record does not list, with the session and the record's read time named. The callers print the outcome of the
+# refusal.
 live_sessions_check() {
-  local body=$1 record=$2 changed=$3 web id read_at
+  local body=$1 record=$2 changed=$3 base=$4 head=$5 web id read_at
   local -a ids
   mapfile -t ids < <(live_session_views "$body")
   (( ${#ids[@]} > 0 )) || return 0
-  web=$(live_sessions_web_change "$changed") || return 2
+  web=$(live_sessions_web_change "$changed" "$base" "$head") || return 2
   [[ -n $web ]] || return 0
   if [[ ! -r $record ]]; then
     printf 'the PR changes a web page and its View line names session %s, but the round has no live sessions record' \

@@ -119,13 +119,18 @@ source "$repo_root/dev/improve/merge-turn.sh"
 source "$repo_root/dev/improve/main-movement.sh"
 
 tmp_dir=$(mktemp -d)
-# The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
-# releases pr-merge's landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge). A holder
-# job writes its result last, after the release (merge-turn.sh).
+# The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, deletes the
+# origin/main ref that pr-merge fetches for its screenshot check (served_base_ref), and then releases pr-merge's
+# landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge). A holder job writes its
+# result last, after the release (merge-turn.sh).
 holds_queue_refs=0
+served_base_ref=
 on_exit() {
   local exit_status=$?
   rm -rf "$tmp_dir"
+  if [[ -n $served_base_ref ]]; then
+    git update-ref -d "$served_base_ref" || printf 'cannot remove the ref %s\n' "$served_base_ref" >&2
+  fi
   if [[ $holds_queue_refs -eq 1 ]]; then
     charliebot land queue release --pr "$pr_number" --owner "$owner" || {
       printf 'PR %s: releasing the landing queue entry or turn failed; its heartbeat expires in 180 s.\n' \
@@ -418,8 +423,9 @@ case "$subcommand" in
       exit 2
     }
     moved_references_check "$tmp_dir" "$pr_head" "$body_file" || exit 2
-    web_evidence_check "$evidence_dir" "$body_file" "$tmp_dir/changed" "$tmp_dir" || exit 2
-    live_sessions_check "$body_file" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" || {
+    # The pull request's base is origin/main, the base that the claim check's diff above reads.
+    web_evidence_check "$evidence_dir" "$body_file" "$tmp_dir/changed" "$tmp_dir" origin/main "$pr_head" || exit 2
+    live_sessions_check "$body_file" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" origin/main "$pr_head" || {
       printf 'nothing was sent.\n' >&2
       exit 2
     }
@@ -533,8 +539,8 @@ case "$subcommand" in
     # Inside a round, a merge with the round-merge switch off is refused before any call to GitHub (round-merge.sh).
     round_merge_refuse
     # The round's merge. A web page change passes the screenshot check of
-    # `charliebot screenshots check`, which reads the changed paths on stdin, and
-    # its pull request body must carry a full-URL View line starting with `/`. The check prints a
+    # `charliebot screenshots check`, which reads the changed paths on stdin and the base and head revisions of the
+    # pull request. Its pull request body must carry a full-URL View line starting with `/`. The check prints a
     # `web page change:` line exactly when the change alters a web page, so this
     # script keeps no second copy of the rule. The check also reads the review record, which must
     # show a read of each screenshot the body names. The View lines go into the squash
@@ -695,7 +701,16 @@ case "$subcommand" in
       exit 2
     }
     # The session View lines are checked against the round's launch record, as pr-create checked them before it sent.
-    live_sessions_check "$tmp_dir/pr-body" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" || {
+    # The screenshot decision compares each listed Rust page source with the merge base of the current origin/main and
+    # the reviewed head. The changed paths come from the pull request, so the base must be the current main: it is
+    # fetched into a ref that on_exit deletes, and the clone's remote-tracking origin/main is not moved.
+    served_base_ref="refs/improve/served-base/$$"
+    web_evidence_fetch_main "$served_base_ref" || {
+      printf 'PR %s: nothing was merged.\n' "$pr_selector" >&2
+      exit 2
+    }
+    live_sessions_check "$tmp_dir/pr-body" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" \
+      "$served_base_ref" "$merge_head" || {
       printf 'PR %s: nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -706,7 +721,7 @@ case "$subcommand" in
     fi
     # `charliebot` is the round's own build (dev/improve/remote-runner.sh builds it), so it carries
     # the window sizes this check reads.
-    check_args=(screenshots check --pr-body "$tmp_dir/pr-body")
+    check_args=(screenshots check --pr-body "$tmp_dir/pr-body" --base "$served_base_ref" --head "$merge_head")
     [[ -z "$evidence_dir" ]] || check_args+=(--dir "$evidence_dir")
     [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record")
     set +e

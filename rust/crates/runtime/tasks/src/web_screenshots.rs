@@ -15,8 +15,8 @@
 //! - the Rust sources and HTML assets that build a page or a page fragment a browser receives, such as
 //!   `rust/crates/features/files/src/error_page.rs` (the file server's 403 page) and
 //!   `rust/crates/app/server/src/login_page.html`. `rust_pages::PAGE_SOURCES` lists them, and the harness check in
-//!   `rust_pages.rs` fails a new one until it is listed. A landing counts a listed Rust source only when its served
-//!   code changes (`range_gate`); the path-only check below counts it by its path.
+//!   `rust_pages.rs` fails a new one until it is listed. A listed Rust source counts only when its served code changes
+//!   between the base and the head (`change_gate`), and an undecided one counts as a change.
 //!
 //! The exempt set passes the gate: every other path under `web/`, such as `web/tests/**`, `web/package.json`,
 //! `web/package-lock.json`, `web/tailwind*.config.js` and a package's own file outside its `templates/` and
@@ -60,10 +60,10 @@ use charliebot_core::event_types::{
 use charliebot_registry::pages::is_served_path;
 use serde_json::Value;
 
-mod range_gate;
+mod change_gate;
 mod rust_pages;
 
-pub use range_gate::range_changes_web_page;
+pub use change_gate::{WebPagePath, range_changes_web_page, web_page_paths};
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
 /// for takes touch input (`touch`), which an input profile sets for each capture at that size.
@@ -116,19 +116,13 @@ const VIEW_PREFIX: &str = "View:";
 const PATH_WRAPPERS: &[char] = &['`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
 
 /// Whether a changed path alters a CharlieBot web page by its path alone: a file the server serves or renders
-/// (`is_served_path`), a page template directly under `prompts/` (`changes_web_page`), or a Rust source that builds a
-/// served page or fragment (`rust_pages::is_page_source`). A landing decides a Rust source by its served code instead
-/// (`range_changes_web_page`).
+/// (`is_served_path`), a page template directly under `prompts/`, or an HTML page source that builds a served page or
+/// fragment (`rust_pages::PAGE_SOURCES`). A listed Rust source is not decided by its path: `change_gate` decides it by
+/// its served code.
 pub fn is_web_page_path(path: &str) -> bool {
   is_served_path(path)
-    || rust_pages::is_page_source(path)
+    || (rust_pages::is_page_source(path) && !rust_pages::is_rust_page_source(path))
     || path.strip_prefix("prompts/").is_some_and(|name| !name.contains('/') && name.ends_with("_template.html"))
-}
-
-/// Whether changed paths alter a CharlieBot web page by their paths alone, as `screenshots check` reads them from
-/// stdin: each listed Rust source counts. A landing asks `range_changes_web_page`, which reads the served code.
-pub fn changes_web_page(changed_paths: &[String]) -> bool {
-  changed_paths.iter().any(|path| is_web_page_path(path))
 }
 
 /// The window sizes as help and refusal text writes them: each `WIDTHxHEIGHT`, in the list's order, comma-separated.
@@ -833,10 +827,9 @@ mod tests {
       "web/features/cron/static/cron.js",
       "web/backends/codex/templates/codex/codex.css",
       "prompts/plan_template.html",
-      "rust/crates/features/files/src/error_page.rs",
       "rust/crates/app/server/src/login_page.html",
     ] {
-      assert!(changes_web_page(&[served.to_string()]), "{served} is served");
+      assert!(is_web_page_path(served), "{served} is served");
     }
     for exempt in [
       "web/tests/websocket_reconnect_poke.test.js",
@@ -848,8 +841,14 @@ mod tests {
       "prompts/master.md",
       "prompts/sub/plan_template.html",
     ] {
-      assert!(!changes_web_page(&[exempt.to_string()]), "{exempt} is not served");
+      assert!(!is_web_page_path(exempt), "{exempt} is not served");
     }
+  }
+
+  #[test]
+  fn a_listed_rust_source_is_decided_by_its_served_code_not_its_path() {
+    assert!(!is_web_page_path("rust/crates/features/files/src/error_page.rs"));
+    assert!(rust_pages::is_rust_page_source("rust/crates/features/files/src/error_page.rs"));
   }
 
   #[test]

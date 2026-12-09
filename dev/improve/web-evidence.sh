@@ -79,16 +79,18 @@ web_evidence_record() {
   done <"$names"
 }
 
-# web_evidence_check <evidence dir> <body file> <changed paths file> <scratch dir>: pr-create's screenshot gate. A
-# change that alters no web page passes at once. A web page change needs an evidence directory whose layout passes
-# web_evidence_layout and whose screenshots pass `charliebot screenshots check`, with the pre-review record as the
-# review record. Each refusal prints its reason and returns 1; nothing was sent.
+# web_evidence_check <evidence dir> <body file> <changed paths file> <scratch dir> <base rev> <head rev>: pr-create's
+# screenshot gate. A change that alters no web page passes at once. A web page change needs an evidence directory whose
+# layout passes web_evidence_layout and whose screenshots pass `charliebot screenshots check`, with the pre-review
+# record as the review record. The check compares each listed Rust page source with the merge base of the base and
+# head revisions. Each refusal prints its reason and returns 1; nothing was sent.
 web_evidence_check() {
-  local dir=$1 body=$2 changed=$3 scratch=$4 status
+  local dir=$1 body=$2 changed=$3 scratch=$4 base=$5 head=$6 status
   # Without an evidence directory the check refuses a web page change with exit 1 and passes any other change with exit
   # 0. Its stdout stays out of pr-create's, which carries gh's URL.
   set +e
-  charliebot screenshots check --pr-body "$body" <"$changed" >/dev/null 2>"$scratch/screenshots.err"
+  charliebot screenshots check --pr-body "$body" --base "$base" --head "$head" <"$changed" \
+    >/dev/null 2>"$scratch/screenshots.err"
   status=$?
   set -e
   if (( status == 0 )); then
@@ -112,7 +114,8 @@ web_evidence_check() {
   web_evidence_record "$dir" "$scratch/top-names" "$scratch/pre-review.ndjson" || return 1
   set +e
   charliebot screenshots check --pr-body "$body" --dir "$dir" \
-    --review-record "$scratch/pre-review.ndjson" <"$changed" >/dev/null 2>"$scratch/screenshots.err"
+    --review-record "$scratch/pre-review.ndjson" --base "$base" --head "$head" <"$changed" \
+    >/dev/null 2>"$scratch/screenshots.err"
   status=$?
   set -e
   (( status == 0 )) || {
@@ -121,6 +124,17 @@ web_evidence_check() {
     return 1
   }
   return 0
+}
+
+# web_evidence_fetch_main <ref>: fetch origin's main into <ref>, a ref that this process owns, so that pr-merge's
+# screenshot check compares each listed Rust page source with the current main rather than the clone's copy of it. The
+# caller deletes the ref when it exits. A failed fetch prints its cause and returns 2.
+web_evidence_fetch_main() {
+  local ref=$1 error
+  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$ref" 2>&1); then
+    printf 'cannot fetch origin/main for the screenshot check: %s\n' "${error//$'\n'/ }" >&2
+    return 2
+  fi
 }
 
 # web_evidence_refuse_pre_review <review record>: pr-merge's refusal of a pre-review record. It prints a refusal and

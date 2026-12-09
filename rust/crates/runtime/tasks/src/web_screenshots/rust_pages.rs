@@ -1,11 +1,11 @@
 //! The Rust sources and HTML assets that build a page or a page fragment a browser receives.
 //!
-//! `PAGE_SOURCES` is the classifier's list: `web_screenshots::is_web_page_path` counts each path in it as a web page
-//! change. A landing counts a listed Rust file only when its served code changes (`alters_served_code`), so an edit
-//! confined to its test code needs no screenshots. The harness check, in the test module at the end of this file, keeps
-//! the list complete. It scans the Rust tree, and each
-//! `.html` file under `rust/`, outside test code, for the page markers it names, and it fails on each marked file
-//! that neither list names. A new Rust page therefore fails the check until it is listed.
+//! `PAGE_SOURCES` is the classifier's list. Its HTML assets count as web page changes by their path
+//! (`web_screenshots::is_web_page_path`). A listed Rust file counts by its served code (`alters_served_code`, decided
+//! in `change_gate`), so an edit confined to its test code needs no screenshots. The harness check, in the test module
+//! at the end of this file, keeps the list complete. It scans the Rust tree, and each `.html` file under `rust/`,
+//! outside test code, for the page markers it names, and it fails on each marked file that neither list names. A new
+//! Rust page therefore fails the check until it is listed.
 //!
 //! The markers are in the harness below: an HTML content type or the HTML response helper, a render through the
 //! templating engine, markup written in a string literal, the engine's autoescape setting (`AutoEscape`), and the
@@ -57,25 +57,17 @@ pub fn is_rust_page_source(path: &str) -> bool {
 
 /// Whether a change from `old` to `new`, the text of a Rust page source before and after it, alters what the page
 /// serves. The served code is the text outside the file's test code, so a change confined to test code leaves it
-/// unchanged. A text that does not parse has no readable test code, so the change counts as page code (`served_code`).
-pub fn alters_served_code(old: &str, new: &str) -> bool {
-  match (served_code(old), served_code(new)) {
-    (Some(before), Some(after)) => before != after,
-    _ => true,
-  }
+/// unchanged. Err is the parse error of a text that does not parse: its test code cannot be read, so the change is
+/// undecided.
+pub fn alters_served_code(old: &str, new: &str) -> Result<bool, String> {
+  Ok(served_code(old)? != served_code(new)?)
 }
 
-/// The lines of `text` outside its test-gated lines (`test_gated_lines`), in order. None when `text` does not parse:
-/// its test code cannot be read, and the parse error is logged.
-fn served_code(text: &str) -> Option<Vec<&str>> {
-  let gated = match test_gated_lines(text) {
-    Ok(gated) => gated,
-    Err(error) => {
-      tracing::warn!(error = %error, "a Rust page source that does not parse counts as page code");
-      return None;
-    }
-  };
-  Some(
+/// The lines of `text` outside its test-gated lines (`test_gated_lines`), in order. Err is the parse error of a text
+/// that does not parse.
+fn served_code(text: &str) -> Result<Vec<&str>, String> {
+  let gated = test_gated_lines(text).map_err(|error| error.to_string())?;
+  Ok(
     text
       .lines()
       .enumerate()
@@ -326,21 +318,21 @@ mod served_code_tests {
   fn an_edit_inside_the_test_module_alters_no_served_code() {
     let edited = PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);");
 
-    assert!(!alters_served_code(PAGE, &edited));
+    assert!(!alters_served_code(PAGE, &edited).expect("both texts parse"));
   }
 
   #[test]
   fn an_edit_to_the_served_function_alters_served_code() {
     let edited = PAGE.replace("  1\n}", "  2\n}");
 
-    assert!(alters_served_code(PAGE, &edited));
+    assert!(alters_served_code(PAGE, &edited).expect("both texts parse"));
   }
 
   #[test]
   fn a_test_gate_on_served_code_alters_served_code() {
     let gated = format!("#[cfg(test)]\n{PAGE}");
 
-    assert!(alters_served_code(PAGE, &gated));
+    assert!(alters_served_code(PAGE, &gated).expect("both texts parse"));
   }
 
   #[test]
@@ -348,18 +340,18 @@ mod served_code_tests {
     let before = "#[cfg(test)]\nmod tests {\n  fn check() {}\n}\npub fn served() -> u8 {\n  1\n}\n";
     let moved = "#[cfg(test)]\nmod tests {\n  fn check() {}\n  pub fn served() -> u8 {\n    1\n  }\n}\n";
 
-    assert!(alters_served_code(before, moved));
+    assert!(alters_served_code(before, moved).expect("both texts parse"));
   }
 
   #[test]
   fn a_new_test_module_alters_no_served_code() {
     let added = format!("{PAGE}#[cfg(test)]\nmod more {{\n  fn check() {{}}\n}}\n");
 
-    assert!(!alters_served_code(PAGE, &added));
+    assert!(!alters_served_code(PAGE, &added).expect("both texts parse"));
   }
 
   #[test]
-  fn a_text_that_does_not_parse_alters_served_code() {
-    assert!(alters_served_code(PAGE, "fn broken( {\n"));
+  fn a_text_that_does_not_parse_is_undecided() {
+    assert!(alters_served_code(PAGE, "fn broken( {\n").is_err());
   }
 }

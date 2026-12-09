@@ -1,5 +1,5 @@
 //! The exemption table: the reviewed sites that a class matches and that stay as they are. It has one row per owned
-//! value, and one row for the backend crates, which own their own harness names. The rows are split by root kind: the
+//! value, and one row for the backend drivers, which own their own harness names. The rows are split by root kind: the
 //! repository rows exempt repository files, and the host rows exempt files under the profile home.
 //!
 //! A row exempts a hit by its path and its value, never by its line, so another value in the same file still refuses.
@@ -19,10 +19,6 @@ pub enum RootKind {
   Home,
 }
 
-/// The directory of the backend crates. Each crate under it is one backend type, and its directory name is its type,
-/// except the merged `all` crate, whose drivers lie under `BACKEND_DRIVERS`.
-const BACKEND_CRATES: &str = "rust/crates/backends/";
-
 /// The directory of the merged backend crate's drivers. Each driver under it is one backend type, named by its folder.
 const BACKEND_DRIVERS: &str = "rust/crates/backends/all/src/drivers/";
 
@@ -38,9 +34,9 @@ pub enum Values {
   /// Any model spelling in the file, whichever class the vocabulary gives it. The file owns the spellings it holds: a
   /// host configuration may name a priced model as an option id, and the spelling is still the price table's.
   AnyModel,
-  /// The backend CLI names that a backend crate owns for its own type: its harness binary, its argv and its usage kind.
-  /// A backend crate is a split crate under `backends/`, or a driver directory of the merged crate. Another backend's
-  /// name in the same crate stays refused, and so does a name under the merged crate outside its driver directories.
+  /// The backend CLI names that a backend driver owns for its own type: its harness binary, its argv and its usage kind.
+  /// A backend driver is a directory under the merged crate's `drivers/`. Another backend's name in the same driver
+  /// stays refused, and so does a name under the merged crate outside its driver directories.
   OwnHarness,
 }
 
@@ -65,7 +61,7 @@ static REPO_EXEMPTIONS: [Exemption; 9] = [
   Exemption {
     path: "rust/crates/infra/core/src/backend_types.rs",
     values: Values::Words(&["charlie-code", "codex"]),
-    owner: "backend type names: each type's one name, which its backend crate registers",
+    owner: "backend type names: each type's one name, which its backend driver registers",
   },
   Exemption {
     path: "rust/crates/infra/core/src/home.rs",
@@ -93,9 +89,9 @@ static REPO_EXEMPTIONS: [Exemption; 9] = [
     owner: "price table: the ledger's model spellings and aliases",
   },
   Exemption {
-    path: BACKEND_CRATES,
+    path: BACKEND_DRIVERS,
     values: Values::OwnHarness,
-    owner: "backend crates: each crate's harness binary, argv and usage kind, which its type registers",
+    owner: "backend drivers: each driver's harness binary, argv and usage kind, which its type registers",
   },
   Exemption {
     path: "k8s/environ/fpt-k8s/helmfile.yaml",
@@ -167,15 +163,15 @@ impl Values {
   }
 }
 
-/// The driver directory that a backend path lies under: `drivers/<driver>/` of the merged crate, or `<driver>/` of a
-/// split crate. `all` names the merged crate, not a driver, so a path whose directory is `all` has no driver directory.
+/// The driver directory that a backend path lies under: `drivers/<driver>/` of the merged crate. `all` names the merged
+/// crate, not a driver, so a path whose directory is `all` has no driver directory.
 fn driver_dir(path: &str) -> Option<&str> {
-  let rest = path.strip_prefix(BACKEND_DRIVERS).or_else(|| path.strip_prefix(BACKEND_CRATES))?;
+  let rest = path.strip_prefix(BACKEND_DRIVERS)?;
   let dir = rest.split('/').next()?;
   (dir != "all").then_some(dir)
 }
 
-/// Whether a backend crate's directory owns a CLI name: the directory with dashes for its underscores, as
+/// Whether a backend driver's directory owns a CLI name: the directory with dashes for its underscores, as
 /// `charlie-code` for `charlie_code`, or its first word, as `claude` for `claude_code`.
 fn owns_command(dir: &str, command: &str) -> bool {
   command == dir.replace('_', "-") || dir.split('_').next() == Some(command)
@@ -294,11 +290,11 @@ mod tests {
     );
   }
 
-  /// A backend crate names its own harness, argv and usage kind: its directory names the program. Another backend's
-  /// name in the same crate, a model id in it, and the same name outside the backend crates stay refused.
+  /// A backend driver names its own harness, argv and usage kind: its directory names the program. Another backend's
+  /// name in the same driver, a model id in it, and the same name outside the backend drivers stay refused.
   #[test]
-  fn backend_crates_own_their_harness_names() {
-    let codex = "rust/crates/backends/codex/src/factory.rs";
+  fn backend_drivers_own_their_harness_names() {
+    let codex = "rust/crates/backends/all/src/drivers/codex/factory.rs";
     assert_row(
       RootKind::Repo,
       codex,
@@ -306,11 +302,11 @@ mod tests {
       "codex -p",
       &[(Class::FixedCommand, "claude -p"), (Class::ModelId, "codex-x")],
     );
-    let claude = "rust/crates/backends/claude_code/src/usage_quota.rs";
+    let claude = "rust/crates/backends/all/src/drivers/claude_code/usage_quota.rs";
     assert_row(RootKind::Repo, claude, Class::FixedCommand, "claude", &[(Class::FixedCommand, "codex -p")]);
     assert_row(
       RootKind::Repo,
-      "rust/crates/backends/charlie_code/src/charlie_code_cli.rs",
+      "rust/crates/backends/all/src/drivers/charlie_code/charlie_code_cli.rs",
       Class::FixedCommand,
       "charlie-code",
       &[(Class::FixedCommand, "claude")],
@@ -320,8 +316,8 @@ mod tests {
     );
   }
 
-  /// The merged crate's driver directories own their harness names as the split crates do: a driver exempts its own
-  /// CLI name in its files, and another driver's name stays a hit.
+  /// The merged crate's driver directories own their harness names: a driver exempts its own CLI name in its files, and
+  /// another driver's name stays a hit. The per-crate paths that the merge removed own no name.
   #[test]
   fn merged_driver_directories_own_their_harness_names() {
     assert_row(
@@ -338,13 +334,7 @@ mod tests {
       "charlie-code",
       &[(Class::FixedCommand, "codex")],
     );
-    assert_row(
-      RootKind::Repo,
-      "rust/crates/backends/codex/src/foo.rs",
-      Class::FixedCommand,
-      "codex",
-      &[(Class::FixedCommand, "claude"), (Class::FixedCommand, "charlie-code")],
-    );
+    assert!(find(RootKind::Repo, "rust/crates/backends/codex/src/foo.rs", Class::FixedCommand, "codex").is_none());
   }
 
   /// The merged crate's shared directory names no driver, and `all` names the merged crate itself, so a backend name

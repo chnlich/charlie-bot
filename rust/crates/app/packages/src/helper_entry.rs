@@ -13,8 +13,8 @@ pub fn run(args: &[OsString]) -> Option<u8> {
   if let Some(code) = charliebot_host_auth::readback_supervisor_entry(args) {
     return Some(code);
   }
-  if args.first().is_some_and(|arg| arg == charliebot_opencode::relay::RELAY_ARG) {
-    return Some(match charliebot_opencode::relay::run_args(&args[1..]) {
+  if args.first().is_some_and(|arg| arg == charliebot_backends::drivers::opencode::relay::RELAY_ARG) {
+    return Some(match charliebot_backends::drivers::opencode::relay::run_args(&args[1..]) {
       Ok(()) => 0,
       Err(error) => {
         eprintln!("OpenCode relay: {error:#}");
@@ -37,7 +37,7 @@ mod tests {
 
   #[test]
   fn the_relay_argument_ends_the_binary_before_registration() {
-    let args = [OsString::from(charliebot_opencode::relay::RELAY_ARG)];
+    let args = [OsString::from(charliebot_backends::drivers::opencode::relay::RELAY_ARG)];
     assert_eq!(run(&args), Some(1), "the relay's missing arguments fail the helper rather than fall through");
   }
 

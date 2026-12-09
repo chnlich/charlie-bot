@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use charliebot_claude_code::claude_launch;
+use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_core::event_types;
 use charliebot_core::hooks::{HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD};
 use serde_json::{Map, Value, json};

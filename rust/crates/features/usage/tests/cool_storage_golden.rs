@@ -7,13 +7,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use charliebot_claude_code as claude_code;
-use charliebot_claude_code::ClaudeHost;
-use charliebot_codex as codex;
-use charliebot_codex::{CodexHost, codex_home};
+use charliebot_backends::drivers::claude_code;
+use charliebot_backends::drivers::claude_code::ClaudeHost;
+use charliebot_backends::drivers::codex;
+use charliebot_backends::drivers::codex::{CodexHost, codex_home};
+use charliebot_backends::drivers::opencode;
 use charliebot_core::home;
 use charliebot_core::paths::realpath;
-use charliebot_opencode as opencode;
 use charliebot_registry::Registry;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_usage_page::cool_storage::{format_sweep_line, run_cool_sweep};

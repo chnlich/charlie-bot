@@ -24,12 +24,14 @@ use serde_json::Value;
 use super::common::{exact, failed, metadata_read_failure, read_config, value_repr};
 use super::process;
 
-/// The three registration layouts a build may have, each with the directory that holds its backends: the agents
-/// crate's backends, the runtime/agents crate's backends, and each backend's own crate. A build's tree holds exactly
-/// one of them.
-const BACKEND_LAYOUTS: [(&str, Layout); 3] = [
+/// The four registration layouts a build may have, each with the directory that holds its backends: the agents
+/// crate's backends, the runtime/agents crate's backends, each driver of the merged backends crate, and each backend's
+/// own crate in the layout before the merge. A build's tree holds exactly one of them; the first that holds a backend
+/// is read.
+const BACKEND_LAYOUTS: [(&str, Layout); 4] = [
   ("rust/crates/charliebot-agents/src/backends", Layout::ModRs),
   ("rust/crates/runtime/agents/src/backends", Layout::ModRs),
+  ("rust/crates/backends/all/src/drivers", Layout::Driver),
   ("rust/crates/backends", Layout::CrateSrc),
 ];
 
@@ -41,6 +43,8 @@ enum Layout {
   ModRs,
   /// A backend is one crate. A registration may sit in any file under the crate's `src/`, and each crate holds one.
   CrateSrc,
+  /// A backend is one driver directory of the merged backends crate. A registration may sit in any source file under it.
+  Driver,
 }
 
 /// The foundation's shared backend type names. A registration may name one by path, such as `backend_types::CODEX`,
@@ -267,6 +271,7 @@ fn registration_files(repo: &Path, sha: &str) -> Result<(Vec<BackendFiles>, Opti
     let backends = match layout {
       Layout::ModRs => mod_rs_backends(&all_files),
       Layout::CrateSrc => crate_backends(prefix, &all_files),
+      Layout::Driver => driver_backends(prefix, &all_files),
     };
     if !backends.is_empty() {
       return Ok((backends, None));
@@ -314,6 +319,24 @@ fn crate_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
   crates
     .into_iter()
     .map(|(name, registrations)| BackendFiles { name, layout: Layout::CrateSrc, registrations, siblings: Vec::new() })
+    .collect()
+}
+
+/// The backends of the driver layout: each directory under `prefix` is one driver, and each source file under it may hold
+/// its registration.
+fn driver_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
+  let mut drivers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+  for path in all_files {
+    let rest =
+      path.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).expect("ls-tree lists paths under the prefix");
+    let Some((driver, _)) = rest.split_once('/') else {
+      continue;
+    };
+    drivers.entry(format!("{prefix}/{driver}")).or_default().push(path.clone());
+  }
+  drivers
+    .into_iter()
+    .map(|(name, registrations)| BackendFiles { name, layout: Layout::Driver, registrations, siblings: Vec::new() })
     .collect()
 }
 
@@ -382,7 +405,7 @@ fn read_build_registrations(repo: &Path, sha: &str) -> Result<Result<BuildRegist
         registrations.insert(declared, reattach);
       }
     }
-    if backend.layout == Layout::CrateSrc && resolved == 0 {
+    if matches!(backend.layout, Layout::CrateSrc | Layout::Driver) && resolved == 0 {
       return Ok(Err(format!(
         "crate {} in build {sha} has no backend registration that the scan reads; it read {}",
         backend.name,
@@ -569,6 +592,21 @@ mod tests {
     let (state, detail) = read_registration(dir.path(), &sha, "fake-type").expect("lookup");
     assert_eq!(state, ReattachState::Unknown);
     assert!(detail.contains(CRATE_LIB) && detail.contains(CRATE_API), "{detail}");
+  }
+
+  /// A registration in a driver directory of the merged backends crate reads as that driver's backend, in any of the
+  /// driver's source files, as a crate's `api.rs` reads.
+  ///
+  /// Each fixture repository and each lookup spawns git, so the Integration job runs it.
+  #[test]
+  #[ignore = "integration"]
+  fn a_registration_in_a_merged_driver_directory_reads_as_that_driver() {
+    let (dir, sha) = repo_with_files(&[
+      ("rust/crates/backends/all/src/drivers/fake/mod.rs", format!("{DECLARATION}mod api;\npub use api::*;\n")),
+      ("rust/crates/backends/all/src/drivers/fake/api.rs", registration_source(false)),
+    ]);
+    let (state, detail) = read_registration(dir.path(), &sha, "fake-type").expect("lookup");
+    assert_eq!(state, ReattachState::Disabled, "{detail}");
   }
 
   /// A crate whose source files hold no registration refuses the build, and the refusal names the crate and the

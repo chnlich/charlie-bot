@@ -828,12 +828,12 @@ async fn broadcast_running_changed(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
-  use charliebot_claude_code::claude_compaction;
-  use charliebot_claude_code::claude_idle_compaction;
-  use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
-  use charliebot_claude_code::claude_metadata;
-  use charliebot_claude_code::login_dirs;
+  use charliebot_backends::drivers::claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
+  use charliebot_backends::drivers::claude_code::claude_compaction;
+  use charliebot_backends::drivers::claude_code::claude_idle_compaction;
+  use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
+  use charliebot_backends::drivers::claude_code::claude_metadata;
+  use charliebot_backends::drivers::claude_code::login_dirs;
   use charliebot_core::config::BackendOption;
   use charliebot_core::credentials::load_credentials;
   use charliebot_core::hot_reload::HotReload;

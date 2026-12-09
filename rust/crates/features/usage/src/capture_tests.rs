@@ -827,7 +827,7 @@ fn opencode_deleted_source_row_keeps_ledger_record() {
       ],
     )
     .unwrap();
-  let (signature, records) = charliebot_opencode::usage_logs::read(&path, "fixture", None).unwrap();
+  let (signature, records) = charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", None).unwrap();
   assert_eq!(records.len(), 1);
   let mut ledger = UsageLedger::in_memory().unwrap();
   ledger.record_file(HOST, path.to_str().unwrap(), &signature, &records).unwrap();
@@ -835,7 +835,8 @@ fn opencode_deleted_source_row_keeps_ledger_record() {
   assert!(!before.is_empty());
 
   source.execute("DELETE FROM session_message", []).unwrap();
-  let (signature, records) = charliebot_opencode::usage_logs::read(&path, "fixture", Some(&signature)).unwrap();
+  let (signature, records) =
+    charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", Some(&signature)).unwrap();
   assert!(records.is_empty());
   ledger.record_file(HOST, path.to_str().unwrap(), &signature, &records).unwrap();
   assert_eq!(page_rows(&mut ledger), before);

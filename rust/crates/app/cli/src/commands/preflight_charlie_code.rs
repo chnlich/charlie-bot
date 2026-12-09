@@ -16,9 +16,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_charlie_code::factory::CharlieCodeFactory;
-use charliebot_charlie_code::flags;
-use charliebot_charlie_code::options::CharlieCodeOption;
+use charliebot_backends::drivers::charlie_code::factory::CharlieCodeFactory;
+use charliebot_backends::drivers::charlie_code::flags;
+use charliebot_backends::drivers::charlie_code::options::CharlieCodeOption;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::backend_types;
@@ -102,7 +102,7 @@ fn preflight(backend_id: &str) -> Result<(), String> {
       return Err(format!("option-missing: {text}"));
     }
   };
-  let bin = host.resolve_binary(charliebot_charlie_code::BINARY_NAME).map_err(|_| {
+  let bin = host.resolve_binary(charliebot_backends::drivers::charlie_code::BINARY_NAME).map_err(|_| {
     format!("binary-missing: install charlie-code so it resolves on PATH or in ~/.local/bin ({INSTALL_HINT})")
   })?;
 
@@ -129,7 +129,7 @@ fn preflight(backend_id: &str) -> Result<(), String> {
   // The child env carries the key and the proxy the backend's runs use, so the request reaches the endpoint the
   // same way they do.
   let credential = fields.credential.as_deref().filter(|section| !section.is_empty());
-  let api_key = child_env.get(charliebot_charlie_code::API_KEY_ENV).map(String::as_str);
+  let api_key = child_env.get(charliebot_backends::drivers::charlie_code::API_KEY_ENV).map(String::as_str);
   let proxy_url = fields.proxy_url.as_deref().filter(|proxy| !proxy.is_empty());
   let no_proxy = child_env.get(charliebot_core::proxy_env::NO_PROXY).map(String::as_str);
   let served_ids = match fetch_served_models(&url, api_key, proxy_url, no_proxy) {

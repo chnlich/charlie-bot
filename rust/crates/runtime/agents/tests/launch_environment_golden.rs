@@ -6,9 +6,9 @@ use std::sync::Arc;
 use charliebot_agents::agent_environment;
 use charliebot_agents::backend_types;
 use charliebot_agents::launch_loop::{self, ChildEnvPolicy};
-use charliebot_claude_code as claude_code;
-use charliebot_codex::CodexHost;
-use charliebot_codex::factory::CodexFactory;
+use charliebot_backends::drivers::claude_code;
+use charliebot_backends::drivers::codex::CodexHost;
+use charliebot_backends::drivers::codex::factory::CodexFactory;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections, ServerConfig, TelegramConfig,
   UiConfig,

@@ -754,10 +754,10 @@ pub(crate) mod tests {
 
   use charliebot_core::test_support::LogCapture;
 
-  use charliebot_anthropic_compatible as anthropic_compatible;
-  use charliebot_claude_code as claude_code;
-  use charliebot_codex as codex;
-  use charliebot_codex::CodexHost;
+  use charliebot_backends::drivers::anthropic_compatible;
+  use charliebot_backends::drivers::claude_code;
+  use charliebot_backends::drivers::codex;
+  use charliebot_backends::drivers::codex::CodexHost;
   use charliebot_core::hot_reload::HotReload;
   use charliebot_registry::backend::{ContextLimits, Env};
   use charliebot_registry::{RegisterFn, store_hooks};

@@ -538,7 +538,10 @@ mod tests {
     let features = crate::test_fixtures::features_with_packages(
       home,
       &crate::test_fixtures::claude_config(None),
-      &[("backends.claude_code", charliebot_claude_code::register), ("test.attaching_turns", register_attaching_turns)],
+      &[
+        ("backends.claude_code", charliebot_backends::drivers::claude_code::register),
+        ("test.attaching_turns", register_attaching_turns),
+      ],
     );
     crate::test_fixtures::insert_checkout(&features.startup, home);
     install_dispatch(&features);

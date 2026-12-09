@@ -24,7 +24,7 @@ use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
 use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_claude_code::claude_accounts::ClaudeAccountState;
+use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_core::config::{
   BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
 };
@@ -3797,8 +3797,8 @@ async fn cold_read_every_backend_failed_reports_and_the_child_is_archived() -> a
 // ---------------------------------------------------------------------------
 
 /// The fake `devin` CLI and the export fixture its staged successful response reuses.
-const FAKE_DEVIN: &str = include_str!("../../../backends/devin/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/devin/tests/fixtures/export.json");
+const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
+const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
 /// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset.
 const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
   "cognition.ai/errorKind": "unavailable",
@@ -3818,7 +3818,7 @@ thread_local! {
 fn register_test_devin(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
   let host =
     DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
-  charliebot_devin::register_with_host(registry, host)
+  charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.
@@ -4687,11 +4687,11 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   let prompt = format!("{note}\n\nFix the failing check.");
 
   let launch = LaunchArgs { resume_session_id: Some(CODEX_CONVERSATION.to_string()), ..LaunchArgs::default() };
-  let backend = charliebot_codex::CodexBackend::from_launch(
+  let backend = charliebot_backends::drivers::codex::CodexBackend::from_launch(
     PathBuf::from("/synthetic/bin/codex"),
     Path::new("/synthetic/home/.local/bin"),
     "gpt-5.5",
-    &charliebot_codex::CodexOptions::default(),
+    &charliebot_backends::drivers::codex::CodexOptions::default(),
     launch,
     SessionCgroupConfig::disabled(),
   )?;

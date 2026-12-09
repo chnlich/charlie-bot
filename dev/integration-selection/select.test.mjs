@@ -167,13 +167,13 @@ test('the committed mapping selects the switch-helper test when backends or swit
   const parsed = mapping(
     readFileSync(COMMITTED_MAPPING, 'utf8'),
     [
-      { path: 'rust/crates/backends/anthropic_compatible', name: 'charliebot-anthropic-compatible' },
+      { path: 'rust/crates/backends/all', name: 'charliebot-backends' },
       { path: 'rust/crates/app/cli', name: 'charliebot-cli' },
     ],
     [],
   );
   const backendSelection = selectIntegrationTests(
-    ['rust/crates/backends/anthropic_compatible/src/options.rs'],
+    ['rust/crates/backends/all/src/drivers/anthropic_compatible/options.rs'],
     parsed,
   );
   assert.equal(backendSelection.all, false);

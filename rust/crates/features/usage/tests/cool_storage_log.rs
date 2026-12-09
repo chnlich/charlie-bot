@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::fs;
 use std::sync::Arc;
 
-use charliebot_claude_code as claude_code;
-use charliebot_claude_code::ClaudeHost;
-use charliebot_claude_code::usage_quota::QuotaHttp;
-use charliebot_codex as codex;
-use charliebot_codex::CodexHost;
+use charliebot_backends::drivers::claude_code;
+use charliebot_backends::drivers::claude_code::ClaudeHost;
+use charliebot_backends::drivers::claude_code::usage_quota::QuotaHttp;
+use charliebot_backends::drivers::codex;
+use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::paths::realpath;
 use charliebot_core::test_support::RecordedEvents;
 use charliebot_registry::{Registry, RegistryError};

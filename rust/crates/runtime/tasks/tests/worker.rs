@@ -27,17 +27,17 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::quota_ledger::LedgerEntry;
 use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_agents::test_final_stdout;
-use charliebot_anthropic_compatible as anthropic_compatible;
-use charliebot_charlie_code as charlie_code;
-use charliebot_claude_code as claude_code;
-use charliebot_claude_code::ClaudeAccounts;
-use charliebot_claude_code::claude_accounts::{self, ClaudeAccountState};
-use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
-use charliebot_claude_code::claude_metadata;
-use charliebot_claude_code::claude_pool;
-use charliebot_claude_code::login_dirs;
-use charliebot_codex as codex;
-use charliebot_codex::CodexHost;
+use charliebot_backends::drivers::anthropic_compatible;
+use charliebot_backends::drivers::charlie_code;
+use charliebot_backends::drivers::claude_code;
+use charliebot_backends::drivers::claude_code::ClaudeAccounts;
+use charliebot_backends::drivers::claude_code::claude_accounts::{self, ClaudeAccountState};
+use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
+use charliebot_backends::drivers::claude_code::claude_metadata;
+use charliebot_backends::drivers::claude_code::claude_pool;
+use charliebot_backends::drivers::claude_code::login_dirs;
+use charliebot_backends::drivers::codex;
+use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials::load_credentials;
@@ -61,7 +61,7 @@ use process_guard::ProcessGroupGuard;
 use serde_json::{Value, json};
 use serde_yaml::Value as YamlValue;
 use time::{Duration as TimeDuration, OffsetDateTime};
-use {charliebot_antigravity as antigravity, charliebot_gemini as gemini};
+use {charliebot_backends::drivers::antigravity, charliebot_backends::drivers::gemini};
 
 /// The Claude conversation every relay test resumes.
 const CC_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -1375,8 +1375,8 @@ async fn test_non_claude_task_build_receives_no_claude_account() -> anyhow::Resu
 // ---------------------------------------------------------------------------
 
 /// The fake `devin` CLI and the export fixture its staged successful response reuses.
-const FAKE_DEVIN: &str = include_str!("../../../backends/devin/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/devin/tests/fixtures/export.json");
+const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
+const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
 /// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset.
 const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
   "cognition.ai/errorKind": "unavailable",
@@ -1392,7 +1392,7 @@ thread_local! {
 fn register_test_devin(registry: &mut Registry) -> Result<(), RegistryError> {
   let host =
     DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
-  charliebot_devin::register_with_host(registry, host)
+  charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.

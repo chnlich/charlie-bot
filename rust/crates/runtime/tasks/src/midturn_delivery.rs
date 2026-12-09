@@ -237,7 +237,7 @@ mod tests {
       &home.path().join("home"),
       &test_fixtures::claude_config(None),
       &[
-        ("backends.claude_code", charliebot_claude_code::register),
+        ("backends.claude_code", charliebot_backends::drivers::claude_code::register),
         ("features.web_reply", charliebot_web_reply::register),
       ],
     );

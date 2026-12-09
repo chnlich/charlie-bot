@@ -3,7 +3,7 @@ use charliebot_core::ui_text::check_label;
 use charliebot_registry::{Registry, RegistryError};
 
 pub(super) fn register_claude_code(registry: &mut Registry) -> Result<(), RegistryError> {
-  charliebot_claude_code::register(registry)?;
+  charliebot_backends::drivers::claude_code::register(registry)?;
   registry.config_check("check_ui_labels", check_ui_labels)
 }
 
@@ -17,7 +17,7 @@ fn check_ui_labels(cfg: &CharlieBotConfig) -> Result<(), String> {
     check_label(&format!("backends.pools[{}].label", pool.id), &pool.label)?;
   }
   charliebot_host_auth::check_labels(cfg)?;
-  charliebot_claude_code::account_labels::check_labels(cfg)
+  charliebot_backends::drivers::claude_code::account_labels::check_labels(cfg)
 }
 
 #[cfg(test)]
@@ -61,7 +61,7 @@ voice:
     let mut registry = Registry::new();
     registry.register_package("features.host_auth", charliebot_host_auth::register).unwrap();
     registry.register_package("features.voice", charliebot_voice::register).unwrap();
-    registry.register_package(charliebot_claude_code::PACKAGE, register_claude_code).unwrap();
+    registry.register_package(charliebot_backends::drivers::claude_code::PACKAGE, register_claude_code).unwrap();
     registry
   }
 

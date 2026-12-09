@@ -12,13 +12,13 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_anthropic_compatible as anthropic_compatible;
-use charliebot_anthropic_compatible::factory::AnthropicCompatibleFactory;
-use charliebot_charlie_code::factory::CharlieCodeFactory;
+use charliebot_backends::drivers::anthropic_compatible;
+use charliebot_backends::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
+use charliebot_backends::drivers::charlie_code::factory::CharlieCodeFactory;
+use charliebot_backends::drivers::gemini::factory::GeminiFactory;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
-use charliebot_gemini::factory::GeminiFactory;
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
 use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSource};

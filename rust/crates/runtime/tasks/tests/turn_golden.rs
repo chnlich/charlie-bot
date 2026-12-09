@@ -62,8 +62,8 @@ const CASE_COUNT: usize = 12;
 /// when the state never arrives, and a wait that reaches it names the state it awaited.
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/turn_golden.json");
-const FAKE_DEVIN: &str = include_str!("../../../backends/devin/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/devin/tests/fixtures/export.json");
+const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
+const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
 const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
   "cognition.ai/errorKind": "unavailable",
   "cognition.ai/retryable": true
@@ -273,7 +273,9 @@ fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_r
 fn registry() -> Arc<Registry> {
   let mut registry = Registry::new();
   registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
-  registry.register_package("charliebot_agents.claude_code", charliebot_claude_code::register).unwrap();
+  registry
+    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .unwrap();
   registry.register_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
   Arc::new(registry)
 }
@@ -309,7 +311,9 @@ impl TurnContribution for GateCheck {
 fn registry_with_gate() -> Arc<Registry> {
   let mut registry = Registry::new();
   registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
-  registry.register_package("charliebot_agents.claude_code", charliebot_claude_code::register).unwrap();
+  registry
+    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .unwrap();
   registry
     .register_package("test.gate", |registry| {
       registry.turn_contribution("gate", Arc::new(GateCheck))?;
@@ -322,7 +326,7 @@ fn registry_with_gate() -> Arc<Registry> {
 
 fn register_test_devin(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
   let host = DEVIN_HOST.with(|cell| cell.borrow_mut().take().expect("the fake Devin host is set before registration"));
-  charliebot_devin::register_with_host(registry, host)
+  charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
 fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<Registry> {
@@ -331,7 +335,9 @@ fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<Registry> {
   });
   let mut registry = Registry::new();
   registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
-  registry.register_package("charliebot_agents.claude_code", charliebot_claude_code::register).unwrap();
+  registry
+    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .unwrap();
   registry.register_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
   registry.register_package("test.devin", register_test_devin).unwrap();
   Arc::new(registry)

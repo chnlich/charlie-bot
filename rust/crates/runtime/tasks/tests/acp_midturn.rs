@@ -58,7 +58,7 @@ thread_local! {
 
 fn register_test_antigravity(reg: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
   let host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
-  charliebot_antigravity::register_with_host(reg, host)
+  charliebot_backends::drivers::antigravity::register_with_host(reg, host)
 }
 
 #[derive(Default)]
@@ -196,7 +196,7 @@ impl AcpStack {
     let mut registry = Registry::new();
     let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
-    registry.register_package(charliebot_antigravity::PACKAGE, register_test_antigravity)?;
+    registry.register_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
     registry.register_package("features.web_reply", charliebot_web_reply::register)?;
     registry.register_package("runtime.tasks", charliebot_tasks::register)?;
     let registry = Arc::new(registry);
@@ -704,7 +704,7 @@ done
   let mut registry = Registry::new();
   let host = CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
   TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
-  registry.register_package(charliebot_antigravity::PACKAGE, register_test_antigravity)?;
+  registry.register_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
   let registry = Arc::new(registry);
   let option = agy_option("no-such-model");
   let cfg = test_config(root.path(), vec![option.clone()], CallsConfig::default());

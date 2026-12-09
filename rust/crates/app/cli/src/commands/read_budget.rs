@@ -42,7 +42,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use charliebot_claude_code::claude_launch;
+use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;

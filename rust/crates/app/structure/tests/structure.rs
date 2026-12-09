@@ -26,7 +26,6 @@ use syn::{
   ItemMacro, ItemMod, ItemUse, Lit, LitStr, Local, Meta, StmtMacro, TraitItemFn, UseTree,
 };
 
-const BACKEND_VARIANTS: [&str; 2] = ["anthropic_compatible", "openai_compatible"];
 const CHAT_CHANNELS: [&str; 3] = ["slack", "discord", "feishu"];
 
 /// The runtime layers, keyed by the crate's directory name under `rust/crates/runtime`.
@@ -385,8 +384,7 @@ fn group_of_dir(dir_rel: &str) -> Option<String> {
 /// The groups `group` may import besides itself. It is None for app, which may import every group.
 ///
 /// The infra group imports infra only. The runtime group adds infra. A backend or a feature adds runtime and
-/// infra, plus `backends.claude_code` for the backends in `BACKEND_VARIANTS` and `features.chat_threads` for the
-/// ones in `CHAT_CHANNELS`.
+/// infra, plus `features.chat_threads` for the ones in `CHAT_CHANNELS`.
 fn allowed_groups(group: &str) -> Option<BTreeSet<String>> {
   let (kind, name) = match group.split_once('.') {
     Some((kind, name)) => (kind, name),
@@ -402,9 +400,6 @@ fn allowed_groups(group: &str) -> Option<BTreeSet<String>> {
     "backends" => {
       allowed.insert("infra".to_string());
       allowed.insert("runtime".to_string());
-      if BACKEND_VARIANTS.contains(&name) {
-        allowed.insert("backends.claude_code".to_string());
-      }
     }
     "features" => {
       allowed.insert("infra".to_string());
@@ -1012,8 +1007,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "task.md",
-    owner: "backends/charlie_code",
-    hint: "Use the `TASK_FILE_NAME` of `backends/charlie_code/src/charlie_code_cli.rs`.",
+    owner: "backends/all",
+    hint: "Use the `TASK_FILE_NAME` of `backends/all/src/drivers/charlie_code/charlie_code_cli.rs`.",
   },
   OwnerRow { name: ".claude", owner: "infra/core", hint: "Use `charliebot_core::home::CLAUDE_CONFIG_DIR_NAME`." },
   OwnerRow { name: ".codex", owner: "infra/core", hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`." },
@@ -1023,8 +1018,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "PreToolUse", owner: "infra/core", hint: "Use `charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT`." },
   OwnerRow {
     name: "SessionStart",
-    owner: "backends/claude_code",
-    hint: "Use `charliebot_claude_code::claude_launch::SESSION_START_HOOK_EVENT`.",
+    owner: "backends/all",
+    hint: "Use `charliebot_backends::drivers::claude_code::claude_launch::SESSION_START_HOOK_EVENT`.",
   },
   OwnerRow {
     name: "plans.json",
@@ -1837,8 +1832,8 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "systemd-run", owner: "infra/core", hint: "Use `charliebot_core::systemd::RUN_BINARY`." },
   OwnerRow {
     name: "projects",
-    owner: "backends/claude_code",
-    hint: "Use `charliebot_claude_code::login_dirs::PROJECTS_DIR_NAME`.",
+    owner: "backends/all",
+    hint: "Use `charliebot_backends::drivers::claude_code::login_dirs::PROJECTS_DIR_NAME`.",
   },
   OwnerRow {
     name: "cmdline",
@@ -2266,7 +2261,7 @@ const FORMAT_TABLE: &[FormatRow] = &[
   },
   FormatRow {
     kind: "OpenCode server record",
-    owner: "backends/opencode",
+    owner: "backends/all",
     names: &[
       "SERVER_DIRECTORY_NAME",
       "server_directory",

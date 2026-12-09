@@ -1,15 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/backends/anthropic_compatible",
-    "crates/backends/antigravity",
-    "crates/backends/charlie_code",
-    "crates/backends/claude_code",
-    "crates/backends/codex",
-    "crates/backends/devin",
-    "crates/backends/gemini",
-    "crates/backends/openai_compatible",
-    "crates/backends/opencode",
+    "crates/backends/all",
     "crates/runtime/acp",
     "crates/runtime/agents",
     "crates/infra/core",
@@ -162,18 +154,13 @@ brotli = "9"
 
 charliebot-artifacts = { path = "crates/features/artifacts" }
 charliebot-agents = { path = "crates/runtime/agents" }
-charliebot-anthropic-compatible = { path = "crates/backends/anthropic_compatible" }
 charliebot-acp = { path = "crates/runtime/acp" }
-charliebot-antigravity = { path = "crates/backends/antigravity" }
 charliebot-backup = { path = "crates/features/backup" }
+charliebot-backends = { path = "crates/backends/all" }
 charliebot-chat-threads = { path = "crates/features/chat_threads" }
-charliebot-charlie-code = { path = "crates/backends/charlie_code" }
-charliebot-claude-code = { path = "crates/backends/claude_code" }
 charliebot-cli = { path = "crates/app/cli" }
 charliebot-cli-common = { path = "crates/infra/cli-common" }
 charliebot-code-server = { path = "crates/features/code_server" }
-charliebot-codex = { path = "crates/backends/codex" }
-charliebot-devin = { path = "crates/backends/devin" }
 charliebot-cron = { path = "crates/features/cron" }
 charliebot-backend-check = { path = "crates/runtime/backend_check" }
 charliebot-compat = { path = "crates/infra/compat" }
@@ -185,15 +172,12 @@ charliebot-drafts = { path = "crates/features/drafts" }
 charliebot-explain = { path = "crates/features/explain" }
 charliebot-failure-triage = { path = "crates/features/failure_triage" }
 charliebot-files = { path = "crates/features/files" }
-charliebot-gemini = { path = "crates/backends/gemini" }
 charliebot-github = { path = "crates/features/github" }
 charliebot-google = { path = "crates/features/google" }
 charliebot-improve = { path = "crates/features/improve" }
 charliebot-host-auth = { path = "crates/features/host_auth" }
 charliebot-memory = { path = "crates/features/memory" }
 charliebot-mock-home = { path = "crates/app/mock-home" }
-charliebot-openai-compatible = { path = "crates/backends/openai_compatible" }
-charliebot-opencode = { path = "crates/backends/opencode" }
 charliebot-packages = { path = "crates/app/packages" }
 charliebot-html = { path = "crates/infra/html" }
 charliebot-inline-js = { path = "crates/runtime/inline-js" }

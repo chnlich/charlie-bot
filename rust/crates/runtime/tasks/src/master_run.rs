@@ -1515,9 +1515,9 @@ mod unresolved_turn_tests;
 
 #[cfg(test)]
 mod tests {
-  use charliebot_claude_code::claude_accounts;
-  use charliebot_claude_code::claude_idle_compaction::{self, IdleProcessIdentity};
-  use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
+  use charliebot_backends::drivers::claude_code::claude_accounts;
+  use charliebot_backends::drivers::claude_code::claude_idle_compaction::{self, IdleProcessIdentity};
+  use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
   use charliebot_registry::backend::BackendLifecycle;
   use charliebot_store::metadata::TaskProfile;
 

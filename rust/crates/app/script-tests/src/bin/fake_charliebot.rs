@@ -9,7 +9,7 @@ use std::process::exit;
 
 use charliebot_agents::backend_run;
 use charliebot_agents::call_resolve::RESOLVE_PATH;
-use charliebot_charlie_code::TASK_FILE_NAME;
+use charliebot_backends::drivers::charlie_code::TASK_FILE_NAME;
 use charliebot_cli_common::client;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;

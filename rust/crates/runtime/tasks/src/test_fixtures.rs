@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_claude_code::login_dirs;
+use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_core::RepoRoot;
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -46,7 +46,11 @@ pub fn claude_config(account_dir: Option<&Path>) -> String {
 
 /// The feature context over `home`, whose config.yaml is `config_body`, with the cc-claude backend registered.
 pub fn claude_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
-  features_with_packages(home, config_body, &[("backends.claude_code", charliebot_claude_code::register)])
+  features_with_packages(
+    home,
+    config_body,
+    &[("backends.claude_code", charliebot_backends::drivers::claude_code::register)],
+  )
 }
 
 /// The feature context over `home`, whose config.yaml is `config_body`, with each of `packages` registered in order.

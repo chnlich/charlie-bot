@@ -145,8 +145,10 @@ enum Layout {
   Pre,
   /// The runtime/agents crate, after the grouping and before the split.
   Old,
-  /// Each backend's own crate.
-  New,
+  /// Each backend's own crate, before the crates merged into one backends crate.
+  Split,
+  /// Each backend's driver directory in the merged backends crate.
+  Merged,
 }
 
 impl World {
@@ -230,16 +232,21 @@ impl World {
     for (module, _, _) in BACKENDS_OF_BUILDS {
       remove_registration(&clone, module, Layout::Old);
     }
-    write_registration(&clone, "opencode", "opencode", true, Layout::New);
-    write_registration(&clone, "antigravity", "antigravity", true, Layout::New);
-    write_registration(&clone, "claude_code", "cc-claude", true, Layout::New);
+    write_registration(&clone, "opencode", "opencode", true, Layout::Split);
+    write_registration(&clone, "antigravity", "antigravity", true, Layout::Split);
+    write_registration(&clone, "claude_code", "cc-claude", true, Layout::Split);
     git(&git_vars, &clone, &["add", "rust"]);
     git(&git_vars, &clone, &["commit", "-q", "-m", "move the backends into their own crates"]);
     let rust_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
 
-    // A later build turns agy's re-attachment back off inside its own crate, so a switch away from a new-layout build
-    // is read there too.
-    write_registration(&clone, "antigravity", "antigravity", false, Layout::New);
+    // The merge moves each registration into its driver directory. A later build turns agy's re-attachment back off
+    // there, so a switch away from a merged build is read there too.
+    for (module, _, _) in BACKENDS_OF_BUILDS {
+      remove_registration(&clone, module, Layout::Split);
+    }
+    write_registration(&clone, "opencode", "opencode", true, Layout::Merged);
+    write_registration(&clone, "antigravity", "antigravity", false, Layout::Merged);
+    write_registration(&clone, "claude_code", "cc-claude", true, Layout::Merged);
     // The new release's agents slice differs from the old one, so a restore that skipped the install would leave this
     // text in the unit directory.
     let slice = clone.join("scripts/systemd/charliebot-agents.slice");
@@ -1685,7 +1692,8 @@ fn registration_path(clone: &Path, module: &str, layout: Layout) -> PathBuf {
   match layout {
     Layout::Pre => clone.join("rust/crates/charliebot-agents/src/backends").join(module).join("mod.rs"),
     Layout::Old => clone.join("rust/crates/runtime/agents/src/backends").join(module).join("mod.rs"),
-    Layout::New => clone.join("rust/crates/backends").join(module).join("src/lib.rs"),
+    Layout::Split => clone.join("rust/crates/backends").join(module).join("src/lib.rs"),
+    Layout::Merged => clone.join("rust/crates/backends/all/src/drivers").join(module).join("mod.rs"),
   }
 }
 

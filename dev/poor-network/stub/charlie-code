@@ -2,7 +2,7 @@
 # The bench's scripted backend: a stand-in for the charlie-code CLI, which the server runs once per turn. It prints the
 # NDJSON that the backend reads: a session event (the conversation id the backend stores, which a turn-end check
 # continues with), the next reply piece of POOR_NETWORK_REPLY_DIR, then result. The real CLI names this event `session`
-# (backends/charlie_code/src/translate.rs); the backend translates it to its `session_attached` event.
+# (backends/all/src/drivers/charlie_code/translate.rs); the backend translates it to its `session_attached` event.
 # It calls no model and reads no credential. A prompt carrying the marker bench-hold keeps its turn open, so the session
 # stays running for the background load until the bench cancels it. A prompt carrying the marker bench-tools prints the
 # tool piece instead of a reply piece. A sizing turn (a prompt carrying pn-seed-sized or pn-foryou size) prints the

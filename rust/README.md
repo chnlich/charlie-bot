@@ -181,17 +181,17 @@ rust/
 - `server` — `charliebot-server`: startup, the middleware stack, the route families, graceful shutdown
 - `structure` — the structure tests: name ownership, the environment rule, private statics, file-kind ownership
 
-`crates/backends/` — one crate per LLM CLI backend:
+`crates/backends/all/` — `charliebot-backends`, one driver per LLM CLI or endpoint backend under `src/drivers/<name>/`:
 
-- [`anthropic_compatible`](crates/backends/anthropic_compatible/README.md) — Claude Code against a configured Anthropic-compatible endpoint
-- [`antigravity`](crates/backends/antigravity/README.md) — the `agy acp` backend: each turn runs over the Agent Client Protocol, and mid-turn messages join the running turn
-- [`charlie_code`](crates/backends/charlie_code/README.md) — the CharlieCode CLI against an OpenAI-compatible endpoint
-- [`claude_code`](crates/backends/claude_code/README.md) — the cc-claude backend: option, lifecycle, environment, event translation, and the Claude Code usage source
-- [`codex`](crates/backends/codex/README.md) — the codex backend type, its usage resolver and the Codex quota accounts
-- [`devin`](crates/backends/devin/README.md) — the Devin CLI in print mode, run headless with every tool approved
-- [`gemini`](crates/backends/gemini/README.md) — the gemini CLI in stream-json mode, and the legacy credential keys
-- [`openai_compatible`](crates/backends/openai_compatible/README.md) — the `cc-openai-compatible` backend and the Anthropic Messages proxy its calls go through
-- [`opencode`](crates/backends/opencode/README.md) — the opencode backend's shared server, session backend and usage source
+- [`anthropic_compatible`](crates/backends/all/src/drivers/anthropic_compatible/README.md) — Claude Code against a configured Anthropic-compatible endpoint
+- [`antigravity`](crates/backends/all/src/drivers/antigravity/README.md) — the `agy acp` backend: each turn runs over the Agent Client Protocol, and mid-turn messages join the running turn
+- [`charlie_code`](crates/backends/all/src/drivers/charlie_code/README.md) — the CharlieCode CLI against an OpenAI-compatible endpoint
+- [`claude_code`](crates/backends/all/src/drivers/claude_code/README.md) — the cc-claude backend: option, lifecycle, environment, event translation, and the Claude Code usage source
+- [`codex`](crates/backends/all/src/drivers/codex/README.md) — the codex backend type, its usage resolver and the Codex quota accounts
+- [`devin`](crates/backends/all/src/drivers/devin/README.md) — the Devin CLI in print mode, run headless with every tool approved
+- [`gemini`](crates/backends/all/src/drivers/gemini/README.md) — the gemini CLI in stream-json mode, and the legacy credential keys
+- [`openai_compatible`](crates/backends/all/src/drivers/openai_compatible/README.md) — the `cc-openai-compatible` backend and the Anthropic Messages proxy its calls go through
+- [`opencode`](crates/backends/all/src/drivers/opencode/README.md) — the opencode backend's shared server, session backend and usage source
 
 `crates/features/` — one crate per product feature:
 

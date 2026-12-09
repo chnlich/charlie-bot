@@ -48,7 +48,7 @@ fn run(dry_run: bool) -> Result<(), String> {
   // writes nothing, so its config is the one it loaded.
   let cfg = if dry_run { cfg } else { registry.load_config(&home_dir).map_err(|error| error.to_string())? };
   charliebot_cron::seed::setup_step(&cfg, repo.path(), dry_run)?;
-  charliebot_claude_code::setup_check::setup_step()?;
+  charliebot_backends::drivers::claude_code::setup_check::setup_step()?;
   Ok(())
 }
 

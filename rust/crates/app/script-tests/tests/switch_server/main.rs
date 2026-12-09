@@ -239,7 +239,7 @@ fn test_backend_registration_reads_the_layout_of_each_build_new_layout_to_new_la
     "rust",
     "new",
     "target",
-    "rust/crates/backends/antigravity/src/lib.rs",
+    "rust/crates/backends/all/src/drivers/antigravity/mod.rs",
   );
 }
 

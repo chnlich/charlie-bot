@@ -65,17 +65,32 @@ export class CdpConnection {
     readable.on('data', (chunk) => this.#onData(chunk));
     // A browser that dies closes its pipe with calls still waiting; failing them here keeps the caller from hanging.
     readable.on('close', () => this.#failPending());
+    // A child that exits with a call unread resets its pipe, and the reset is an 'error' event. With no listener that
+    // event is uncaught, and the bench crashes.
+    readable.on('error', (error) => this.#onPipeError(error));
+    writable.on('error', (error) => this.#onPipeError(error));
   }
 
-  // Fails every call still waiting. After beginTeardown() they fail as BrowserTeardownError; otherwise the pipe closed
-  // under the bench, which is a browser that died.
-  #failPending() {
+  // Fails every call still waiting. After beginTeardown() they fail as BrowserTeardownError; a pipe error gives its
+  // message; otherwise the pipe closed under the bench, which is a browser that died.
+  #failPending(cause = null) {
     for (const waiter of this.#pending.values()) {
       waiter.reject(this.#closing
         ? new BrowserTeardownError(waiter.method)
-        : new Error(`${waiter.method}: the browser's DevTools pipe closed before it answered`));
+        : new Error(cause === null
+          ? `${waiter.method}: the browser's DevTools pipe closed before it answered`
+          : `${waiter.method}: the browser's DevTools pipe failed: ${cause.message}`));
     }
     this.#pending.clear();
+  }
+
+  // A pipe error fails the calls waiting on it. With no call waiting and no teardown, nothing else reports the error,
+  // so it is logged.
+  #onPipeError(error) {
+    if (this.#pending.size === 0 && !this.#closing) {
+      console.warn(`the browser's DevTools pipe failed: ${error.message}`);
+    }
+    this.#failPending(error);
   }
 
   // Marks the close as the bench's own. The pipe can close while Chrome exits, before Browser.close() reaches close(),

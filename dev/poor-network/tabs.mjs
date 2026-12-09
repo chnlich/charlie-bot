@@ -6,6 +6,7 @@
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
+import { redactTokenText as redactTokenQuery } from './netlog-redact.mjs';
 import { ABORTED_ERROR, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
@@ -91,16 +92,10 @@ function isAborted(error) {
 }
 
 // The `token` query parameter of a URL: the web client appends it to a WebSocket URL (web/static/js/config.js), and its
-// value is the access key. Its name stays in the redacted URL, so the URL still shows where the value was.
-const TOKEN_QUERY = /([?&]token=)[^&#]*/g;
-
-// The URL with each `token` query value replaced by the marker `REDACTED`. The path and every other part of the URL
-// stay as they are, so a reader that matches the session id in a URL still matches it. Each URL a tab stores passes
-// through this function when the tab captures it, so no stored trace holds an access key. An absent URL stays absent,
-// as the base commit stored it; a value that is not a string still throws.
-export function redactTokenQuery(url) {
-  return url?.replace(TOKEN_QUERY, '$1REDACTED');
-}
+// value is the access key. Each URL a tab stores passes through redactTokenQuery, the token rule of netlog-redact.mjs,
+// when the tab captures it, so no stored trace holds an access key. The parameter name, the path and every other part
+// of the URL stay as they are. An absent URL stays absent, and a value that is not a string still throws.
+export { redactTokenQuery };
 
 // The binding a measured page reports through: `window[PAGE_REPORT_BINDING](json)` hands the tab one JSON report. A
 // binding outlives a reload, so the reports of every document of a tab arrive on the tab.

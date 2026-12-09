@@ -265,11 +265,12 @@ directory, timed or not. The other scenarios' waits still count a failed request
 
 The network log of a browser that a run launches with one (the held netlog and the page-load netlog) is redacted when
 that browser closes. Chrome writes each URL in full, and the access key is the `token` query parameter of those URLs, so
-`Browser.close()` replaces each `token` query value in the log with `REDACTED` (`netlog-redact.mjs`). The parameter
-names, the paths and the other query parameters stay. The redacted log is written through a temporary file in the same
-directory, with mode `0600`, which then replaces the log. A failed launch's log is not redacted. A log that Chrome left
-incomplete (`scenarios.mjs` notes that a SIGTERM leaves one) does not parse, so `close()` throws and that file keeps its
-token values. The network logs written before this change keep their token values.
+`Browser.close()` replaces each `token` query value in the log text with `REDACTED` (`netlog-redact.mjs`). The pass
+works on the text, not on parsed JSON, so a log that Chrome left incomplete (`scenarios.mjs` notes that a SIGTERM leaves
+one) is redacted too. The parameter names, the paths, the other query parameters and the rest of the file stay. A token
+value ends at `&`, `#`, whitespace, `"` or `\`. The redacted log is written through a temporary file in the same
+directory, with mode `0600`, which then replaces the log. A missing log makes `close()` throw. A failed launch's log is
+not redacted. The network logs written before this change keep their token values.
 
 ## Worker transfer record (`--enable-worker-transfer-record 1`)
 

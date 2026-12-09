@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,14 +35,17 @@ use charliebot_cli_common::exit::source_chain;
 use charliebot_cli_common::json_out;
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config;
+use charliebot_core::config::CallClass;
 use charliebot_core::credentials;
 use charliebot_core::home;
 use charliebot_core::paths;
 use charliebot_core::text_repr;
 use charliebot_core::timeouts;
 use clap::{CommandFactory, FromArgMatches, Parser};
+use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as YamlValue};
+use tokio::runtime::Builder;
 
 const ROUTER_FILENAME: &str = "router.yaml";
 
@@ -51,7 +54,7 @@ const ROUTER_FILENAME: &str = "router.yaml";
 const TEXT_LIMIT: usize = 20_000;
 
 /// The role whose text keeps its last characters. Every other role is a delegation, labelled with its task type.
-const THREAD_ROLE: &str = config::CallClass::Thread.key();
+const THREAD_ROLE: &str = CallClass::Thread.key();
 
 /// Keys of the rules-file form that this router no longer reads. A file that still has one is refused.
 const OLD_FORM_FIELDS: &[&str] = &["routine", "design", "strong"];
@@ -235,7 +238,7 @@ fn load_rules(path: &Path, backend_ids: &[String]) -> Result<RouterRules, String
   let path_text = paths::display(path);
   let text = match std::fs::read_to_string(path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Err(format!("{path_text}: missing; the router reads its Jev address, classes and roles from it"));
     }
     Err(error) => return Err(format!("{path_text}: {error}")),
@@ -529,10 +532,8 @@ fn post(
   limits: &Limits,
   sleep: &mut dyn FnMut(Duration),
 ) -> Result<JevReply, String> {
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| format!("{url}: request failed: {error}"))?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().map_err(|error| format!("{url}: request failed: {error}"))?;
   runtime.block_on(async {
     // Redirects are not followed: an unexpected one surfaces as its status.
     let client = http_client::client_with(Policy::Reqwest { follow_redirects: false })
@@ -552,7 +553,7 @@ fn post(
 /// Take the call's single retry and finish it. An answer records whether the retry absorbed a timeout; any failure of
 /// the retry attempt ends the call with an error that names the retry.
 async fn retried(
-  client: &reqwest::Client,
+  client: &Client,
   url: &str,
   body: &Value,
   api_key: &str,
@@ -568,13 +569,7 @@ async fn retried(
 
 /// One Jev request, bounded by `request_timeout`: send it, then read the body. A 429 and a timeout are reported apart
 /// from every other failure, so the caller can retry only those two.
-async fn one_attempt(
-  client: &reqwest::Client,
-  url: &str,
-  body: &Value,
-  api_key: &str,
-  request_timeout: Duration,
-) -> Attempt {
+async fn one_attempt(client: &Client, url: &str, body: &Value, api_key: &str, request_timeout: Duration) -> Attempt {
   let request = client.post(url).bearer_auth(api_key).json(body).timeout(request_timeout);
   let response = match request.send().await {
     Ok(response) => response,
@@ -585,10 +580,10 @@ async fn one_attempt(
     Ok(body_text) => body_text,
     Err(error) => return failed_attempt(&error),
   };
-  if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+  if status == StatusCode::TOO_MANY_REQUESTS {
     return Attempt::RateLimited(format!("HTTP {}: {body_text}", status.as_u16()));
   }
-  if status != reqwest::StatusCode::OK {
+  if status != StatusCode::OK {
     return Attempt::Failed(format!("HTTP {}: {body_text}", status.as_u16()));
   }
   match serde_json::from_str::<Value>(&body_text) {

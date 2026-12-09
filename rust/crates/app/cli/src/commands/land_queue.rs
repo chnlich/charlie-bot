@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
@@ -19,10 +19,11 @@ use charliebot_cli_common::resolve;
 use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
-use charliebot_tasks::land_queue::{self, Cadence, Owner, Site};
+use charliebot_tasks::land_queue::{self, Acquired, Cadence, MergeGate, Owner, Site};
 use charliebot_tasks::landing_caller;
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::json;
+use tokio::runtime::{Builder, Runtime};
 
 use super::caller_run_token::caller_run_token;
 
@@ -48,12 +49,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-fn parse(
-  name: &'static str,
-  about: &'static str,
-  args: &[OsString],
-  command: Command,
-) -> Result<clap::ArgMatches, CliExit> {
+fn parse(name: &'static str, about: &'static str, args: &[OsString], command: Command) -> Result<ArgMatches, CliExit> {
   let command = with_infer_long_args(command.name(name).about(about));
   match command.clone().try_get_matches_from(
     std::iter::once(OsString::from(format!("charliebot land queue {name}"))).chain(args.iter().cloned()),
@@ -63,8 +59,8 @@ fn parse(
   }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, CliExit> {
-  tokio::runtime::Builder::new_current_thread()
+fn runtime() -> Result<Runtime, CliExit> {
+  Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("tokio runtime failed to start: {error}")))
@@ -94,7 +90,7 @@ fn refuse_caller(session: Option<&str>) -> Result<(), CliExit> {
   landing_caller::refuse_caller(&home, token.as_deref(), session).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
-fn pr_arg(matches: &clap::ArgMatches) -> Result<u64, CliExit> {
+fn pr_arg(matches: &ArgMatches) -> Result<u64, CliExit> {
   matches
     .get_one::<String>("pr")
     .ok_or_else(|| CliExit::error("--pr is required"))?
@@ -114,7 +110,7 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
     .block_on(site.read())
     .map_err(|error| CliExit::error(format!("reading the landing queue failed: {error:#}")))?;
   let now = i64::try_from(
-    std::time::SystemTime::now()
+    SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
       .map_err(|error| CliExit::error(error.to_string()))?
       .as_secs(),
@@ -268,10 +264,10 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
     ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   match gate {
-    land_queue::MergeGate::Held => Ok(()),
-    land_queue::MergeGate::Ran(0) => Ok(()),
-    land_queue::MergeGate::Ran(code) => std::process::exit(code),
-    land_queue::MergeGate::Queued => {
+    MergeGate::Held => Ok(()),
+    MergeGate::Ran(0) => Ok(()),
+    MergeGate::Ran(code) => std::process::exit(code),
+    MergeGate::Queued => {
       eprintln!("queued: PR {pr} waits in the landing queue; its wake runs the merge when the turn comes");
       std::process::exit(QUEUED_EXIT);
     }
@@ -327,12 +323,12 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
     ))
     .map_err(|error| CliExit::error(format!("waiting for the turn of PR {pr} failed: {error:#}")))?;
   match acquired {
-    land_queue::Acquired::Held => {
+    Acquired::Held => {
       // The merge command's stdout carries its result, so the queue's own report goes to stderr.
       eprintln!("holding the turn for PR {pr} as {owner}");
       Ok(())
     }
-    land_queue::Acquired::BoundReached => {
+    Acquired::BoundReached => {
       eprintln!("PR {pr}: the turn did not come within {bound}s; the entry was removed and nothing was merged");
       std::process::exit(QUEUED_EXIT);
     }

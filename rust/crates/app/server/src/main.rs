@@ -46,11 +46,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::ServiceExt;
+use axum::extract::Request;
 use charliebot_agents::agent_environment::{self, AgentBaseEnvironment};
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::local_work_guard;
 use charliebot_agents::ssh_guard;
 use charliebot_compat::mimetypes::MimeTypes;
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::credentials::Credentials;
+use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
@@ -60,13 +65,16 @@ use charliebot_registry::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, 
 use charliebot_registry::startup_timing::StartupClock;
 use charliebot_registry::templating::Templating;
 use charliebot_registry::{FeatureContext, Registry, StartupState, StartupStop};
+use charliebot_session_api::api::ReadyClock;
 use charliebot_store::v1_sessions;
 use nix::sys::signal::{SigHandler, Signal};
+use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot::Receiver;
 
 use crate::buildinfo::BuildInfo;
 use crate::connection::ConnectionInfo;
-use crate::home_fence::FenceError;
+use crate::home_fence::{FenceError, HomeWriterFence};
 use crate::state::AppState;
 use crate::state::StaticMount;
 
@@ -140,7 +148,7 @@ fn main() -> ExitCode {
   let mut arguments = std::env::args_os().skip(1);
   match (arguments.next(), arguments.next()) {
     (None, None) => run_server(),
-    (Some(argument), None) if argument == std::ffi::OsStr::new("--check-config") => check_config(),
+    (Some(argument), None) if argument == OsStr::new("--check-config") => check_config(),
     _ => {
       eprintln!("Usage: charliebot-server [--check-config]");
       ExitCode::from(EXIT_USAGE)
@@ -210,7 +218,7 @@ fn run_server() -> ExitCode {
     }
   };
   logging::init();
-  let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
+  let runtime = Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
   runtime.block_on(run(repo_root, agent_base, use_inherited_listener, memory_accounting_log, runtime_lag_probe_log))
 }
 
@@ -378,11 +386,7 @@ async fn run(
     }
   };
   // The socket handshake reports its uptime from this instant, so a watched restart's return point is the readiness.
-  state
-    .features
-    .startup
-    .insert(charliebot_session_api::api::ReadyClock(std::time::Instant::now()))
-    .expect("the ready clock is inserted once, at readiness");
+  state.features.startup.insert(ReadyClock(Instant::now())).expect("the ready clock is inserted once, at readiness");
   // `server_ready` is logged after the ready-phase services start and after the bind.
   // The host_auth poller's 300 ms startup tail keeps its first state read after this line while preserving the stop
   // check: a boot stopped before readiness does not emit `server_ready`.
@@ -399,9 +403,7 @@ async fn run(
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
   runtime_lag_probe::start(runtime_lag_probe_log);
 
-  let service = axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<ConnectionInfo>(
-    app::build(state),
-  );
+  let service = ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
   let server = tokio::spawn(async move {
     axum::serve(listener, service)
@@ -425,7 +427,7 @@ async fn run(
 
 async fn finish_stop(
   lifespan: &mut Lifespan,
-  writer_fence: &mut home_fence::HomeWriterFence,
+  writer_fence: &mut HomeWriterFence,
   shutdown_started: Instant,
   reason: StopReason,
 ) -> ExitCode {
@@ -451,8 +453,8 @@ async fn finish_stop(
 
 async fn finish_boot_stop(
   lifespan: Option<&mut Lifespan>,
-  writer_fence: Option<&mut home_fence::HomeWriterFence>,
-  signal_receiver: tokio::sync::oneshot::Receiver<Signal>,
+  writer_fence: Option<&mut HomeWriterFence>,
+  signal_receiver: Receiver<Signal>,
 ) -> ExitCode {
   let received = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   let shutdown_started = Instant::now();
@@ -544,8 +546,8 @@ fn exit_by_signal(received: Signal) -> ExitCode {
 
 /// The two hot-reloaded files, loaded once at startup.
 struct StateParts {
-  config: Arc<charliebot_core::hot_reload::HotReload<config::CharlieBotConfig>>,
-  credentials: Arc<charliebot_core::hot_reload::HotReload<charliebot_core::credentials::Credentials>>,
+  config: Arc<HotReload<CharlieBotConfig>>,
+  credentials: Arc<HotReload<Credentials>>,
 }
 
 /// The checkout, read once, and the agent environment built from the process environment. The process environment

@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -18,7 +18,8 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::cgroup::{self, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_SWEEP_REMOVED_EVENT};
 use charliebot_core::config;
-use charliebot_core::credentials;
+use charliebot_core::config::CallClass;
+use charliebot_core::credentials::{self, CredentialValue};
 use charliebot_core::event_types;
 use charliebot_core::logline::{self, Row};
 use charliebot_core::paging;
@@ -26,7 +27,7 @@ use charliebot_core::text_repr;
 use charliebot_cron::seed::SCHEDULED_TASKS_KEY;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::layout;
-use charliebot_store::run_records;
+use charliebot_store::run_records::{self, RunDisplayState};
 use serde_json::{Value, json};
 
 use crate::commands::helper_shared::{exact_count, load_home_credentials, read_json};
@@ -137,9 +138,7 @@ fn read_text_lossy(path: &str) -> Result<String, String> {
 /// Whether one page of a runs response holds a queued or running run, then that page's next cursor.
 fn run_page_fields(value: &Value) -> Result<(bool, String), String> {
   let items = value.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
-  let active = items.iter().any(|item| {
-    run_records::RunDisplayState::parse(&run_state(item)).is_some_and(run_records::RunDisplayState::is_live)
-  });
+  let active = items.iter().any(|item| RunDisplayState::parse(&run_state(item)).is_some_and(RunDisplayState::is_live));
   Ok((active, or_default(value.get(paging::NEXT_CURSOR))))
 }
 
@@ -429,8 +428,8 @@ fn disable_cron_tasks(args: &[String]) -> Result<i32, String> {
 /// pick need not name one, so the trial reads this answer instead.
 fn endpoint_option(args: &[String]) -> Result<i32, String> {
   let [home, class] = arguments::<2>(args, "endpoint-option")?;
-  let class = config::CallClass::from_key(class).ok_or_else(|| {
-    let keys = config::CallClass::ALL.map(config::CallClass::key).join(", ");
+  let class = CallClass::from_key(class).ok_or_else(|| {
+    let keys = CallClass::ALL.map(CallClass::key).join(", ");
     format!("unknown call class '{class}'; the keys are {keys}")
   })?;
   let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
@@ -482,7 +481,7 @@ fn cli_exit_message(exit: &CliExit) -> String {
 fn credential_api_key(credentials_path: &str, section: &str) -> Result<Option<String>, String> {
   let home = Path::new(credentials_path).parent().ok_or_else(|| format!("{credentials_path} has no directory"))?;
   let credentials = load_home_credentials(home).map_err(|error| error.to_string())?;
-  Ok(credentials.get(section, credentials::API_KEY_FIELD).map(credentials::CredentialValue::value_str))
+  Ok(credentials.get(section, credentials::API_KEY_FIELD).map(CredentialValue::value_str))
 }
 
 fn credential_key(args: &[String]) -> Result<i32, String> {
@@ -507,7 +506,7 @@ fn free_port(args: &[String]) -> Result<i32, String> {
         drop(listener);
         return Ok(0);
       }
-      Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+      Err(error) if error.kind() == ErrorKind::AddrInUse => {}
       Err(error) => return Err(format!("binding 127.0.0.1:{port}: {error}")),
     }
   }

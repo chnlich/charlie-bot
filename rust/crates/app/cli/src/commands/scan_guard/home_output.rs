@@ -11,7 +11,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
   let is_shell = tool == event_types::SHELL_TOOL;
   let field = match tool {
-    event_types::SHELL_TOOL | "apply_patch" => "command",
+    event_types::SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
     event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
       event_types::TOOL_INPUT_FILE_PATH
     }
@@ -24,7 +24,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
   let home =
     paths::process_home().ok_or_else(|| "the process home is not set".to_string())?.to_string_lossy().into_owned();
-  if tool == "apply_patch" {
+  if tool == event_types::APPLY_PATCH_TOOL {
     let cwd = event
       .get("cwd")
       .and_then(Value::as_str)

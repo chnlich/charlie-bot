@@ -236,14 +236,8 @@ pub fn worktree_add_detached_args<'a>(path: &'a str, commit: &'a str) -> [&'a st
   ["worktree", "add", "--detach", path, commit]
 }
 
-/// The arguments that remove the worktree at `path`: `git worktree remove <path>`. Without `--force`, git refuses a
-/// worktree with modified tracked files or untracked files, and it makes that check at the moment of the removal.
-pub fn worktree_remove_args(path: &str) -> [&str; 3] {
-  ["worktree", "remove", path]
-}
-
 /// The arguments that remove the worktree at `path` even when it holds local changes: `git worktree remove --force
-/// <path>`.
+/// <path>`. Without `--force`, git refuses a worktree with modified tracked files or untracked files.
 pub fn worktree_remove_forced_args(path: &str) -> [&str; 4] {
   ["worktree", "remove", "--force", path]
 }
@@ -275,8 +269,7 @@ mod tests {
   }
 
   #[test]
-  fn the_worktree_remove_args_add_force_only_in_the_forced_form() {
-    assert_eq!(worktree_remove_args("/w/a"), ["worktree", "remove", "/w/a"]);
+  fn the_forced_worktree_remove_args_carry_the_force_flag() {
     assert_eq!(worktree_remove_forced_args("/w/a"), ["worktree", "remove", "--force", "/w/a"]);
   }
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_reservation::ReservationHandle;
-use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_registry::StartupState;
@@ -198,8 +198,10 @@ impl ClaudeCodeLifecycle {
   ) -> anyhow::Result<Launch> {
     let Placement { account, handle, .. } = placement;
     let mut backend_kwargs = Self::launch_args(ctx, relays == 0)?;
-    backend_kwargs
-      .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
+    backend_kwargs.insert(
+      CLAUDE_ACCOUNT_KWARG.to_string(),
+      json!({"label": account.label, (CONFIG_DIR_FIELD): account.config_dir}),
+    );
     let decision = Arc::new(Mutex::new(None));
     let account_label = account.label.clone();
     used.insert(account_label.clone());

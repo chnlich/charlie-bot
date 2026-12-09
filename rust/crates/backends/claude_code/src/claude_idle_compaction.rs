@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_agents::launch_loop::ChildEnvPolicy;
-use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::model_id;
@@ -320,7 +320,7 @@ pub fn build_idle_process(
 ) -> anyhow::Result<(Vec<String>, Env)> {
   let mut backend_kwargs = Map::new();
   backend_kwargs
-    .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
+    .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, (CONFIG_DIR_FIELD): account.config_dir}));
   backend_kwargs.insert("run_kind".to_string(), json!(identity.run_kind));
   backend_kwargs.insert("use_pre_tool_use_guards".to_string(), json!(false));
   let launch = LaunchArgs {

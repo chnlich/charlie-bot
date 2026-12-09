@@ -979,6 +979,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/registry",
     hint: "Use `charliebot_registry::backend::CLAUDE_ACCOUNT_FIELD`.",
   },
+  OwnerRow { name: "config_dir", owner: "infra/core", hint: "Use `charliebot_core::accounts::CONFIG_DIR_FIELD`." },
   OwnerRow {
     name: "stdout.log",
     owner: "runtime/store",

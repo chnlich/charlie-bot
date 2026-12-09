@@ -44,9 +44,9 @@ The request then gets each option from what the page shows at open.
 (8) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.
 (9) Which kind does the decision hold? Judge it from the request text, its context and its linked page, against the ACTION BOUNDARIES block. Answer with one line `KIND: <kind>`, where <kind> is one of: `takeoff` for the take off of a step that the ACTION BOUNDARIES block lists as high-consequence, or for an explicit user approval that a rule names; `user_action` for an action or a fact that only the user has; `review` for the review of a delivered product; `open_cause` for whether to pursue an open cause that an investigation stopped at; `other` for any other decision, such as a reversible wording, layout or design choice that the session settles by its goal.
 <!-- section: ask_optional_system_prompt -->
-You are a careful cold reader. Answer from the request text and context alone.
+You are a careful cold reader. Answer from the request text and context alone, and answer only the question below: leave the request's decision to the user.
 <!-- section: ask_optional -->
-(1) Read only the request text and context below. Quote verbatim any phrase stating that the user's reply or review is optional, or that work proceeds by default without waiting for a reply. Write none when no such phrase appears.
+(1) Read only the request text and context above. Quote verbatim any phrase that states the user's reply or review is optional, or that work proceeds by default without waiting for a reply. When no such phrase appears, answer with the single line `none`. When one or more appear, answer with one line per quoted phrase.
 <!-- section: reply_system_prompt -->
 You are a careful cold reader. Read the message for the user cold.
 <!-- section: reply_questions -->

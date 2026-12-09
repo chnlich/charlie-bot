@@ -2,9 +2,11 @@
 //!
 //! A cold-read answer numbers each reading of its question: `(1)`, `1.`, `（1）` or `1、`. A numbered line starts a
 //! reading, and a line without a number joins the reading before it. A one-question read is the exception: its answer
-//! may leave the number off, and its unnumbered lines are the reading of that one question. The reply check, the Now
-//! check, the optional-item check and the kind line of the ask check all read their labels here, so the format has one
-//! owner.
+//! may leave the number off, and its unnumbered lines are the reading of that one question. A one-question answer
+//! labels its question `(1)` or `（1）` only, so its `1.` and `1、` lines are list marks that stay in the reading before
+//! them. Markup around a label, such as bold marks, code ticks or a block-quote mark, does not change the label. The
+//! reply check, the Now check, the optional-item check and the kind line of the ask check all read their labels here,
+//! so the format has one owner.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
@@ -16,14 +18,12 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
   let mut readings: Vec<Vec<String>> = vec![Vec::new(); question_count];
   let mut active = None;
   for line in answer.lines() {
-    let trimmed = line.trim();
-    let labelled = (0..question_count).find_map(|index| {
-      number_labels(index + 1)
-        .into_iter()
-        .find_map(|label| trimmed.strip_prefix(label.as_str()).map(|rest| (index, rest)))
-    });
+    let labelled =
+      (0..question_count).find_map(|index| label_rest(line, index + 1, question_count > 1).map(|rest| (index, rest)));
+    let plain = plain_line(line);
+    let trimmed = plain.as_str();
     if let Some((index, rest)) = labelled {
-      readings[index].push(rest.trim().trim_start_matches([':', '：', '.']).trim().to_string());
+      readings[index].push(plain_line(rest).trim_start_matches([':', '：', '.']).trim().to_string());
       active = Some((index, readings[index].len() - 1));
     } else if let Some((index, reading)) = active
       && !trimmed.is_empty()
@@ -67,17 +67,24 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
 }
 
 /// The text after the number label of question `number` on `line`, for a line whose label may sit inside bold marks,
-/// as in `**(9)** KIND: takeoff`. `None` when the line does not start with that label. Only the kind line of the ask
-/// check reads it; `parse_questions` reads its labels without bold marks.
+/// as in `**(9)** KIND: takeoff`. `None` when the line does not start with that label. The kind line of the ask check
+/// reads it, and that answer numbers more than one question; `parse_questions` reads its labels by the same rule.
 pub fn strip_question_label(line: &str, number: usize) -> Option<&str> {
-  let unbolded = line.trim().trim_start_matches("**");
-  let rest = number_labels(number).into_iter().find_map(|label| unbolded.strip_prefix(label.as_str()))?;
-  Some(rest.trim_start_matches("**").trim_start())
+  label_rest(line, number, true)
 }
 
-/// The four labels of question `number`: `(1)`, `1.`, `（1）` and `1、`.
-fn number_labels(number: usize) -> [String; 4] {
-  [format!("({number})"), format!("{number}."), format!("（{number}）"), format!("{number}、")]
+/// The text after the label of question `number` on `line`, with the markup around the label skipped. `None` when the
+/// line does not start with a label of that question. `multi_question` says whether the answer numbers more than one
+/// question.
+fn label_rest(line: &str, number: usize, multi_question: bool) -> Option<&str> {
+  let body = line.trim_start_matches(is_label_markup);
+  let rest = reading_labels(number, multi_question).into_iter().find_map(|label| body.strip_prefix(label.as_str()))?;
+  Some(rest.trim_start_matches(is_label_markup))
+}
+
+/// Whether `c` is a space, a bold star, a code tick or a block-quote mark: the markup that may sit around a label.
+fn is_label_markup(c: char) -> bool {
+  c.is_whitespace() || matches!(c, '*' | '`' | '>')
 }
 
 /// The terms of a term-list answer: one term per line, or a lone `none` line when no term is listed. Each line is one
@@ -100,11 +107,44 @@ pub fn parse_term_list(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(terms)
 }
 
+/// The labels that open a reading of question `number`: `(1)` and `（1）`, and also `1.` and `1、` when the answer
+/// numbers more than one question.
+fn reading_labels(number: usize, multi_question: bool) -> Vec<String> {
+  let mut labels = vec![format!("({number})"), format!("（{number}）")];
+  if multi_question {
+    labels.extend([format!("{number}."), format!("{number}、")]);
+  }
+  labels
+}
+
+/// The characters that end a verdict clause: a line break and the clause delimiters.
+const VERDICT_END: [char; 11] = ['\n', '.', '!', '?', '。', '！', '？', ';', '；', ':', '：'];
+
+/// Whether a reading's verdict is none. The verdict is the first clause of the reading's first line, or the clause
+/// after a label colon, as in `引用：无` and `Quoted phrases: None.`. Text after the verdict explains it and does not
+/// change it.
 fn is_none_verdict(text: &str) -> bool {
-  let end = text.find(['.', '!', '?', '。', '！', '？', ';', '；', ':', '：']).unwrap_or(text.len());
-  let verdict = text[..end].trim();
+  let clause = verdict_clause(text);
+  if is_none_word(clause) {
+    return true;
+  }
+  text[clause.len()..].strip_prefix([':', '：']).is_some_and(|after| is_none_word(verdict_clause(after.trim_start())))
+}
+
+/// The text of `text` up to its first verdict delimiter or line break.
+fn verdict_clause(text: &str) -> &str {
+  &text[..text.find(VERDICT_END).unwrap_or(text.len())]
+}
+
+fn is_none_word(clause: &str) -> bool {
+  let verdict = clause.trim();
   let lower = verdict.to_ascii_lowercase();
   lower == "none" || lower == "no" || verdict == "无" || verdict == "没有"
+}
+
+/// The line with its bold stars, code ticks and block-quote mark removed, so that each label reads as plain text.
+fn plain_line(line: &str) -> String {
+  line.replace(['*', '`'], "").trim().trim_start_matches('>').trim().to_string()
 }
 
 #[cfg(test)]
@@ -187,6 +227,19 @@ mod tests {
   }
 
   #[test]
+  fn findings_parser_reads_a_none_verdict_and_a_label_behind_bold_marks() {
+    let none_answers =
+      ["**引用：** 无", "**(1) 无。** 请求文本里没有。", "**Quoted phrases:** None.", "**(1)** none", "引用：\nnone"];
+    for answer in none_answers {
+      assert!(parse_questions(answer, 1).unwrap()[0].is_empty(), "{answer}");
+    }
+    assert_eq!(
+      parse_questions("**(1)** \"Please approve the change.\"\n**(2)** none.", NOW_QUESTION_COUNT).unwrap(),
+      vec![vec!["\"Please approve the change.\"".to_string()], Vec::<String>::new()]
+    );
+  }
+
+  #[test]
   fn findings_parser_keeps_a_finding_when_a_later_sentence_says_none() {
     let answer = r#"(1) 有三个：一是 "session" stands bare. None.
 (2) none
@@ -218,6 +271,10 @@ mod tests {
       vec![vec!["The review is optional".to_string()]]
     );
     assert_eq!(parse_questions("(1) none", 1).unwrap(), vec![Vec::<String>::new()]);
+    assert_eq!(
+      parse_questions("None.\n1. The text says nothing.\n2. Nothing is optional.", 1).unwrap(),
+      vec![Vec::<String>::new()]
+    );
     assert!(parse_questions("None.\n(1) The review is optional.", 1).is_err());
   }
 

@@ -35,7 +35,8 @@ pub async fn probe(host: &CliHost, item: &Value) -> anyhow::Result<LightProbe> {
   cold_read::run_probe(host, &probe_input(item, &questions), &system_prompt).await
 }
 
-/// The verbatim phrases that a probe answer quotes, in order. An answer that reads `none` quotes none.
+/// The verbatim phrases that a probe answer quotes, in order. A reading whose verdict is none quotes none, whatever
+/// explanation follows the verdict. Any other reading is read as a quoted phrase.
 pub fn findings(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(cold_read_answer::parse_questions(answer, QUESTION_COUNT)?.concat())
 }
@@ -87,6 +88,57 @@ mod tests {
       findings("(1) proceeds by default without waiting for a reply").unwrap(),
       ["proceeds by default without waiting for a reply"]
     );
+  }
+
+  /// The gate result that one captured answer must give.
+  enum Gate {
+    /// The answer quotes no phrase: the item passes the gate.
+    Pass,
+    /// The answer's findings include a phrase that contains this text.
+    Refuses(&'static str),
+  }
+
+  /// The 14 answers that the live probe gave on the previous prompt, each with the result the gate must give. Items 1-6
+  /// are the Chinese takeoff items. The 10 answers that state none pass: 9 lead with a none verdict behind a label or
+  /// bold marks, and p2-i4 leads with `None.` and then explains. The 2 answers that choose an option refuse: they are
+  /// off the fixed shape, so their text reads as a quoted phrase, and the gate cannot tell an option choice from a
+  /// quote. Item 7 quotes the default-proceed phrase and refuses.
+  const CAPTURED: [(&str, &str, Gate); 14] = [
+    ("p1-i1", include_str!("../tests/fixtures/optional_answers/answer-p1-i1.txt"), Gate::Pass),
+    ("p1-i2", include_str!("../tests/fixtures/optional_answers/answer-p1-i2.txt"), Gate::Pass),
+    ("p1-i3", include_str!("../tests/fixtures/optional_answers/answer-p1-i3.txt"), Gate::Refuses("选方案 B")),
+    ("p1-i4", include_str!("../tests/fixtures/optional_answers/answer-p1-i4.txt"), Gate::Pass),
+    ("p1-i5", include_str!("../tests/fixtures/optional_answers/answer-p1-i5.txt"), Gate::Pass),
+    ("p1-i6", include_str!("../tests/fixtures/optional_answers/answer-p1-i6.txt"), Gate::Pass),
+    (
+      "p1-i7",
+      include_str!("../tests/fixtures/optional_answers/answer-p1-i7.txt"),
+      Gate::Refuses("若你不回复，就按现有配置上线"),
+    ),
+    ("p2-i1", include_str!("../tests/fixtures/optional_answers/answer-p2-i1.txt"), Gate::Pass),
+    ("p2-i2", include_str!("../tests/fixtures/optional_answers/answer-p2-i2.txt"), Gate::Pass),
+    ("p2-i3", include_str!("../tests/fixtures/optional_answers/answer-p2-i3.txt"), Gate::Refuses("选择方案 B")),
+    ("p2-i4", include_str!("../tests/fixtures/optional_answers/answer-p2-i4.txt"), Gate::Pass),
+    ("p2-i5", include_str!("../tests/fixtures/optional_answers/answer-p2-i5.txt"), Gate::Pass),
+    ("p2-i6", include_str!("../tests/fixtures/optional_answers/answer-p2-i6.txt"), Gate::Pass),
+    (
+      "p2-i7",
+      include_str!("../tests/fixtures/optional_answers/answer-p2-i7.txt"),
+      Gate::Refuses("若你不回复，就按现有配置上线"),
+    ),
+  ];
+
+  #[test]
+  fn every_captured_answer_gets_the_gate_result_its_case_sets() {
+    for (item, answer, gate) in CAPTURED {
+      let found = findings(answer).unwrap_or_else(|error| panic!("{item}: {error:#}"));
+      match gate {
+        Gate::Pass => assert!(found.is_empty(), "{item}: {found:?}"),
+        Gate::Refuses(phrase) => {
+          assert!(found.iter().any(|finding| finding.contains(phrase)), "{item}: {found:?}");
+        }
+      }
+    }
   }
 
   #[test]

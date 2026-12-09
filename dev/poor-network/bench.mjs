@@ -99,6 +99,9 @@ function parseScenarioRepetitions(text, scenarios) {
 // targets, which take turns until their bootstrap reaches the live view's size. The last index is the row whose status
 // churns, which the background load keeps idle in size.
 const STUB_BACKEND_ID = 'charlie-code-release-trial';
+// The switch of the worker record (worker-records.mjs). At 1, scenario 1's rep holds the workerTransfers and
+// workerLifecycle lists. At 0, the rep has neither, and the browser sends no ServiceWorker command.
+const ENABLE_WORKER_TRANSFER_RECORD = 0;
 const SEED_TIMEOUT_MS = 120000;
 const FIRST_SIZED_INDEX = 6;
 const MAX_SIZING_TURNS = 30;
@@ -110,6 +113,7 @@ function parseArgs(argv) {
     openConditions: OPEN_CONDITIONS.join(','),
     openCpuRate: undefined,
     mode: 'measure',
+    enableWorkerTransferRecord: ENABLE_WORKER_TRANSFER_RECORD,
   };
   const flags = {
     '--side': 'side',
@@ -131,6 +135,7 @@ function parseArgs(argv) {
     '--expect-targets': 'expectTargets',
     '--lock-wait': 'lockWait',
     '--foryou-shots-dir': 'foryouShotsDir',
+    '--enable-worker-transfer-record': 'enableWorkerTransferRecord',
   };
   for (let index = 0; index < argv.length; index += 2) {
     const key = flags[argv[index]];
@@ -155,6 +160,10 @@ function parseArgs(argv) {
   if (!['measure', 'seed'].includes(args.mode)) {
     throw new Error(`--mode must be measure or seed, got ${args.mode}`);
   }
+  if (!['0', '1'].includes(String(args.enableWorkerTransferRecord))) {
+    throw new Error(`--enable-worker-transfer-record must be 0 or 1, got ${args.enableWorkerTransferRecord}`);
+  }
+  args.enableWorkerTransferRecord = String(args.enableWorkerTransferRecord) === '1';
   args.repetitions = Number(args.repetitions);
   args.scenarioRepetitions = parseScenarioRepetitions(args.scenarioRepetitions ?? '', args.scenarios);
   if (!/^[1-9][0-9]*$/.test(args.lockWait)) {
@@ -449,6 +458,7 @@ async function main() {
     expectedTargets: args.expectTargets === undefined
       ? null
       : expectedTargetsFrom(JSON.parse(fs.readFileSync(args.expectTargets, 'utf8')).open),
+    enableWorkerTransferRecord: args.enableWorkerTransferRecord,
   };
   const results = Object.fromEntries([...Object.keys(SCENARIOS), FOR_YOU_SCENARIO].map((name) => [name, []]));
   // The open scenario fills this object cell by cell, so a failure part-way leaves the cells measured so far.

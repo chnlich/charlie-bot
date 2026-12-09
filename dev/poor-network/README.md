@@ -263,6 +263,25 @@ repetition out of the held metric, so the metric counts the timed repetitions on
 Every held repetition writes Chrome's network log to `held-netlog-<side>-<repetition>.json` in the run's evidence
 directory, timed or not. The other scenarios' waits still count a failed request as settled.
 
+## Worker transfer record (`--enable-worker-transfer-record 1`)
+
+With `--enable-worker-transfer-record 1`, scenario 1's rep holds two lists beside its other keys. `workerTransfers`
+has one row per request the page's service worker sent since it attached: `startMs` and `endMs` in milliseconds from the
+window's start (`endMs` is null while the transfer is open at the window's end), `bytes`, `status`, `route` (the route
+template of the request, written as the byte keys write it) and `path`. `path` is a closed tag: `install`, `warm`,
+`answerFile`, `navigationFallback` or `refresh` name the product function that issued the request; `other` means its
+stack names no such function; `no-stack` means it carries no stack. `workerLifecycle` has one row per worker event,
+`{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort` or `worker-restart`. No row holds a URL, an id,
+a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. At 0 the rep has
+neither key, the browser sends no `ServiceWorker` command, and the measured window makes no extra call. Warm is captured
+on scenario 1's visible tab only. Stored traces also write each socket URL as its route template
+(`GET /ws/sessions/{id}?{param}`), so the access key in a socket's `token=` never reaches a stored trace.
+
+Known limits: install and activate come from the CDP `ServiceWorker` events that arrive once `ServiceWorker.enable` is
+sent. No run has captured one yet, so both stay unverified until the first run. Abort is a proxy: it counts an
+`ERR_ABORTED` on an install or warm transfer, not the page's decision to abort. Worker restart is partial: it counts a
+second service-worker target of the origin, and a version update creates one too.
+
 ## Scenarios 4 to 7 have no background
 
 Scenarios 1 to 3 share one repetition: the background load runs, the proxy counts its bytes, and the switch and the

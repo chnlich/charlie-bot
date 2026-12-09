@@ -14,8 +14,9 @@ import { assertNoCredentialTexts, frameTextRecords, windowBytes } from './byte-r
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
-import { Tabs, pollFor, sleep, waitFor } from './tabs.mjs';
+import { PAGE_REPORT_BINDING, Tabs, pollFor, sleep, waitFor } from './tabs.mjs';
 import { displayedNoticeBytes } from './turn-end-notice.mjs';
+import { workerRecordFields, workerWarmInit } from './worker-records.mjs';
 
 // Bytes per millisecond of the link: 12.5 KB/s.
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
@@ -89,9 +90,12 @@ async function withCleanup(body, cleanup) {
 
 // One repetition's browser, proxy and tabs, torn down on every path. `initScript`, when given, runs in each document of
 // the first tab before the page's own scripts. One fresh browser profile behind one fresh proxy, with the tabs
-// `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. Exported for the For-you
+// `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. `reportBinding`, when true,
+// adds the page report binding to the first tab, so its init script can report through it. Exported for the For-you
 // scenario's first-open cells, which need a fresh profile that has opened no page yet.
-export async function withLink(ctx, label, tabNames, body, initScript = null, { netLogPath = null } = {}) {
+export async function withLink(
+  ctx, label, tabNames, body, initScript = null, { netLogPath = null, reportBinding = false } = {},
+) {
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: ctx.frontPort } });
   const proxyPort = await proxy.start();
   const profile = `${ctx.runDir}/profile-${label}-${randomTag()}`;
@@ -108,13 +112,21 @@ export async function withLink(ctx, label, tabNames, body, initScript = null, { 
     ctx.chromeVersion = browser.version;
     try {
       const tabs = new Tabs({
-        browser, assets: ctx.assets, accessKey: ctx.api.accessKey, origin: ctx.origin, cdn: 'local',
+        browser,
+        assets: ctx.assets,
+        accessKey: ctx.api.accessKey,
+        origin: ctx.origin,
+        cdn: 'local',
+        enableWorkerTransferRecord: ctx.enableWorkerTransferRecord,
       });
       const opened = [];
       for (const [index, name] of tabNames.entries()) {
         // The first tab is the one the scenario shows. The others open in the background, so showing the first needs
         // no visibility change to reach them.
         opened.push(await tabs.open(name, index === 0 ? initScript : null, { background: index > 0 }));
+      }
+      if (reportBinding) {
+        await opened[0].page.send('Runtime.addBinding', { name: PAGE_REPORT_BINDING });
       }
       return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
     } finally {
@@ -345,8 +357,10 @@ async function clickDuringListRefresh(tab, sessionId) {
 // broadcasts and the trigger churn it does not. The visible tab shows the sidebar view `filter` (null: the Workspace);
 // the hidden tabs show the Workspace. `body` runs inside the load, which ends on every path. Exported for the
 // For-you scenario's switch cells, which measure under the same load the diagnostic run they replace used.
-export async function withBackground(ctx, { label, filter, renamed, churn }, body) {
+// `workerRecord` adds the warm capture to the visible tab, for scenario 1's worker record. Other callers keep it off.
+export async function withBackground(ctx, { label, filter, renamed, churn, workerRecord = false }, body) {
   const { api, sessions } = ctx;
+  const warmInit = workerRecord ? workerWarmInit(PAGE_REPORT_BINDING) : null;
   return withLink(ctx, label, ['visible', 'hidden-1', 'hidden-2'], async ({ proxy, tabs, tab, hidden }) => {
     const open = sessions.open;
     tab.keepBodies(ENDPOINTS.status);
@@ -375,7 +389,7 @@ export async function withBackground(ctx, { label, filter, renamed, churn }, bod
       await driver.stop();
       await api.cancelRuns(running);
     });
-  });
+  }, warmInit, { reportBinding: workerRecord });
 }
 
 // The roles the report names a changed row by: the churned row, the session the held turn runs in, and the open chat.
@@ -389,8 +403,8 @@ function churnRoles(sessions, churnId) {
 }
 
 // Scenario 1: bytes per minute at the proxy, each direction, over one task-tree window, with the received bytes split
-// by endpoint and the visible tab's status polls.
-async function measureWindow(proxy, tab, roles) {
+// by endpoint and the visible tab's status polls. `workerRecord` adds the worker's two lists, read at the window's end.
+async function measureWindow(proxy, tab, roles, workerRecord) {
   // The sidebar spinner counters run over the same window as the byte counts: the visible tab's full sidebar
   // repaints and spinner restarts while the turn runs.
   await tab.installSidebarProbe();
@@ -404,9 +418,10 @@ async function measureWindow(proxy, tab, roles) {
   const minutes = (windowEnd - windowStart) / 60000;
   const received = ((afterWindow.received - beforeWindow.received) / 1000) / minutes;
   const sent = ((afterWindow.sent - beforeWindow.sent) / 1000) / minutes;
-  const bytes = windowBytes({
-    context: tab.recordContext(), tunnelsBefore, tunnelsAfter, startAt: windowStart, endAt: windowEnd,
-  });
+  const context = tab.recordContext();
+  const bytes = windowBytes({ context, tunnelsBefore, tunnelsAfter, startAt: windowStart, endAt: windowEnd });
+  // The worker lists are read here, before the first await, so they and the byte counts read the same instant.
+  const workerFields = workerRecord ? workerRecordFields(context, windowStart) : {};
   await tab.bodiesRead();
   const probe = await tab.sidebarProbeCounts();
   return {
@@ -420,6 +435,7 @@ async function measureWindow(proxy, tab, roles) {
       restartsPerMin: probe.restarts / minutes,
     },
     sentKbPerMin: sent,
+    ...workerFields,
   };
 }
 
@@ -427,8 +443,10 @@ async function measureWindow(proxy, tab, roles) {
 export async function backgroundRep(ctx, repetition) {
   const { api, sessions } = ctx;
   const processing = await serverProcessingMs(ctx, sessions.probes);
-  return withBackground(ctx, { label: 'background', filter: null, renamed: null }, async ({ proxy, tab }) => {
-    const window = await measureWindow(proxy, tab, churnRoles(sessions, sessions.churn.id));
+  const workerRecord = ctx.enableWorkerTransferRecord;
+  const options = { label: 'background', filter: null, renamed: null, workerRecord };
+  return withBackground(ctx, options, async ({ proxy, tab }) => {
+    const window = await measureWindow(proxy, tab, churnRoles(sessions, sessions.churn.id), workerRecord);
 
     // Scenario 2: click to rendered, for a session that this page has not loaded. Every repetition's send adds messages
     // to this session; this repetition's turn is the newest one, so its reply is the newest text the switch's first
@@ -590,7 +608,7 @@ export function viewBackgroundRep(filter) {
           throw new Error(`the visible tab does not show the ${filter} view`);
         }
         return {
-          ...(await measureWindow(proxy, tab, churnRoles(ctx.sessions, view.churn))),
+          ...(await measureWindow(proxy, tab, churnRoles(ctx.sessions, view.churn), false)),
           viewRowsPainted: painted,
         };
       });

@@ -96,9 +96,10 @@ const TOKEN_QUERY = /([?&]token=)[^&#]*/g;
 
 // The URL with each `token` query value replaced by the marker `REDACTED`. The path and every other part of the URL
 // stay as they are, so a reader that matches the session id in a URL still matches it. Each URL a tab stores passes
-// through this function when the tab captures it, so no stored trace holds an access key.
+// through this function when the tab captures it, so no stored trace holds an access key. An absent URL stays absent,
+// as the base commit stored it; a value that is not a string still throws.
 export function redactTokenQuery(url) {
-  return url.replace(TOKEN_QUERY, '$1REDACTED');
+  return url?.replace(TOKEN_QUERY, '$1REDACTED');
 }
 
 // The binding a measured page reports through: `window[PAGE_REPORT_BINDING](json)` hands the tab one JSON report. A

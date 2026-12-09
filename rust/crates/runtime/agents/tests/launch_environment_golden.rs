@@ -86,7 +86,10 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
           launch_loop::build_child_env(&base.values, &registry, ChildEnvPolicy::Inherited, None, &Env::new());
         backend.prepare_env(inherited).unwrap()
       }
-      "cli-native-one-shot" if case.backend_type == "cc-claude" => base.values.clone(),
+      // The golden option names no account, so the one-shot runs on no account directory.
+      "cli-native-one-shot" if case.backend_type == "cc-claude" => {
+        claude_code::one_shot_env_from(None, &base.values).unwrap()
+      }
       "cli-native-one-shot" if case.backend_type == "codex" => backend.prepare_env(base.values.clone()).unwrap(),
       "manager-turn" => {
         let overlay = Env::from([

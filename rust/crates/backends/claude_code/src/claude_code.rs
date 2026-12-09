@@ -345,27 +345,7 @@ impl ClaudeCodeBackend {
     let headless = claude_launch::headless_claude_env(self.run_kind, &env);
     let mut env = without_gateway_env(&env);
     env.extend(headless);
-    self.insert_config_dir(&mut env)?;
-    Ok(env)
-  }
-
-  /// Point `CLAUDE_CONFIG_DIR` at the entry's account directory, when the entry names one.
-  fn insert_config_dir(&self, env: &mut Env) -> anyhow::Result<()> {
-    if let Some(config_dir) = &self.claude_config_dir {
-      let home = env.get(HOME_ENV).map(String::as_str);
-      env.insert(
-        login_dirs::CLAUDE_CONFIG_DIR_ENV.to_string(),
-        login_dirs::config_dir_path(config_dir, home)?.to_string_lossy().into_owned(),
-      );
-    }
-    Ok(())
-  }
-
-  /// The one-shot environment: the base environment without the gateway variables, on the entry's account directory,
-  /// so a one-shot answers from the account its runs use.
-  fn one_shot_env(&self, base_env: &Env) -> anyhow::Result<Env> {
-    let mut env = without_gateway_env(base_env);
-    self.insert_config_dir(&mut env)?;
+    insert_config_dir(self.claude_config_dir.as_deref(), &mut env)?;
     Ok(env)
   }
 
@@ -390,7 +370,7 @@ impl ClaudeCodeBackend {
   ) -> anyhow::Result<String> {
     let system_file = SystemPromptFile::write(system)?;
     let command = self.one_shot_command(&system_file.path);
-    let env = self.one_shot_env(base_env)?;
+    let env = one_shot_env_from(self.claude_config_dir.as_deref(), base_env)?;
     run_one_shot_process(&command, &env, prompt, timeout, self.cgroup_session_id.as_deref(), &self.cgroup_config).await
   }
 }
@@ -600,6 +580,28 @@ pub fn without_gateway_env(env: &Env) -> Env {
     .filter(|(name, _)| !GATEWAY_ENDPOINT_ENV_NAMES.contains(&name.as_str()))
     .map(|(name, value)| (name.clone(), value.clone()))
     .collect()
+}
+
+/// The one-shot environment of an entry whose account directory is `claude_config_dir`: the base environment without
+/// the gateway variables, with the request variables of every Claude Code launch, on that account directory, so a
+/// one-shot answers from the account its runs use.
+pub fn one_shot_env_from(claude_config_dir: Option<&str>, base_env: &Env) -> anyhow::Result<Env> {
+  let mut env = without_gateway_env(base_env);
+  claude_launch::insert_request_env(&mut env);
+  insert_config_dir(claude_config_dir, &mut env)?;
+  Ok(env)
+}
+
+/// Point `CLAUDE_CONFIG_DIR` at an entry's account directory, when the entry names one.
+fn insert_config_dir(claude_config_dir: Option<&str>, env: &mut Env) -> anyhow::Result<()> {
+  if let Some(config_dir) = claude_config_dir {
+    let home = env.get(HOME_ENV).map(String::as_str);
+    env.insert(
+      login_dirs::CLAUDE_CONFIG_DIR_ENV.to_string(),
+      login_dirs::config_dir_path(config_dir, home)?.to_string_lossy().into_owned(),
+    );
+  }
+  Ok(())
 }
 
 /// The `--mcp-config` value that mounts the server's web search tool over HTTP. The bearer names the run-token
@@ -1384,10 +1386,21 @@ mod tests {
     assert_eq!(result["BASH_DEFAULT_TIMEOUT_MS"], "900000");
     assert_eq!(result["BASH_MAX_TIMEOUT_MS"], "900000");
     assert_eq!(result["API_TIMEOUT_MS"], "600000");
+    assert_eq!(result["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
     assert_eq!(result["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"], "1");
     assert_eq!(result[claude_launch::AUTO_COMPACT_WINDOW_ENV], "300000");
     assert_eq!(result["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "0.7");
     assert!(!result.contains_key(claude_launch::SIMPLE_SYSTEM_PROMPT_ENV));
+  }
+
+  /// A one-shot `claude -p` call reads the request variables of every Claude Code launch from the same owner as a
+  /// run, so a stream break ends it with an error instead of a non-streamed re-send.
+  #[test]
+  fn one_shot_environment_carries_the_request_variables_of_every_launch() {
+    let env = one_shot_env_from(None, &Env::from([("PATH".to_string(), "/synthetic/bin".to_string())])).unwrap();
+    assert_eq!(env["API_TIMEOUT_MS"], "600000");
+    assert_eq!(env["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
+    assert_eq!(env["PATH"], "/synthetic/bin");
   }
 
   #[test]

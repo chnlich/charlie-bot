@@ -254,19 +254,28 @@ fn headless_claude_settings_for(
   Ok(settings)
 }
 
+/// Set the request variables that every Claude Code launch carries: headless turns, compaction calls and one-shot
+/// `claude -p` calls. This is the one owner of them.
+pub fn insert_request_env(env: &mut Env) {
+  // Claude Code's own request limit, in ms: it sits above the 540 s per-request timeout that the aigw options ask
+  // the gateway for (`x-litellm-timeout`), so the gateway's answer or 408 arrives before Claude Code gives up.
+  // Streamed calls keep the 600 s that Claude Code already applies to them.
+  env.insert("API_TIMEOUT_MS".to_string(), "600000".to_string());
+  // Keep at 1: a streamed call that breaks mid-reply must end the call with an error. Without it, Claude Code
+  // re-sends the request as a non-streamed call, which hides the break.
+  env.insert("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK".to_string(), "1".to_string());
+}
+
 /// Build the Claude headless environment from the server snapshot and run kind.
 pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
   let mut result = Env::from([
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(), "1".to_string()),
     ("BASH_DEFAULT_TIMEOUT_MS".to_string(), "900000".to_string()),
     ("BASH_MAX_TIMEOUT_MS".to_string(), "900000".to_string()),
-    // Claude Code's own request limit, in ms: it sits above the 540 s per-request timeout that the aigw options ask
-    // the gateway for (`x-litellm-timeout`), so the gateway's answer or 408 arrives before Claude Code gives up.
-    // Streamed calls keep the 600 s that Claude Code already applies to them.
-    ("API_TIMEOUT_MS".to_string(), "600000".to_string()),
     ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL".to_string(), "1".to_string()),
     (AUTO_COMPACT_WINDOW_ENV.to_string(), declared_window_by_run_kind(run_kind).to_string()),
   ]);
+  insert_request_env(&mut result);
   for name in HEADLESS_FORWARDED_ENV {
     if let Some(value) = source.get(name) {
       result.insert(name.to_string(), value.clone());

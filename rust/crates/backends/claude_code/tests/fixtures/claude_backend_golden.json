@@ -22,6 +22,7 @@
         "BASH_MAX_TIMEOUT_MS": "900000",
         "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000"
       },
       "stdin": "fresh prompt",
@@ -53,6 +54,7 @@
         "BASH_MAX_TIMEOUT_MS": "900000",
         "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000"
       },
       "stdin": "resume prompt",
@@ -86,6 +88,7 @@
         "BASH_MAX_TIMEOUT_MS": "900000",
         "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000"
       },
       "stdin": "task prompt",
@@ -119,6 +122,7 @@
         "BASH_MAX_TIMEOUT_MS": "900000",
         "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
         "CLAUDE_CONFIG_DIR": "$HOME/accounts/one"
       },
@@ -148,7 +152,8 @@
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
         "API_TIMEOUT_MS": "600000",
-        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1"
       },
       "stdin": "host env prompt",
       "instructions_target": [

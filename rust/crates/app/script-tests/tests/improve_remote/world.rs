@@ -957,6 +957,7 @@ impl World {
       "trial-serve-units.sh",
       "round-tmpdir.sh",
       "round-merge.sh",
+      "commit-bin.sh",
       "round-merge-off.txt",
       "member_kinds.txt",
       "gh-shim.sh",
@@ -1657,6 +1658,7 @@ impl World {
     harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-memory.sh"), &launch.join("round-memory.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-merge.sh"), &launch.join("round-merge.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/commit-bin.sh"), &launch.join("commit-bin.sh"));
     fs::write(launch.join("enable-round-merge"), "1\n").expect("the launch's round-merge switch");
     harness::copy_file(&self.resolve_answer, &launch.join("review/option.json"));
     harness::copy_file(&self.probe_answer, &launch.join("probe/option.json"));

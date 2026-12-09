@@ -1,5 +1,6 @@
 // Tests of the one kit entry that runs a trial side outside a round (dev/improve/side-outside-round.sh): each required
-// input refuses by name with exit 2 before anything starts, and a run on a host other than the round host refuses. Also
+// input refuses by name with exit 2 before anything starts, and a run on a host other than the round host refuses, and so
+// does a live kit without its trial script. Also
 // tests of the side environment's owner (dev/improve/side-env.sh): it exports the values its callers pass, composes the
 // PATH in order, and refuses an incomplete set by name. The round's own environment is pinned by the improve_remote
 // golden, which a round run produces, not by this file.
@@ -181,6 +182,42 @@ test('the entry refuses to run on a host other than the round host, and starts n
     assert.equal(run.status, 2, `want exit 2, got ${run.status}: ${run.stderr}`);
     assert.match(run.stderr, /improve round host/, run.stderr);
     assertNothingStarted(f);
+  } finally {
+    cleanup(f);
+  }
+});
+
+const LIVE_REVISION = '0123456789abcdef0123456789abcdef01234567';
+
+// The round host under the fixture's HOME: the round profile home with its leak patterns file, and the live revision's
+// charliebot link and kit. The kit holds the files the entry checks before its kit check, and not scripts/release/trial.sh.
+function roundHost(f) {
+  const runner = path.join(f.home, 'improve', 'runner');
+  const bin = path.join(runner, 'bin');
+  const liveDir = path.join(bin, LIVE_REVISION);
+  fs.mkdirSync(path.join(f.home, 'improve', 'home'), { recursive: true });
+  fs.writeFileSync(path.join(f.home, 'improve', 'home', 'skills_leak_patterns.local.txt'), '');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, `charliebot-${LIVE_REVISION}`), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.symlinkSync(`charliebot-${LIVE_REVISION}`, path.join(bin, 'charliebot'));
+  fs.mkdirSync(liveDir);
+  fs.symlinkSync(`../charliebot-${LIVE_REVISION}`, path.join(liveDir, 'charliebot'));
+  fs.mkdirSync(path.join(liveDir, 'kit', 'dev', 'improve'), { recursive: true });
+  fs.writeFileSync(path.join(liveDir, 'kit', 'dev', 'improve', 'github-post.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(liveDir, 'kit', 'dev', 'improve', 'trial-side.sh'), '');
+  return path.join(liveDir, 'kit', 'scripts', 'release', 'trial.sh');
+}
+
+test('the entry refuses a live kit without scripts/release/trial.sh by name with exit 2, and starts nothing', () => {
+  const f = fixture();
+  try {
+    const trial = roundHost(f);
+    const run = runEntry(f, baseArgs(f, 'first-screen', firstScreen(f)));
+    assert.equal(run.status, 2, `want exit 2, got ${run.status}: ${run.stderr}`);
+    assert.ok(run.stderr.includes(`has no trial.sh: ${trial}`), `the refusal does not name ${trial}: ${run.stderr}`);
+    const calls = fs.existsSync(f.log) ? fs.readFileSync(f.log, 'utf8') : '';
+    assert.equal(calls, '', `a command started on a refused run:\n${calls}`);
+    assert.equal(fs.existsSync(f.out), false, 'a refused run wrote the timeline file');
   } finally {
     cleanup(f);
   }

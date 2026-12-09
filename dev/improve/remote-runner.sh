@@ -533,7 +533,7 @@ sweep_launch_files() {
 # checkout the runner owns. Their build inputs are the runner's own too: CARGO_HOME, TMPDIR, and the
 # origin that the launcher sent from the runtime clone. No round's write allow-list covers any of
 # them, so a round cannot change the code that runs outside its boundary. The kit, the dev/ tree
-# of the same commit, is copied beside them by install_commit_kit.
+# of the same commit, is copied beside them by install_commit_bin (commit-bin.sh).
 #
 # The directions start in a burst after a release, so two rounds can need the same missing commit at
 # once. Every write below -- the clone, its fetch and checkout, the cargo build, the target
@@ -555,7 +555,7 @@ ensure_cli() {
   flock "$lock_fd" || fail 1 "cannot lock the runner's build state: $RUNNER_ROOT/build.lock"
   mkdir -p -- "$bin_dir" "$RUNNER_ROOT/cargo-home" "$RUNNER_ROOT/tmp"
   if [[ ! -x $cli || ! -x $sandbox || ! -x $mock_home ]]; then
-    ensure_runner_checkout
+    ensure_runner_checkout "$(cat -- "$LAUNCH_DIR/origin")"
     git -C "$checkout" fetch --quiet origin "$commit" || fail 1 "cannot fetch commit $commit into $checkout"
     git -C "$checkout" -c advice.detachedHead=false checkout --quiet --detach "$commit" \
       || fail 1 "cannot check out commit $commit in $checkout"
@@ -581,52 +581,11 @@ ensure_cli() {
   ln -sfn -- "../mock-home-$commit" "$commit_bin/mock-home"
   # The round's gh shim and the scanner it runs come from this commit, so a round checks its writes with the code of
   # the CLI it runs. The kit, the dev/ and scripts/release/ trees of this commit, is the code the round reads and runs,
-  # and the skills, the skills/ tree of this commit, are the rule text it reads. Both are copied once per commit: a later
-  # round cannot change the copy that a live round runs.
-  if [[ ! -f $commit_bin/gh || ! -f $commit_bin/check-skills-host-leak.sh || ! -f $commit_bin/leak-patterns.sh \
-    || ! -d $commit_bin/kit/dev || ! -d $commit_bin/kit/scripts/release || ! -d $commit_bin/skills ]]; then
-    ensure_runner_checkout
-    git -C "$checkout" fetch --quiet "$(cat -- "$LAUNCH_DIR/origin")" "$commit" \
-      || fail 1 "cannot fetch commit $commit from the launcher's origin into $checkout"
-    install_commit_file "$commit" dev/improve/gh-shim.sh "$commit_bin/gh" 755
-    install_commit_file "$commit" dev/check-skills-host-leak.sh "$commit_bin/check-skills-host-leak.sh" 755
-    install_commit_file "$commit" dev/leak-patterns.sh "$commit_bin/leak-patterns.sh" 644
-    install_commit_tree "$commit" dev "$commit_bin/kit/dev"
-    install_commit_tree "$commit" scripts/release "$commit_bin/kit/scripts/release"
-    install_commit_tree "$commit" skills "$commit_bin/skills"
-  fi
+  # and the skills, the skills/ tree of this commit, are the rule text it reads. Each part is copied once per commit, and
+  # a part that the bin holds stays as it is: a later round cannot change a copy that a live round runs.
+  install_commit_bin "$commit" "$commit_bin" "$(cat -- "$LAUNCH_DIR/origin")"
   prune_commit_entries "$commit"
   flock -u "$lock_fd"
-}
-
-# The runner's checkout, cloned from the launcher's origin on the first use. The checkout only builds the round tools.
-ensure_runner_checkout() {
-  if [[ ! -d $RUNNER_ROOT/charlie-bot/.git ]]; then
-    git -C "$HOME_DIR" clone --quiet -- "$(cat -- "$LAUNCH_DIR/origin")" "$RUNNER_ROOT/charlie-bot" \
-      || fail 1 "cannot clone the runner's checkout: $RUNNER_ROOT/charlie-bot"
-  fi
-}
-
-# Copy one file of a commit into the commit's tool directory. The file is read from the commit's objects, so the runner's
-# checkout keeps its own state. The copy is staged beside its destination and renamed over it.
-install_commit_file() {  # <commit> <path in the commit> <destination> <mode>
-  local staged
-  staged=$(mktemp -- "$3.XXXXXXXX") || fail 1 "cannot make a staged copy beside $3"
-  git -C "$RUNNER_ROOT/charlie-bot" show "$1:$2" > "$staged" \
-    && chmod "$4" -- "$staged" && mv -f -- "$staged" "$3" \
-    || { rm -f -- "$staged"; fail 1 "cannot install $2 of commit $1 as $3"; }
-}
-
-# Copy one directory tree of a commit to a destination, read from the commit's objects. The tree is staged beside its
-# destination and renamed over it, so an interrupted copy never passes for a finished tree.
-install_commit_tree() {  # <commit> <directory in the commit> <destination>
-  local staged
-  mkdir -p -- "$(dirname -- "$3")" || fail 1 "cannot make the directory of $3"
-  staged=$(mktemp -d -- "$(dirname -- "$3")/.tree.XXXXXXXX") || fail 1 "cannot make a staged copy beside $3"
-  git -C "$RUNNER_ROOT/charlie-bot" archive --format=tar "$1" "$2" | tar -x -C "$staged" \
-    && rm -rf -- "$3" && mv -T -- "$staged/$2" "$3" \
-    || { rm -rf -- "$staged"; fail 1 "cannot install $2 of commit $1 as $3"; }
-  rm -rf -- "$staged"
 }
 
 # The arguments after the script's path of each live process that runs remote-runner.sh, one line per process, each line
@@ -1296,6 +1255,8 @@ source "$LAUNCH_DIR/round-cgroup.sh"
 source "$LAUNCH_DIR/round-memory.sh"
 [[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"
 source "$LAUNCH_DIR/round-merge.sh"
+[[ -r $LAUNCH_DIR/commit-bin.sh ]] || fail 1 "the commit bin module is missing: $LAUNCH_DIR/commit-bin.sh"
+source "$LAUNCH_DIR/commit-bin.sh"
 open_round_record
 trap cleanup_launch_dir EXIT
 # A signal this wrapper can handle ends the round the way the round's own end does: the scope ends, so the member

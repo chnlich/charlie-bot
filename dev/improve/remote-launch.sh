@@ -642,6 +642,9 @@ cp -- "$SCRIPT_DIR/trial-serve-units.sh" "$payload/trial-serve-units.sh"
 cp -- "$SCRIPT_DIR/round-tmpdir.sh" "$payload/round-tmpdir.sh"
 # The runner sources the round-merge switch from this copy, and exports it before the round starts.
 cp -- "$SCRIPT_DIR/round-merge.sh" "$payload/round-merge.sh"
+# The runner sources the install of a commit's tool bin from this copy: each missing part of the bin is installed, and no
+# part that exists is replaced while a live round may run from it.
+cp -- "$SCRIPT_DIR/commit-bin.sh" "$payload/commit-bin.sh"
 # The runner clones its own checkout from this origin, so the round tools are built from the
 # runtime clone's repository and not from the direction clone's configuration.
 runtime_origin=$(git -C "$SCRIPT_DIR/../.." remote get-url origin 2>/dev/null) || runtime_origin=

@@ -272,8 +272,10 @@ template of the request, written as the byte keys write it) and `path`. `path` i
 `answerFile`, `navigationFallback` or `refresh` name the product function that issued the request; `other` means its
 stack names no such function; `no-stack` means it carries no stack. `workerLifecycle` has one row per worker event,
 `{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort` or `worker-restart`. No row holds a URL, an id,
-a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. At 0 the rep has
-neither key, the browser sends no `ServiceWorker` command, and the measured window makes no extra call. Warm is captured
+a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the
+bare flag `--enable-worker-transfer-record` (default off) and passes `1` to `bench.mjs`, so a run through the lock turns
+it on. At 0 the rep has neither key, the browser sends no `ServiceWorker` command, and the measured window makes no
+extra call. Warm is captured
 on scenario 1's visible tab only. Stored traces keep each URL whole, except that the value of every `token` query
 parameter is written `REDACTED` (`token=REDACTED`), so the access key in a socket URL never reaches a stored trace. That
 redaction is the one change the switch's 0 setting makes to the rep.

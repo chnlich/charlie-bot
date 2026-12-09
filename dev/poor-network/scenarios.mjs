@@ -88,6 +88,29 @@ async function withCleanup(body, cleanup) {
   return value;
 }
 
+// Opens a link's tabs on `browser`, the step withLink runs once Chrome is up. The first tab is the one the scenario
+// shows: it takes `initScript`, which runs in each of its documents before the page's own scripts, and, when
+// `reportBinding` is true, the page report binding. The others open in the background, so showing the first needs no
+// visibility change to reach them. Tabs sends the worker switch's browser command when the switch is on.
+export async function openLinkTabs(browser, ctx, tabNames, initScript, { reportBinding = false } = {}) {
+  const tabs = new Tabs({
+    browser,
+    assets: ctx.assets,
+    accessKey: ctx.api.accessKey,
+    origin: ctx.origin,
+    cdn: 'local',
+    enableWorkerTransferRecord: ctx.enableWorkerTransferRecord,
+  });
+  const opened = [];
+  for (const [index, name] of tabNames.entries()) {
+    opened.push(await tabs.open(name, index === 0 ? initScript : null, { background: index > 0 }));
+  }
+  if (reportBinding) {
+    await opened[0].page.send('Runtime.addBinding', { name: PAGE_REPORT_BINDING });
+  }
+  return { tabs, opened };
+}
+
 // One repetition's browser, proxy and tabs, torn down on every path. `initScript`, when given, runs in each document of
 // the first tab before the page's own scripts. One fresh browser profile behind one fresh proxy, with the tabs
 // `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. `reportBinding`, when true,
@@ -111,23 +134,7 @@ export async function withLink(
     });
     ctx.chromeVersion = browser.version;
     try {
-      const tabs = new Tabs({
-        browser,
-        assets: ctx.assets,
-        accessKey: ctx.api.accessKey,
-        origin: ctx.origin,
-        cdn: 'local',
-        enableWorkerTransferRecord: ctx.enableWorkerTransferRecord,
-      });
-      const opened = [];
-      for (const [index, name] of tabNames.entries()) {
-        // The first tab is the one the scenario shows. The others open in the background, so showing the first needs
-        // no visibility change to reach them.
-        opened.push(await tabs.open(name, index === 0 ? initScript : null, { background: index > 0 }));
-      }
-      if (reportBinding) {
-        await opened[0].page.send('Runtime.addBinding', { name: PAGE_REPORT_BINDING });
-      }
+      const { tabs, opened } = await openLinkTabs(browser, ctx, tabNames, initScript, { reportBinding });
       return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
     } finally {
       // Chrome closes its network log on a shutdown it runs itself. The SIGTERM that close() sends left the log cut

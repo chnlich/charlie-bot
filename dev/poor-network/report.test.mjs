@@ -292,6 +292,31 @@ test("a normal run's side lines are byte-identical with origin/main's, the calib
   ].join('\n'));
 });
 
+// Two repetitions whose records hold different keys: a key that a repetition does not hold counts as 0 for it. The
+// median of two values is the lower one, so each key the other repetition lacks has the cell 0.
+test('a background key that one repetition does not hold counts as 0 for it, and the report renders the union', () => {
+  const background = [
+    { ...pinSide.reps.background[0], receivedByEndpoint: { statusPolls: 1200, fullList: 90000 } },
+    { ...pinSide.reps.background[1], receivedByEndpoint: { statusPolls: 1201, rows: 3000 } },
+  ];
+  const lines = formatSide(deriveSide({ ...pinSide, reps: { ...pinSide.reps, background } })).split('\n');
+  assert.ok(
+    lines.includes('background received by endpoint, KB/min (median): statusPolls 1200.0, fullList 0.0, rows 0.0'),
+    lines.join('\n'),
+  );
+});
+
+test('the harness class total is listed on its own line, and a run with no harness key lists none', () => {
+  const harnessKeys = { 'harness GET /{id}/{id}': 25, 'harness GET /api/{id}': 15 };
+  const background = pinSide.reps.background.map((rep) => ({
+    ...rep, receivedByEndpoint: { statusPolls: 1200, ...harnessKeys },
+  }));
+  const withHarness = formatSide(deriveSide({ ...pinSide, reps: { ...pinSide.reps, background } })).split('\n');
+  assert.ok(withHarness.includes('background harness class, KB/min (median): 40.0'), withHarness.join('\n'));
+  const withoutHarness = formatSide(deriveSide(pinSide)).split('\n');
+  assert.ok(!withoutHarness.some((line) => line.includes('harness class')), withoutHarness.join('\n'));
+});
+
 // One side with one long-stream row, summarized from one repetition: `socketBytes` over the reply's 8,192 text bytes.
 // The row names `definition`; an undefined name is a row written before the name existed.
 function longStreamSide(name, definition, socketBytes) {

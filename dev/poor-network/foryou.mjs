@@ -309,7 +309,7 @@ async function switchCell(ctx, tab, target, name) {
     pages: olderPageRequests(tab, target.id, clickedAt, firstRowAt),
     bootstrapBytes,
     bootstrapFloorMs: floorMs(bootstrapBytes),
-    showAllClicks: tab.showAllClicks,
+    showAllClicks: tab.clickRecords(),
   };
 }
 
@@ -348,7 +348,7 @@ async function failedPageCell(ctx, tab, target, name) {
     failureMs: failedAt === null ? null : failedAt - clickedAt,
     // The requests after the failure: the failed one, plus the retry a plan-5 page makes on its backoff.
     pageRequestsAfterFailure,
-    showAllClicks: tab.showAllClicks,
+    showAllClicks: tab.clickRecords(),
   };
 }
 
@@ -394,19 +394,19 @@ export async function measureOpenCell(tabs, ctx, target, name, warmTimeoutMs) {
   await measured.ready();
   const warmReport = await reportOnWindow(measured, '__warmReport', warmTimeoutMs);
   if (warmReport === null) {
-    return { failed: true, reason: 'warm not reported', showAllClicks: measured.showAllClicks };
+    return { failed: true, reason: 'warm not reported', showAllClicks: measured.clickRecords() };
   }
   if (warmReport.stored !== true) {
     return {
       failed: true,
       reason: warmFailure({ side: 'after', caseName: name, report: warmReport, filesStored: null }),
-      showAllClicks: measured.showAllClicks,
+      showAllClicks: measured.clickRecords(),
     };
   }
   const filesStored = await reportOnWindow(measured, '__filesStored', warmTimeoutMs);
   const failure = warmFailure({ side: 'after', caseName: name, report: warmReport, filesStored });
   if (failure !== null) {
-    return { failed: true, reason: failure, showAllClicks: measured.showAllClicks };
+    return { failed: true, reason: failure, showAllClicks: measured.clickRecords() };
   }
   const navigatedAt = Date.now();
   await tabs.navigate(measured, `/?session=${target.id}`);
@@ -419,7 +419,7 @@ export async function measureOpenCell(tabs, ctx, target, name, warmTimeoutMs) {
     documentBytes,
     pages: report === null ? null : olderPageRequests(measured, target.id, navigatedAt, report.at),
     path: openDocumentPath({ documentBytes, workerRequests, documentPattern, report }),
-    showAllClicks: measured.showAllClicks,
+    showAllClicks: measured.clickRecords(),
   };
 }
 
@@ -462,7 +462,7 @@ async function offlineReopenCell(ctx, target, name, repetition) {
       firstRowMs: report === null ? SHOW_TIMEOUT_MS : report.at - navigatedAt,
       capped: report === null,
       documentBytes: measured.bytesOf(documentPattern, navigatedAt, Infinity),
-      showAllClicks: measured.showAllClicks,
+      showAllClicks: measured.clickRecords(),
     };
   });
 }

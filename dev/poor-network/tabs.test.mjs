@@ -6,8 +6,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+import { arrivedBytes, routeBytes } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
 import { Tab, Tabs, sleep } from './tabs.mjs';
+
+// The click records run the credential check on their keys, which reads the bench's access key from this variable.
+process.env.CHARLIEBOT_SERVE_AUTH_HEADER = 'Authorization: Bearer synthetic-tabs-access-key';
 
 // The toggle's listing fetch: the rows paint this long after its click.
 const FETCH_MS = 30;
@@ -96,7 +100,12 @@ test('a Show all click is recorded with its session and time, and a painted row 
   const [click] = page.tab.showAllClicks;
   assert.equal(click.sessionId, 'row-7');
   assert.ok(click.at >= before && click.at <= after, 'the click is timed while showRow runs');
-  assert.deepEqual(Object.keys(click), ['at', 'sessionId'], 'the fields the background and held reps record');
+  assert.ok(click.paintedAt >= click.at && click.paintedAt <= Date.now(), 'the paint is timed after the click');
+  assert.deepEqual(
+    Object.keys(click),
+    ['at', 'sessionId', 'paintedAt'],
+    'the fields the background and held reps record',
+  );
 });
 
 test('two Show all clicks give two entries in click order', async () => {
@@ -108,6 +117,120 @@ test('two Show all clicks give two entries in click order', async () => {
   assert.equal(await tab.showRow({ id: 'row-9', group: 'h' }), true);
   assert.deepEqual(tab.showAllClicks.map((click) => click.sessionId), ['row-7', 'row-9']);
   assert.ok(tab.showAllClicks[0].at <= tab.showAllClicks[1].at, 'the entries are in the order the clicks ran');
+});
+
+test('each Network.dataReceived is a chunk, and the loading total adds its header residual as one more chunk', () => {
+  const tab = new Tab('visible', { evaluate: async () => null }, () => ({}));
+  tab.handle({
+    method: 'Network.requestWillBeSent',
+    params: { requestId: 'doc', request: { url: 'https://front.test/api/sessions/status?ids=a', method: 'GET' } },
+  });
+  tab.handle({ method: 'Network.dataReceived', params: { requestId: 'doc', dataLength: 100, encodedDataLength: 100 } });
+  tab.handle({ method: 'Network.dataReceived', params: { requestId: 'doc', dataLength: 50, encodedDataLength: 50 } });
+  tab.handle({ method: 'Network.loadingFinished', params: { requestId: 'doc', encodedDataLength: 170 } });
+  assert.deepEqual(
+    tab.dataChunks.map((chunk) => [chunk.requestId, chunk.bytes]),
+    [['doc', 100], ['doc', 50], ['doc', 20]],
+  );
+  assert.equal(tab.requests.get('doc').bytes, 170, 'the request keeps the loading total');
+  assert.equal(tab.requests.get('doc').method, 'GET', 'the request keeps its method');
+});
+
+test('a response with no request entry is kept by its URL, creates no request entry, and keeps its chunks', () => {
+  const tab = new Tab('visible', { evaluate: async () => null }, () => ({}));
+  const url = 'https://front.test/api/sessions/status?ids=b';
+  tab.handle({
+    method: 'Network.responseReceived',
+    params: { requestId: 'late', type: 'Fetch', response: { url, status: 200 } },
+  });
+  tab.handle({ method: 'Network.dataReceived', params: { requestId: 'late', dataLength: 30, encodedDataLength: 30 } });
+  tab.handle({ method: 'Network.loadingFinished', params: { requestId: 'late', encodedDataLength: 40 } });
+  assert.equal(tab.requests.size, 0, 'no request entry is created, so the idle wait is unaffected');
+  assert.deepEqual(tab.unmatchedResponses.get('late'), { type: 'Fetch', url });
+  assert.deepEqual(tab.dataChunks.map((chunk) => chunk.bytes), [30, 10]);
+});
+
+test('Network events from a session that is neither a tab nor the worker go to the other-session record', () => {
+  let onMessage;
+  const browser = {
+    send: async () => ({}),
+    onMessage: (listener) => {
+      onMessage = listener;
+    },
+    newPage: async () => ({ targetId: 'page-1', send: async () => ({}) }),
+  };
+  const tabs = new Tabs({ browser, assets: new Map(), accessKey: 'k', origin: 'https://front.test', cdn: 'link' });
+  onMessage({
+    sessionId: 'stranger',
+    method: 'Network.dataReceived',
+    params: { requestId: 'x', dataLength: 9, encodedDataLength: 9 },
+  });
+  onMessage({ sessionId: 'stranger', method: 'Runtime.consoleAPICalled', params: { args: [{ value: 'synthetic' }] } });
+  onMessage({ sessionId: 'stranger', id: 4, result: {} });
+  const other = tabs.recordContext().sources.find((source) => source.name === 'other session');
+  assert.deepEqual(other.dataChunks.map((chunk) => chunk.bytes), [9]);
+  assert.deepEqual(other.consoleLines, [], 'a non-Network event of an unknown session is dropped, as before');
+});
+
+test('the record context names the harness assets only when the harness answers the CDN files', () => {
+  const assets = new Map([['https://cdn.test/static/app.js', { type: 'text/javascript', body: Buffer.from('') }]]);
+  const browser = {
+    send: async () => ({}),
+    onMessage: () => {},
+    newPage: async () => ({ targetId: 'page-1', send: async () => ({}) }),
+  };
+  const linked = new Tabs({ browser, assets, accessKey: 'k', origin: 'https://front.test', cdn: 'link' });
+  assert.equal(
+    linked.recordContext().assets.size,
+    0,
+    'a CDN file the browser fetches over the link has no harness class',
+  );
+  const local = new Tabs({ browser, assets, accessKey: 'k', origin: 'https://front.test', cdn: 'local' });
+  assert.equal(local.recordContext().assets, assets);
+});
+
+test('a Show all click is recorded with the bytes its byte window carried, by route', () => {
+  const tab = new Tab('visible', { evaluate: async () => null }, () => ({
+    sources: [tab], origin: 'https://front.test', assets: new Map(),
+  }));
+  tab.requests.set('a', { url: 'https://front.test/api/sessions/status', method: 'GET' });
+  tab.dataChunks.push({ at: 12, requestId: 'a', bytes: 300 }, { at: 40, requestId: 'a', bytes: 900 });
+  tab.showAllClicks.push({ at: 10, sessionId: 'row-7', paintedAt: 30 });
+  assert.deepEqual(tab.clickRecords(), [
+    { at: 10, sessionId: 'row-7', paintedAt: 30, bytesByRoute: { 'GET /api/sessions/status': 300 } },
+  ]);
+});
+
+// The harness answers a paused CDN request from its assets, and the page's Network events for that request still reach
+// the tab: the response is keyed harness with its route template, and its bytes leave no browser byte unattributed.
+test('a harness-answered response reaches its tab\'s Network events and is keyed harness with its bytes', () => {
+  const assetUrl = 'https://cdn.test/static/app.js';
+  const assets = new Map([[assetUrl, { type: 'text/javascript', body: Buffer.from('synthetic-asset') }]]);
+  const sent = [];
+  const tab = new Tab('visible', {
+    send: async (method) => {
+      sent.push(method);
+      return {};
+    },
+  }, () => ({ sources: [tab], origin: 'https://front.test', assets }));
+  tab.handle({
+    method: 'Network.requestWillBeSent',
+    params: { requestId: 'n1', request: { url: assetUrl, method: 'GET' }, type: 'Script' },
+  });
+  tab.handle({
+    method: 'Fetch.requestPaused',
+    params: { requestId: 'f1', networkId: 'n1', request: { url: assetUrl, method: 'GET' } },
+  }, assets);
+  tab.handle({
+    method: 'Network.responseReceived',
+    params: { requestId: 'n1', response: { url: assetUrl, status: 200 } },
+  });
+  tab.handle({ method: 'Network.dataReceived', params: { requestId: 'n1', dataLength: 40, encodedDataLength: 40 } });
+  tab.handle({ method: 'Network.loadingFinished', params: { requestId: 'n1', encodedDataLength: 60 } });
+  assert.deepEqual(sent, ['Fetch.fulfillRequest']);
+  const context = tab.recordContext();
+  assert.deepEqual(routeBytes(context, 0, Infinity), { 'harness GET /{id}/{id}': 60 });
+  assert.equal(arrivedBytes(context, 0, Infinity), 60);
 });
 
 test('the tab records a request the host\'s network change dropped, and leaves other failures out', () => {

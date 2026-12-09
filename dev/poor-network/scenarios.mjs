@@ -10,7 +10,7 @@ import fs from 'node:fs';
 
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { startTaskTreeDriver, startTriggerChurn, startTurnChurn } from './api.mjs';
-import { assertNoCredentialTexts, bytesByUrl, frameTextRecords } from './byte-records.mjs';
+import { assertNoCredentialTexts, frameTextRecords, windowBytes } from './byte-records.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
@@ -143,29 +143,13 @@ async function serverProcessingMs(ctx, probes) {
 }
 
 // The endpoints of the page's background traffic, by URL. The status poll, the full list and the row refresh repeat
-// while the sidebar is open; the bootstrap is the switch's own request. The row refresh names its rows by `ids`. The
-// full list is the shown view's whole list: the Workspace's names no `ids`, and the starred and Threads views have
-// their own.
+// while the sidebar is open. The row refresh names its rows by `ids`. The full list is the shown view's whole list: the
+// Workspace's names no `ids`, and the starred and Threads views have their own.
 const ENDPOINTS = Object.freeze({
   status: /\/api\/sessions\/status\?/,
   rows: /\/api\/sessions\/\?[^#]*\bids=/,
   fullList: /\/api\/sessions\/((starred|chat-threads)(\?|$)|\?(?![^#]*\bids=)|$)/,
-  bootstrap: /\/api\/sessions\/[^/]+\/bootstrap$/,
 });
-
-// The window's received bytes of each endpoint, summed over the pages and given in KB per minute. The socket is the
-// frames of the pages' websockets. The proxy's own count of the window minus these is `other`.
-function receivedByEndpoint(pages, from, to, minutes) {
-  const sums = { status: 0, rows: 0, fullList: 0, bootstrap: 0, socket: 0 };
-  for (const page of pages) {
-    sums.status += page.bytesOf(ENDPOINTS.status, from, to);
-    sums.rows += page.bytesOf(ENDPOINTS.rows, from, to);
-    sums.fullList += page.bytesOf(ENDPOINTS.fullList, from, to);
-    sums.bootstrap += page.bytesOf(ENDPOINTS.bootstrap, from, to);
-    sums.socket += page.framesBetween(from, to).reduce((total, frame) => total + frame.bytes, 0);
-  }
-  return Object.fromEntries(Object.entries(sums).map(([name, bytes]) => [name, bytes / 1000 / minutes]));
-}
 
 // The sidebar list refreshes in flight in [from, to]: a refresh the window overlaps is requested at
 // or before `to` and finishes at or after `from`. With fix A the Workspace refreshes changed rows by
@@ -406,26 +390,28 @@ function churnRoles(sessions, churnId) {
 
 // Scenario 1: bytes per minute at the proxy, each direction, over one task-tree window, with the received bytes split
 // by endpoint and the visible tab's status polls.
-async function measureWindow(proxy, tab, hidden, roles) {
+async function measureWindow(proxy, tab, roles) {
   // The sidebar spinner counters run over the same window as the byte counts: the visible tab's full sidebar
   // repaints and spinner restarts while the turn runs.
   await tab.installSidebarProbe();
   const beforeWindow = proxy.counters();
+  const tunnelsBefore = proxy.tunnels();
   const windowStart = Date.now();
   await sleep(TASK_TREE_LOAD.windowMs);
   const afterWindow = proxy.counters();
+  const tunnelsAfter = proxy.tunnels();
   const windowEnd = Date.now();
   const minutes = (windowEnd - windowStart) / 60000;
   const received = ((afterWindow.received - beforeWindow.received) / 1000) / minutes;
   const sent = ((afterWindow.sent - beforeWindow.sent) / 1000) / minutes;
-  const byEndpoint = receivedByEndpoint([tab, ...hidden], windowStart, windowEnd, minutes);
-  byEndpoint.other = received - Object.values(byEndpoint).reduce((total, kb) => total + kb, 0);
+  const bytes = windowBytes({
+    context: tab.recordContext(), tunnelsBefore, tunnelsAfter, startAt: windowStart, endAt: windowEnd,
+  });
   await tab.bodiesRead();
   const probe = await tab.sidebarProbeCounts();
   return {
     receivedKbPerMin: received,
-    receivedByEndpoint: byEndpoint,
-    receivedBytesByUrl: bytesByUrl([tab, ...hidden], windowStart, windowEnd),
+    ...bytes,
     statusPoll: statusPollCounts(tab, windowStart, windowEnd, minutes, roles),
     sidebarSpin: probe && {
       repaints: probe.repaints,
@@ -441,8 +427,8 @@ async function measureWindow(proxy, tab, hidden, roles) {
 export async function backgroundRep(ctx, repetition) {
   const { api, sessions } = ctx;
   const processing = await serverProcessingMs(ctx, sessions.probes);
-  return withBackground(ctx, { label: 'background', filter: null, renamed: null }, async ({ proxy, tab, hidden }) => {
-    const window = await measureWindow(proxy, tab, hidden, churnRoles(sessions, sessions.churn.id));
+  return withBackground(ctx, { label: 'background', filter: null, renamed: null }, async ({ proxy, tab }) => {
+    const window = await measureWindow(proxy, tab, churnRoles(sessions, sessions.churn.id));
 
     // Scenario 2: click to rendered, for a session that this page has not loaded. Every repetition's send adds messages
     // to this session; this repetition's turn is the newest one, so its reply is the newest text the switch's first
@@ -538,7 +524,7 @@ export async function backgroundRep(ctx, repetition) {
       sendFloorMs: ROUND_TRIP_MS + processing,
       sendState,
       serverProcessingMs: processing,
-      showAllClicks: tab.showAllClicks,
+      showAllClicks: tab.clickRecords(),
     };
   });
 }
@@ -597,14 +583,14 @@ export function viewBackgroundRep(filter) {
     ctx.otherViews[filter] ??= await populateView(ctx, filter);
     const view = ctx.otherViews[filter];
     return withBackground(ctx, { label: filter, filter, renamed: view.renamed, churn: view.churn },
-      async ({ proxy, tab, hidden }) => {
+      async ({ proxy, tab }) => {
         const rows = `document.querySelectorAll('#session-list a[id^="session-"]').length`;
         const painted = await tab.evaluate(`currentFilter === ${JSON.stringify(filter)} ? ${rows} : -1`);
         if (painted < 0) {
           throw new Error(`the visible tab does not show the ${filter} view`);
         }
         return {
-          ...(await measureWindow(proxy, tab, hidden, churnRoles(ctx.sessions, view.churn))),
+          ...(await measureWindow(proxy, tab, churnRoles(ctx.sessions, view.churn))),
           viewRowsPainted: painted,
         };
       });
@@ -681,13 +667,13 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
   let beforeBlackout = heldFailures(tabs);
   for (const target of clicks) {
     if (beforeBlackout.invalid) {
-      return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.showAllClicks };
+      return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.clickRecords() };
     }
     await tab.showRow(target);
     beforeBlackout = heldFailures(tabs);
   }
   if (beforeBlackout.invalid) {
-    return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.showAllClicks };
+    return { invalid: true, failedRequests: beforeBlackout.failedRequests, showAllClicks: tab.clickRecords() };
   }
   const restoreAt = Date.now() + LINK.blackoutSeconds * 1000;
   proxy.blackout({ seconds: LINK.blackoutSeconds, mode: 'hold' });
@@ -735,7 +721,7 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
     trace: traceInWindow(tab.traceFrom(restoreAt), tabs.workerTrace(restoreAt), shownAt - restoreAt),
     // The failed requests before the blackout, none of which invalidates: an aborted one is listed, not counted.
     failedRequests: beforeBlackout.failedRequests,
-    showAllClicks: tab.showAllClicks,
+    showAllClicks: tab.clickRecords(),
   };
 }
 

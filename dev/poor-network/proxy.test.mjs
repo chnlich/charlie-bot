@@ -83,3 +83,87 @@ for (let fetch = 1; fetch <= FETCHES; fetch++) {
     }
   });
 }
+
+// Waits until `check` returns a truthy value and returns it. Fails after `timeoutMs`.
+async function pollUntil(check, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = check();
+    if (value) {
+      return value;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`timed out after ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// Fetches the body through `proxyPort` as one tunnel to `authority`, and resolves with the bytes the browser side sent
+// and the bytes it read in full, the CONNECT answer included.
+function tunnelFetch(proxyPort, authority) {
+  return new Promise((resolve, reject) => {
+    const request = Buffer.from('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n', 'latin1');
+    const socket = net.connect(proxyPort, '127.0.0.1');
+    let read = Buffer.alloc(0);
+    let tunnelOpen = false;
+    socket.on('data', (chunk) => {
+      read = Buffer.concat([read, chunk]);
+      if (!tunnelOpen && read.indexOf('\r\n\r\n') >= 0) {
+        tunnelOpen = true;
+        socket.write(request);
+      }
+    });
+    socket.on('error', reject);
+    socket.on('close', () => resolve({ sent: request.length, read: read.length }));
+    socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+  });
+}
+
+// One tunnel's record, once it has closed: its target as the browser named it, its two times, and its two byte counts,
+// which equal the bytes the browser side sent and read through it. The proxy's own counts equal the tunnel's.
+async function assertTunnelRecord({ authority, upstreamPort, routes = {} }) {
+  const proxy = new ShapingProxy({
+    target: { host: '127.0.0.1', port: upstreamPort }, routes, link: FAST_LINK,
+  });
+  const proxyPort = await proxy.start();
+  try {
+    const before = Date.now();
+    const fetched = await tunnelFetch(proxyPort, authority);
+    const after = Date.now();
+    const [tunnel] = await pollUntil(() => {
+      const tunnels = proxy.tunnels();
+      return tunnels.length === 1 && tunnels[0].endAt !== null ? tunnels : null;
+    }, 5000);
+    assert.equal(tunnel.target, authority, 'the record names the target the browser asked for');
+    assert.ok(tunnel.startAt >= before && tunnel.startAt <= after, 'the tunnel starts inside the fetch');
+    assert.ok(tunnel.endAt >= tunnel.startAt, 'the tunnel ends after it starts');
+    assert.equal(tunnel.upstreamBytes, fetched.sent, 'the upstream bytes are the request the browser sent');
+    assert.equal(tunnel.downstreamBytes, fetched.read, 'the downstream bytes are the CONNECT answer and the body');
+    assert.deepEqual(proxy.counters(), { sent: tunnel.upstreamBytes, received: tunnel.downstreamBytes });
+  } finally {
+    await proxy.stop();
+  }
+}
+
+test('a tunnel record carries its target host:port, two times and two byte counts', { timeout: 30000 }, async () => {
+  const upstream = await startUpstream();
+  try {
+    const port = upstream.address().port;
+    await assertTunnelRecord({ authority: `127.0.0.1:${port}`, upstreamPort: port });
+  } finally {
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});
+
+test('a tunnel record names the CONNECT authority, not the server the route reaches', { timeout: 30000 }, async () => {
+  const upstream = await startUpstream();
+  try {
+    const port = upstream.address().port;
+    await assertTunnelRecord({
+      authority: 'alias.test:80', upstreamPort: port, routes: { 'alias.test:80': { host: '127.0.0.1', port } },
+    });
+  } finally {
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

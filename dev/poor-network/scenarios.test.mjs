@@ -182,6 +182,7 @@ function heldLink({ recorders = [], settle = () => {}, showRow = () => {} } = {}
     whenShown: async () => Date.now(),
     bytesOf: () => 1000,
     traceFrom: () => ({ requests: [], frames: [] }),
+    clickRecords: () => [],
   };
   const proxy = { blackout: (options) => blackouts.push(options), counters: () => ({ sent: 1, received: 2 }) };
   return { link: { proxy, tabs, tab }, blackouts, rowsShown, frames };

@@ -4,7 +4,7 @@
 // shares with the server and the proxy.
 
 import { INTERCEPT_PATTERNS } from './assets.mjs';
-import { showAllClick } from './byte-records.mjs';
+import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
 
 const POLL_MS = 25;
@@ -157,17 +157,39 @@ export class Tab {
   failures = [];
   // Every report the page sent through PAGE_REPORT_BINDING, oldest first, as the page wrote it.
   reports = [];
-  // Every Show all click showRow made on this tab, oldest first, as {at, sessionId}. The time is read on the Node side
-  // after the page's click returned, so it lags the click by one round trip.
+  // Every Show all click showRow made on this tab, oldest first, as {at, sessionId, paintedAt}. `at` is read on the
+  // Node side after the page's click returned, so it lags the click by one round trip; `paintedAt` is read once the
+  // row shows.
   showAllClicks = [];
+  // Every chunk of response body the browser received, oldest first, as {at, requestId, bytes}: one per
+  // Network.dataReceived, and one per loadingFinished for what the response's total adds beyond its chunks (headers).
+  dataChunks = [];
+  // The bytes of the chunks each request has so far, by requestId.
+  chunkBytes = new Map();
+  // The responses that came without a request entry, by requestId, as {type, url}.
+  unmatchedResponses = new Map();
   // The URLs whose 200 bodies the tab keeps, as `request.body` text: a request's body reads after it finishes. A
   // request that finished before keepBodies has no `body`.
   #bodyPattern = null;
   #bodyReads = new Set();
+  // Reads the byte records' context of the browser the tab belongs to (Tabs.recordContext).
+  #recordContext;
 
-  constructor(name, page) {
+  // `recordContext` is a function that returns that context.
+  constructor(name, page, recordContext) {
     this.name = name;
     this.page = page;
+    this.#recordContext = recordContext;
+  }
+
+  // The byte records' context of the browser this tab belongs to.
+  recordContext() {
+    return this.#recordContext();
+  }
+
+  // The Show all clicks of this tab as byte records, each with the bytes of its window by route.
+  clickRecords() {
+    return this.showAllClicks.map((click) => clickRecord(click, this.#recordContext()));
   }
 
   // Keeps the body of every later 200 answer whose URL matches `pattern`.
@@ -249,12 +271,14 @@ export class Tab {
     if (step === 'painted') {
       return false;
     }
-    this.showAllClicks.push(showAllClick(session.id));
+    const click = { at: Date.now(), sessionId: session.id, paintedAt: null };
+    this.showAllClicks.push(click);
     await waitFor(
       () => this.evaluate(`(() => { const row = ${sessionRowExpression(session.id)}; return !!row && row.checkVisibility(); })()`),
       ROW_PAINT_TIMEOUT_MS,
       `${this.name} to paint the row of session ${session.id} after its group's Show all`,
     );
+    click.paintedAt = Date.now();
     return true;
   }
 
@@ -477,6 +501,7 @@ export class Tab {
         const { requestId, request } = message.params;
         this.requests.set(requestId, {
           url: request.url,
+          method: request.method ?? null,
           startAt: at,
           finishAt: null,
           bytes: 0,
@@ -502,6 +527,12 @@ export class Tab {
           request.connectionId = message.params.response.connectionId ?? null;
           request.fromServiceWorker = message.params.response.fromServiceWorker ?? null;
           request.fromDiskCache = message.params.response.fromDiskCache ?? null;
+        } else {
+          // A response without a request entry keeps its URL, so the bytes it carries still name their route.
+          this.unmatchedResponses.set(message.params.requestId, {
+            type: message.params.type ?? null,
+            url: message.params.response.url,
+          });
         }
         return;
       }
@@ -510,13 +541,23 @@ export class Tab {
         if (request) request.wireStatus = message.params.statusCode;
         return;
       }
+      case 'Network.dataReceived': {
+        const { requestId, encodedDataLength } = message.params;
+        this.dataChunks.push({ at, requestId, bytes: encodedDataLength });
+        this.chunkBytes.set(requestId, (this.chunkBytes.get(requestId) ?? 0) + encodedDataLength);
+        return;
+      }
       case 'Network.loadingFinished': {
-        const request = this.requests.get(message.params.requestId);
+        // The response's total covers its headers as well, and its chunks cover the rest: the difference is one more
+        // chunk, at the time the response ended. A response with no request entry keeps the chunk too.
+        const { requestId, encodedDataLength } = message.params;
+        this.dataChunks.push({ at, requestId, bytes: encodedDataLength - (this.chunkBytes.get(requestId) ?? 0) });
+        const request = this.requests.get(requestId);
         if (request) {
           request.finishAt = at;
-          request.bytes = message.params.encodedDataLength;
+          request.bytes = encodedDataLength;
           if (request.status === 200 && this.#bodyPattern?.test(request.url)) {
-            this.#readBody(message.params.requestId, request);
+            this.#readBody(requestId, request);
           }
         }
         return;
@@ -639,8 +680,11 @@ export class Tabs {
   #tabs = [];
   // The origin's service worker targets, which the browser attaches to as they start. Their network events go to one
   // record, so a trace can name the requests a worker sent for the page.
-  #worker = new Tab('service worker', null);
+  #worker = new Tab(SERVICE_WORKER_RECORD, null, () => this.recordContext());
   #workerSessions = new Set();
+  // The Network events of the sessions that are neither a tab nor the worker: a target the browser opens through the
+  // proxy that is not a page of the bench. They are recorded here, so no transfer of the browser goes unattributed.
+  #other = new Tab(OTHER_SESSION_RECORD, null, () => this.recordContext());
 
   // `origin` is the TLS front's https origin; the page and its socket live there. `cdn` says where the CDN files come
   // from: `local` answers them in the browser from the assets, so they never cross the link; `link` lets the browser
@@ -695,12 +739,25 @@ export class Tabs {
       const tab = this.#tabs.find((candidate) => candidate.page.sessionId === message.sessionId);
       if (tab) {
         tab.handle(message, this.#assets);
+        return;
+      }
+      // A command's answer has no method; only the Network events of an unknown session are kept.
+      if (message.method?.startsWith('Network.')) {
+        this.#other.handle(message);
       }
     });
   }
 
   get all() {
     return this.#tabs;
+  }
+
+  // What the byte records read: every tab, the service worker and the other sessions, with the bench origin and the
+  // harness's assets. The assets count only when the harness answers the CDN files (`cdn: local`): in `link` mode the
+  // browser fetches them over the link, so they take no harness class.
+  recordContext() {
+    const assets = this.#cdn === 'local' ? this.#assets : new Map();
+    return { sources: [...this.#tabs, this.#worker, this.#other], origin: this.#origin, assets };
   }
 
   // The service worker requests of this browser, as Tab.traceFrom lists a tab's requests.
@@ -721,7 +778,7 @@ export class Tabs {
   // hidden, so a scenario's other tabs never take the active state from the tab it shows.
   async open(name, initScript = null, { background = false } = {}) {
     const page = await this.#browser.newPage({ background });
-    const tab = new Tab(name, page);
+    const tab = new Tab(name, page, () => this.recordContext());
     this.#tabs.push(tab);
     if (this.#cdn === 'local') {
       await page.send('Fetch.enable', {

@@ -607,9 +607,18 @@ export function formatSide(side) {
 // compared with the live device's, which the churn model reproduces.
 function formatBackground(label, reps) {
   const median = (values) => percentile(values, 0.5);
-  const endpoints = Object.keys(reps[0].receivedByEndpoint).map(
-    (name) => `${name} ${median(reps.map((rep) => rep.receivedByEndpoint[name])).toFixed(1)}`,
+  // The keys of every repetition, in the order they first appear. A key that a repetition does not hold counts as 0 for
+  // it: the record writes only keys with traffic.
+  const names = [...new Set(reps.flatMap((rep) => Object.keys(rep.receivedByEndpoint)))];
+  const endpoints = names.map(
+    (name) => `${name} ${median(reps.map((rep) => rep.receivedByEndpoint[name] ?? 0)).toFixed(1)}`,
   );
+  // The harness class's total in each repetition is the sum of its keys; the line gives the median of those totals.
+  const harnessNames = names.filter((name) => name.startsWith('harness '));
+  const harnessTotal = (rep) => harnessNames.reduce((total, name) => total + (rep.receivedByEndpoint[name] ?? 0), 0);
+  const harnessLines = harnessNames.length === 0
+    ? []
+    : [`${label} harness class, KB/min (median): ${median(reps.map(harnessTotal)).toFixed(1)}`];
   const poll = (name) => median(reps.map((rep) => rep.statusPoll[name]));
   const share = (reps) => {
     const polls = reps.map((rep) => rep.statusPoll.answered200 + rep.statusPoll.answered304);
@@ -629,6 +638,7 @@ function formatBackground(label, reps) {
   );
   return [
     `${label} received by endpoint, KB/min (median): ${endpoints.join(', ')}`,
+    ...harnessLines,
     `${label} status poll, visible tab (median): ${poll('perMinute').toFixed(1)} per min, ${poll('answered200')} ` +
       `answered 200 (share ${share(reps).toFixed(2)}, live ${LIVE_READBACK.status200Share.toFixed(2)}), ` +
       `${poll('answered304')} answered 304, ${poll('noWireStatus')} with no wire status; received per answer ` +

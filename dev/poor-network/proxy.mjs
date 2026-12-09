@@ -12,7 +12,8 @@
 // blackout also resets every established tunnel when it starts, so the browser sees its connections close.
 //
 // Bytes are counted per direction where they cross the link: `sent` is browser to server, `received` is server to
-// browser. The CONNECT answer counts as received, because it crosses the link too.
+// browser. The CONNECT answer counts as received, because it crosses the link too. Each tunnel keeps its own count of
+// the same bytes, so the link's bytes split by the tunnel that carried them (tunnels()).
 
 import net from 'node:net';
 
@@ -24,6 +25,8 @@ import { LoopbackSynDropper } from './syn-dropper.mjs';
 const QUANTUM_BYTES = 1024;
 // The bytes one tunnel may queue in one direction before its source pauses. TCP's window plays this role on a link.
 const WINDOW_BYTES = 64 * 1024;
+// The field of a tunnel record that counts each link direction's bytes.
+const TUNNEL_BYTES = { sent: 'upstreamBytes', received: 'downstreamBytes' };
 const CONNECT_RESPONSE = Buffer.from('HTTP/1.1 200 Connection Established\r\n\r\n', 'latin1');
 const MAX_REQUEST_HEAD_BYTES = 8192;
 
@@ -73,6 +76,8 @@ export class ShapingProxy {
   #sockets = new Set();
   // The tunnels that are up.
   #conns = new Set();
+  // Every tunnel the proxy accepted, oldest first, as {target, startAt, endAt, upstreamBytes, downstreamBytes}.
+  #tunnels = [];
   #timers = new Set();
 
   // `target` is the server the tunnels reach: {host, port}. `routes` maps other CONNECT authorities (`host:port`) to
@@ -106,6 +111,14 @@ export class ShapingProxy {
   // The bytes that have crossed the link so far, per direction.
   counters() {
     return { sent: this.#dirs.sent.bytes, received: this.#dirs.received.bytes };
+  }
+
+  // Every tunnel the proxy accepted, oldest first, as {target, startAt, endAt, upstreamBytes, downstreamBytes}: the
+  // authority the browser's CONNECT named, the wall-clock milliseconds the tunnel started and ended (endAt is null
+  // while it is open), and the bytes it carried over the link, upstream (browser to server) and downstream (server to
+  // browser). The bytes summed over the tunnels are the counters() bytes. Each call returns copies.
+  tunnels() {
+    return this.#tunnels.map((tunnel) => ({ ...tunnel }));
   }
 
   // Drops every packet for `seconds` from now. The `hold` mode keeps the established tunnels: their bytes stop and
@@ -293,9 +306,12 @@ export class ShapingProxy {
     upstream.setNoDelay(true);
     this.#sockets.add(upstream);
     upstream.on('close', () => this.#sockets.delete(upstream));
+    const tunnel = { target: authority, startAt: Date.now(), endAt: null, upstreamBytes: 0, downstreamBytes: 0 };
+    this.#tunnels.push(tunnel);
     const conn = {
       client,
       upstream,
+      tunnel,
       dead: false,
       // Whether the CONNECT answer has reached the browser. Until it has, the tunnel's bytes are a connection attempt's
       // packets, which a blackout drops; after it, they belong to an established connection, which a blackout only stops.
@@ -398,6 +414,7 @@ export class ShapingProxy {
       }
       dir.nextFreeAt = freeAt + (size * 1000) / this.#bytesPerSecond;
       dir.bytes += size;
+      conn.tunnel[TUNNEL_BYTES[dir.name]] += size;
       this.#deliverAt(dir, dir.nextFreeAt + this.#oneWayMs, { conn, dirName: dir.name, buf: chunk, connectAnswer });
       this.#advance(dir, conn, queue);
       if (dir.ring.length > 0) {
@@ -467,6 +484,9 @@ export class ShapingProxy {
 
   #forget(conn) {
     conn.dead = true;
+    if (conn.tunnel.endAt === null) {
+      conn.tunnel.endAt = Date.now();
+    }
     this.#conns.delete(conn);
     for (const dir of Object.values(this.#dirs)) {
       dir.queues.delete(conn);

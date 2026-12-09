@@ -8,6 +8,7 @@
 //! manifest's session.
 
 use std::collections::HashSet;
+use std::env::VarError;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,7 +22,9 @@ use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_value;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Response};
 use serde_json::Value;
+use tokio::runtime::Builder;
 
 use crate::Shape;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession};
@@ -54,8 +57,7 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   let base = base_url.trim_end_matches('/');
   let checked = checked_sessions(&manifest);
   let match_sets = search_match_set_ids(output, &manifest)?;
-  let runtime =
-    tokio::runtime::Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
+  let runtime = Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
   let counted_dirs = session_dirs_in(output)? - match_sets.len();
   let mut failures = session_count_field_mismatches(&manifest, counted_dirs);
   failures.extend(runtime.block_on(read_back(&manifest, &checked, base, &headers, &match_sets))?);
@@ -190,7 +192,7 @@ fn newest_chat_message(messages: &Value) -> Option<&str> {
 
 /// The ids of every session the server lists, read through the task-tree route: the root sessions, then each parent's
 /// children. The sidebar list shows only some roots, so it cannot count a task-tree home.
-async fn listed_session_ids(client: &reqwest::Client, base: &str, headers: &HeaderMap) -> Result<Vec<String>> {
+async fn listed_session_ids(client: &Client, base: &str, headers: &HeaderMap) -> Result<Vec<String>> {
   let mut ids = Vec::new();
   let mut parents: Vec<Option<String>> = vec![None];
   while let Some(parent) = parents.pop() {
@@ -244,8 +246,7 @@ async fn read_back(
 ) -> Result<Vec<String>> {
   ensure_crypto_provider();
   // A client per call: the check reads a handful of routes, so no connection pool is worth keeping.
-  let client =
-    reqwest::Client::builder().no_proxy().timeout(HTTP_TIMEOUT).build().context("cannot build the HTTP client")?;
+  let client = Client::builder().no_proxy().timeout(HTTP_TIMEOUT).build().context("cannot build the HTTP client")?;
   let mut failures = Vec::new();
 
   let (listed_match_sets, listed_ids): (Vec<String>, Vec<String>) =
@@ -292,13 +293,13 @@ async fn read_back(
   Ok(failures)
 }
 
-async fn get_json(client: &reqwest::Client, url: &str, headers: &HeaderMap) -> Result<Value> {
+async fn get_json(client: &Client, url: &str, headers: &HeaderMap) -> Result<Value> {
   let response = client
     .get(url)
     .headers(headers.clone())
     .send()
     .await
-    .and_then(reqwest::Response::error_for_status)
+    .and_then(Response::error_for_status)
     .with_context(|| format!("GET {url} failed"))?;
   let body = response.bytes().await.with_context(|| format!("GET {url} failed"))?;
   serde_json::from_slice(&body).with_context(|| format!("GET {url} did not return JSON"))
@@ -309,7 +310,7 @@ fn auth_headers() -> Result<HeaderMap> {
   let mut headers = HeaderMap::new();
   let value = match std::env::var(AUTH_HEADER_VAR) {
     Ok(value) => value,
-    Err(std::env::VarError::NotPresent) => return Ok(headers),
+    Err(VarError::NotPresent) => return Ok(headers),
     Err(error) => return Err(error).with_context(|| format!("{AUTH_HEADER_VAR} is not text")),
   };
   if value.is_empty() {

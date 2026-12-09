@@ -56,9 +56,21 @@ inherited rules above define your task.
   - verify it and list it in this session's Waiting on you, when it is a user-only item;
   - switch the child's approver to `user` with `charliebot session set-approver`, when the approver choice above
     names the user for the line.
-- Before you create a child, find an open session that owns the same Linear issue or deliverable.
-  When an owner exists, create no child: settle which session continues by this node's goal, send the work to that
-  session, and state the choice and the reply that undoes it.
+- Before you create a logical manager child, check the open sessions for an owner of the work.
+  An open session owns the work when the session and the work share one of these:
+  - the same Linear issue;
+  - an existing deliverable, including its defects;
+  - an existing configuration;
+  - the same file set.
+- When an open session in your subtree owns the work within its existing scope, route the work directly to that
+  session.
+- When an open session outside your subtree owns the work within its existing scope, and the user has not named
+  that session in this session, ask the user before routing the work to that session.
+- When the user names an open session outside your subtree in this session, act on it as `Your Subtree` states.
+- When a line is an independent redesign or widens an existing session's scope, give it a new logical manager child
+  directly.
+- When no open session owns the work within its existing scope, and the work needs user decisions at most once,
+  keep the work in this session under the sort above and Direct Work in `prompts/master.md`.
 - Send a child only the content its task needs, because context isolation is the purpose of the session tree:
   - instructions for its work;
   - the user's answers to its decisions;

@@ -47,8 +47,8 @@ export const LIFECYCLE_EVENTS = new Set(['install', 'activate', 'warm', 'abort',
 // The event of a worker version's status: the first status a version reaches names its event.
 const VERSION_EVENTS = new Map([['installing', 'install'], ['activating', 'activate']]);
 
-// Chrome's error text for an aborted request. tabs.mjs reads the same text in its isAborted check.
-const ABORTED_ERROR = 'net::ERR_ABORTED';
+// Chrome's error text for an aborted request. This module owns it; tabs.mjs imports it for its isAborted check.
+export const ABORTED_ERROR = 'net::ERR_ABORTED';
 // The transfers whose abort the lifecycle names: the install and the warm of the stored shell.
 const ABORT_PATHS = new Set(['install', 'warm']);
 

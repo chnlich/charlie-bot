@@ -1,5 +1,6 @@
-//! The cc-openai-compatible option fields: `api_base` and `credential`.
+//! The cc-openai-compatible option fields: `api_base`, `credential` and the review image-read switch.
 
+use charliebot_claude_code::options::{self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};
 use charliebot_core::backend_types;
 use charliebot_core::config::{API_BASE_KEY, CREDENTIAL_KEY, OptionField, OptionFieldDefault};
 use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
@@ -10,6 +11,7 @@ use serde_yaml::{Mapping, Value};
 pub const SCHEMA: &[OptionField] = &[
   OptionField::field(API_BASE_KEY, OptionFieldDefault::Required),
   OptionField::field(CREDENTIAL_KEY, OptionFieldDefault::Null),
+  OptionField::field(ENABLE_REVIEW_IMAGE_READS_KEY, OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT)),
 ];
 
 /// The type-specific fields of one `cc-openai-compatible` backend option.
@@ -19,6 +21,9 @@ pub struct CcOpenAiOption {
   pub api_base: String,
   /// The `credentials.yaml` section whose `api_key` is the upstream bearer, when the option names one.
   pub credential: Option<String>,
+  /// Whether the review runs of this upstream may read image and PDF files. The upstream sets it false when it rejects
+  /// image or document content blocks.
+  pub enable_review_image_reads: bool,
 }
 
 impl CcOpenAiOption {
@@ -41,7 +46,8 @@ impl CcOpenAiOption {
         return Err(format!("{} option credential must be a string or null", backend_types::CC_OPENAI_COMPATIBLE));
       }
     };
-    Ok(Self { api_base, credential })
+    let enable_review_image_reads = options::enable_review_image_reads(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
+    Ok(Self { api_base, credential, enable_review_image_reads })
   }
 }
 
@@ -61,9 +67,18 @@ mod tests {
   #[test]
   fn api_base_is_required_and_credential_is_optional() {
     let option = CcOpenAiOption::from_fields(&fields("api_base: https://upstream.example/v1\n")).unwrap();
-    assert_eq!(option, CcOpenAiOption { api_base: "https://upstream.example/v1".to_string(), credential: None });
+    assert_eq!(
+      option,
+      CcOpenAiOption {
+        api_base: "https://upstream.example/v1".to_string(),
+        credential: None,
+        enable_review_image_reads: true,
+      }
+    );
     let option = CcOpenAiOption::from_fields(&fields("api_base: x\ncredential: upstream\n")).unwrap();
     assert_eq!(option.credential.as_deref(), Some("upstream"));
+    let option = CcOpenAiOption::from_fields(&fields("api_base: x\nenable_review_image_reads: false\n")).unwrap();
+    assert!(!option.enable_review_image_reads);
     assert_eq!(
       CcOpenAiOption::from_fields(&fields("credential: upstream\n")).unwrap_err(),
       "cc-openai-compatible option api_base is required"

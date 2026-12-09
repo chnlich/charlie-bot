@@ -24,7 +24,7 @@ use charliebot_agents::cli_base::{CapturedEvents, SKIP_PERMISSIONS_FLAG};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spawn_with_setup};
-use charliebot_core::event_types::{self, SKILL_TOOL};
+use charliebot_core::event_types;
 use charliebot_core::headers::AUTHORIZATION;
 use charliebot_core::int_text;
 use charliebot_core::paths::HOME_ENV;
@@ -39,6 +39,7 @@ use super::claude_debug_log;
 use super::claude_launch;
 use super::login_dirs;
 use super::midturn_delivery::ClaudeMidturnCodec;
+use super::options;
 use charliebot_registry::backend::MidturnTranslate;
 use charliebot_registry::midturn_delivery::{BACKEND_KWARG, DeliveryState, RUN_ID_KWARG};
 
@@ -60,11 +61,12 @@ fn receives_agent_tool(run_kind: RunKind) -> bool {
 }
 
 /// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
-/// and the run kind receives it. A review run also denies `Read` of image and PDF files, so its request stays text.
-fn headless_disallowed_tools(run_kind: RunKind, enable_subagents: bool) -> String {
+/// and the run kind receives it. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
+/// `Read` of image and PDF files unless the backend takes them.
+fn headless_disallowed_tools(run_kind: RunKind, enable_subagents: bool, enable_review_image_reads: bool) -> String {
   let mut tools = vec![HEADLESS_DISALLOWED_TOOLS.to_string()];
   match run_kind {
-    RunKind::Review => tools.extend([SKILL_TOOL.to_string(), claude_launch::review_non_text_read_rules()]),
+    RunKind::Review => tools.extend(claude_launch::review_disallowed_tools(enable_review_image_reads)),
     RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => {
       tools.push("ReportFindings".to_string())
     }
@@ -86,7 +88,7 @@ fn disallow_tool(command: &mut [String], tool: &str) {
   value.push_str(tool);
 }
 
-fn headless_command(run_kind: RunKind, enable_subagents: bool) -> Vec<String> {
+fn headless_command(run_kind: RunKind, enable_subagents: bool, enable_review_image_reads: bool) -> Vec<String> {
   vec![
     "claude".to_string(),
     "-p".to_string(),
@@ -95,7 +97,7 @@ fn headless_command(run_kind: RunKind, enable_subagents: bool) -> Vec<String> {
     "--verbose".to_string(),
     SKIP_PERMISSIONS_FLAG.to_string(),
     DISALLOWED_TOOLS_FLAG.to_string(),
-    headless_disallowed_tools(run_kind, enable_subagents),
+    headless_disallowed_tools(run_kind, enable_subagents, enable_review_image_reads),
   ]
 }
 
@@ -103,7 +105,7 @@ fn headless_command(run_kind: RunKind, enable_subagents: bool) -> Vec<String> {
 /// It is the work run's list with the subagent switch on, which leaves `Agent` allowed. The errors name the flag
 /// and `BASE_COMMAND` in their text.
 pub fn base_disallowed_tools() -> Result<String, String> {
-  let command = headless_command(RunKind::Work, true);
+  let command = headless_command(RunKind::Work, true, options::ENABLE_REVIEW_IMAGE_READS_DEFAULT);
   let index = command
     .iter()
     .position(|value| value == DISALLOWED_TOOLS_FLAG)
@@ -201,6 +203,8 @@ pub struct ClaudeCodeBackend {
   effort: Option<String>,
   fast_mode: bool,
   enable_subagents: bool,
+  /// Whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
+  enable_review_image_reads: bool,
   use_pre_tool_use_guards: bool,
   run_kind: RunKind,
   claude_session_id: Option<String>,
@@ -281,6 +285,7 @@ impl ClaudeCodeBackend {
       effort: effort.filter(|value| !value.is_empty()),
       fast_mode,
       enable_subagents,
+      enable_review_image_reads: options::ENABLE_REVIEW_IMAGE_READS_DEFAULT,
       use_pre_tool_use_guards,
       run_kind,
       claude_session_id,
@@ -298,9 +303,15 @@ impl ClaudeCodeBackend {
     })
   }
 
+  /// Set whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
+  pub fn with_enable_review_image_reads(mut self, enable_review_image_reads: bool) -> Self {
+    self.enable_review_image_reads = enable_review_image_reads;
+    self
+  }
+
   /// Build the Claude command used by the raw-log runner.
   pub fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
-    let mut command = headless_command(self.run_kind, self.enable_subagents);
+    let mut command = headless_command(self.run_kind, self.enable_subagents, self.enable_review_image_reads);
     if let Some(run_dir) = &self.debug_run_dir {
       command.extend(claude_debug_log::debug_file_flags(run_dir));
     }
@@ -669,6 +680,12 @@ impl AnthropicEndpointBackend {
     })
   }
 
+  /// Set whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
+  pub fn with_enable_review_image_reads(mut self, enable_review_image_reads: bool) -> Self {
+    self.backend.enable_review_image_reads = enable_review_image_reads;
+    self
+  }
+
   /// Route `headers` as `ANTHROPIC_CUSTOM_HEADERS` lines, in the option's order.
   pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
     self.headers = headers;
@@ -861,6 +878,7 @@ fn strip_date_suffix(model: &str) -> &str {
 mod tests {
   use super::*;
   use crate::test_support::{inherited_env, recorded_env, recorded_lines, stage_fake_claude};
+  use charliebot_core::event_types::SKILL_TOOL;
 
   /// The launch kwargs of a worker run `worker-run`, which its compaction-context hook names.
   fn worker_run_kwargs() -> Map<String, Value> {
@@ -1555,7 +1573,7 @@ mod tests {
     let run_kinds = [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep];
     for enable_subagents in [false, true] {
       for run_kind in run_kinds {
-        let command = headless_command(run_kind, enable_subagents);
+        let command = headless_command(run_kind, enable_subagents, true);
         let tools = disallowed_tools_value(&command);
         assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
         let switch_opens =
@@ -1569,16 +1587,16 @@ mod tests {
     }
   }
 
-  /// A review run denies `Read` of image and PDF files and keeps the rest of its list. No other run kind carries a
-  /// `Read` rule.
+  /// A review run whose backend rejects image and PDF content denies `Read` of those files and keeps the rest of its
+  /// list. No other run kind carries a `Read` rule, whatever the review switch says.
   #[test]
   fn only_the_review_list_denies_reading_image_and_pdf_files() {
-    let review = disallowed_tools_value(&headless_command(RunKind::Review, false));
+    let review = disallowed_tools_value(&headless_command(RunKind::Review, false, false));
     let rest = review.split(',').filter(|tool| !tool.starts_with("Read(")).collect::<Vec<_>>().join(",");
     assert_eq!(rest, format!("{HEADLESS_DISALLOWED_TOOLS},{SKILL_TOOL},{AGENT_TOOL}"));
     assert!(review.contains("Read(//**/*.png)"), "{review}");
     for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Iteration, RunKind::ScheduledStep] {
-      assert!(!disallowed_tools_value(&headless_command(run_kind, false)).contains("Read("), "{run_kind:?}");
+      assert!(!disallowed_tools_value(&headless_command(run_kind, false, true)).contains("Read("), "{run_kind:?}");
     }
   }
 
@@ -1611,7 +1629,7 @@ mod tests {
     let session = backend.build_command("prompt").unwrap();
     assert_eq!(
       disallowed_tools_value(&session),
-      format!("{},{}", headless_disallowed_tools(RunKind::Work, false), TOOL_NAME)
+      format!("{},{}", headless_disallowed_tools(RunKind::Work, false, true), TOOL_NAME)
     );
     let one_shot = backend.one_shot_command("/synthetic/system.txt");
     assert_eq!(disallowed_tools_value(&one_shot), format!("{},{}", one_shot_disallowed_tools(), TOOL_NAME));

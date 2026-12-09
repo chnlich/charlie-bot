@@ -12,10 +12,12 @@ the server's `charliebot-web` MCP tool instead, which `features/web_search` serv
 The package registers the `claude_code:` section. `enable_subagents` (default false) gives manager turns, work runs
 and improve iterations Claude Code's own subagents (the `Agent` tool): `headless_disallowed_tools` leaves `Agent` off
 those run kinds' `--disallowed-tools` value. Review runs, scheduled steps, one-shot runs and compaction always
-disallow `Agent`, and the setup check reads the work-run list with the switch on. Review runs also disallow `Read` of
-image and PDF files (`review_non_text_read_rules`): such a Read returns a non-text content block, and a review request
-carries text blocks only. The server re-reads
-`config.yaml` for each run, so an edit reaches the next run without a restart.
+disallow `Agent`, and the setup check reads the work-run list with the switch on. A review run also disallows `Read` of
+image and PDF files (`review_non_text_read_rules`) when its option sets `enable_review_image_reads: false`: such a Read
+returns a non-text content block, and an endpoint that rejects those blocks needs a review request that carries text
+only. The `enable_review_image_reads` key is declared by the `cc-anthropic-compatible` and `cc-openai-compatible`
+options and defaults to true; a `cc-claude` option has none, since Anthropic's own API takes image blocks. The server
+re-reads `config.yaml` for each run, so an edit reaches the next run without a restart.
 
 Each `cc-claude` option names its login with `account: <label>`, one of the labels in `accounts.claude`. The config check
 refuses an option with no `account` while logins are listed, an unknown label (naming the option id and the label), and an

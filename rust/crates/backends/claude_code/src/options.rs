@@ -13,6 +13,15 @@ pub const EFFORT_KEY: &str = "effort";
 /// is one account; a pool chooses between accounts by choosing among options.
 pub const ACCOUNT_KEY: &str = "account";
 
+/// The `enable_review_image_reads` key of a Claude Code backend option: whether its review runs may `Read` image and
+/// PDF files. An endpoint that rejects image or document content blocks sets it false, and its review runs then
+/// carry the deny rules. The cc-anthropic-compatible and cc-openai-compatible types declare it; a cc-claude option
+/// reaches Anthropic's own API, which takes those blocks, so it has no such key.
+pub const ENABLE_REVIEW_IMAGE_READS_KEY: &str = "enable_review_image_reads";
+
+/// The value of an option that omits [`ENABLE_REVIEW_IMAGE_READS_KEY`]: its review runs read images and PDFs.
+pub const ENABLE_REVIEW_IMAGE_READS_DEFAULT: bool = true;
+
 /// The `cc-claude` option's type-specific fields in `CcClaudeBackend`'s declaration order, each with the value the
 /// option model holds when an entry omits it. `charliebot config get backends` renders them.
 pub const SCHEMA: &[OptionField] = &[
@@ -48,12 +57,40 @@ pub(crate) fn fast_mode(fields: &Mapping) -> Result<bool, String> {
   }
 }
 
+/// Whether the option's review runs may read image and PDF files: the flag when the entry sets it, else
+/// [`ENABLE_REVIEW_IMAGE_READS_DEFAULT`]. `backend_type` names the type in the refusal.
+pub fn enable_review_image_reads(fields: &Mapping, backend_type: &str) -> Result<bool, String> {
+  match fields.get(ENABLE_REVIEW_IMAGE_READS_KEY) {
+    None => Ok(ENABLE_REVIEW_IMAGE_READS_DEFAULT),
+    Some(Value::Bool(value)) => Ok(*value),
+    Some(_) => Err(format!("{backend_type} option {ENABLE_REVIEW_IMAGE_READS_KEY} must be a boolean")),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
 
   fn fields(text: &str) -> Mapping {
     serde_yaml::from_str(text).expect("the fixture is YAML")
+  }
+
+  #[test]
+  fn review_image_reads_is_true_unless_the_option_sets_a_boolean() {
+    let read = |text: &str| enable_review_image_reads(&fields(text), backend_types::CC_ANTHROPIC_COMPATIBLE);
+    assert_eq!(read("effort: high\n"), Ok(true));
+    assert_eq!(read("enable_review_image_reads: false\n"), Ok(false));
+    assert_eq!(read("enable_review_image_reads: true\n"), Ok(true));
+    assert_eq!(
+      read("enable_review_image_reads: \"no\"\n").unwrap_err(),
+      "cc-anthropic-compatible option enable_review_image_reads must be a boolean"
+    );
+  }
+
+  #[test]
+  fn a_cc_claude_option_refuses_the_review_image_reads_key_by_name() {
+    let error = option_model(&fields("enable_review_image_reads: false\n")).unwrap_err();
+    assert!(error.contains(ENABLE_REVIEW_IMAGE_READS_KEY), "{error}");
   }
 
   #[test]

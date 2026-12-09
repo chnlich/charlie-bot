@@ -8,6 +8,7 @@ use charliebot_core::credentials;
 use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::openai_compatible_claude;
+use super::options::CcOpenAiOption;
 use charliebot_claude_code::factory::{launch_config_dir, launch_with_kwargs};
 
 pub struct OpenAiCompatibleFactory;
@@ -26,6 +27,7 @@ impl BackendFactory for OpenAiCompatibleFactory {
       format!("http://localhost:{}/api/anthropic-proxy/openai-compatible/{}", cfg.server.port, option.id);
     let auth_token = credentials::load_credentials(&cfg.charliebot_home)?.require_access_key()?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
+    let fields = CcOpenAiOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;
     let launch = launch_with_kwargs(launch)?;
     let config_dir = launch_config_dir(&launch)?;
     let backend = openai_compatible_claude::backend(
@@ -37,7 +39,8 @@ impl BackendFactory for OpenAiCompatibleFactory {
       cfg.server.port,
       launch,
       SessionCgroupConfig::from_config(cfg),
-    )?;
+    )?
+    .with_enable_review_image_reads(fields.enable_review_image_reads);
     Ok(Box::new(backend))
   }
 }

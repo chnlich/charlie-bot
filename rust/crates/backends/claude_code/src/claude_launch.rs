@@ -1,6 +1,7 @@
 //! Claude CLI command settings and headless environment names.
 
 use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
+use charliebot_core::event_types::SKILL_TOOL;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
 pub use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use charliebot_registry::backend::Env;
@@ -171,9 +172,10 @@ fn add_read_budget_hooks(
   session_start.push(json!({"matcher": "compact", "hooks": [hook]}));
 }
 
-/// The `--disallowed-tools` rules a review run carries: `Read` of each image or PDF file, in lower and upper case. A
-/// `Read` of those files returns an image or document content block, and a review request carries text blocks only, so
-/// the Read is denied and its result is text instead.
+/// The `--disallowed-tools` rules a review run carries when its backend rejects image and document content blocks:
+/// `Read` of each image or PDF file, in lower and upper case. A `Read` of those files returns an image or document
+/// content block, and such a backend's review request carries text blocks only, so the Read is denied and its result
+/// is text instead.
 pub fn review_non_text_read_rules() -> String {
   IMAGE_EXTENSIONS
     .iter()
@@ -183,6 +185,16 @@ pub fn review_non_text_read_rules() -> String {
     .map(|extension| format!("Read(//**/*.{extension})"))
     .collect::<Vec<_>>()
     .join(",")
+}
+
+/// The `--disallowed-tools` entries a review run adds to its list: its skill tool, and the `Read` deny rules unless the
+/// backend takes image and PDF content blocks (`enable_review_image_reads`, the backend option's switch).
+pub fn review_disallowed_tools(enable_review_image_reads: bool) -> Vec<String> {
+  let mut tools = vec![SKILL_TOOL.to_string()];
+  if !enable_review_image_reads {
+    tools.push(review_non_text_read_rules());
+  }
+  tools
 }
 
 /// The one settings object every headless Claude process receives for its run kind. A manager turn
@@ -287,6 +299,10 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
 #[cfg(test)]
 mod tests {
   use super::review_non_text_read_rules;
+  use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+  use charliebot_registry::backend::LaunchArgs;
+
+  use crate::ClaudeCodeBackend;
 
   #[test]
   fn review_rules_deny_each_image_and_pdf_extension_in_both_cases() {
@@ -298,5 +314,36 @@ mod tests {
         assert!(rules.contains(&rule.as_str()), "missing {rule} in {rules:?}");
       }
     }
+  }
+
+  /// A review run carries no `Read` rule in its launch command when its backend takes image blocks, and carries the
+  /// deny rules for every image and PDF extension when its backend rejects them.
+  #[test]
+  fn a_review_run_denies_image_reads_only_when_its_backend_rejects_images() {
+    let accepting = review_launch_command(true);
+    assert!(accepting.iter().all(|value| !value.contains("Read(")), "{accepting:?}");
+    let rejecting = review_launch_command(false);
+    assert!(rejecting.iter().any(|value| value.contains(&review_non_text_read_rules())), "{rejecting:?}");
+  }
+
+  /// The launch command of a review run on a backend whose option sets `enable_review_image_reads` to this value.
+  fn review_launch_command(enable_review_image_reads: bool) -> Vec<String> {
+    let launch = LaunchArgs {
+      extra_flags: Vec::new(),
+      buffer_limit: None,
+      instructions_content: None,
+      instructions_file: None,
+      resume_session_id: None,
+      log_dir: None,
+      cgroup_session_id: Some("review-session".to_string()),
+      remote_launch: None,
+      backend_kwargs: serde_json::json!({"run_id": "review-run", "run_kind": "review"}).as_object().unwrap().clone(),
+      manager_turn: false,
+    };
+    ClaudeCodeBackend::from_launch(None, None, false, false, None, launch, SessionCgroupConfig::disabled())
+      .unwrap()
+      .with_enable_review_image_reads(enable_review_image_reads)
+      .build_command("prompt")
+      .unwrap()
   }
 }

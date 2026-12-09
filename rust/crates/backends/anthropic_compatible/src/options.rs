@@ -1,7 +1,9 @@
-//! The endpoint, declared context window, optional credential, optional effort, request headers and fixed request body
-//! fields of a `cc-anthropic-compatible` entry.
+//! The endpoint, declared context window, optional credential, optional effort, review image-read switch, request
+//! headers and fixed request body fields of a `cc-anthropic-compatible` entry.
 
-use charliebot_claude_code::options::EFFORT_KEY;
+use charliebot_claude_code::options::{
+  self, EFFORT_KEY, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
+};
 use charliebot_core::backend_types;
 use charliebot_core::config::{
   API_BASE_KEY, CONTEXT_WINDOW_KEY, CREDENTIAL_KEY, EXTRA_BODY_KEY, OptionField, OptionFieldDefault,
@@ -23,6 +25,7 @@ pub const SCHEMA: &[OptionField] = &[
   OptionField::field(CONTEXT_WINDOW_KEY, OptionFieldDefault::Required),
   OptionField::field(CREDENTIAL_KEY, OptionFieldDefault::Null),
   OptionField::field(EFFORT_KEY, OptionFieldDefault::Null),
+  OptionField::field(ENABLE_REVIEW_IMAGE_READS_KEY, OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT)),
   OptionField::field(HEADERS, OptionFieldDefault::EmptyMap),
   OptionField::field(EXTRA_BODY_KEY, OptionFieldDefault::EmptyMap),
 ];
@@ -38,6 +41,9 @@ pub struct CcAnthropicCompatibleOption {
   pub credential: Option<String>,
   /// The Claude Code `--effort` level, passed on only when set.
   pub effort: Option<String>,
+  /// Whether the review runs of this endpoint may read image and PDF files. The endpoint sets it false when it rejects
+  /// image or document content blocks.
+  pub enable_review_image_reads: bool,
   /// The request headers the launch routes to the endpoint, in the entry's order.
   pub headers: Vec<(String, String)>,
   /// The JSON object Claude Code merges into the body of every request to the endpoint.
@@ -68,6 +74,7 @@ impl CcAnthropicCompatibleOption {
     };
     let credential = optional_text(fields, TYPE_NAME, CREDENTIAL_KEY)?;
     let effort = optional_text(fields, TYPE_NAME, EFFORT_KEY)?;
+    let enable_review_image_reads = options::enable_review_image_reads(fields, TYPE_NAME)?;
     let headers = match fields.get(HEADERS) {
       None => Vec::new(),
       Some(Value::Mapping(headers)) => {
@@ -91,7 +98,7 @@ impl CcAnthropicCompatibleOption {
         .map_err(|error| format!("{TYPE_NAME} option extra_body: {error}"))?,
       Some(_) => return Err(format!("{TYPE_NAME} option extra_body must be a mapping")),
     };
-    Ok(Self { api_base, context_window, credential, effort, headers, extra_body })
+    Ok(Self { api_base, context_window, credential, effort, enable_review_image_reads, headers, extra_body })
   }
 }
 

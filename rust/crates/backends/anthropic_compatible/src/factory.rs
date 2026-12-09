@@ -50,7 +50,8 @@ impl BackendFactory for AnthropicCompatibleFactory {
       SessionCgroupConfig::from_config(cfg),
     )?
     .with_headers(fields.headers)
-    .with_extra_body(fields.extra_body);
+    .with_extra_body(fields.extra_body)
+    .with_enable_review_image_reads(fields.enable_review_image_reads);
     Ok(Box::new(backend))
   }
 }
@@ -85,6 +86,11 @@ mod tests {
   /// The backend of an option with these type fields, or the factory's error text. The launch is a worker run, which
   /// names its session and run in its compaction-context hook.
   fn build(type_fields: &str) -> Result<Box<dyn AgentBackend>, String> {
+    build_with_kwargs(type_fields, serde_json::json!({"run_id": "worker-run"}))
+  }
+
+  /// [`build`] with the launch's backend kwargs as given, so a review run names its run kind there.
+  fn build_with_kwargs(type_fields: &str, kwargs: serde_json::Value) -> Result<Box<dyn AgentBackend>, String> {
     let home = tempfile::tempdir().unwrap();
     let cfg = Registry::new().load_config(home.path()).unwrap();
     let launch = LaunchArgs {
@@ -96,10 +102,26 @@ mod tests {
       log_dir: None,
       cgroup_session_id: Some("worker-session".to_string()),
       remote_launch: None,
-      backend_kwargs: serde_json::json!({"run_id": "worker-run"}).as_object().unwrap().clone(),
+      backend_kwargs: kwargs.as_object().unwrap().clone(),
       manager_turn: false,
     };
     AnthropicCompatibleFactory.build(Some(&option(type_fields)), &cfg, launch).map_err(|error| format!("{error:#}"))
+  }
+
+  // The option's enable_review_image_reads reaches the review run's command: false denies Read of image and PDF files,
+  // and an option without the key carries no deny rule.
+  #[test]
+  fn an_option_that_rejects_image_blocks_denies_review_reads_of_them() {
+    let endpoint = "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n";
+    let review = serde_json::json!({"run_id": "review-run", "run_kind": "review"});
+    let rejecting =
+      build_with_kwargs(&format!("{endpoint}enable_review_image_reads: false\n"), review.clone()).unwrap();
+    let command = rejecting.build_command("prompt").unwrap();
+    assert!(command.iter().any(|value| value.contains("Read(//**/*.png)")), "{command:?}");
+
+    let accepting = build_with_kwargs(endpoint, review).unwrap();
+    let command = accepting.build_command("prompt").unwrap();
+    assert!(command.iter().all(|value| !value.contains("Read(")), "{command:?}");
   }
 
   // The option's effort reaches the claude command as `--effort <value>`; an option without effort adds no flag.

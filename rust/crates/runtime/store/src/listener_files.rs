@@ -30,6 +30,38 @@ pub struct ListenerFile {
   pub read_points: BTreeMap<String, String>,
 }
 
+/// The `listener` object of the attach response: the place a session listens to on a platform, and its label.
+#[derive(Serialize)]
+pub struct AttachedListener<'a> {
+  /// The platform's name, such as `slack`.
+  pub platform: &'a str,
+  /// The place's key, which names its listener file.
+  pub place: &'a str,
+  /// The place's display name.
+  pub label: &'a str,
+}
+
+/// The `listener` overlay of a session row: the label of the place the session listens to, and the place's scope.
+#[derive(Serialize)]
+pub struct ListenerOverlay<'a> {
+  /// The place's display name.
+  pub label: &'a str,
+  /// `thread` for one thread of a channel, `channel` for the whole channel.
+  pub scope: &'a str,
+}
+
+impl ListenerFile {
+  /// The attach response's view of this file's place on `platform`.
+  pub fn attached<'a>(&'a self, platform: &'a str, place_key: &'a str) -> AttachedListener<'a> {
+    AttachedListener { platform, place: place_key, label: &self.label }
+  }
+
+  /// The sidebar overlay of this file's place, with the scope that the caller reads from the platform's key.
+  pub fn overlay<'a>(&'a self, scope: &'a str) -> ListenerOverlay<'a> {
+    ListenerOverlay { label: &self.label, scope }
+  }
+}
+
 /// Refuse a place key that is not a plain file name. A place key is the address fields joined by `-`, and a platform's
 /// message ids and post nonces are plain names too, so every key under `listeners/` shares this check.
 pub fn check_plain_key(place_key: &str) -> StoreResult<()> {
@@ -148,6 +180,14 @@ mod tests {
     write_listener(home.path(), "slack", "T1-C2", &sample("s-b"), &guard).expect("writes");
     let read = read_listener(home.path(), "slack", "T1-C2").expect("reads").expect("present");
     assert_eq!(read, sample("s-b"));
+    assert_eq!(
+      serde_json::json!(read.attached("slack", "T1-C2")),
+      serde_json::json!({"platform": "slack", "place": "T1-C2", "label": "Slack #alerts"}),
+    );
+    assert_eq!(
+      serde_json::json!(read.overlay("channel")),
+      serde_json::json!({"label": "Slack #alerts", "scope": "channel"}),
+    );
     let keys: Vec<String> = list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string()]);
     let (key, _) = listener_of_session(home.path(), "slack", "s-a").expect("scans").expect("found");

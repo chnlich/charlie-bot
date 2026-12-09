@@ -210,7 +210,7 @@ pub async fn attach(
   let holder = listener_files::read_listener(&home, name, &place.key)?;
   if let Some(file) = holder.as_ref().filter(|file| file.session_id == session_id) {
     return Ok(json!({
-      "listener": {"platform": name, "place": place.key, "label": file.label},
+      "listener": file.attached(name, &place.key),
       "moved_from": null,
       "moved_messages": 0,
     }));
@@ -307,7 +307,7 @@ pub async fn attach(
     arm_wake(features, session_id, &platform.wake_label()).await?;
   }
   Ok(json!({
-    "listener": {"platform": name, "place": place.key, "label": place.label},
+    "listener": file.attached(name, &place.key),
     "moved_from": moved_from.map(|from| from.session_id),
     "moved_messages": moved_count,
   }))

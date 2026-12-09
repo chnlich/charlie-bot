@@ -253,7 +253,8 @@ fn listeners_by_session(store: &Store, registry: &Registry) -> StoreResult<HashM
   for (name, platform) in registry.listener_platforms() {
     for (key, file) in listener_files::list_listeners(home, name)? {
       let scope = charliebot_registry::listener::scope_of_key(platform.as_ref(), &key);
-      listeners.insert(file.session_id, json!({"label": file.label, "scope": scope}));
+      let overlay = json!(file.overlay(scope));
+      listeners.insert(file.session_id, overlay);
     }
   }
   Ok(listeners)

@@ -9,7 +9,11 @@ use charliebot_cli_common::http;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::home;
 use clap::{Args, Parser, Subcommand};
+use reqwest::Client;
+use reqwest::redirect::Policy;
 use serde_json::json;
+use tokio::runtime::Builder;
+use url::{ParseError, Url};
 
 #[derive(Parser)]
 #[command(name = "files", subcommand_required = true, arg_required_else_help = true)]
@@ -50,14 +54,14 @@ fn probe(link: &str) -> Result<String, CliExit> {
   let url = format!("{base}{path}");
 
   http::ensure_crypto_provider();
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| probe_failure(None, &path, Some(exit::source_chain(&error))))?;
   let status = runtime.block_on(async {
-    let client = reqwest::Client::builder()
+    let client = Client::builder()
       .no_proxy()
-      .redirect(reqwest::redirect::Policy::none())
+      .redirect(Policy::none())
       .timeout(Duration::from_secs(10))
       .build()
       .map_err(|error| probe_failure(None, &path, Some(exit::source_chain(&error))))?;
@@ -75,10 +79,10 @@ fn probe(link: &str) -> Result<String, CliExit> {
 
 fn path_and_query(link: &str) -> Result<String, CliExit> {
   let parsed = if link.starts_with('/') {
-    url::Url::parse(&format!("http://localhost{link}"))
+    Url::parse(&format!("http://localhost{link}"))
   } else {
-    url::Url::parse(link).and_then(|url| {
-      if url.host_str().is_some() && !url.cannot_be_a_base() { Ok(url) } else { Err(url::ParseError::EmptyHost) }
+    Url::parse(link).and_then(|url| {
+      if url.host_str().is_some() && !url.cannot_be_a_base() { Ok(url) } else { Err(ParseError::EmptyHost) }
     })
   }
   .map_err(|_| CliExit::usage("link must be a full URL or a server path starting with /"))?;

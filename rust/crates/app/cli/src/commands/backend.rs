@@ -25,6 +25,8 @@ use charliebot_core::config::{self, BackendOption};
 use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_FIELD, Env};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
+use tokio::runtime::{Builder, Runtime};
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(name = "backend", subcommand_required = true, arg_required_else_help = true)]
@@ -247,9 +249,7 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   let events_path = cwd.join(backend_run::RAW_EVENTS_FILE_NAME);
   let start = match handle {
-    Some(handle) => {
-      RunStart::Resume { session_id: handle.session.to_string(), run_id: uuid::Uuid::new_v4().to_string() }
-    }
+    Some(handle) => RunStart::Resume { session_id: handle.session.to_string(), run_id: Uuid::new_v4().to_string() },
     None => RunStart::New(new_identity()),
   };
   let runtime = run_runtime()?;
@@ -311,11 +311,11 @@ fn one_shot_command(pick: &RunPick, host: &CliHost, prompt: &str, system: &str) 
 }
 
 fn new_identity() -> RunIdentity {
-  RunIdentity { session_id: uuid::Uuid::new_v4().to_string(), run_id: uuid::Uuid::new_v4().to_string() }
+  RunIdentity { session_id: Uuid::new_v4().to_string(), run_id: Uuid::new_v4().to_string() }
 }
 
-fn run_runtime() -> Result<tokio::runtime::Runtime, CliExit> {
-  tokio::runtime::Builder::new_current_thread()
+fn run_runtime() -> Result<Runtime, CliExit> {
+  Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("cannot start the runtime: {error}")))

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
+use charliebot_core::config::ServerConfig;
 use charliebot_core::event_types;
 use charliebot_core::proc_identity::is_same_process;
 use charliebot_core::run_kind::RunKind;
@@ -21,10 +22,11 @@ use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
 use charliebot_store::run_records::{
   RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use super::access_key;
 use super::common::{USAGE, exact, failed, metadata_read_failure, read_config};
-use super::{access_key, scan};
+use super::scan::{self, ReattachState};
 
 /// How long the outcome read waits for a manager turn's finish callback to persist its fact.
 const MANAGER_TURN_OUTCOME_WAIT: Duration = Duration::from_secs(10);
@@ -60,7 +62,7 @@ fn config(args: &[OsString]) -> Result<(), CliExit> {
 
 /// The port `ServerConfig` takes when `config.yaml` sets none: its serde default, which is the owner `default_port`.
 fn default_port() -> u16 {
-  serde_json::from_value::<config::ServerConfig>(Value::Object(serde_json::Map::new()))
+  serde_json::from_value::<ServerConfig>(Value::Object(Map::new()))
     .expect("ServerConfig deserializes its defaults")
     .port
 }
@@ -96,8 +98,8 @@ pub(crate) fn reattach(args: &[OsString]) -> Result<(), CliExit> {
   let [repo, sha, backend_type] = exact::<3>(args)?;
   let (state, detail) = scan::read_registration(Path::new(&repo), &sha, &backend_type).map_err(failed)?;
   match state {
-    scan::ReattachState::Unknown => Err(CliExit::error(detail)),
-    scan::ReattachState::Enabled | scan::ReattachState::Disabled => {
+    ReattachState::Unknown => Err(CliExit::error(detail)),
+    ReattachState::Enabled | ReattachState::Disabled => {
       println!("{} ({detail})", state.text());
       Ok(())
     }

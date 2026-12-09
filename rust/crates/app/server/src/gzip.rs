@@ -38,6 +38,7 @@ use charliebot_compat::kept_form;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
+use http::response::Parts;
 use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use http_body::{Body as _, Frame};
 use http_body_util::{BodyExt, BodyStream, StreamBody};
@@ -160,7 +161,7 @@ async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, respo
 
 /// Marks `parts` as the `coding` form of its body: the coding, and the response's ETag named for that form. The identity
 /// ETag names the identity body, and each compressed form is a representation of its own (RFC 9110 section 8.8.3).
-fn set_coding(parts: &mut http::response::Parts, coding: CompressedEncoding) {
+fn set_coding(parts: &mut Parts, coding: CompressedEncoding) {
   parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding.content_encoding()));
   if let Some(coded) = coded_tag(&parts.headers, coding) {
     parts.headers.insert(header::ETAG, HeaderValue::from_str(&coded).expect("a coded entity tag is visible ASCII"));
@@ -169,7 +170,7 @@ fn set_coding(parts: &mut http::response::Parts, coding: CompressedEncoding) {
 
 /// The ETag of a `200` response that its handler compressed itself: the coded tag the handler set. `None` for any other
 /// response.
-fn handler_coded_tag(parts: &http::response::Parts) -> Option<&str> {
+fn handler_coded_tag(parts: &Parts) -> Option<&str> {
   if parts.status == StatusCode::OK && parts.headers.contains_key(header::CONTENT_ENCODING) {
     response_etag(&parts.headers)
   } else {
@@ -206,12 +207,12 @@ fn not_modified(tag: &str, headers: &HeaderMap) -> Response {
 
 /// Whether the memo can answer this response's body: a whole `200` version named by its ETag, whose declared length
 /// fits the memo.
-fn collectable(uri: &Uri, parts: &http::response::Parts, encoding: CompressedEncoding) -> bool {
+fn collectable(uri: &Uri, parts: &Parts, encoding: CompressedEncoding) -> bool {
   body_key(uri, parts, encoding).is_some() && declared_length(parts).is_some_and(|length| length <= MEMO_MAX_BODY_BYTES)
 }
 
 /// The body length the response declares, which bounds how much the memo buffers.
-fn declared_length(parts: &http::response::Parts) -> Option<usize> {
+fn declared_length(parts: &Parts) -> Option<usize> {
   parts.headers.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }
 
@@ -280,13 +281,13 @@ static BODY_MEMO: LazyLock<Mutex<BodyMemo<BodyKey>>> =
 /// bytes. A body longer than the memo's
 /// input bound compresses at the fast level, and the memo keeps that form only when it fits the memo's cap. A response
 /// with no ETag to key on compresses at the fast level and is not kept.
-fn compressed_body(uri: &Uri, parts: &http::response::Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {
+fn compressed_body(uri: &Uri, parts: &Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {
   compressed_body_with_input_limit(uri, parts, body, encoding, MEMO_MAX_INPUT_BYTES)
 }
 
 fn compressed_body_with_input_limit(
   uri: &Uri,
-  parts: &http::response::Parts,
+  parts: &Parts,
   body: &[u8],
   encoding: CompressedEncoding,
   memo_max_input_bytes: usize,
@@ -313,7 +314,7 @@ fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compre
 }
 
 /// The identity a complete response's bytes answer under, or `None` when the response names no version of them.
-fn body_key(uri: &Uri, parts: &http::response::Parts, encoding: CompressedEncoding) -> Option<BodyKey> {
+fn body_key(uri: &Uri, parts: &Parts, encoding: CompressedEncoding) -> Option<BodyKey> {
   if parts.status != StatusCode::OK {
     return None;
   }

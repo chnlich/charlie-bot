@@ -1,7 +1,7 @@
 //! Starts a release-trial server with a listener the helper binds and hands over.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
@@ -21,7 +21,7 @@ pub(super) fn serve_on_free_port(args: &[String]) -> Result<i32, String> {
   for port in min..=max {
     match TcpListener::bind(("127.0.0.1", port)) {
       Ok(listener) => return exec_server(listener, port, &args[2], &args[3], &args[4..]),
-      Err(error) if error.kind() == io::ErrorKind::AddrInUse => last_addr_in_use = Some((port, error)),
+      Err(error) if error.kind() == ErrorKind::AddrInUse => last_addr_in_use = Some((port, error)),
       Err(error) => return Err(format!("binding 127.0.0.1:{port}: {error}")),
     }
   }

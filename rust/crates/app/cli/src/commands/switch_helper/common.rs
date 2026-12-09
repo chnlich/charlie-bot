@@ -2,6 +2,7 @@
 //! home's config read. No module here reads another module of this crate, so every helper can use them.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
@@ -25,7 +26,7 @@ pub(crate) fn exact<const N: usize>(args: &[OsString]) -> Result<[String; N], Cl
 }
 
 /// The failure of a helper's work: a broken file or a bad record exits 1.
-pub(crate) fn failed(error: impl std::fmt::Display) -> CliExit {
+pub(crate) fn failed(error: impl Display) -> CliExit {
   CliExit::error(error.to_string())
 }
 

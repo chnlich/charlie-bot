@@ -13,6 +13,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
+use tempfile::Builder;
 
 use super::common::{exact, failed};
 
@@ -131,7 +132,7 @@ fn target_home(config: &Path, home: &Path, work: &Path) -> Result<PathBuf> {
 
 /// A new, empty file in DIR whose name is PREFIX and eight random characters.
 fn new_file_in(dir: &Path, prefix: &str) -> Result<PathBuf> {
-  let (_, path) = tempfile::Builder::new()
+  let (_, path) = Builder::new()
     .prefix(prefix)
     .rand_bytes(8)
     .tempfile_in(dir)

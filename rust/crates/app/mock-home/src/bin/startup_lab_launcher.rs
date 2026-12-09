@@ -14,6 +14,7 @@
 //! The exec keeps this process, so the server's read counters include this pass. The launcher logs its own count as
 //! `wrapper_read_bytes` for `startup-lab.sh summary` to subtract.
 
+use std::convert::Infallible;
 use std::env;
 use std::ffi::OsString;
 use std::fs::File;
@@ -62,7 +63,7 @@ fn own_read_bytes() -> Result<u64> {
   Ok(read_bytes)
 }
 
-fn launch() -> Result<std::convert::Infallible> {
+fn launch() -> Result<Infallible> {
   let server = PathBuf::from(required("STARTUP_LAB_SERVER", "startup-lab.sh sets it to the server under test")?);
   let cache = match required("STARTUP_LAB_CACHE", "startup-lab.sh sets it to hot or cold")?.to_str() {
     Some("hot") => Cache::Hot,

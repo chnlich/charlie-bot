@@ -15,7 +15,9 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{self, CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
+use charliebot_tasks::land::{LandOptions, LandState};
 use clap::{Arg, Command};
+use tokio::runtime::Builder;
 
 use super::caller_run_token::caller_run_token;
 
@@ -75,7 +77,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let mut options = charliebot_tasks::land::LandOptions {
+  let mut options = LandOptions {
     title: matches.get_one::<String>("title").cloned(),
     body: matches.get_one::<String>("body").cloned(),
     evidence_dir: matches.get_one::<String>("evidence-dir").map(PathBuf::from),
@@ -94,13 +96,13 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(task)?;
   let home = charliebot_home_or_exit()?;
   let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("tokio runtime failed to start: {}", exit::source_chain(&error))))?;
   match runtime.block_on(charliebot_tasks::branch_delivery::deliver(&registry, &home, &session_id, &options)) {
     Ok(record) => {
-      let exit_code = charliebot_tasks::land::LandState::try_from(record.state.as_str())
+      let exit_code = LandState::try_from(record.state.as_str())
         .map_err(|error| CliExit::error(format!("landing record holds an unknown state: {error}")))?
         .exit_code();
       json_out::print_result(&serde_json::to_value(&record).map_err(|error| CliExit::error(error.to_string()))?);

@@ -13,7 +13,7 @@
 //! rules in `kill_guard.rs`; this check does not extend them.
 
 use std::ffi::OsString;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 
 use anyhow::Context;
@@ -21,6 +21,7 @@ use charliebot_backend_check::gate;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
+use syn::LitStr;
 
 use super::shell_commands::{Invocation, Killer, invocations, killer_named};
 use super::shell_lexer::{Bodies, SHELLS, base_name};
@@ -33,8 +34,8 @@ pub struct Refusal {
   pub message: String,
 }
 
-impl fmt::Display for Refusal {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Refusal {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(f, "{}:{}: {}", self.path, self.line, self.message)
   }
 }
@@ -199,7 +200,7 @@ fn check_string_literal(path: &str, literal: &Literal, refusals: &mut Vec<Refusa
 
 /// The value of a string literal, or `None` for a literal of another kind.
 fn string_value(literal: &Literal) -> Option<String> {
-  syn::parse_str::<syn::LitStr>(&literal.to_string()).ok().map(|string| string.value())
+  syn::parse_str::<LitStr>(&literal.to_string()).ok().map(|string| string.value())
 }
 
 /// The operand of a `kill` that reads as a negative pid: the first word after the signal that starts with `-`, read

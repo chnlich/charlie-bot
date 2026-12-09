@@ -144,14 +144,19 @@ fn test_probe_archive_does_not_cancel_an_empty_run_id() {
 #[test]
 #[ignore = "integration"]
 fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
-  // A run listing that answers only after END reports the wait timeout, not the listing's timed-out status.
+  // A run listing that answers only after END reports the wait timeout, not the listing's timed-out status. The
+  // listing answers ten seconds after its request, so a turn that ends before then did not wait for the answer.
   let world = World::new();
+  let listing_answer = Duration::from_secs(10);
   let start = Instant::now();
-  let (run, calls) =
-    world.probe_turn(&[("run_state", json!("success")), ("output", json!("none")), ("archive_runs_delay", json!(2))]);
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("success")),
+    ("output", json!("none")),
+    ("archive_runs_delay", json!(listing_answer.as_secs())),
+  ]);
   let elapsed = start.elapsed();
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(elapsed < Duration::from_millis(1800), "the listing was not bounded: {elapsed:?}");
+  assert!(elapsed < listing_answer, "the turn waited for the listing's answer: {elapsed:?}");
   assert!(calls.iter().any(|call| call.starts_with(SLOW_LISTING)), "{calls:?}");
   assert!(
     stage_line(&run, r"probe: archive did not finish within 1s session=probe-session run=- elapsed=\d+s"),

@@ -45,6 +45,10 @@ const NEW_SERVER_LAUNCH: &str = "2025-01-01 00:00:02.000";
 const PRIOR_SWITCH_START: &str = "2025-01-01 00:00:00.000";
 const PRIOR_SWITCH_STOP: &str = "2025-01-01 00:00:01.000";
 const PRIOR_SWITCH_READBACK: &str = "2025-01-01 00:00:05.000";
+/// The preflight's choice of the target's `charliebot`, which a check run on its own makes in its shell before the
+/// check, as a switch does. Without it, each `$(helper ...)` subshell probes the binary's verbs again before its read:
+/// 15 runs of the binary for each read in place of one, which a one-second check wait does not hold on a loaded runner.
+const CHOOSE_HELPER: &str = "helper_binary";
 const PRIOR_SWITCH_END: &str = "2025-01-01 00:00:09.000";
 /// A prior switch that its caller's kill ended after the stop: its last line, and the server its pane launched after
 /// that line, as switch 7's log ended four seconds before its server launched.
@@ -785,7 +789,7 @@ switch_forward
     let mut env = self.check_env();
     env.insert("CHARLIEBOT_SWITCH_PROBE_WAIT_S".to_string(), "1".to_string());
     env.insert("CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S".to_string(), "1".to_string());
-    let snippet = format!("source \"$1\" rust {} && probe_turn", step_target_sha());
+    let snippet = format!("source \"$1\" rust {} && {CHOOSE_HELPER} && probe_turn", step_target_sha());
     let mut command = harness::command("bash", &env);
     command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch());
     let run = harness::run(&mut command);
@@ -830,9 +834,9 @@ switch_forward
     let server = self.start_fake_server(behavior);
     env.insert("CHARLIEBOT_SWITCH_DELEGATION_WAIT_S".to_string(), "1".to_string());
     env.insert("CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S".to_string(), "1".to_string());
-    let snippet = r#"source "$1" rust "$2" && REPO_ROOT="$3" && delegation_check"#;
+    let snippet = format!(r#"source "$1" rust "$2" && {CHOOSE_HELPER} && REPO_ROOT="$3" && delegation_check"#);
     let mut command = harness::command("bash", &env);
-    command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(&self.clone);
+    command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(&self.clone);
     let run = harness::run(&mut command);
     (run, server.calls())
   }

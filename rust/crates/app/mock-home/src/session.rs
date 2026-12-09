@@ -16,7 +16,9 @@ use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_records;
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::ser::PrettyFormatter;
+use serde_json::{Serializer, Value, json};
+use uuid::Builder;
 
 use crate::Language;
 use crate::rng::Rng;
@@ -264,14 +266,14 @@ pub(crate) fn session_id(rng: &mut Rng) -> String {
   let mut bytes = [0u8; 16];
   bytes[..8].copy_from_slice(&rng.next_u64().to_be_bytes());
   bytes[8..].copy_from_slice(&rng.next_u64().to_be_bytes());
-  uuid::Builder::from_random_bytes(bytes).into_uuid().to_string()
+  Builder::from_random_bytes(bytes).into_uuid().to_string()
 }
 
 /// Writes one JSON file with the given indent, and no newline at the end.
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T, indent: &[u8]) -> Result<()> {
   let mut bytes = Vec::new();
-  let formatter = serde_json::ser::PrettyFormatter::with_indent(indent);
-  let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
+  let formatter = PrettyFormatter::with_indent(indent);
+  let mut serializer = Serializer::with_formatter(&mut bytes, formatter);
   value.serialize(&mut serializer).with_context(|| format!("cannot encode {}", path.display()))?;
   fs::write(path, bytes).with_context(|| format!("cannot write {}", path.display()))
 }

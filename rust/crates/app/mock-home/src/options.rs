@@ -1,13 +1,14 @@
 //! The options of `generate`: the data version of the home, the kind of home that it writes and the language of its
 //! prose.
 
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// The data version of a home: the bytes it holds, which its manifest names. Version 14 holds no voice recordings;
 /// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`); version 17 adds the
 /// priced calls of the seeded week to that ledger; version 18 adds one synthetic serve session with the
 /// artifact-comment bubble and an open sudo request (`bubble_and_pending`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
   V14,
@@ -55,7 +56,7 @@ impl DataVersion {
 }
 
 /// The kind of home that `generate` writes.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
   /// Sessions with metadata and an event log, and no task-tree node. The newest rows, `NEWEST_WEB_STATUS_ROWS` of them,
@@ -97,7 +98,7 @@ impl Shape {
 }
 
 /// The language of the seeded prose, titles and table labels that `generate` writes.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Language {
   /// Each sentence and topic takes Chinese or English with equal odds: the home of the hourly improve rounds, whose

@@ -6,6 +6,8 @@
 
 #[path = "../common/release_lock.rs"]
 mod release_lock;
+#[path = "../common/world.rs"]
+mod shared_world;
 mod world;
 
 use std::collections::HashSet;

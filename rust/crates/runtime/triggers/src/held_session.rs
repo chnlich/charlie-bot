@@ -3,7 +3,7 @@
 //! The session runs a POSIX sh script on the host. The script checks every watched pid each second and every
 //! watched Slurm job each ten seconds. It prints `END pid <pid> <epoch.ns>` or `END slurm <jobid> <state>` when a
 //! target ends, and prints `HB` every thirty seconds. A waiter subscribes to the ends of its own targets and runs
-//! its readback when one arrives. The interval probes in `triggers.rs` keep running alongside, so whichever path
+//! its readback when one arrives. The interval probes in `triggers/wait.rs` keep running alongside, so whichever path
 //! reports the end first wakes the trigger, and the fire path is idempotent per trigger.
 //!
 //! The session holds the ssh child of its host. A change to the host's wait set reopens the session. The new

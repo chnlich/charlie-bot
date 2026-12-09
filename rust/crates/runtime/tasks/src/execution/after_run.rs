@@ -1,0 +1,592 @@
+//! The after-run chain: a finished run is recorded, then its cold-read and review follow-ups run.
+
+use super::model::*;
+use super::support::*;
+use crate::cold_read::{self, ColdReadOutcome};
+use crate::handoff::HandoffSource;
+use crate::review;
+use crate::spawner_backends;
+use crate::spawner_prompt;
+use anyhow::{Context, anyhow};
+use charliebot_agents::backend_pool;
+use charliebot_agents::slot_failure;
+use charliebot_agents::slot_selector::SlotSelector;
+use charliebot_core::config::CallClass;
+#[cfg(feature = "test-hooks")]
+use charliebot_core::event_types;
+use charliebot_core::fsutil;
+use charliebot_core::text_repr;
+use charliebot_registry::sequence::QuotaFailure;
+use charliebot_store::StoreError;
+use charliebot_store::control_events::{self};
+use charliebot_store::metadata::{COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime};
+use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
+
+impl TaskExecutionAdapter {
+  pub(crate) async fn after_worker_run(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    durable_outcome: &str,
+  ) -> anyhow::Result<()> {
+    let result = self.after_worker_run_inner(meta, run, durable_outcome).await;
+    // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
+    self.remove_idle_worktree_target(&meta.id, run).await;
+    self.dispatch.dispatch_pending(&meta.id).await?;
+    result
+  }
+
+  /// Test hooks over the worker's delivery chain (feature `test-hooks`): one run's chain for its durable outcome, and
+  /// the quota failure a launch records before its chain runs.
+  #[cfg(feature = "test-hooks")]
+  pub async fn after_worker_run_for_test(&self, session_id: &str, run_id: &str, outcome: &str) -> anyhow::Result<()> {
+    let meta = self.features.store.load_task_meta(session_id).await?;
+    let run = self
+      .features
+      .store
+      .read_run_sync(session_id, run_id)?
+      .ok_or_else(|| anyhow!(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+    self.after_worker_run(&meta, &run, outcome).await
+  }
+
+  #[cfg(feature = "test-hooks")]
+  pub fn record_quota_failure_for_test(&self, session_id: &str, run_id: &str, resets_at: Option<UtcDateTime>) {
+    let failure = QuotaFailure {
+      resets_at,
+      message: "synthetic quota error".to_string(),
+      reason: Some(event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
+      account_label: None,
+    };
+    self
+      .quota_failures
+      .lock()
+      .expect("worker quota failure map is not poisoned")
+      .insert((session_id.to_string(), run_id.to_string()), failure);
+  }
+
+  /// Test hook: the member failure of one class (`reason`, a switch event reason) that a run's end records, with no
+  /// stated reset.
+  #[cfg(feature = "test-hooks")]
+  pub fn record_failure_class_for_test(&self, session_id: &str, run_id: &str, reason: &str) {
+    let failure = QuotaFailure {
+      resets_at: None,
+      message: format!("synthetic {reason} error"),
+      reason: Some(reason.to_string()),
+      account_label: None,
+    };
+    self
+      .quota_failures
+      .lock()
+      .expect("worker quota failure map is not poisoned")
+      .insert((session_id.to_string(), run_id.to_string()), failure);
+  }
+
+  pub(super) async fn after_worker_run_inner(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    durable_outcome: &str,
+  ) -> anyhow::Result<()> {
+    let session_id = meta.id.as_str();
+    if let Some(sequence_ref) = &run.sequence_ref {
+      let Some(controller) = self.owning_controller(&sequence_ref.kind) else {
+        // A Run whose owning package is gone only logs its finish.
+        tracing::warn!(
+          target: "charliebot_tasks",
+          session_id,
+          run_id = %run.id,
+          owner_ref = %sequence_ref.owner_ref,
+          "sequence_run_without_controller"
+        );
+        return Ok(());
+      };
+      let tree = self.sequence_tree()?;
+      // The failure stays recorded: the owner that settles the run's launch takes it from here.
+      let quota_failure = self.quota_failure_of(session_id, &run.id);
+      controller.after_run(session_id, run, quota_failure.as_ref(), &tree).await?;
+      return Ok(());
+    }
+
+    let quota_failure = self.take_quota_failure(session_id, &run.id);
+    let failover_left = self.take_failover_left(session_id, &run.id);
+    // Any run that ended on a member failure which records the member out, with the shared classification's reason.
+    // That holds whether a pool chose the member or the request named it: one out record is shared by every pool that
+    // lists it.
+    if let Some(failure) = quota_failure.as_ref()
+      && let Some(reason) = failure.reason.as_deref()
+      && let Some(backend) = run.backend.as_deref()
+    {
+      let cfg = self.features.config.get()?;
+      let pool = backend_pool::backend_pool(&self.features)?;
+      let selector = pool.selector(&cfg);
+      slot_failure::record_session_failure(
+        &selector,
+        meta,
+        backend,
+        failure.account_label.as_deref(),
+        reason,
+        &failure.message,
+        failure.resets_at,
+        UtcDateTime::now(),
+      )?;
+    }
+
+    if run.kind == RunKind::Review {
+      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left).await;
+    }
+    let task_type = meta.task.as_ref().and_then(|task| task.task_type);
+    if task_type == Some(TaskType::ColdRead)
+      && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))
+    {
+      return self.after_cold_read_run(meta, run, durable_outcome).await;
+    }
+    if durable_outcome == RunOutcomeKind::Success.as_str() {
+      if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {
+        let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+        if completion.pause_delivery(session_id, &run.id)?.is_some() {
+          return Ok(());
+        }
+        if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run).await? {
+          self
+            .report_failure_to_parent(
+              session_id,
+              run,
+              "blocked",
+              Some(&format!("review of work run {} found no available reviewer backend; {reason}", run.id)),
+            )
+            .await?;
+        }
+        return Ok(());
+      }
+      self.cleanup_worktree_if_delivered(session_id, run).await?;
+      return Ok(());
+    }
+    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)) {
+      let mut summary = None;
+      if let Some(failure) = quota_failure.as_ref().filter(|_| durable_outcome == RunOutcomeKind::Failed.as_str()) {
+        match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
+          Failover::Moved => return Ok(()),
+          Failover::Exhausted(message) => summary = Some(message),
+          Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
+        }
+      }
+      self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
+    }
+    Ok(())
+  }
+
+  /// The cold-read delivery chain: report the answer, retry the next backend, or report that every model failed
+  /// (`_after_cold_read_run`). An empty answer is a failed attempt. A retry takes a new work run in the same child.
+  pub(crate) async fn after_cold_read_run(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    durable_outcome: &str,
+  ) -> anyhow::Result<()> {
+    let session_id = meta.id.as_str();
+    let store = &self.features.store;
+    if durable_outcome == RunOutcomeKind::Success.as_str() {
+      let events_log = store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+      if let Some(answer) = read_worker_summary_file(&events_log).await? {
+        return self.complete_cold_read(meta, run, &answer).await;
+      }
+    }
+    let error = if durable_outcome == RunOutcomeKind::Success.as_str() {
+      "empty final answer".to_string()
+    } else {
+      self.cold_read_attempt_error(session_id, run).await?
+    };
+    self.record_cold_read_attempt(meta, run, &error)?;
+    let work_runs = store
+      .list_run_records_sync(session_id)?
+      .into_iter()
+      .filter(|record| record.kind == RunKind::Work)
+      .collect::<Vec<_>>();
+    let tried = work_runs.iter().filter_map(|record| record.backend.clone()).collect::<Vec<_>>();
+    let cfg = self.features.config.get()?;
+    let pool = backend_pool::backend_pool(&self.features)?;
+    let parent_id = meta.task_parent_id.as_deref().unwrap_or_default();
+    let selection =
+      spawner_backends::select_verify_backend(&cfg, store, parent_id, CallClass::ColdRead, &tried, &pool).await?;
+    if let Some((backend, model, _tried)) = selection {
+      let run_id = control_events::stable_run_id(session_id, &format!("cold-read:work:{}", work_runs.len()));
+      {
+        let guard = store.control_lock().await;
+        let record = worker_run_record(session_id, &run_id, &backend, model.as_deref());
+        let task_spec = canonical_task_spec_text(meta.task.as_ref())?;
+        store.register_run_locked(&guard, session_id, record, task_spec.as_deref()).await?;
+      }
+      self.launch(session_id, &run_id)?;
+      return Ok(());
+    }
+    let body = self.cold_read_report(meta, run, ColdReadOutcome::AllFailed)?;
+    self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&body)).await
+  }
+
+  /// The success report, then the automatic completion closes the child (`_complete_cold_read`).
+  pub(super) async fn complete_cold_read(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    answer: &str,
+  ) -> anyhow::Result<()> {
+    let backend_id = run.backend.as_deref().with_context(|| format!("cold-read run {} has no backend", run.id))?;
+    let body = self.cold_read_report(meta, run, ColdReadOutcome::Answered { backend_id, answer })?;
+    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    match completion.evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None).await {
+      Ok(_) => Ok(()),
+      Err(StoreError::Conflict(blockers)) => {
+        tracing::warn!(
+          target: "charliebot_tasks",
+          session_id = %meta.id,
+          run_id = %run.id,
+          blockers = ?blockers,
+          "cold_read_delivery_close_blocked"
+        );
+        Ok(())
+      }
+      Err(error) => Err(error.into()),
+    }
+  }
+
+  /// The failed run's error for its attempt line: the error event, else its closing text, else a fallback.
+  pub(super) async fn cold_read_attempt_error(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {
+    let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    if events_log.is_file() {
+      if let Some(error) = read_worker_error_file(&events_log).await? {
+        return Ok(error);
+      }
+      if let Some(text) = read_worker_summary_file(&events_log).await? {
+        return Ok(text);
+      }
+    }
+    Ok(format!("run {} failed without a reportable output", run.id))
+  }
+
+  /// Record one failed attempt on the run's evidence file, which the report reads back (`_record_cold_read_attempt`).
+  pub(super) fn record_cold_read_attempt(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    error: &str,
+  ) -> anyhow::Result<()> {
+    let cold = cold_spec(meta, &run.id)?;
+    let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
+    let mut evidence = if evidence_path.is_file() {
+      serde_json::from_slice::<Value>(&fs::read(&evidence_path)?)?
+    } else {
+      json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": null })
+    };
+    evidence["error"] = json!(error);
+    fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
+    Ok(())
+  }
+
+  /// The report body for one settled cold read: the page and its sha256, every failed attempt in run order, then the
+  /// answer or the all-failed trailer (`_cold_read_report`). The sha256 is the settling run's, read at its launch.
+  pub(super) fn cold_read_report(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    outcome: ColdReadOutcome<'_>,
+  ) -> anyhow::Result<String> {
+    let cold = cold_spec(meta, &run.id)?;
+    let session_id = meta.id.as_str();
+    let store = &self.features.store;
+    let mut attempts = Vec::new();
+    let mut page_sha256 = None;
+    for record in store.list_run_records_sync(session_id)? {
+      if record.kind != RunKind::Work {
+        continue;
+      }
+      let evidence_path = store.run_dir(session_id, &record.id).join(cold_read::EVIDENCE_FILENAME);
+      if !evidence_path.is_file() {
+        continue;
+      }
+      let evidence = serde_json::from_slice::<Value>(&fs::read(&evidence_path)?)?;
+      if record.id == run.id {
+        page_sha256 = evidence["page_sha256"].as_str().map(str::to_string);
+      }
+      if let (Some(error), Some(backend)) = (evidence["error"].as_str(), record.backend.as_deref()) {
+        attempts.push((backend.to_string(), error.to_string()));
+      }
+    }
+    let page_sha256 = match page_sha256 {
+      Some(digest) => digest,
+      // The settling run never read the page: its launch failed on the read, so the page is stated as it stands now.
+      None => cold_read::page_sha256(&fs::read(&cold.page_path)?),
+    };
+    Ok(cold_read::format_report(&cold.page_path, &page_sha256, &attempts, outcome))
+  }
+
+  pub(crate) async fn maybe_spawn_review(
+    &self,
+    session_id: &str,
+    work_run: &RunRecord,
+  ) -> anyhow::Result<ReviewSpawnOutcome> {
+    let store = &self.features.store;
+    let guard = store.control_lock().await;
+    if store.task_state(session_id)? != "open" {
+      return Ok(ReviewSpawnOutcome::NotEligible);
+    }
+    let events = store.load_all_facts(session_id)?;
+    if run_records::terminal_outcome(&events, &work_run.id)? != Some(RunOutcomeKind::Success) {
+      return Ok(ReviewSpawnOutcome::NotEligible);
+    }
+    let mut work_run = work_run.clone();
+    if let Some(fresh) = store.read_run_sync(session_id, &work_run.id)? {
+      work_run = fresh;
+    }
+    let runs = store.list_run_records_sync(session_id)?;
+    let existing = runs
+      .iter()
+      .filter(|run| run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run.id.as_str()))
+      .cloned()
+      .collect::<Vec<_>>();
+    for review_run in &existing {
+      if run_records::terminal_outcome(&events, &review_run.id)? == Some(RunOutcomeKind::Success) {
+        return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
+      }
+    }
+    for review_run in &existing {
+      if run_records::terminal_outcome(&events, &review_run.id)?.is_none() {
+        return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
+      }
+    }
+    let first_review_id = crate::work_commits::first_review_run_id(session_id, &work_run.id);
+    let first_review = existing.iter().find(|review_run| review_run.id == first_review_id);
+    anyhow::ensure!(
+      existing.is_empty() || first_review.is_some(),
+      "review history for work run {} has no first attempt {}",
+      work_run.id,
+      first_review_id
+    );
+    let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
+    let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
+    let cfg = self.features.config.get()?;
+    let selector = SlotSelector::from_features(&self.features, &cfg)?;
+    let meta = store.load_meta(session_id).await?;
+    let route = meta
+      .as_ref()
+      .and_then(|meta| meta.extra("route"))
+      .filter(|value| !value.is_null())
+      .map(|value| serde_json::from_value::<backend_pool::BackendRoute>(value.clone()))
+      .transpose()?;
+    let (backend, model, _tried) = match review::select_reviewer_backend(
+      &cfg,
+      &selector,
+      review::ReviewScope {
+        route: route.as_ref(),
+        worker_backend: work_run.backend.as_deref().unwrap_or_default(),
+        worker_model: work_run.model.as_deref(),
+        tried_backends: &tried_backends,
+        used_backends: &used_backends,
+      },
+    )? {
+      review::ReviewerBackendDecision::Selected(selection) => selection,
+      review::ReviewerBackendDecision::Unavailable { reason } => {
+        tracing::warn!(target: "charliebot_tasks", session_id, work_run = %work_run.id, "reviewer_backends_exhausted");
+        return Ok(ReviewSpawnOutcome::NoReviewer(reason));
+      }
+    };
+    let attempt = existing.len() + 1;
+    let run_id = control_events::stable_run_id(session_id, &format!("review:{}:{attempt}", work_run.id));
+    let record = RunRecord {
+      kind: RunKind::Review,
+      review_of_run_id: Some(work_run.id.clone()),
+      backend: Some(backend),
+      model,
+      repo_path: work_run.repo_path.clone(),
+      base_branch: work_run.base_branch.clone(),
+      branch_name: work_run.branch_name.clone(),
+      worktree_path: work_run.worktree_path.clone(),
+      work_commits: crate::work_commits::work_commits_for_review(&work_run, first_review).await?,
+      ..worker_run_record(session_id, &run_id, "", None)
+    };
+    store.register_run_locked(&guard, session_id, record, Some(&format!("review of work run {}", work_run.id))).await?;
+    drop(guard);
+    self.launch(session_id, &run_id)?;
+    Ok(ReviewSpawnOutcome::Pending(run_id))
+  }
+
+  pub(crate) async fn after_review_run(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    durable_outcome: &str,
+    quota_failure: Option<QuotaFailure>,
+    failover_left: Vec<String>,
+  ) -> anyhow::Result<()> {
+    let session_id = meta.id.as_str();
+    let work_run = self
+      .features
+      .store
+      .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
+      .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
+    if durable_outcome == RunOutcomeKind::Failed.as_str() {
+      match self.maybe_spawn_review(session_id, &work_run).await? {
+        ReviewSpawnOutcome::NoReviewer(reason) => {
+          self
+            .report_failure_to_parent_with_decider(
+              session_id,
+              &work_run,
+              "blocked",
+              Some(&format!(
+                "review of work run {} failed and no reviewer backend is selectable; {reason}",
+                work_run.id
+              )),
+              Some(run),
+            )
+            .await?;
+        }
+        ReviewSpawnOutcome::Pending(retried_id) => {
+          let events = self.features.store.load_all_facts(session_id)?;
+          if run_records::terminal_outcome(&events, &retried_id)? == Some(RunOutcomeKind::Success) {
+            let mut summary = None;
+            if let Some(failure) = quota_failure.as_ref() {
+              match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
+                Failover::Moved => return Ok(()),
+                Failover::Exhausted(message) => summary = Some(message),
+                Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
+              }
+            }
+            self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
+          }
+        }
+        ReviewSpawnOutcome::NotEligible => {}
+      }
+      return Ok(());
+    }
+    if durable_outcome == RunOutcomeKind::Interrupted.as_str() {
+      self.report_failure_to_parent(session_id, run, durable_outcome, None).await?;
+      return Ok(());
+    }
+    if durable_outcome != RunOutcomeKind::Success.as_str() {
+      return Ok(());
+    }
+    let task_state = self.features.store.task_state(session_id)?;
+    if task_state != "open" {
+      tracing::debug!(
+        target: "charliebot_tasks",
+        session_id,
+        run_id = %run.id,
+        work_run = %work_run.id,
+        task_state,
+        "review_followup_skipped_closed_task"
+      );
+      self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
+      return Ok(());
+    }
+    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    if completion.pause_delivery(session_id, &run.id)?.is_some() {
+      return Ok(());
+    }
+    let mut result_refs = vec![format!("run:{}", work_run.id)];
+    if let Some(spec_hash) = &work_run.task_spec_hash {
+      result_refs.push(format!("spec:{spec_hash}"));
+    }
+    result_refs.push(format!("review:{}", run.id));
+    let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
+      let session_dir = self.features.store.session_dir(session_id);
+      let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == crate::delivery_mode::Delivery::Branch;
+      let (landing, reason) = if branch_only {
+        crate::branch_delivery::approved_branch(&work_run, &session_dir).await?
+      } else {
+        crate::work_landing::landing_for_work(&work_run, &session_dir).await?
+      };
+      let Some((branch, commit, repo_path)) = landing else {
+        // A review that stopped before its push states its verdict in its closing words; the report quotes them.
+        let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+        let verdict = read_worker_summary_file(&events_log)
+          .await?
+          .unwrap_or_else(|| "The review run left no closing words, so its verdict is unknown.".to_string());
+        self
+          .report_failure_to_parent_with_decider(
+            session_id,
+            &work_run,
+            "blocked",
+            Some(&format!(
+              "review run {} ended without landing work run {} on {}: {reason}\n\nReview verdict:\n{verdict}",
+              run.id,
+              work_run.id,
+              work_run.base_branch.as_deref().unwrap_or("the requested base")
+            )),
+            Some(run),
+          )
+          .await?;
+        self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
+        return Ok(());
+      };
+      let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
+      result_refs.push(format!("{ref_prefix}{branch}@{commit}"));
+      // The delivery summary carries the landing record's evidence: the draft PR and the CI page
+      // that gated the push, or the no-CI note of a repository whose base declares no pull_request
+      // workflow.
+      let landing_record = crate::land::read_landing_record(&session_dir)?;
+      let mut summary = format!(
+        "work run {} delivered after review {} landed {} on {branch}",
+        work_run.id,
+        run.id,
+        commit.chars().take(12).collect::<String>()
+      );
+      if let Some(record) = &landing_record {
+        match record.state.as_str() {
+          crate::land::STATE_LANDED => {
+            if let Some(pr_url) = &record.pr_url {
+              result_refs.push(format!("pr:{pr_url}"));
+              result_refs.push(format!("ci:{pr_url}/checks"));
+            }
+          }
+          crate::land::STATE_LANDED_NO_CI => {
+            summary.push_str(" (no CI: the repository declares no pull_request workflow)");
+          }
+          _ => {}
+        }
+      }
+      crate::completion::CompletionEvidence {
+        summary,
+        result_refs,
+        run_ids: vec![work_run.id.clone()],
+        review_run_ids: vec![run.id.clone()],
+        landing: Some(crate::completion::LandingEvidence { branch, commit, repo_path: Some(repo_path) }),
+      }
+    } else {
+      crate::completion::CompletionEvidence {
+        summary: format!(
+          "work run {} delivered after review {} checked the reported paths against the acceptance tests",
+          work_run.id, run.id
+        ),
+        result_refs,
+        run_ids: vec![work_run.id.clone()],
+        review_run_ids: vec![run.id.clone()],
+        landing: None,
+      }
+    };
+    // The close cites the review that landed the work: it is the newest successful run of the delivery, so its
+    // conclusion leads. The reviewed work run stays in the evidence as a delivered run.
+    let completion_result =
+      completion.evaluate_automatic_completion(session_id, &run.id, None, None, None, Some(&evidence)).await;
+    let cleanup_result = self.cleanup_worktree_if_delivered(session_id, &work_run).await;
+    match completion_result {
+      Ok(_) => cleanup_result?,
+      Err(StoreError::Conflict(blockers)) => {
+        tracing::warn!(
+          target: "charliebot_tasks",
+          session_id,
+          run_id = %run.id,
+          blockers = ?blockers,
+          "task_delivery_close_blocked"
+        );
+        cleanup_result?;
+      }
+      Err(error) => {
+        cleanup_result?;
+        return Err(error.into());
+      }
+    }
+    Ok(())
+  }
+}

@@ -655,13 +655,14 @@ mod tests {
   }
 
   // TaskType is enumerated at metadata.rs:215-239; route rules pair repo_path and base_branch at routes.rs:282-292.
-  // The worker cwd is its worktree when present and otherwise its run directory (execution.rs:991-1006). For local
-  // repo tasks, execution.rs:1447-1473 prepares the worktree and passes its path into the prompt; the token is in
-  // spawner_prompt.rs:353-367 and the rendered path is in prompts/worker.md:32,64. Remote improve-host tasks prepare no
-  // local worktree and run through the remote launcher (execution.rs:1441-1445; worker.rs:630-637), so their run-dir
-  // relative target also differs from the output location (remote scratch is task_base.md:132-143). Repo-less task
-  // bodies omit repo bindings (execution.rs:1430-1439); cold-read reads the supplied page
-  // (execution.rs:1426-1427,1482-1493). Verify and cold-read are repo-less by routes.rs:282-287. Close matches a
+  // The worker cwd is its worktree when present and otherwise its run directory (`execute_worker_run`, in
+  // execution/run_turns.rs). For local repo tasks, `build_work_context` (execution/context.rs) prepares the worktree
+  // and passes its path into the prompt; the token is in spawner_prompt.rs:353-367 and the rendered path is in
+  // prompts/worker.md:32,64. Remote improve-host tasks prepare no local worktree and run through the remote launcher
+  // (`build_work_context`; worker.rs:630-637), so their run-dir relative target also differs from the output location
+  // (remote scratch is task_base.md:132-143). Repo-less task bodies omit repo bindings (`build_work_context`);
+  // cold-read reads the supplied page (`build_work_context`, `build_step_context`). Verify and cold-read are repo-less
+  // by routes.rs:282-287. Close matches a
   // relative entry under the run directory (expected_outputs.rs `missing`). A process receives its cwd, not a
   // write-root sandbox (worker.rs:736-740); backend CLI flags disable sandbox or permission prompts
   // (agents/cli_base.rs:18-20, claude_code.rs:95; codex backend.rs:164-174; gemini_cli.rs:38-46; devin_cli.rs:84-90;

@@ -1,0 +1,413 @@
+//! Quota failover: the quota failure a run records, the retry it registers, and the failover that
+//! re-launches the run on the next pool member.
+
+use super::model::*;
+use super::support::*;
+use crate::auto_switch::{self, MemberSwitch};
+use crate::handoff::HandoffSource;
+use crate::master_run;
+use crate::refused_turn;
+use crate::spawner_backends;
+use anyhow::{Context, anyhow};
+use charliebot_agents::backend_pool;
+use charliebot_agents::quota_ledger::{CooldownReason, switch_cause, switch_recovery_label};
+use charliebot_agents::slot_failure;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
+use charliebot_core::event_types;
+use charliebot_registry::context::FeatureContext;
+use charliebot_registry::sequence::QuotaFailure;
+use charliebot_store::compact::CompactValue;
+use charliebot_store::control_events::{self};
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::run_records::{self, RunKind, RunRecord};
+use charliebot_store::{StoreError, StoreResult};
+use serde_json::{Map, Value, json};
+
+impl TaskExecutionAdapter {
+  /// The quota failure recorded for one run, left recorded for the owner that takes it.
+  pub(super) fn quota_failure_of(&self, session_id: &str, run_id: &str) -> Option<QuotaFailure> {
+    self
+      .quota_failures
+      .lock()
+      .expect("worker quota failure map is not poisoned")
+      .get(&(session_id.to_string(), run_id.to_string()))
+      .cloned()
+  }
+
+  /// Remove and return the members the failover chain left before one run, empty for a run that began no chain.
+  pub(super) fn take_failover_left(&self, session_id: &str, run_id: &str) -> Vec<String> {
+    self
+      .failover_left
+      .lock()
+      .expect("failover chain map is not poisoned")
+      .remove(&(session_id.to_string(), run_id.to_string()))
+      .unwrap_or_default()
+  }
+
+  /// Remove and return the quota failure recorded for one run, distinguishing no failure from an unknown reset.
+  pub fn take_quota_failure(&self, session_id: &str, run_id: &str) -> Option<QuotaFailure> {
+    self
+      .quota_failures
+      .lock()
+      .expect("worker quota failure map is not poisoned")
+      .remove(&(session_id.to_string(), run_id.to_string()))
+  }
+
+  /// The request id of the retry one run's quota failover registers. The store derives the retry's id from it.
+  pub(crate) fn failover_request_id(session_id: &str, run_id: &str) -> String {
+    control_events::stable_run_id(session_id, &format!("quota-failover:{run_id}"))
+  }
+
+  /// The stored id of the retry one run's quota failover registers. The recovery replay compares it with the retry
+  /// records to tell that retry from an operator's.
+  pub(crate) fn failover_retry_id(session_id: &str, run_id: &str) -> String {
+    control_events::stable_run_id(session_id, &Self::failover_request_id(session_id, run_id))
+  }
+
+  /// Resolve the pool a continued review run fails over within: `backends.calls.review` when it names a pool, else
+  /// the session's route pool, the session's own pool backend, or the worker pool for a routed concrete session.
+  pub(super) fn review_failover_pool_id(
+    &self,
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+    failed_backend: &str,
+  ) -> anyhow::Result<Option<String>> {
+    match cfg.backends.calls.get(CallClass::Review) {
+      Some(CallTarget::Backend(target)) => Ok(cfg.backends.pool(target).map(|pool| pool.id.clone())),
+      None | Some(CallTarget::Session) => {
+        let route = meta
+          .extra("route")
+          .filter(|value| !value.is_null())
+          .map(|value| serde_json::from_value::<backend_pool::BackendRoute>(value.clone()))
+          .transpose()?;
+        if let Some(route_pool) = route.as_ref().and_then(|route| {
+          route.backends.iter().find(|backend| {
+            cfg
+              .backends
+              .pool(backend)
+              .is_some_and(|pool| pool.members.iter().any(|member| member.backend.as_str() == failed_backend))
+          })
+        }) {
+          return Ok(Some(route_pool.clone()));
+        }
+        if let Some(pool) = cfg.backends.pool(&meta.backend) {
+          return Ok(Some(pool.id.clone()));
+        }
+        if route.as_ref().is_some_and(|route| !route.backends.is_empty()) {
+          return Ok(spawner_backends::class_pool_id(cfg, CallClass::Worker).map(str::to_string));
+        }
+        Ok(None)
+      }
+    }
+  }
+
+  /// Continue a failed run on the next member of its pool, as one retry run. A session whose backend is a pool id
+  /// switches in that pool; a session bound to one model has no pool here, so the result is `NoMember`. The caller has
+  /// already recorded a member that records out. `left` are the members the failover chain left before this run; this
+  /// run's member joins them.
+  pub(super) async fn fail_over_quota(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    failure: &QuotaFailure,
+    source: HandoffSource<'_>,
+    mut left: Vec<String>,
+  ) -> anyhow::Result<Failover> {
+    let cfg = self.features.config.get()?;
+    let from = run
+      .backend
+      .as_deref()
+      .filter(|backend| !backend.is_empty())
+      .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+    let pool_id = if run.kind == RunKind::Review {
+      self.review_failover_pool_id(&cfg, meta, from)?
+    } else {
+      cfg.backends.pool(&meta.backend).map(|pool| pool.id.clone())
+    };
+    let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
+    left.push(from.to_string());
+    let switch = auto_switch::switch_member(&self.features, &pool_id, meta, source, from, failure, &left).await?;
+    let member = match switch {
+      MemberSwitch::Moved { member } => member,
+      MemberSwitch::Exhausted(message) => return Ok(Failover::Exhausted(message)),
+    };
+    let retry = crate::task_sessions::create_retry(
+      &self.features.store,
+      &cfg,
+      &meta.id,
+      &Self::failover_request_id(&meta.id, &run.id),
+      &run.id,
+      Some(&member),
+      Some(run.input_event_ids.clone()),
+    )
+    .await?;
+    self
+      .failover_left
+      .lock()
+      .expect("failover chain map is not poisoned")
+      .insert((meta.id.clone(), retry.id.clone()), left);
+    tracing::warn!(
+      target: "charliebot_tasks",
+      session_id = %meta.id,
+      run_id = %run.id,
+      retry_run_id = %retry.id,
+      from_backend = from,
+      to_backend = %member,
+      pool = %pool_id,
+      "worker_quota_failover"
+    );
+    self.launch(&meta.id, &retry.id)?;
+    Ok(Failover::Moved)
+  }
+
+  pub(crate) async fn report_failure_to_parent(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    outcome: &str,
+    summary: Option<&str>,
+  ) -> anyhow::Result<()> {
+    self.report_failure_to_parent_with_decider(session_id, run, outcome, summary, None).await
+  }
+
+  pub(super) async fn report_failure_to_parent_with_decider(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    outcome: &str,
+    summary: Option<&str>,
+    deciding_run: Option<&RunRecord>,
+  ) -> anyhow::Result<()> {
+    let Some(meta) = self.features.store.load_meta(session_id).await? else { return Ok(()) };
+    let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(()) };
+    let source = self.features.store.load_all_facts(session_id)?.into_iter().rev().find(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
+        && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())
+    });
+    let Some(source) = source else { return Ok(()) };
+    let summary = match summary {
+      Some(summary) => summary.to_string(),
+      None => self.worker_failure_summary(session_id, run).await?,
+    };
+    let parent_epoch = self.features.store.prime_aggregator(parent_id).await?;
+    let (report, report_created) = {
+      let guard = self.features.store.control_lock().await;
+      if self.features.store.task_state(session_id)? != "open" {
+        return Ok(());
+      }
+      self
+        .dispatch
+        .deliver_child_report_locked(
+          &guard,
+          session_id,
+          source,
+          outcome,
+          &summary,
+          Some(&[format!("run:{}", run.id)]),
+          Some(parent_id),
+        )
+        .await?
+    };
+    if report_created {
+      self.features.store.announce_appended_event(parent_id, &report, parent_epoch).await?;
+      if self.features.store.task_state(parent_id)? != "open" {
+        tracing::info!(
+          target: "charliebot_tasks",
+          parent = parent_id,
+          child = session_id,
+          report = ?report.get("id"),
+          "child_report_into_archived_parent_kept_as_history"
+        );
+      } else {
+        self.dispatch.wake_parent(parent_id, &report).await?;
+      }
+    }
+    let archive_run = deciding_run.unwrap_or(run);
+    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    completion.archive_unsuccessful_worker(session_id, &archive_run.id, outcome).await?;
+    Ok(())
+  }
+
+  /// The failure summary of a run whose backend is one model: that model's exhausted line with its recovery time, a blank
+  /// line, then the run's own error text.
+  pub(super) async fn single_model_failure_summary(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
+    let backend = run
+      .backend
+      .as_deref()
+      .filter(|backend| !backend.is_empty())
+      .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+    let cfg = self.features.config.get()?;
+    let selector = SlotSelector::from_features(&self.features, &cfg)?;
+    let exhausted = selector.exhausted_message(backend, &SelectionContext::new(UtcDateTime::now()))?;
+    let own = self.worker_failure_summary(&meta.id, run).await?;
+    Ok(format!("{exhausted}\n\n{own}"))
+  }
+
+  pub(super) async fn worker_failure_summary(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {
+    let events_path = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    if events_path.is_file() {
+      if let Some(summary) = read_worker_summary_file(&events_path).await? {
+        return Ok(summary);
+      }
+      if let Some(error) = read_worker_error_file(&events_path).await? {
+        return Ok(error);
+      }
+    }
+    Ok(format!("run {} failed without a reportable output", run.id))
+  }
+
+  /// Continue a pool session's manager turn on its next member when this run ended on a member's spent quota.
+  ///
+  /// Every quota end records its failed slot. A pool-id session uses the one member-switch path
+  /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
+  /// When no member is selectable the turn ends with one error that lists every member, and the parent of a launched
+  /// run hears that error (`refused_turn`). A concrete session records its failed slot and ends its turn with the quota
+  /// error, as every other run does. Each end that leaves the turn failed reports the turn's scheduled-trigger inputs to
+  /// their owner (`report_lost_trigger`).
+  pub(super) async fn auto_quota_failover(
+    &self,
+    meta: &SessionMetadata,
+    run_id: &str,
+    extras: &Map<String, Value>,
+  ) -> anyhow::Result<()> {
+    let Some(failure) = auto_quota_failure(extras) else { return Ok(()) };
+    let run = self
+      .features
+      .store
+      .read_run_sync(&meta.id, run_id)?
+      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, &meta.id)))?;
+    if let (Some(backend), Some(reason)) =
+      (run.backend.as_deref().filter(|backend| !backend.is_empty()), failure.reason.as_deref())
+    {
+      let cfg = self.features.config.get()?;
+      let pool = backend_pool::backend_pool(&self.features)?;
+      let selector = pool.selector(&cfg);
+      slot_failure::record_session_failure(
+        &selector,
+        meta,
+        backend,
+        failure.account_label.as_deref(),
+        reason,
+        &failure.message,
+        failure.resets_at,
+        UtcDateTime::now(),
+      )?;
+    }
+    if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
+      if failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR) && run.started_at.is_some() {
+        let backend = run
+          .backend
+          .as_deref()
+          .filter(|backend| !backend.is_empty())
+          .with_context(|| format!("run {run_id} records no backend; refusing to notify its parent"))?;
+        refused_turn::notify_launched_quota_end(&self.features, &meta.id, run_id, backend).await?;
+      }
+      return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
+    }
+    match self.fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new()).await? {
+      Failover::Moved => Ok(()),
+      Failover::Exhausted(message) => {
+        self
+          .features
+          .store
+          .persist_and_broadcast(
+            &meta.id,
+            json!({
+              "type": event_types::ASSISTANT_ERROR,
+              "content": message.clone(),
+              event_types::QUOTA_EXHAUSTED: true,
+            }),
+          )
+          .await?;
+        tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
+        refused_turn::notify_launched_member_failure(&self.features, &meta.id, run_id, &message).await?;
+        self.report_lost_trigger(&meta.id, run_id, &message).await
+      }
+      Failover::NoMember => Ok(()),
+    }
+  }
+}
+
+/// Whether the run's process executes beyond this host: its task names an `improve_host`, and the improve launcher
+/// carries the process to that host. This host prepares no worktree for such a run, and its brief names none.
+pub(super) fn backend_runs_beyond_this_host(meta: &SessionMetadata) -> bool {
+  meta.improve_host().is_some()
+}
+
+/// The member failure an Auto session's manager turn ended on, read from the finish extras. The recorder writes the
+/// availability reason the shared classification chose, beside the message it classified.
+pub(super) fn auto_quota_failure(extras: &Map<String, Value>) -> Option<QuotaFailure> {
+  let message = extras.get(master_run::FINISH_ERROR_MESSAGE).and_then(Value::as_str)?.to_string();
+  let reason = extras.get(master_run::FINISH_FAILURE_REASON).and_then(Value::as_str)?.to_string();
+  let resets_at = extras
+    .get(master_run::FINISH_QUOTA_RESETS_AT)
+    .and_then(Value::as_str)
+    .and_then(|text| UtcDateTime::parse(text).ok());
+  let account_label = extras.get(master_run::FINISH_FAILURE_ACCOUNT_LABEL).and_then(Value::as_str).map(str::to_string);
+  Some(QuotaFailure { resets_at, message, reason: Some(reason), account_label })
+}
+
+/// The last manager turn that launched on the session before `current_run_id`. A turn that never launched has no start
+/// time, so an exhausted turn that ended without a member is skipped.
+pub(super) fn previous_launched_manager_run(
+  features: &FeatureContext,
+  session_id: &str,
+  current_run_id: &str,
+) -> StoreResult<Option<RunRecord>> {
+  Ok(
+    features
+      .store
+      .list_run_records_sync(session_id)?
+      .into_iter()
+      .rfind(|run| run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()),
+  )
+}
+
+/// The failed run an Auto switch retry continues, with the reason its fresh conversation starts, when this run is a
+/// retry the Auto set's quota failover registered.
+pub(super) fn auto_switch_source(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+  option: &BackendOption,
+) -> anyhow::Result<Option<(RunRecord, String)>> {
+  if features.config.get()?.backends.pool(&meta.backend).is_none() {
+    return Ok(None);
+  }
+  let Some(previous_id) = run.retry_of_run_id.as_deref() else { return Ok(None) };
+  let Some(previous) = features.store.read_run_sync(&meta.id, previous_id)? else { return Ok(None) };
+  let from = previous.backend.clone().unwrap_or_default();
+  if from == option.id || from.is_empty() {
+    return Ok(None);
+  }
+  let events = features.store.load_chat_events_sync(&meta.id)?;
+  let Some(switch) = events.iter().rev().find(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::QUOTA_FAILOVER)
+      && event
+        .get(event_types::QUOTA_FAILOVER_REASON)
+        .and_then(CompactValue::as_str)
+        .is_some_and(|reason| CooldownReason::from_event_reason(reason).is_some())
+      && event.get("from").and_then(CompactValue::as_str) == Some(from.as_str())
+      && event.get("to").and_then(CompactValue::as_str) == Some(option.id.as_str())
+  }) else {
+    return Ok(None);
+  };
+  let reason = switch.get(event_types::QUOTA_FAILOVER_REASON).and_then(CompactValue::as_str).unwrap_or_default();
+  let recovers_at =
+    switch.get(event_types::QUOTA_FAILOVER_RECOVERS_AT).and_then(CompactValue::as_str).unwrap_or_default();
+  Ok(Some((
+    previous,
+    format!(
+      "pool '{}' switched from {from} to {}: {}, {} {recovers_at}",
+      meta.backend,
+      option.id,
+      switch_cause(reason),
+      switch_recovery_label(reason)
+    ),
+  )))
+}

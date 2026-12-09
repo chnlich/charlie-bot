@@ -27,8 +27,9 @@ use nix::unistd::getuid;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha1::{Digest as _, Sha1};
-use sha2::Sha256;
 use uuid::Uuid;
+
+use super::shared_world::{git, git_identity, sha256_hex};
 
 // The launcher fixture uses the send half; the fake server binary uses only the receive half.
 #[allow(dead_code)]
@@ -65,13 +66,6 @@ pub const EXPIRING_WAIT_S: u64 = 5;
 /// that line, as switch 7's log ended four seconds before its server launched.
 const KILLED_SWITCH_READBACK: &str = "2025-01-01 00:00:02.000";
 const KILLED_SWITCH_SERVER_LAUNCH: &str = "2025-01-01 00:00:04.000";
-
-const GIT_IDENTITY: [(&str, &str); 4] = [
-  ("GIT_AUTHOR_NAME", "switch-test"),
-  ("GIT_AUTHOR_EMAIL", "switch-test@example.invalid"),
-  ("GIT_COMMITTER_NAME", "switch-test"),
-  ("GIT_COMMITTER_EMAIL", "switch-test@example.invalid"),
-];
 
 /// The three backends each build registers, with their type and whether that build lets them re-attach.
 const BACKENDS_OF_BUILDS: [(&str, &str, bool); 3] =
@@ -1696,18 +1690,10 @@ fn registration_path(clone: &Path, module: &str, layout: Layout) -> PathBuf {
 }
 
 /// A git command in `cwd`. The output is trimmed, and a failing command fails the test.
-fn git(env: &Env, cwd: &Path, args: &[&str]) -> String {
-  let mut command = harness::command("git", env);
-  command.arg("-C").arg(cwd).args(args);
-  let run = harness::run(&mut command);
-  assert_eq!(run.code, 0, "git {args:?} in {}: {}", cwd.display(), run.describe());
-  run.stdout.trim().to_string()
-}
-
 fn git_env(sandbox: &Sandbox) -> Env {
   let mut env = sandbox.env();
-  for (name, value) in GIT_IDENTITY {
-    env.insert(name.to_string(), value.to_string());
+  for (name, value) in git_identity("switch-test") {
+    env.insert(name, value);
   }
   env
 }
@@ -1776,11 +1762,6 @@ fn real_git() -> PathBuf {
 /// One file of the repository copied into the test's tree, keeping its mode.
 fn copy_repo_file(relative: &str, to: &Path) {
   harness::copy_file(&harness::repo_root().join(relative), to);
-}
-
-fn sha256_hex(path: &Path) -> String {
-  let bytes = fs::read(path).expect("a release file");
-  format!("{:x}", Sha256::digest(bytes))
 }
 
 /// The sha1 of `text`, as a commit-shaped hex string.

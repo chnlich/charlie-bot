@@ -1,0 +1,2906 @@
+impl TriggerManager {
+  fn test_probe_setup(mut self, ssh: &Path, sacct: &Path, control_dir: &Path, interval: Duration) -> Self {
+    self.probe_programs.ssh = ssh.display().to_string();
+    self.probe_programs.sacct = sacct.display().to_string();
+    self.ssh_control_dir = Some(control_dir.to_path_buf());
+    self.timing.remote_intervals = vec![interval];
+    self.timing.remote_plateau = interval;
+    self.timing.noise_max_seconds = 0;
+    self.timing.sacct_interval = interval;
+    self.timing.remote_sacct_grace = Duration::from_millis(100);
+    self.timing.dormancy_interval = Duration::from_millis(20);
+    self.held = self.held_for_tests(false, PRODUCTION_TIMING);
+    self
+  }
+
+  /// The test builder with the held sessions turned on or off, at the given silence and reconnect limits.
+  fn with_held_session(mut self, enabled: bool, timing: held_session::HeldTiming) -> Self {
+    self.held = self.held_for_tests(enabled, timing);
+    self
+  }
+
+  fn held_for_tests(&self, enabled: bool, timing: held_session::HeldTiming) -> HeldSessions {
+    HeldSessions::new(enabled, held_ssh_argv(self.probe_programs.ssh.clone()), timing, &SLURM_TERMINAL_STATES)
+  }
+}
+
+#[path = "triggers/tests/watch_renewal_tests.rs"]
+mod watch_renewal_tests;
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::credentials::load_credentials;
+use charliebot_core::hot_reload::HotReload;
+use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_core::test_support::LogCapture;
+use charliebot_registry::caller::CallerIdentity;
+use charliebot_registry::context::StartupState;
+use charliebot_registry::route_claims::RouteClaims;
+use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
+use charliebot_registry::store_hooks;
+use charliebot_registry::{FeatureContext, Registry};
+use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
+use charliebot_store::{ControlGuard, CreateTask, RunKind, RunRecord, Store, StoreError, StoreResult, TaskCaller};
+use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
+use charliebot_tasks::completion::TaskCompletion;
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+use time::OffsetDateTime;
+use tower::ServiceExt;
+
+use axum::Router;
+use axum::response::Response;
+use charliebot_store::SESSION_NOT_FOUND_DETAIL;
+use charliebot_store::trigger_files::{REMOTE_PID_KIND, SLURM_JOB_KIND};
+use std::time::SystemTime;
+use tokio::time::{Instant, sleep, timeout};
+
+use super::target_labels::still_alive_label;
+use super::*;
+use crate::end_record::{self, EndSource, RemoteTargetEnd};
+use crate::held_session::{HeldEnd, HeldTarget};
+use crate::trigger_index::TriggerFileIdentity;
+
+#[test]
+fn matches_claims_the_trigger_routes_and_refuses_empty_or_extra_segments() {
+  let claimed = ["/api/internal/schedule-trigger", "/api/internal/triggers/s/t/cancel"];
+  let refused = [
+    "/api/internal/schedule-trigger/",
+    "/api/internal/triggers//t/cancel",
+    "/api/internal/triggers/s//cancel",
+    "/api/internal/triggers/s/t",
+    "/api/internal/triggers/s/t/cancel/",
+    "/api/internal/triggers/s/t/cancelx",
+  ];
+  let route_claims = RouteClaims::new(ROUTE_PATTERNS).expect("the route patterns are distinct");
+  for path in claimed {
+    assert!(route_claims.claims(path), "{path} should be claimed");
+  }
+  for path in refused {
+    assert!(!route_claims.claims(path), "{path} should not be claimed");
+  }
+}
+
+const SESSION_ID: &str = "synthetic-trigger-session";
+const OTHER_SESSION_ID: &str = "synthetic-other-trigger-session";
+const ACCESS_KEY: &str = "synthetic-access-key";
+const AGENT_RUN_ID: &str = "synthetic-trigger-run";
+
+#[test]
+fn sacct_availability_searches_once_per_program_for_the_process() {
+  let home = tempfile::tempdir().unwrap();
+  let path_value = home.path().as_os_str();
+  let before = PROGRAM_SEARCHES.load(Ordering::Relaxed);
+  assert!(!program_available_on_path("synthetic-sacct-missing", Some(path_value)));
+  let executable = home.path().join("synthetic-sacct");
+  std::fs::write(&executable, "").unwrap();
+  std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+  assert!(!program_available_on_path("synthetic-sacct-missing", Some(path_value)));
+  assert_eq!(PROGRAM_SEARCHES.load(Ordering::Relaxed), before + 1);
+  let other = tempfile::tempdir().unwrap();
+  let other_executable = other.path().join("synthetic-sacct");
+  std::fs::write(&other_executable, "").unwrap();
+  std::fs::set_permissions(&other_executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+  assert!(program_available_on_path("synthetic-sacct", Some(other.path().as_os_str())));
+  assert_eq!(PROGRAM_SEARCHES.load(Ordering::Relaxed), before + 2);
+}
+
+fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  let home = tempfile::tempdir().expect("temporary home");
+  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+    .expect("credentials file");
+  let registry = Arc::new(Registry::new());
+  let config_value = registry.load_config(home.path()).expect("test config");
+  let store = Arc::new(
+    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
+      .expect("test store"),
+  );
+  let config_registry = Arc::clone(&registry);
+  let config_home = home.path().to_path_buf();
+  let config = Arc::new(HotReload::new(
+    config_value.config_file(),
+    "trigger_test_config_reload_failed",
+    Box::new(move || config_registry.load_config(&config_home)),
+  ));
+  let credential_home = home.path().to_path_buf();
+  let credentials = Arc::new(HotReload::new(
+    home.path().join(CREDENTIALS_FILENAME),
+    "trigger_test_credentials_reload_failed",
+    Box::new(move || load_credentials(&credential_home)),
+  ));
+  let features =
+    Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
+  features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("one completion enters startup state");
+  (home, features)
+}
+
+/// Archive one task through the completion owner, as the operator's archive route does.
+async fn archive_task(features: &Arc<FeatureContext>, session_id: &str) {
+  if features.startup.get::<charliebot_tasks::dispatch::Dispatcher>().is_none() {
+    install_dispatcher(features);
+  }
+  let completion = features.startup.require::<TaskCompletion>().expect("the completion is installed by the fixture");
+  completion
+    .archive_subtree(
+      session_id,
+      Some("synthetic-archive"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
+    .await
+    .expect("archive task subtree");
+}
+
+fn add_session(features: &FeatureContext, session_id: &str) {
+  let metadata = SessionMetadata::new(session_id, "Synthetic trigger session", TaskProfile::Manager);
+  let directory = features.store.session_dir(session_id);
+  std::fs::create_dir_all(directory.join("data")).expect("session data directory");
+  std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.registry.metadata_slots(), true))
+    .expect("session metadata");
+  std::fs::write(directory.join("data").join("chat_events.jsonl"), "").expect("empty event stream");
+  features.store.invalidate_cache(session_id);
+}
+
+async fn add_task_node(features: &FeatureContext, session_id: &str) {
+  features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: format!("create-{session_id}"),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: Some(TaskSpec {
+          goal: "Synthetic trigger test task".to_string(),
+          repo_path: None,
+          base_branch: None,
+          task_type: None,
+          keep_worktree: false,
+          cold_read: None,
+          approver: TaskApprover::User,
+          improve_host: None,
+        }),
+        name: Some("Synthetic trigger task".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: Some(session_id.to_string()),
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await
+    .expect("create task-tree node");
+}
+
+fn probe_behavior(stdout: &str, stderr: &str, exit: i64) -> Value {
+  json!({ "stdout": stdout, "stderr": stderr, "exit": exit })
+}
+
+fn fake_probe_bin() -> PathBuf {
+  let exe = std::env::current_exe().expect("the test binary path");
+  exe
+    .ancestors()
+    .skip(1)
+    .map(|directory| directory.join("fake_probe"))
+    .find(|candidate| candidate.is_file())
+    .expect("cargo builds the fake-probe helper into the target directory that holds the test binary")
+}
+
+fn fake_manager(
+  features: Arc<FeatureContext>,
+  root: &Path,
+  ssh_behavior: Value,
+  sacct_behavior: Value,
+) -> Arc<TriggerManager> {
+  fake_manager_with_squeue(features, root, ssh_behavior, sacct_behavior, probe_behavior("", "", 0))
+}
+
+/// A manager with a scripted squeue, whose rows answer the pending reasons a hold test needs.
+fn fake_manager_with_squeue(
+  features: Arc<FeatureContext>,
+  root: &Path,
+  ssh_behavior: Value,
+  sacct_behavior: Value,
+  squeue_behavior: Value,
+) -> Arc<TriggerManager> {
+  Arc::new(fake_probe_manager(features, root, ssh_behavior, sacct_behavior, squeue_behavior, Duration::from_millis(2)))
+}
+
+/// A manager whose probe programs are the fake helper. The remote `sacct` and `squeue` of a probe find the same
+/// fakes by name on the helper's `PATH`, and the probes' interval is `interval`.
+fn fake_probe_manager(
+  features: Arc<FeatureContext>,
+  root: &Path,
+  ssh_behavior: Value,
+  sacct_behavior: Value,
+  squeue_behavior: Value,
+  interval: Duration,
+) -> TriggerManager {
+  let bin = root.join("fake-bin");
+  std::fs::create_dir_all(&bin).expect("fake bin directory");
+  let helper = fake_probe_bin();
+  for role in ["fake-ssh", "fake-sacct", "sacct", "squeue"] {
+    std::os::unix::fs::symlink(&helper, bin.join(role))
+      .unwrap_or_else(|error| panic!("link fake program {role}: {error}"));
+  }
+  let behavior = json!({
+    "fake-ssh": ssh_behavior,
+    "fake-sacct": sacct_behavior.clone(),
+    "sacct": sacct_behavior,
+    "squeue": squeue_behavior,
+  });
+  std::fs::write(bin.join("probe.json"), serde_json::to_vec(&behavior).expect("serialize probe behavior"))
+    .expect("write probe behavior");
+  TriggerManager::new(features).test_probe_setup(
+    &bin.join("fake-ssh"),
+    &bin.join("fake-sacct"),
+    &root.join("synthetic-home/.ssh/controlmasters"),
+    interval,
+  )
+}
+
+/// How many held sessions the fake ssh has started: each one runs the held script as a `sh -c` remote command.
+fn held_session_starts(root: &Path) -> usize {
+  let log = root.join("fake-bin/fake-ssh.argv.jsonl");
+  if !log.exists() {
+    return 0;
+  }
+  std::fs::read_to_string(log)
+    .expect("read the fake ssh argv log")
+    .lines()
+    .filter(|line| line.contains("sh -c"))
+    .count()
+}
+
+/// How many interval probes the fake ssh has run: each one names the pid's `kill -0` verdict.
+fn pid_probe_runs(root: &Path) -> usize {
+  let log = root.join("fake-bin/fake-ssh.argv.jsonl");
+  if !log.exists() {
+    return 0;
+  }
+  std::fs::read_to_string(log)
+    .expect("read the fake ssh argv log")
+    .lines()
+    .filter(|line| line.contains("kill -0"))
+    .count()
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+  let deadline = Instant::now() + Duration::from_secs(20);
+  while !condition() {
+    assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    sleep(Duration::from_millis(20)).await;
+  }
+}
+
+async fn send(router: &Router, method: Method, path: &str, body: &str) -> Response {
+  send_body(router, method, path, body.as_bytes().to_vec(), Some("application/json")).await
+}
+
+async fn send_body(router: &Router, method: Method, path: &str, body: Vec<u8>, content_type: Option<&str>) -> Response {
+  let mut request = Request::builder().method(method).uri(path);
+  if let Some(content_type) = content_type {
+    request = request.header(header::CONTENT_TYPE, content_type);
+  }
+  router.clone().oneshot(request.body(Body::from(body)).expect("request builds")).await.expect("router handles request")
+}
+
+async fn response_json(response: Response) -> Value {
+  serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.expect("response body")).expect("JSON body")
+}
+
+async fn assert_validation(response: Response, error_type: &str, location: Value) {
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  let body = response_json(response).await;
+  assert_eq!(body["detail"][0]["type"], error_type);
+  assert_eq!(body["detail"][0]["loc"], location);
+}
+
+fn utf16le_json(value: &str) -> Vec<u8> {
+  let mut bytes = vec![0xFF, 0xFE];
+  for unit in value.encode_utf16() {
+    bytes.extend_from_slice(&unit.to_le_bytes());
+  }
+  bytes
+}
+
+fn near_future(seconds: i64) -> UtcDateTime {
+  deadline_after(seconds).expect("deadline is representable")
+}
+
+fn pending_trigger(id: &str, session_id: &str, fire_at: UtcDateTime, targets: Vec<WatchTarget>) -> PendingTrigger {
+  PendingTrigger {
+    id: id.to_string(),
+    session_id: session_id.to_string(),
+    fire_at,
+    message: "synthetic wake".to_string(),
+    created_at: UtcDateTime::now(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: targets,
+    fire_reason: None,
+    renewed_at: Vec::new(),
+  }
+}
+
+#[tokio::test]
+async fn saved_trigger_file_holds_pretty_json_without_a_trailing_newline() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(features));
+  let trigger = pending_trigger("synthetic-bytes-trigger", SESSION_ID, near_future(3600), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  let bytes = std::fs::read(manager.trigger_path(SESSION_ID, &trigger.id)).expect("read trigger file");
+  assert_eq!(bytes, serde_json::to_string_pretty(&trigger).expect("serialize trigger").into_bytes());
+  let loaded = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("load trigger file");
+  assert_eq!(serde_json::to_value(loaded).unwrap(), serde_json::to_value(&trigger).unwrap());
+}
+
+#[test]
+#[ignore = "integration"]
+fn exit_read_command_hands_the_remote_shell_the_same_path() {
+  let dir = tempfile::tempdir().expect("temporary directory");
+  for name in ["exit code.txt", "it's done", "quote\"d", "dollar$HOME", "semi;colon"] {
+    let path = dir.path().join(name);
+    // The wrapper writes the exit file with `echo`, which ends in a newline. The content line ends there.
+    std::fs::write(&path, format!("{name}-status\n")).expect("write exit file");
+    let command = end_record::exit_read_command(path.to_str().expect("UTF-8 path")).expect("path has no NUL byte");
+    let output = std::process::Command::new("sh").arg("-c").arg(&command).output().expect("sh runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+      end_record::exit_read(&stdout).code.as_deref(),
+      Some(&format!("{name}-status")[..]),
+      "command: {command}"
+    );
+  }
+  assert!(end_record::exit_read_command("bad\0path").is_err());
+}
+
+#[test]
+#[ignore = "integration"]
+fn open_pidfd_opens_a_live_process_and_reports_a_reaped_one_as_esrch() {
+  assert!(open_pidfd(i64::from(std::process::id())).is_ok());
+  let mut child = std::process::Command::new("true").spawn().expect("true starts");
+  let pid = i64::from(child.id());
+  child.wait().expect("true exits");
+  let error = open_pidfd(pid).expect_err("a reaped process has no pidfd");
+  assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn sixth_registration_returns_limit_detail() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(features));
+  for index in 0..MAX_PENDING_TRIGGERS {
+    manager
+      .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
+      .await
+      .expect("pending trigger fits");
+  }
+  let error = manager
+    .create_trigger(SESSION_ID, 3600, "one too many", None, None, None, true)
+    .await
+    .expect_err("the sixth trigger is refused");
+  assert_eq!(
+    error.to_string(),
+    format!(
+      "session {SESSION_ID} has 5 pending triggers (limit 5); watch several targets with one trigger: --watch A --watch B"
+    )
+  );
+  assert_eq!(manager.list_triggers(SESSION_ID).await.expect("trigger list").len(), MAX_PENDING_TRIGGERS);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn concurrent_registrations_hold_one_create_slot() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(features));
+  for index in 0..MAX_PENDING_TRIGGERS - 1 {
+    manager
+      .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
+      .await
+      .expect("four pending triggers fit");
+  }
+  let (left, right) = tokio::join!(
+    manager.create_trigger(SESSION_ID, 3600, "concurrent left", None, None, None, true),
+    manager.create_trigger(SESSION_ID, 3600, "concurrent right", None, None, None, true),
+  );
+  assert_ne!(left.is_ok(), right.is_ok());
+  assert_eq!(manager.list_triggers(SESSION_ID).await.expect("trigger list").len(), MAX_PENDING_TRIGGERS);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn replacement_trigger_can_bypass_the_pending_limit() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(features));
+  for index in 0..MAX_PENDING_TRIGGERS {
+    manager
+      .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
+      .await
+      .expect("pending trigger fits");
+  }
+  manager
+    .create_trigger(SESSION_ID, 3600, "follow re-arm", None, None, None, false)
+    .await
+    .expect("follow re-arm skips the registration limit");
+  assert_eq!(manager.list_triggers(SESSION_ID).await.expect("trigger list").len(), MAX_PENDING_TRIGGERS + 1);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn fired_and_cancelled_records_do_not_count_toward_the_limit() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(features));
+  for (id, status) in [("fired", TriggerStatus::Fired), ("cancelled", TriggerStatus::Cancelled)] {
+    let mut trigger = pending_trigger(id, SESSION_ID, near_future(3600), Vec::new());
+    trigger.status = status;
+    manager.save_trigger(&trigger).await.expect("save terminal trigger");
+  }
+  for index in 0..MAX_PENDING_TRIGGERS {
+    manager
+      .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
+      .await
+      .expect("terminal records do not count");
+  }
+  assert_eq!(manager.list_triggers(SESSION_ID).await.expect("trigger list").len(), MAX_PENDING_TRIGGERS + 2);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_starts_only_pending_trigger_waiters() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  for (id, status) in [
+    ("synthetic-recovery-pending", TriggerStatus::Pending),
+    ("synthetic-recovery-fired", TriggerStatus::Fired),
+    ("synthetic-recovery-cancelled", TriggerStatus::Cancelled),
+  ] {
+    let mut trigger = pending_trigger(id, SESSION_ID, near_future(3600), Vec::new());
+    trigger.status = status;
+    manager.save_trigger(&trigger).await.expect("save recovery trigger");
+  }
+  manager.recover_pending().await.expect("recover pending trigger");
+  {
+    let tasks = manager.tasks.lock().expect("trigger task map is not poisoned");
+    assert!(tasks.contains_key("synthetic-recovery-pending"));
+    assert!(!tasks.contains_key("synthetic-recovery-fired"));
+    assert!(!tasks.contains_key("synthetic-recovery-cancelled"));
+  }
+  manager.cancel_trigger(SESSION_ID, "synthetic-recovery-pending").await.expect("cancel recovered waiter");
+}
+
+/// The registration cap applies only when a trigger is registered. A trigger stored with a longer wait keeps its
+/// deadline and its waiter when the next boot recovers it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_keeps_a_wait_longer_than_the_registration_cap() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let registered =
+    pending_trigger("synthetic-registered-long", SESSION_ID, near_future(2 * MAX_TRIGGER_DELAY_SECONDS), Vec::new());
+  manager.save_trigger(&registered).await.expect("save the registered trigger");
+  manager.recover_pending().await.expect("recover pending triggers");
+  assert!(
+    manager.tasks.lock().expect("trigger task map is not poisoned").contains_key(&registered.id),
+    "the recovered trigger starts its waiter"
+  );
+  let stored = manager.load_trigger(SESSION_ID, &registered.id).await.expect("read the recovered trigger");
+  assert_eq!(stored.status, TriggerStatus::Pending);
+  assert_eq!(stored.fire_at, registered.fire_at);
+  manager.cancel_trigger(SESSION_ID, &registered.id).await.expect("cancel the recovered waiter");
+}
+
+/// The walk records the non-pending trigger files it read, and a later boot serves those rows instead of opening the
+/// files. A file rewritten after its row was written no longer matches the row, so the boot reads it and starts it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
+  let (home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let mut filed = pending_trigger("synthetic-index-filed", SESSION_ID, near_future(3600), Vec::new());
+  filed.status = TriggerStatus::Fired;
+  manager.save_trigger(&filed).await.expect("save the filed trigger");
+  manager.recover_pending().await.expect("the recording walk");
+
+  let path = trigger_files::trigger_path(&features.store.session_dir(SESSION_ID), &filed.id);
+  let file_name = format!("{}.json", filed.id);
+  let stat = std::fs::metadata(&path).expect("the trigger file stats");
+  let index = TriggerIndex::read(home.path());
+  assert!(index.serves(SESSION_ID, &file_name, TriggerFileIdentity::of(&stat)), "the walk recorded the filed trigger");
+
+  crate::trigger_index::reset_served_count();
+  manager.recover_pending().await.expect("the serving walk");
+  assert!(crate::trigger_index::served_count() > 0, "the second walk served the filed file");
+  assert!(
+    !manager.tasks.lock().expect("trigger task map is not poisoned").contains_key(&filed.id),
+    "a served file starts nothing"
+  );
+
+  // The status changes to pending by replacing the file, so the row no longer matches and the fit is read.
+  let mut pending = filed.clone();
+  pending.status = TriggerStatus::Pending;
+  pending.fire_at = near_future(3600);
+  manager.save_trigger(&pending).await.expect("the trigger returns to pending");
+  manager.recover_pending().await.expect("the walk after the rewrite");
+  assert!(
+    manager.tasks.lock().expect("trigger task map is not poisoned").contains_key(&filed.id),
+    "a rewritten file is read and its pending status starts the trigger"
+  );
+  manager.cancel_trigger(SESSION_ID, &filed.id).await.expect("cancel the recovered waiter");
+}
+
+#[tokio::test]
+async fn missing_local_pid_gets_the_gone_at_start_label() {
+  let (_home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let trigger = pending_trigger("synthetic-gone", SESSION_ID, near_future(10), Vec::new());
+  let target = LocalPid { kind: "local_pid".to_string(), pid: 1_000_000_000, exit_file: None, log: None };
+  let WaitGroupOutcome { finished, still_alive, .. } =
+    manager.wait_with_pidfd(&trigger, &[target]).await.expect("pidfd wait");
+  assert_eq!(finished, ["1000000000 (gone at start)"]);
+  assert!(still_alive.is_empty());
+}
+
+#[tokio::test]
+async fn local_pid_timeout_keeps_the_live_process() {
+  let (_home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let trigger = pending_trigger("synthetic-live", SESSION_ID, near_future(0), Vec::new());
+  let target = LocalPid { kind: "local_pid".to_string(), pid: std::process::id() as i64, exit_file: None, log: None };
+  let WaitGroupOutcome { finished, still_alive, .. } =
+    manager.wait_with_pidfd(&trigger, std::slice::from_ref(&target)).await.expect("pidfd wait");
+  assert!(finished.is_empty());
+  assert_eq!(still_alive, [target.pid.to_string()]);
+}
+
+#[tokio::test]
+async fn local_finished_label_reads_the_exit_file() {
+  let (home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let exit_file = home.path().join("launch-exit");
+  std::fs::write(&exit_file, "0\n").expect("exit code");
+  let target = LocalPid {
+    kind: "local_pid".to_string(),
+    pid: 42,
+    exit_file: Some(exit_file.display().to_string()),
+    log: Some("/synthetic/log".to_string()),
+  };
+  assert_eq!(manager.local_finished_label(&target, false).await.label, "42: exit 0, log /synthetic/log");
+}
+
+#[tokio::test]
+async fn missing_local_exit_file_states_no_exit_code() {
+  let (_home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let target = LocalPid {
+    kind: "local_pid".to_string(),
+    pid: 42,
+    exit_file: Some("/synthetic/missing-exit".to_string()),
+    log: Some("/synthetic/log".to_string()),
+  };
+  assert_eq!(manager.local_finished_label(&target, false).await.label, "42: exit file missing, log /synthetic/log");
+}
+
+#[tokio::test]
+async fn local_finished_label_without_exit_metadata_is_bare() {
+  let (_home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let target = LocalPid { kind: "local_pid".to_string(), pid: 42, exit_file: None, log: None };
+  assert_eq!(manager.local_finished_label(&target, false).await.label, "42");
+}
+
+#[test]
+fn still_alive_label_keeps_the_log_path() {
+  assert_eq!(still_alive_label("42", Some("/synthetic/log")), "42, log /synthetic/log");
+}
+
+#[test]
+fn legacy_local_watch_target_loads_without_exit_fields() {
+  let target: WatchTarget = serde_json::from_value(json!({ "kind": "local_pid", "pid": 42 })).expect("target");
+  assert_eq!(target, WatchTarget::LocalPid { pid: 42, exit_file: None, log: None });
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_accepts_mixed_watch_target_kinds() {
+  let (home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  // The remote pid verify answers ALIVE first, then the remote Slurm verify answers its own probe.
+  let ssh = json!({ "sequence": [
+    probe_behavior("ALIVE\n", "", 0),
+    probe_behavior("789|PENDING|0:0|\n@@charliebot-squeue@@\n@@charliebot-squeue-exit 0@@\n", "", 0),
+  ] });
+  let manager = fake_manager(Arc::clone(&features), home.path(), ssh, probe_behavior("", "", 0));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let body = json!({
+    "session_id": SESSION_ID,
+    "delay_seconds": 30,
+    "message": "mixed targets",
+    "watch_targets": [
+      { "kind": "local_pid", "pid": 123 },
+      { "kind": "remote_pid", "host": "synthetic-host", "pid": 456 },
+      { "kind": "slurm_job", "host": "synthetic-cluster", "job_id": 789 },
+    ],
+  })
+  .to_string();
+  let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", &body).await;
+  assert_eq!(response.status(), StatusCode::OK, "{}", response_json(response).await);
+  let stored = manager.list_triggers(SESSION_ID).await.expect("trigger list");
+  assert_eq!(stored.len(), 1);
+  assert_eq!(
+    stored[0].watch_targets,
+    vec![
+      WatchTarget::LocalPid { pid: 123, exit_file: None, log: None },
+      WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 456, exit_file: None, log: None },
+      WatchTarget::SlurmJob { host: Some("synthetic-cluster".to_string()), job_id: 789 },
+    ]
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_pid_is_verified_before_its_trigger_is_saved() {
+  let (home, features) = feature_context();
+  let manager =
+    fake_manager(Arc::clone(&features), home.path(), probe_behavior("ALIVE\n", "", 0), probe_behavior("", "", 0));
+  let target = WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None };
+  let trigger = manager
+    .create_trigger(SESSION_ID, 3600, "remote wake", Some(vec![target.clone()]), None, None, true)
+    .await
+    .expect("ALIVE remote PID is accepted");
+  assert_eq!(trigger.watch_targets, [target]);
+  assert_eq!(manager.list_triggers(SESSION_ID).await.expect("trigger list"), [trigger]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_pid_that_fails_verification_is_refused() {
+  let (home, features) = feature_context();
+  let manager =
+    fake_manager(Arc::clone(&features), home.path(), probe_behavior("DEAD\n", "", 0), probe_behavior("", "", 0));
+  let error = manager
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "remote wake",
+      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      None,
+      None,
+      true,
+    )
+    .await
+    .expect_err("DEAD remote PID is refused");
+  assert_eq!(
+    error.to_string(),
+    "verify-on-create failed for remote watch target(s): synthetic-host:41 -> DEAD ('DEAD')"
+  );
+  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_finished_label_reads_the_exit_file_over_ssh() {
+  let (home, features) = feature_context();
+  let manager =
+    fake_manager(Arc::clone(&features), home.path(), probe_behavior("7\n", "", 0), probe_behavior("", "", 0));
+  let target = RemotePid {
+    kind: "remote_pid".to_string(),
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: Some("/synthetic/exit file".to_string()),
+    log: Some("/synthetic/remote log".to_string()),
+  };
+  let (finish, end) =
+    manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
+  assert_eq!(finish.label, "synthetic-host:41: exit 7, log /synthetic/remote log");
+  assert_eq!(end.end_at, None, "a static-output fake prints no date or mtime line");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_finished_label_names_a_missing_exit_file() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(Arc::clone(&features), home.path(), probe_behavior("", "", 1), probe_behavior("", "", 0));
+  let target = RemotePid {
+    kind: "remote_pid".to_string(),
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: Some("/synthetic/missing-exit".to_string()),
+    log: None,
+  };
+  let (finish, _) =
+    manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
+  assert_eq!(finish.label, "synthetic-host:41: exit file missing");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_finished_label_without_exit_metadata_is_bare() {
+  let (_home, features) = feature_context();
+  let manager = TriggerManager::new(features);
+  let target = RemotePid {
+    kind: "remote_pid".to_string(),
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: None,
+    log: None,
+  };
+  let (finish, end) =
+    manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
+  assert_eq!(finish.label, "synthetic-host:41");
+  assert_eq!(end.end_at, None, "a pid-only target without an end file records no end");
+}
+
+/// A DEAD probe outcome without any readback lines, for the label tests.
+fn dead_probe() -> PidProbeOutcome {
+  PidProbeOutcome {
+    status: ProbeStatus::Dead,
+    raw: String::new(),
+    read: end_record::PidProbeRead { now_ns: None, end_ns: None },
+    local_mid_ns: None,
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_pid_timeout_keeps_its_log_path() {
+  let (home, features) = feature_context();
+  let manager =
+    fake_manager(Arc::clone(&features), home.path(), probe_behavior("ALIVE\n", "", 0), probe_behavior("", "", 0));
+  let trigger = pending_trigger("synthetic-remote-live", SESSION_ID, near_future(0), Vec::new());
+  let target = RemotePid {
+    kind: "remote_pid".to_string(),
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: None,
+    log: Some("/synthetic/remote log".to_string()),
+  };
+  let WaitGroupOutcome { finished, still_alive, .. } =
+    manager.wait_with_remote_probe(&trigger, &[target]).await.expect("remote wait");
+  assert!(finished.is_empty());
+  assert_eq!(still_alive, ["synthetic-host:41, log /synthetic/remote log"]);
+}
+
+fn held_pid_target(pid: i64) -> RemotePid {
+  RemotePid { kind: REMOTE_PID_KIND.to_string(), host: "synthetic-host".to_string(), pid, exit_file: None, log: None }
+}
+
+fn held_pid(pid: i64) -> HeldTarget {
+  HeldTarget::Pid { host: "synthetic-host".to_string(), pid }
+}
+
+fn spawn_sleeper() -> std::process::Child {
+  std::process::Command::new("sleep").arg("600").spawn().expect("spawn a live sleeper")
+}
+
+/// The kill and reap of a sleeper. A reaped pid stops answering `kill -0`, as a finished remote job does.
+fn end_sleeper(mut child: std::process::Child) {
+  child.kill().expect("kill the sleeper");
+  child.wait().expect("reap the sleeper");
+}
+
+#[test]
+fn held_session_argv_opens_its_own_connection() {
+  let argv = held_ssh_argv("fake-ssh".to_string())("synthetic-host", "sh -c 'true'").expect("the held argv builds");
+  assert_eq!(argv[0], "fake-ssh", "the held argv runs the configured program: {argv:?}");
+  assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
+  assert!(argv.contains(&"BatchMode=yes".to_string()), "the held ssh never prompts: {argv:?}");
+}
+
+const SACCT_RUNNING_ROW: &str = "473328|RUNNING|0:0|\n";
+const SACCT_COMPLETED_ROW: &str = "473328|COMPLETED|0:0|2026-11-08T01:00:00\n";
+/// The empty squeue section a scripted probe output carries after its sacct rows.
+const SQUEUE_EMPTY_TRAILER: &str = "@@charliebot-squeue@@\n@@charliebot-squeue-exit 0@@\n";
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_end_wakes_a_pid_wait_before_its_interval_probe() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let trigger = pending_trigger("synthetic-held-pid", SESSION_ID, near_future(3600), Vec::new());
+  let killer = async {
+    sleep(Duration::from_millis(300)).await;
+    end_sleeper(child);
+  };
+  let targets = [held_pid_target(pid)];
+  let (waited, ()) = tokio::join!(manager.wait_with_remote_probe(&trigger, &targets), killer);
+  let WaitGroupOutcome { finished, still_alive, .. } = waited.expect("remote wait");
+  assert!(still_alive.is_empty());
+  assert_eq!(finished, [format!("synthetic-host:{pid}")]);
+  assert!(held_session_starts(home.path()) >= 1, "a held session carried the end");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn pid_end_reported_by_both_paths_wakes_once() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_millis(2),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let trigger = pending_trigger("synthetic-held-both", SESSION_ID, near_future(3600), Vec::new());
+  let killer = async {
+    sleep(Duration::from_millis(300)).await;
+    end_sleeper(child);
+  };
+  let targets = [held_pid_target(pid)];
+  let (waited, ()) = tokio::join!(manager.wait_with_remote_probe(&trigger, &targets), killer);
+  let WaitGroupOutcome { finished, .. } = waited.expect("remote wait");
+  assert_eq!(finished.len(), 1, "an end that both paths report wakes the wait once");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_end_wakes_a_slurm_wait_before_its_interval_probe() {
+  let (home, features) = feature_context();
+  let sacct = json!({
+    "sequence": [
+      probe_behavior(SACCT_RUNNING_ROW, "", 0),
+      probe_behavior(SACCT_RUNNING_ROW, "", 0),
+      probe_behavior(SACCT_COMPLETED_ROW, "", 0),
+    ]
+  });
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    sacct,
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let trigger = pending_trigger("synthetic-held-slurm", SESSION_ID, near_future(3600), Vec::new());
+  let targets =
+    [SlurmJob { kind: SLURM_JOB_KIND.to_string(), host: Some("synthetic-host".to_string()), job_id: 473328 }];
+  let outcome = manager.wait_with_sacct(&trigger, &targets).await.expect("slurm wait");
+  let (finished, still_alive) = (outcome.finished, outcome.still_alive);
+  assert!(still_alive.is_empty());
+  assert_eq!(finished.len(), 1, "{finished:?}");
+  assert!(finished[0].starts_with("synthetic-host:slurm:473328: COMPLETED"), "{finished:?}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn silent_held_session_is_killed_and_reconnects() {
+  let (home, features) = feature_context();
+  let timing =
+    held_session::HeldTiming { silence: Duration::from_millis(300), reconnect_pause: Duration::from_millis(50) };
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, timing);
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let watch = manager.held.watch("synthetic-held-silence", vec![held_pid(pid)]);
+  // The script prints its first heartbeat and then stays quiet for thirty seconds, so each session goes silent.
+  wait_until(|| held_session_starts(home.path()) >= 3, "reconnects after silence").await;
+  drop(watch);
+  end_sleeper(child);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn reopened_session_reports_an_end_inside_the_gap() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let alive = spawn_sleeper();
+  let alive_pid = i64::from(alive.id());
+  let first = manager.held.watch("synthetic-held-first", vec![held_pid(alive_pid)]);
+  wait_until(|| held_session_starts(home.path()) >= 1, "the first held session").await;
+  // The second wait names a pid that ended before it registered. Only the reopened session's first pass can
+  // report it, because the interval probe is an hour away.
+  let gone = spawn_sleeper();
+  let gone_pid = i64::from(gone.id());
+  end_sleeper(gone);
+  let mut second = manager.held.watch("synthetic-held-second", vec![held_pid(gone_pid)]);
+  let end = timeout(Duration::from_secs(20), second.recv()).await.expect("the reopened session reports the end");
+  assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid: gone_pid });
+  assert!(held_session_starts(home.path()) >= 2, "the wait-set change reopened the session");
+  drop(first);
+  drop(second);
+  end_sleeper(alive);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_watch_that_names_a_reported_pid_reopens_the_session() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let alive = spawn_sleeper();
+  let alive_pid = i64::from(alive.id());
+  let gone = spawn_sleeper();
+  let gone_pid = i64::from(gone.id());
+  let mut first = manager.held.watch("synthetic-held-existing", vec![held_pid(alive_pid), held_pid(gone_pid)]);
+  wait_until(|| held_session_starts(home.path()) >= 1, "the first held session").await;
+  end_sleeper(gone);
+  let end = timeout(Duration::from_secs(20), first.recv()).await.expect("the first watch reports the end");
+  assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid: gone_pid });
+  // A second wait names the pid the running script already reported. Only a reopened session can report it again,
+  // because the running script dropped the pid from its watch set. Reusing it leaves this wait to the interval
+  // probe, an hour away.
+  let mut second = manager.held.watch("synthetic-held-late", vec![held_pid(gone_pid)]);
+  let end = timeout(Duration::from_secs(20), second.recv()).await.expect("the reopened session reports the end");
+  assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid: gone_pid });
+  assert!(held_session_starts(home.path()) >= 2, "the late watch reopened the session");
+  drop(second);
+  drop(first);
+  end_sleeper(alive);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resubscribed_pid_is_reported_again() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_secs(3600),
+  )
+  .with_held_session(true, PRODUCTION_TIMING);
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let mut watch = manager.held.watch("synthetic-held-rearm", vec![held_pid(pid)]);
+  wait_until(|| held_session_starts(home.path()) >= 1, "the held session").await;
+  end_sleeper(child);
+  let end = timeout(Duration::from_secs(20), watch.recv()).await.expect("the first end");
+  assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid });
+  // A readback that still finds the pid alive takes the target back, and the reopened session reports it again.
+  // Without the call the watch keeps no target and only the interval probe would see a later end.
+  let starts = held_session_starts(home.path());
+  watch.resubscribe(held_pid(pid));
+  let end = timeout(Duration::from_secs(20), watch.recv()).await.expect("the reopened session reports the pid");
+  assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid });
+  assert!(held_session_starts(home.path()) > starts, "the re-armed target reopened the session");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn startup_recovery_opens_the_held_session_at_once() {
+  let (home, features) = feature_context();
+  let manager = Arc::new(
+    fake_probe_manager(
+      Arc::clone(&features),
+      home.path(),
+      json!({ "run_remote": true }),
+      probe_behavior("", "", 0),
+      probe_behavior("", "", 0),
+      Duration::from_secs(3600),
+    )
+    .with_held_session(true, PRODUCTION_TIMING),
+  );
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let targets = vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid, exit_file: None, log: None }];
+  let trigger = pending_trigger("synthetic-held-recovery", SESSION_ID, near_future(3600), targets);
+  manager.save_trigger(&trigger).await.expect("save the pending trigger");
+  manager.recover_pending().await.expect("recover pending triggers");
+  wait_until(|| held_session_starts(home.path()) >= 1, "the recovered held session").await;
+  manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the recovered trigger");
+  end_sleeper(child);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn switch_off_runs_only_the_interval_probes() {
+  let (home, features) = feature_context();
+  let manager = fake_probe_manager(
+    Arc::clone(&features),
+    home.path(),
+    json!({ "run_remote": true }),
+    probe_behavior("", "", 0),
+    probe_behavior("", "", 0),
+    Duration::from_millis(2),
+  )
+  .with_held_session(false, PRODUCTION_TIMING);
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let trigger = pending_trigger("synthetic-held-switch-off", SESSION_ID, near_future(3600), Vec::new());
+  let killer = async {
+    sleep(Duration::from_millis(300)).await;
+    end_sleeper(child);
+  };
+  let targets = [held_pid_target(pid)];
+  let (waited, ()) = tokio::join!(manager.wait_with_remote_probe(&trigger, &targets), killer);
+  let WaitGroupOutcome { finished, .. } = waited.expect("remote wait");
+  assert_eq!(finished.len(), 1);
+  assert_eq!(held_session_starts(home.path()), 0, "no held session opens with the switch off");
+  assert!(pid_probe_runs(home.path()) >= 1, "the interval probes carried the wait");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn remote_slurm_terminal_state_has_the_label() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior(&format!("123|COMPLETED|0:0|\n{SQUEUE_EMPTY_TRAILER}"), "", 0),
+    probe_behavior("", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-slurm", SESSION_ID, near_future(10), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("remote SLURM wait");
+  let (finished, still_alive) = (outcome.finished, outcome.still_alive);
+  assert_eq!(finished, ["synthetic-host:slurm:123: COMPLETED 0:0"]);
+  assert!(still_alive.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn unreachable_remote_slurm_group_reports_its_probe_error() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "synthetic ssh refusal\n", 255),
+    probe_behavior("", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-slurm-dark", SESSION_ID, near_future(10), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("remote SLURM wait");
+  let (finished, still_alive) = (outcome.finished, outcome.still_alive);
+  assert!(finished.is_empty());
+  assert_eq!(still_alive, ["synthetic-host:slurm:123 (unreachable 0m: sacct exit 255: synthetic ssh refusal)"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn local_slurm_terminal_state_has_the_label() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    probe_behavior("123|COMPLETED|0:0|\n", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-local-slurm", SESSION_ID, near_future(10), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("local SLURM wait");
+  let (finished, still_alive) = (outcome.finished, outcome.still_alive);
+  assert_eq!(finished, ["slurm:123: COMPLETED 0:0"]);
+  assert!(still_alive.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_pending_job_fires_with_slurms_reason() {
+  let (home, features) = feature_context();
+  let manager = fake_manager_with_squeue(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    probe_behavior("123|PENDING|0:0|\n", "", 0),
+    probe_behavior("123|PENDING|JobHeldUser\n", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-held-pending", SESSION_ID, near_future(3600), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("local SLURM wait");
+  let (finished, still_alive, held) = (outcome.finished, outcome.still_alive, outcome.held);
+  assert!(finished.is_empty(), "a held job is not a finished job: {finished:?}");
+  assert!(still_alive.is_empty(), "the wait ends on the hold: {still_alive:?}");
+  assert_eq!(held, ["slurm:123: PENDING (JobHeldUser)"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn requeued_launch_failure_reports_the_remote_hold_reason() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior(
+      "123|PENDING|0:0|\n@@charliebot-squeue@@\n123|PENDING|JobLaunchFailure\n@@charliebot-squeue-exit 0@@\n",
+      "",
+      0,
+    ),
+    probe_behavior("", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-launch-failure", SESSION_ID, near_future(3600), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("remote SLURM wait");
+  let (finished, still_alive, held) = (outcome.finished, outcome.still_alive, outcome.held);
+  assert!(finished.is_empty());
+  assert!(still_alive.is_empty());
+  assert_eq!(held, ["synthetic-host:slurm:123: PENDING (JobLaunchFailure)"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn ordinary_pending_reason_keeps_waiting() {
+  let (home, features) = feature_context();
+  let manager = fake_manager_with_squeue(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    probe_behavior("123|PENDING|0:0|\n", "", 0),
+    probe_behavior("123|PENDING|Priority\n", "", 0),
+  );
+  // The deadline is already here, so the one probe runs and the wait reports what it saw.
+  let trigger = pending_trigger("synthetic-pending-priority", SESSION_ID, near_future(0), Vec::new());
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("local SLURM wait");
+  let (finished, still_alive, held) = (outcome.finished, outcome.still_alive, outcome.held);
+  assert!(finished.is_empty());
+  assert!(held.is_empty(), "an ordinary pending reason is not a hold: {held:?}");
+  assert_eq!(still_alive, ["slurm:123"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_job_keeps_a_running_job_in_the_wake() {
+  let (home, features) = feature_context();
+  let manager = fake_manager_with_squeue(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    probe_behavior("123|PENDING|0:0|\n124|RUNNING|0:0|\n", "", 0),
+    probe_behavior("123|PENDING|JobHeldAdmin\n", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-held-and-running", SESSION_ID, near_future(3600), Vec::new());
+  let targets = [
+    SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 123 },
+    SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 124 },
+  ];
+  let outcome = manager.wait_with_sacct(&trigger, &targets).await.expect("local SLURM wait");
+  let (finished, still_alive, held) = (outcome.finished, outcome.still_alive, outcome.held);
+  assert!(finished.is_empty());
+  assert_eq!(held, ["slurm:123: PENDING (JobHeldAdmin)"]);
+  assert_eq!(still_alive, ["slurm:124"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_job_at_registration_is_reported() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior(
+      "123|PENDING|0:0|\n@@charliebot-squeue@@\n123|PENDING|JobHeldUser\n@@charliebot-squeue-exit 0@@\n",
+      "",
+      0,
+    ),
+    probe_behavior("", "", 0),
+  );
+  let targets = [SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 }];
+  let observed = manager.verify_remote_slurm(&targets, "synthetic-verify").await.expect("verify held job");
+  assert_eq!(observed.get("synthetic-host:slurm:123").and_then(Value::as_str), Some("PENDING (JobHeldUser)"));
+}
+
+#[test]
+fn slurm_hold_reasons_are_named() {
+  for reason in ["JobHeldUser", "JobHeldAdmin", "JobLaunchFailure"] {
+    assert!(is_slurm_hold_reason(reason), "{reason}");
+  }
+  for reason in ["Priority", "Resources", "Dependency", "None", ""] {
+    assert!(!is_slurm_hold_reason(reason), "{reason}");
+  }
+}
+
+#[test]
+fn a_held_reason_fires_only_a_job_that_still_waits() {
+  let reading = SacctReading {
+    states: HashMap::new(),
+    reasons: HashMap::from([(1, "JobHeldUser".to_string())]),
+    error: None,
+    prefix: end_record::SacctProbePrefix { now_ns: None, zone_seconds: None },
+    local_mid_ns: None,
+  };
+  assert_eq!(reading.held_reason(1, "PENDING"), Some("JobHeldUser"));
+  assert_eq!(reading.held_reason(1, "REQUEUED"), Some("JobHeldUser"));
+  assert_eq!(reading.held_reason(1, "RUNNING"), None, "a running job is still watched");
+  assert_eq!(reading.held_reason(2, "PENDING"), None, "a job without a reason waits");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_job_ends_a_mixed_wait_before_the_live_pid() {
+  let (home, features) = feature_context();
+  let manager = fake_manager_with_squeue(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    probe_behavior("123|PENDING|0:0|\n", "", 0),
+    probe_behavior("123|PENDING|JobHeldUser\n", "", 0),
+  );
+  let child = spawn_sleeper();
+  let pid = i64::from(child.id());
+  let trigger = pending_trigger(
+    "synthetic-mixed-hold",
+    SESSION_ID,
+    near_future(3600),
+    vec![WatchTarget::LocalPid { pid, exit_file: None, log: None }, WatchTarget::SlurmJob { host: None, job_id: 123 }],
+  );
+  let outcome = manager.wait_for_trigger(&trigger).await.expect("mixed wait");
+  end_sleeper(child);
+  assert_eq!(outcome.reason, WaitReason::Held);
+  assert_eq!(outcome.held, ["slurm:123: PENDING (JobHeldUser)"]);
+  assert_eq!(outcome.still_alive, [pid.to_string()], "the live pid still waits when the hold wakes the trigger");
+}
+
+#[test]
+fn unsettled_target_labels_distinguishes_settled_and_waiting() {
+  let targets = vec![
+    WatchTarget::LocalPid { pid: 42, exit_file: None, log: None },
+    WatchTarget::LocalPid { pid: 43, exit_file: None, log: None },
+    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 10, exit_file: None, log: None },
+    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 11, exit_file: None, log: None },
+    WatchTarget::SlurmJob { host: None, job_id: 12 },
+    WatchTarget::SlurmJob { host: None, job_id: 123 },
+  ];
+  let finished = vec!["42".to_string(), "neptune:10".to_string(), "slurm:123: COMPLETED 0:0".to_string()];
+  let held = vec!["slurm:12: PENDING (JobHeldUser)".to_string()];
+  let unsettled = unsettled_target_labels(&targets, &finished, &held);
+  assert_eq!(unsettled, ["43", "neptune:11"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_job_ends_a_multi_host_slurm_wait() {
+  let (home, features) = feature_context();
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior(
+      "123|PENDING|0:0|\n@@charliebot-squeue@@\n123|PENDING|JobHeldUser\n@@charliebot-squeue-exit 0@@\n",
+      "",
+      0,
+    ),
+    probe_behavior("456|RUNNING|0:0|\n", "", 0),
+  );
+  let trigger = pending_trigger("synthetic-multi-host-hold", SESSION_ID, near_future(3600), Vec::new());
+  let targets = [
+    SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 },
+    SlurmJob { kind: "slurm_job".to_string(), host: None, job_id: 456 },
+  ];
+  let outcome = manager.wait_with_sacct(&trigger, &targets).await.expect("slurm wait");
+  assert_eq!(outcome.held, ["synthetic-host:slurm:123: PENDING (JobHeldUser)"]);
+}
+
+#[test]
+fn slurm_probe_reads_rows_and_reasons() {
+  // The remote probe leads with an epoch line and a zone line. The zone reads like a signed integer.
+  let stdout = "1794574841.298676920\n-0800\n1|PENDING|0:0|Unknown\n2|RUNNING|0:0|\n@@charliebot-squeue@@\n\
+                  1|PENDING|JobHeldUser\n@@charliebot-squeue-exit 0@@\n";
+  let probe = read_slurm_probe(stdout).expect("the probe parses");
+  assert_eq!(probe.states[&1].state, "PENDING");
+  assert_eq!(probe.reasons[&1], "JobHeldUser");
+  assert!(!probe.reasons.contains_key(&2), "a running job states no reason");
+  assert!(is_zone_line("-0800") && is_zone_line("+0530"));
+  assert!(!is_zone_line("1234") && !is_zone_line("+05300"));
+}
+
+#[test]
+fn slurm_probe_fails_loud_on_unreadable_output() {
+  let no_marker = read_slurm_probe("1|PENDING|0:0|Unknown\n@@charliebot-squeue-exit 0@@\n").expect_err("no marker");
+  assert!(no_marker.contains("marker"), "{no_marker}");
+  let short_row = read_slurm_probe("1|PENDING|0:0\n@@charliebot-squeue@@\n@@charliebot-squeue-exit 0@@\n")
+    .expect_err("a sacct row names four columns");
+  assert!(short_row.contains("sacct row"), "{short_row}");
+  let short_squeue = read_slurm_probe("@@charliebot-squeue@@\n1|PENDING\n@@charliebot-squeue-exit 0@@\n")
+    .expect_err("a squeue row names three columns");
+  assert!(short_squeue.contains("squeue row"), "{short_squeue}");
+  let squeue_failure = read_slurm_probe("@@charliebot-squeue@@\n@@charliebot-squeue-exit 127@@\n")
+    .expect_err("a failed squeue is not an empty reason list");
+  assert!(squeue_failure.contains("squeue exit 127"), "{squeue_failure}");
+  assert!(read_slurm_probe("@@charliebot-squeue@@\n@@charliebot-squeue-exit 1@@\n").is_ok());
+  let no_status = read_slurm_probe("@@charliebot-squeue@@\n").expect_err("no status line");
+  assert!(no_status.contains("status line"), "{no_status}");
+}
+
+#[test]
+fn a_cmd_readback_waits_for_no_recorder_file() {
+  let remote = pid_readback_command(41, None);
+  assert!(!remote.contains("watch-"), "a `--cmd` target has no recorder end file: {remote}");
+  assert!(!remote.contains("sleep"), "a `--cmd` readback waits for nothing: {remote}");
+  assert!(remote.contains("kill -0 41"), "{remote}");
+}
+
+#[test]
+fn mixed_watch_groups_keep_the_first_seen_kind_order() {
+  let targets = [
+    WatchTarget::SlurmJob { host: None, job_id: 789 },
+    WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 456, exit_file: None, log: None },
+    WatchTarget::LocalPid { pid: 1_000_000_000, exit_file: None, log: None },
+  ];
+  let groups = wait_groups(&targets);
+  assert!(matches!(
+    groups.as_slice(),
+    [WaitGroup::Slurm(slurm), WaitGroup::Remote(remote), WaitGroup::Local(local)]
+      if slurm.len() == 1 && remote.len() == 1 && local.len() == 1
+  ));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn local_slurm_creation_fails_when_sacct_is_missing() {
+  let (home, features) = feature_context();
+  let bin = home.path().join("fake-bin");
+  std::fs::create_dir_all(&bin).expect("fake bin directory");
+  std::os::unix::fs::symlink(fake_probe_bin(), bin.join("fake-ssh")).expect("link fake ssh");
+  let behavior = json!({ "fake-ssh": probe_behavior("", "", 0) });
+  std::fs::write(bin.join("probe.json"), serde_json::to_vec(&behavior).expect("serialize probe behavior"))
+    .expect("write probe behavior");
+  let manager = Arc::new(TriggerManager::new(features).test_probe_setup(
+    &bin.join("fake-ssh"),
+    &home.path().join("missing-sacct"),
+    &home.path().join("synthetic-home/.ssh/controlmasters"),
+    Duration::from_millis(2),
+  ));
+  let error = manager
+    .create_trigger(
+      SESSION_ID,
+      60,
+      "local slurm",
+      Some(vec![WatchTarget::SlurmJob { host: None, job_id: 123 }]),
+      None,
+      None,
+      true,
+    )
+    .await
+    .expect_err("local sacct is required");
+  assert_eq!(error.to_string(), "sacct unavailable: cannot watch a SLURM job on a host without slurm");
+}
+
+#[test]
+fn fire_suffix_matches_outcomes() {
+  assert_eq!(
+    format_suffix(WaitReason::Completed, &["slurm:123: COMPLETED 0:0".to_string()], &[], &[]),
+    " (finished: slurm:123: COMPLETED 0:0)"
+  );
+  assert_eq!(
+    format_suffix(WaitReason::Timeout, &["42".to_string()], &[], &["synthetic-host:43".to_string()]),
+    " (finished: 42; still alive: synthetic-host:43)"
+  );
+  assert_eq!(format_suffix(WaitReason::Timeout, &[], &[], &["42".to_string()]), " (still alive: 42)");
+  assert_eq!(
+    format_suffix(WaitReason::Held, &[], &["host2:slurm:537333: PENDING (JobLaunchFailure)".to_string()], &[]),
+    " (held: host2:slurm:537333: PENDING (JobLaunchFailure))"
+  );
+  assert_eq!(
+    format_suffix(
+      WaitReason::Held,
+      &["42".to_string()],
+      &["slurm:123: PENDING (JobHeldUser)".to_string()],
+      &["43".to_string()]
+    ),
+    " (finished: 42; held: slurm:123: PENDING (JobHeldUser); still alive: 43)"
+  );
+}
+
+struct NoopCompletion;
+
+impl SequenceCompletion for NoopCompletion {
+  fn evaluate_automatic_completion<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _run_id: &'a str,
+    _summary: Option<&'a str>,
+    _result_refs: Option<&'a [String]>,
+    _request_id: Option<&'a str>,
+  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
+    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
+  }
+
+  fn close_sequence_child<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _request_id: &'a str,
+    _outcome: &'a str,
+    _evidence: &'a Value,
+  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
+    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
+  }
+
+  fn restore_chain<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _request_id: &'a str,
+    _reason: &'a str,
+  ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
+  }
+
+  fn restore_chain_locked<'a>(
+    &'a self,
+    _guard: &'a ControlGuard,
+    _session_id: &'a str,
+    _request_id: &'a str,
+    _reason: &'a str,
+  ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
+    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
+  }
+
+  fn archive_unsuccessful_worker<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _run_id: &'a str,
+    _outcome: &'a str,
+  ) -> BoxFuture<'a, StoreResult<bool>> {
+    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
+  }
+}
+
+impl charliebot_tasks::dispatch::RunFinishedCompletion for NoopCompletion {
+  fn after_run_finished<'a>(&'a self, _session_id: &'a str, _run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
+    Box::pin(async { Err(StoreError::new("unused run completion")) })
+  }
+}
+
+fn install_dispatcher(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
+  let completion: Arc<dyn SequenceCompletion> = Arc::new(NoopCompletion);
+  let run_completion: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = Arc::new(NoopCompletion);
+  features
+    .startup
+    .insert(charliebot_tasks::dispatch::Dispatcher::new(
+      Arc::clone(&features.store),
+      Arc::clone(features),
+      completion,
+      run_completion,
+    ))
+    .expect("insert dispatcher");
+  charliebot_tasks::dispatch::dispatcher(features).expect("dispatcher is in startup state")
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let trigger = pending_trigger("synthetic-durable-trigger", SESSION_ID, near_future(-1), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");
+  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read fired trigger");
+  assert_eq!(fresh.status, TriggerStatus::Fired);
+  assert_eq!(fresh.fire_reason.as_deref(), Some("timeout"));
+  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
+  let scheduled = events
+    .iter()
+    .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER))
+    .collect::<Vec<_>>();
+  assert_eq!(scheduled.len(), 1);
+  assert_eq!(scheduled[0].get("id").and_then(CompactValue::as_str), Some(trigger.id.as_str()));
+  assert!(
+    scheduled[0]
+      .get("content")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|content| content.contains("synthetic wake"))
+  );
+}
+
+/// A wake gate that refuses every wake, so the fire path's check is the only one the test reaches.
+struct RefusingWakeGate;
+
+impl charliebot_registry::colleague_gate::WakeGate for RefusingWakeGate {
+  fn admits_wake<'a>(
+    &'a self,
+    _features: &'a FeatureContext,
+    _session_id: &'a str,
+    _label: &'a str,
+  ) -> futures_util::future::BoxFuture<'a, bool> {
+    Box::pin(async { false })
+  }
+}
+
+#[tokio::test]
+async fn a_wake_the_colleague_gate_refuses_is_cancelled_before_input_is_admitted() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let gate: Arc<dyn charliebot_registry::colleague_gate::WakeGate> = Arc::new(RefusingWakeGate);
+  features.startup.insert(gate).expect("insert the wake gate");
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let mut trigger = pending_trigger("synthetic-follow-trigger", SESSION_ID, near_future(-1), Vec::new());
+  trigger.message = "slack-thread-follow".to_string();
+  manager.save_trigger(&trigger).await.expect("save trigger");
+
+  manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");
+
+  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read cancelled trigger");
+  assert_eq!(fresh.status, TriggerStatus::Cancelled);
+  assert_eq!(fresh.fire_reason.as_deref(), Some("colleague message not admitted"));
+  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
+  assert!(
+    events.iter().all(|event| event.get("type").and_then(CompactValue::as_str) != Some(event_types::SCHEDULED_TRIGGER)),
+    "a refused wake admits no scheduled input",
+  );
+}
+
+/// A colleague gate that refuses every agent caller's work request, so the route guard alone decides the entry.
+struct RefuseAgentWork;
+
+impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
+  fn run_read_only<'a>(
+    &'a self,
+    _features: &'a charliebot_registry::FeatureContext,
+    _session_id: &'a str,
+    _run_id: &'a str,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(async { false })
+  }
+
+  fn refuse_agent_work<'a>(
+    &'a self,
+    _features: &'a FeatureContext,
+    _caller: &'a CallerIdentity,
+  ) -> BoxFuture<'a, Option<&'static str>> {
+    Box::pin(async { Some("refused: synthetic colleague thread") })
+  }
+}
+
+#[tokio::test]
+async fn schedule_trigger_refuses_a_colleague_run_with_403() {
+  let (home, features) = feature_context();
+  add_task_node(&features, "synthetic-caller").await;
+  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
+    .expect("credentials file");
+  let run_path = features.store.run_metadata_path("synthetic-caller", "caller-run");
+  std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
+  let run = json!({"id": "caller-run", "session_id": "synthetic-caller", "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
+  std::fs::write(&run_path, run.to_string()).expect("launched run record");
+  let claims = charliebot_core::run_token::RunTokenClaims {
+    session_id: "synthetic-caller".to_string(),
+    run_id: "caller-run".to_string(),
+    agent: "synthetic".to_string(),
+  };
+  let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
+  let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
+  features.startup.insert(gate).expect("the colleague gate inserts once");
+  let request = Request::builder()
+    .method(Method::POST)
+    .uri(SCHEDULE_TRIGGER_PATH)
+    .header(header::CONTENT_TYPE, "application/json")
+    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+    .body(Body::from(
+      json!({"session_id": "synthetic-caller", "delay_seconds": 60, "message": "synthetic wake"}).to_string(),
+    ))
+    .expect("request builds");
+
+  let response = routes(&features).oneshot(request).await.expect("router handles request");
+
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+  let refusal = response_json(response).await;
+  assert_eq!(refusal["detail"], "refused: synthetic colleague thread");
+  assert!(features.store.load_all_facts_view_sync("synthetic-caller").is_ok());
+}
+
+#[tokio::test]
+async fn master_wake_reuses_an_existing_stable_input() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  let dispatcher = install_dispatcher(&features);
+  dispatcher
+    .admit_input(
+      SESSION_ID,
+      event_types::AGENT_MESSAGE,
+      "summon prompt",
+      "agent",
+      json!({ "input_id": "synthetic-existing-wake", "from_session": SESSION_ID, "from_session_name": "Synthetic" }),
+    )
+    .await
+    .expect("persist existing wake");
+  let mut request = charliebot_tasks::master_trigger::TriggerMasterRequest::new(SESSION_ID, "summon prompt");
+  request.input_id = Some("synthetic-existing-wake");
+  request.from_session = Some(SESSION_ID);
+  request.from_session_name = Some("Synthetic");
+  charliebot_tasks::master_trigger::trigger_master(&features, request).await.expect("dispatch existing wake");
+  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
+  assert_eq!(
+    events
+      .iter()
+      .filter(|event| event.get("id").and_then(CompactValue::as_str) == Some("synthetic-existing-wake"))
+      .count(),
+    1
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn archived_session_refuses_trigger_creation_without_writing_a_record() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  archive_task(&features, SESSION_ID).await;
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let error = manager
+    .create_trigger(SESSION_ID, 60, "wake", None, None, None, true)
+    .await
+    .expect_err("archived session rejects wake");
+  assert!(error.to_string().contains("target task is archived"));
+  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn archived_task_with_a_session_successor_still_refuses_trigger_creation() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  add_task_node(&features, "synthetic-trigger-successor").await;
+  archive_task(&features, SESSION_ID).await;
+  let mut metadata =
+    features.store.get_session(SESSION_ID).await.expect("read archived target").expect("target exists");
+  metadata.successor_session_id = Some("synthetic-trigger-successor".to_string());
+  let path = features.store.session_dir(SESSION_ID).join("metadata.json");
+  std::fs::write(&path, metadata.to_json_string(&features.registry.metadata_slots(), true))
+    .expect("write successor link");
+  features.store.invalidate_cache(SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let error = manager
+    .create_trigger(SESSION_ID, 60, "wake", None, None, None, true)
+    .await
+    .expect_err("archived source refuses its own trigger despite a successor");
+  assert!(error.to_string().contains("target task is archived"));
+  assert!(manager.list_triggers("synthetic-trigger-successor").await.expect("successor trigger list").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn fire_time_backstop_cancels_an_archived_target() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let trigger = pending_trigger("synthetic-archived-trigger", SESSION_ID, near_future(0), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  archive_task(&features, SESSION_ID).await;
+  manager.wait_and_fire(trigger.clone(), false).await.expect("dormant trigger retires");
+  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read cancelled trigger");
+  assert_eq!(fresh.status, TriggerStatus::Cancelled);
+  assert_eq!(fresh.fire_reason.as_deref(), Some("target task is archived"));
+  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
+  assert!(
+    !events
+      .iter()
+      .any(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER))
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn dormancy_watchdog_carries_its_reason_to_the_cancel_record() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  archive_task(&features, SESSION_ID).await;
+  let mut manager_value = TriggerManager::new(Arc::clone(&features));
+  manager_value.timing.dormancy_interval = Duration::from_millis(2);
+  let manager = Arc::new(manager_value);
+  let trigger = pending_trigger("synthetic-watchdog-trigger", SESSION_ID, near_future(3600), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  manager.wait_and_fire(trigger.clone(), false).await.expect("watchdog cancels trigger");
+  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read cancelled trigger");
+  assert_eq!(fresh.status, TriggerStatus::Cancelled);
+  assert_eq!(fresh.fire_reason.as_deref(), Some("target task is archived"));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_nothing() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let pending_cancel: Arc<dyn PendingTriggerCancel> = manager.clone();
+  features.startup.insert(pending_cancel).expect("the pending-trigger owner enters startup state");
+  let worker = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "create-synthetic-trigger-worker".to_string(),
+        task_parent_id: Some(SESSION_ID.to_string()),
+        profile: TaskProfile::Worker,
+        task: None,
+        name: Some("Synthetic trigger worker".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await
+    .expect("create worker task node");
+  let worker_trigger = manager
+    .create_trigger(&worker.id, 3600, "worker wake", None, None, None, true)
+    .await
+    .expect("register the worker's trigger");
+  let other_trigger = manager
+    .create_trigger(SESSION_ID, 3600, "manager wake", None, None, None, true)
+    .await
+    .expect("register the manager's trigger");
+  let other_before = manager.load_trigger(SESSION_ID, &other_trigger.id).await.expect("read manager trigger");
+
+  let completion = features.startup.require::<TaskCompletion>().expect("the completion is installed by the fixture");
+  let answer = completion
+    .cancel_task(&worker.id, "cancel-worker", "stop", &CallerIdentity::Operator { session_id: None })
+    .await
+    .expect("cancel the worker");
+  assert_eq!(answer[CANCELLED_TRIGGERS_FIELD], json!([worker_trigger.id]));
+
+  let cancelled = manager.load_trigger(&worker.id, &worker_trigger.id).await.expect("read worker trigger");
+  assert_eq!(cancelled.status, TriggerStatus::Cancelled);
+  // The fire of the trigger as it stood before the cancel finds no pending record, so it resumes nothing.
+  let stale_fire = pending_trigger(&worker_trigger.id, &worker.id, near_future(0), Vec::new());
+  manager.wait_and_fire(stale_fire, false).await.expect("a fire after the cancel returns");
+  assert_eq!(manager.load_trigger(&worker.id, &worker_trigger.id).await.expect("read worker trigger"), cancelled);
+  let events = features.store.load_all_facts(&worker.id).expect("read worker events");
+  assert!(
+    !events
+      .iter()
+      .any(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER))
+  );
+
+  assert_eq!(manager.load_trigger(SESSION_ID, &other_trigger.id).await.expect("read manager trigger"), other_before);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_maps_the_pending_limit_to_422() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  for index in 0..MAX_PENDING_TRIGGERS {
+    manager
+      .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
+      .await
+      .expect("pending trigger fits");
+  }
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"one too many"}}"#),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(
+    response_json(response).await["detail"],
+    format!(
+      "session {SESSION_ID} has 5 pending triggers (limit 5); watch several targets with one trigger: --watch A --watch B"
+    )
+  );
+}
+
+/// One `--cmd` watch registered and fired, its command having left `exit_code` in its exit file. Its pid is gone, so
+/// the wake reads the exit file at once. The returned pair is the fired record and the wake text admitted to the
+/// session.
+async fn fire_cmd_watch(exit_code: &str, trigger_id: &str) -> (PendingTrigger, String) {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let exit_file = home.path().join("cmd-exit");
+  std::fs::write(&exit_file, format!("{exit_code}\n")).expect("exit code");
+  let target = WatchTarget::LocalPid {
+    pid: 1_000_000_000,
+    exit_file: Some(exit_file.display().to_string()),
+    log: Some("/synthetic/cmd.log".to_string()),
+  };
+  let trigger = pending_trigger(trigger_id, SESSION_ID, near_future(-1), vec![target]);
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");
+  let fired = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read fired trigger");
+  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
+  let content = events
+    .iter()
+    .find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER))
+    .and_then(|event| event.get("content"))
+    .and_then(CompactValue::as_str)
+    .expect("the wake is admitted to the session")
+    .to_string();
+  (fired, content)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cmd_watch_exiting_nonzero_wakes_as_watch_failed() {
+  let (fired, content) = fire_cmd_watch("2", "synthetic-cmd-exit-2").await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("watch failed"));
+  assert!(content.contains("[Scheduled trigger fired | watch failed]"), "{content}");
+  assert!(content.contains("exit 2"), "the wake names the exit code: {content}");
+  assert!(!content.contains("completed"), "a failed watch never reads as a completed job: {content}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cmd_watch_exiting_zero_wakes_as_completed() {
+  let (fired, content) = fire_cmd_watch("0", "synthetic-cmd-exit-0").await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
+  assert!(content.contains("[Scheduled trigger fired | completed]"), "{content}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_maps_archived_target_to_422() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  archive_task(&features, SESSION_ID).await;
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"wake"}}"#),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(
+    response_json(response).await["detail"],
+    format!("session {SESSION_ID} is archived (target task is archived); trigger rejected")
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_maps_remote_verification_refusal_to_422() {
+  let (home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager =
+    fake_manager(Arc::clone(&features), home.path(), probe_behavior("DEAD\n", "", 0), probe_behavior("", "", 0));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    &format!(
+      r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"wake","watch_targets":[{{"kind":"remote_pid","host":"synthetic-host","pid":123}}]}}"#
+    ),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  assert!(
+    response_json(response).await["detail"].as_str().expect("refusal detail").contains("synthetic-host:123 -> DEAD")
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_returns_trigger_id_and_fire_at() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"scheduled wake"}}"#),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let body = response_json(response).await;
+  assert_eq!(body.as_object().expect("object").len(), 2);
+  let id = body[TRIGGER_ID_FIELD].as_str().expect("trigger id");
+  assert!(body["fire_at"].as_str().is_some());
+  assert_eq!(manager.load_trigger(SESSION_ID, id).await.expect("saved trigger").message, "scheduled wake");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_returns_404_for_a_missing_session() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-missing-session","delay_seconds":60,"message":"wake"}"#,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  assert_eq!(response_json(response).await["detail"], SESSION_NOT_FOUND_DETAIL);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_returns_400_for_empty_targets_and_nonpositive_ids() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let router = routes(&features);
+  let cases = [
+    (json!([]), "watch_targets must be non-empty when provided"),
+    (json!([{ "kind": "local_pid", "pid": 0 }]), "watch_targets pids must be positive integers"),
+    (
+      json!([{ "kind": "remote_pid", "host": "synthetic-host", "pid": -1 }]),
+      "watch_targets pids must be positive integers",
+    ),
+    (json!([{ "kind": "slurm_job", "job_id": 0 }]), "watch_targets slurm job_id must be a positive integer"),
+  ];
+  for (targets, detail) in cases {
+    let body =
+      json!({ "session_id": SESSION_ID, "delay_seconds": 60, "message": "wake", "watch_targets": targets }).to_string();
+    let response = send(&router, Method::POST, "/api/internal/schedule-trigger", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(response_json(response).await["detail"], detail, "{body}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_keeps_422_validation_type_and_location() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":"tomorrow","message":"wake"}"#,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  let body = response_json(response).await;
+  assert_eq!(body["detail"][0]["type"], "int_parsing");
+  assert_eq!(body["detail"][0]["loc"], json!(["body", "delay_seconds"]));
+}
+
+/// The assertion that every `detail` entry's `type` and `loc` match `expected`, in field order.
+async fn assert_validation_detail(response: Response, expected: &[(&str, Value)]) {
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  let body = response_json(response).await;
+  let detail = body["detail"].as_array().expect("detail list");
+  assert_eq!(detail.len(), expected.len(), "{detail:?}");
+  let pairs = detail.iter().zip(expected);
+  for (error, (error_type, location)) in pairs {
+    assert_eq!(error["type"], *error_type);
+    assert_eq!(error["loc"], *location);
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_reports_member_and_field_errors_in_pydantic_order() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":123,"watch_targets":[{}]}"#,
+  )
+  .await;
+  assert_validation_detail(
+    response,
+    &[("string_type", json!(["body", "message"])), ("union_tag_not_found", json!(["body", "watch_targets", 0]))],
+  )
+  .await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_names_the_variant_of_a_bad_member_field() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let cases = [
+    (r#"{"kind":"local_pid","pid":"x"}"#, [("int_parsing", json!(["body", "watch_targets", 0, "local_pid", "pid"]))]),
+    (r#"{"kind":"synthetic-unknown"}"#, [("union_tag_invalid", json!(["body", "watch_targets", 0]))]),
+    (r#"42"#, [("model_attributes_type", json!(["body", "watch_targets", 0]))]),
+  ];
+  for (member, expected) in cases {
+    let body = format!(
+      r#"{{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{member}]}}"#
+    );
+    let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", &body).await;
+    let expected = expected.iter().map(|(kind, loc)| (*kind, loc.clone())).collect::<Vec<_>>();
+    assert_validation_detail(response, &expected).await;
+  }
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":"nope"}"#,
+  )
+  .await;
+  assert_validation_detail(response, &[("list_type", json!(["body", "watch_targets"]))]).await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_drops_an_undeclared_member_key_from_the_trigger_file() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":7,"synthetic_extra":1}]}"#,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK, "{}", response_json(response).await);
+  let trigger_id = response_json(response).await[TRIGGER_ID_FIELD].as_str().expect("trigger id").to_string();
+  let file = features.store.session_dir(SESSION_ID).join("triggers").join(format!("{trigger_id}.json"));
+  let record: Value = serde_json::from_slice(&std::fs::read(&file).expect("trigger file")).expect("JSON trigger file");
+  assert_eq!(
+    record["watch_targets"],
+    json!([{ "kind": "local_pid", "pid": 7, "exit_file": Value::Null, "log": Value::Null }])
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_answers_500_for_an_integer_past_the_64_bit_range() {
+  let (_home, features) = feature_context();
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let missing = r#"{"session_id":"synthetic-missing-session","delay_seconds":9223372036854775808,"message":"wake"}"#;
+  let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", missing).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  add_session(&features, SESSION_ID);
+  let bodies = [
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":9223372036854775808,"message":"wake"}"#,
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":9223372036854775808}]}"#,
+  ];
+  for body in bodies {
+    let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", body).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_route_returns_not_found_and_success_answers() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let router = routes(&features);
+  let missing =
+    send(&router, Method::POST, &format!("/api/internal/triggers/{SESSION_ID}/synthetic-missing-trigger/cancel"), "{}")
+      .await;
+  assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+  assert_eq!(response_json(missing).await["detail"], "Trigger not found");
+  let created =
+    manager.create_trigger(SESSION_ID, 3600, "cancel me", None, None, None, true).await.expect("create trigger");
+  let cancelled =
+    send(&router, Method::POST, &format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", created.id), "{}").await;
+  assert_eq!(cancelled.status(), StatusCode::OK);
+  assert_eq!(response_json(cancelled).await, json!({ "ok": true }));
+  assert_eq!(
+    manager.load_trigger(SESSION_ID, &created.id).await.expect("cancelled record").status,
+    TriggerStatus::Cancelled
+  );
+}
+
+/// A cancel request with an optional bearer credential, as the CLI sends it under a run and the operator without one.
+async fn post_cancel(router: &Router, path: &str, bearer: Option<&str>) -> Response {
+  let mut request = Request::builder().method(Method::POST).uri(path);
+  if let Some(token) = bearer {
+    request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+  }
+  router.clone().oneshot(request.body(Body::empty()).expect("request builds")).await.expect("router handles request")
+}
+
+/// Registers a launched agent Run of `session_id` and returns the run token that binds it.
+async fn register_agent_run(features: &FeatureContext, session_id: &str) -> String {
+  let claims = RunTokenClaims {
+    session_id: session_id.to_string(),
+    run_id: AGENT_RUN_ID.to_string(),
+    agent: "worker".to_string(),
+  };
+  let record = RunRecord {
+    id: AGENT_RUN_ID.to_string(),
+    session_id: session_id.to_string(),
+    kind: RunKind::Work,
+    input_event_ids: Vec::new(),
+    task_spec_hash: None,
+    task_spec_ref: None,
+    prompt_snapshot_ref: None,
+    retry_of_run_id: None,
+    review_of_run_id: None,
+    backend: None,
+    model: None,
+    native_session_id: None,
+    pid: None,
+    pid_start: None,
+    started_at: None,
+    ended_at: None,
+    exit_code: None,
+    error: None,
+    repo_path: None,
+    base_branch: None,
+    branch_name: None,
+    worktree_path: None,
+    work_commits: None,
+    sequence_ref: None,
+    raw_log_ref: None,
+    events_ref: None,
+    result_ref: None,
+    claimed_at: None,
+  };
+  let guard = features.store.control_lock().await;
+  features
+    .store
+    .register_run_locked(&guard, session_id, record, Some("synthetic run"))
+    .await
+    .expect("register the run");
+  drop(guard);
+  features.store.record_launch(session_id, AGENT_RUN_ID, 424242, "12345").await.expect("launch the run");
+  run_token::sign_run_token(&claims, ACCESS_KEY).expect("sign the run token")
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_route_refuses_a_trigger_that_is_no_longer_pending() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let router = routes(&features);
+  let cancelled =
+    manager.create_trigger(SESSION_ID, 3600, "cancel me", None, None, None, true).await.expect("create trigger");
+  let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", cancelled.id);
+  assert_eq!(post_cancel(&router, &path, None).await.status(), StatusCode::OK);
+  let again = post_cancel(&router, &path, None).await;
+  assert_eq!(again.status(), StatusCode::CONFLICT);
+  let cancelled_detail =
+    format!("trigger {} is already cancelled: only a pending trigger can be cancelled", cancelled.id);
+  assert_eq!(response_json(again).await, json!({ "detail": cancelled_detail }));
+
+  let fired =
+    manager.create_trigger(SESSION_ID, 3600, "fired first", None, None, None, true).await.expect("create trigger");
+  let mut record = manager.load_trigger(SESSION_ID, &fired.id).await.expect("read trigger");
+  record.status = TriggerStatus::Fired;
+  manager.save_trigger(&record).await.expect("record the fire");
+  let fired_path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", fired.id);
+  let refused = post_cancel(&router, &fired_path, None).await;
+  assert_eq!(refused.status(), StatusCode::CONFLICT);
+  assert_eq!(
+    response_json(refused).await["detail"],
+    format!("trigger {} is already fired: only a pending trigger can be cancelled", fired.id)
+  );
+  assert_eq!(manager.load_trigger(SESSION_ID, &fired.id).await.expect("read trigger").status, TriggerStatus::Fired);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_route_refuses_an_agent_for_another_sessions_trigger() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  add_session(&features, OTHER_SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let router = routes(&features);
+  let token = register_agent_run(&features, SESSION_ID).await;
+  let other = manager
+    .create_trigger(OTHER_SESSION_ID, 3600, "other session", None, None, None, true)
+    .await
+    .expect("create the other session's trigger");
+  let own =
+    manager.create_trigger(SESSION_ID, 3600, "own session", None, None, None, true).await.expect("create own trigger");
+
+  let other_path = format!("/api/internal/triggers/{OTHER_SESSION_ID}/{}/cancel", other.id);
+  let refused = post_cancel(&router, &other_path, Some(&token)).await;
+  assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+  assert_eq!(response_json(refused).await, json!({ "detail": "an agent may only cancel its own session's triggers" }));
+  assert_eq!(
+    manager.load_trigger(OTHER_SESSION_ID, &other.id).await.expect("read other trigger").status,
+    TriggerStatus::Pending
+  );
+
+  let own_path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", own.id);
+  assert_eq!(post_cancel(&router, &own_path, Some(&token)).await.status(), StatusCode::OK);
+  let cancelled = manager.load_trigger(SESSION_ID, &own.id).await.expect("read own trigger");
+  assert_eq!(cancelled.status, TriggerStatus::Cancelled);
+  // The fire of the trigger as it stood before the cancel finds no pending record, so it wakes nothing.
+  let stale_fire = pending_trigger(&own.id, SESSION_ID, near_future(0), Vec::new());
+  manager.wait_and_fire(stale_fire, false).await.expect("a fire after the cancel returns");
+  assert_eq!(manager.load_trigger(SESSION_ID, &own.id).await.expect("read own trigger"), cancelled);
+
+  // The operator caller carries no run token, and it still cancels a pending trigger of any session.
+  assert_eq!(post_cancel(&router, &other_path, None).await.status(), StatusCode::OK);
+  assert_eq!(
+    manager.load_trigger(OTHER_SESSION_ID, &other.id).await.expect("read other trigger").status,
+    TriggerStatus::Cancelled
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_route_returns_observed_remote_slurm_state() {
+  let (home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = fake_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior(&format!("123|RUNNING|0:0|\n{SQUEUE_EMPTY_TRAILER}"), "", 0),
+    probe_behavior("", "", 0),
+  );
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"wake","watch_targets":[{{"kind":"slurm_job","host":"synthetic-host","job_id":123}}]}}"#),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let body = response_json(response).await;
+  assert_eq!(body["watch_probe"]["synthetic-host:slurm:123"], "RUNNING");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_trigger_model_accepts_utf16_and_forbids_extra_fields() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let router = routes(&features);
+  let path = "/api/internal/schedule-trigger";
+  let valid = format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"synthetic wake"}}"#);
+  assert_eq!(send(&router, Method::POST, path, &valid).await.status(), StatusCode::OK);
+  assert_eq!(
+    send_body(&router, Method::POST, path, utf16le_json(&valid), Some("application/json")).await.status(),
+    StatusCode::OK
+  );
+  assert_validation(
+    send(
+      &router,
+      Method::POST,
+      path,
+      &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"wake","extra":true}}"#),
+    )
+    .await,
+    "extra_forbidden",
+    json!(["body", "extra"]),
+  )
+  .await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn schedule_trigger_body_errors_precede_session_lookup() {
+  let (_home, features) = feature_context();
+  let router = routes(&features);
+  let path = "/api/internal/schedule-trigger";
+  assert_validation(
+    send_body(&router, Method::POST, path, Vec::new(), Some("application/json")).await,
+    "missing",
+    json!(["body"]),
+  )
+  .await;
+  assert_validation(
+    send_body(
+      &router,
+      Method::POST,
+      path,
+      br#"{"session_id":"synthetic-session","delay_seconds":60,"message":"wake"}"#.to_vec(),
+      Some("text/plain"),
+    )
+    .await,
+    "model_attributes_type",
+    json!(["body"]),
+  )
+  .await;
+  assert_validation(
+    send_body(&router, Method::POST, path, b"{".to_vec(), Some("application/json")).await,
+    "json_invalid",
+    json!(["body", 1]),
+  )
+  .await;
+  assert_validation(
+    send_body(&router, Method::POST, path, b"[]".to_vec(), Some("application/json")).await,
+    "model_attributes_type",
+    json!(["body"]),
+  )
+  .await;
+
+  let wrong_types = [
+    (r#"{"session_id":1,"delay_seconds":60,"message":"wake"}"#, "string_type", json!(["body", "session_id"])),
+    (
+      r#"{"session_id":"synthetic-session","delay_seconds":"soon","message":"wake"}"#,
+      "int_parsing",
+      json!(["body", "delay_seconds"]),
+    ),
+    (r#"{"session_id":"synthetic-session","delay_seconds":60,"message":1}"#, "string_type", json!(["body", "message"])),
+    (
+      r#"{"session_id":"synthetic-session","delay_seconds":60,"message":"wake","watch_targets":"wrong"}"#,
+      "list_type",
+      json!(["body", "watch_targets"]),
+    ),
+    (
+      r#"{"session_id":"synthetic-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":"bad"}]}"#,
+      "int_parsing",
+      json!(["body", "watch_targets", 0, "local_pid", "pid"]),
+    ),
+  ];
+  for (body, error_type, location) in wrong_types {
+    assert_validation(send(&router, Method::POST, path, body).await, error_type, location).await;
+  }
+  for (body, location) in [
+    (r#"{"delay_seconds":60,"message":"wake"}"#, json!(["body", "session_id"])),
+    (r#"{"session_id":"synthetic-session","message":"wake"}"#, json!(["body", "delay_seconds"])),
+    (r#"{"session_id":"synthetic-session","delay_seconds":60}"#, json!(["body", "message"])),
+  ] {
+    assert_validation(send(&router, Method::POST, path, body).await, "missing", location).await;
+  }
+
+  let malformed_missing_session = r#"{"session_id":"synthetic-missing-session""#;
+  assert_validation(
+    send(&router, Method::POST, path, malformed_missing_session).await,
+    "json_invalid",
+    json!(["body", malformed_missing_session.len()]),
+  )
+  .await;
+}
+
+// ---- End-time readback: parsers and clock math ----
+
+#[test]
+fn epoch_and_zone_parsing_cover_the_forms_the_readbacks_print() {
+  assert_eq!(end_record::parse_epoch_ns("1700000000.500000000"), Some(1_700_000_000_500_000_000));
+  assert_eq!(end_record::parse_epoch_ns("1700000000.5"), Some(1_700_000_000_500_000_000));
+  assert_eq!(end_record::parse_epoch_ns("7"), None, "an exit code is no epoch");
+  assert_eq!(end_record::parse_epoch_ns("COMPLETED"), None);
+  assert_eq!(end_record::parse_epoch_ns(""), None);
+  assert_eq!(end_record::zone_seconds("+0000"), Some(0));
+  assert_eq!(end_record::zone_seconds("-0700"), Some(-25_200));
+  assert_eq!(end_record::zone_seconds("123|RUNNING|0:0"), None);
+  assert_eq!(end_record::zone_seconds(""), None, "a blank line states no zone");
+  assert_eq!(end_record::end_source_label(None), "none");
+  assert_eq!(end_record::end_source_label(Some(EndSource::SacctEnd)), "sacct_end");
+  assert_eq!(end_record::end_source_label(Some(EndSource::ExitFileMtime)), "exit_file_mtime");
+  assert_eq!(end_record::end_source_label(Some(EndSource::EndRecorder)), "end_recorder");
+}
+
+#[test]
+fn sacct_end_converts_the_local_zone_value_to_a_remote_epoch() {
+  let expected =
+    |text: &str| OffsetDateTime::parse(text, &Rfc3339).expect("the expected instant parses").unix_timestamp_nanos();
+  assert_eq!(end_record::sacct_end_remote_ns("2026-11-03T09:12:29", 0).unwrap(), expected("2026-11-03T09:12:29Z"));
+  assert_eq!(
+    end_record::sacct_end_remote_ns("2026-11-03T09:12:29", -25_200).unwrap(),
+    expected("2026-11-03T16:12:29Z")
+  );
+  assert_eq!(end_record::sacct_end_remote_ns("Unknown", 0), None, "a running job states no end");
+  assert_eq!(end_record::sacct_end_remote_ns("", 0), None);
+}
+
+#[test]
+fn pid_probe_read_takes_the_date_and_end_lines_between_it_and_the_verdict() {
+  let read = end_record::pid_probe_read("1700000100.0\n1700000060.5\nDEAD\n");
+  assert_eq!(read.now_ns, Some(1_700_000_100_000_000_000));
+  assert_eq!(read.end_ns, Some(1_700_000_060_500_000_000));
+  let read = end_record::pid_probe_read("1700000100.0\nALIVE\n");
+  assert_eq!(read.now_ns, Some(1_700_000_100_000_000_000));
+  assert_eq!(read.end_ns, None);
+  let read = end_record::pid_probe_read("ALIVE\n");
+  assert_eq!(read.now_ns, None, "a probe without the read prefix states no clock");
+  assert_eq!(read.end_ns, None);
+  // A DEAD probe whose verdict failed prints the shell's kill error between the date line and the verdict.
+  let read = end_record::pid_probe_read("1700000100.0\nbash: kill: (41) - No such process\nDEAD\n");
+  assert_eq!(read.now_ns, Some(1_700_000_100_000_000_000));
+  assert_eq!(read.end_ns, None);
+}
+
+#[test]
+fn exit_read_keeps_the_whole_stdout_as_the_code_without_a_date_line() {
+  // A static-output fake prints only the exit file, which is all the exit read ever printed.
+  let read = end_record::exit_read("7\n");
+  assert_eq!(read.code.as_deref(), Some("7"));
+  assert_eq!(read.mtime_ns, None);
+  assert_eq!(read.now_ns, None);
+  let read = end_record::exit_read("1700000100.0\n7\n1700000060.5\n");
+  assert_eq!(read.code.as_deref(), Some("7"));
+  assert_eq!(read.mtime_ns, Some(1_700_000_060_500_000_000));
+  assert_eq!(read.now_ns, Some(1_700_000_100_000_000_000));
+  // A missing exit file prints only the date line.
+  let read = end_record::exit_read("1700000100.0\n");
+  assert_eq!(read.code, None);
+  assert_eq!(read.mtime_ns, None);
+}
+
+#[test]
+fn the_offset_math_places_the_remote_end_on_the_server_clock() {
+  let started = SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_000_000);
+  let ended = started + Duration::from_millis(700);
+  let mid = end_record::local_midpoint_ns(started, ended).expect("post-epoch instants convert");
+  assert_eq!(mid, 1_000_000_000_000_000_000 + 350_000_000);
+  let remote_now = mid + 400_000_000; // the remote clock is 400 ms ahead
+  let seen_gone = OffsetDateTime::from_unix_timestamp(1).expect("a fixed instant");
+  let end = end_record::reading(1_700_000_060_500_000_000, remote_now, mid, EndSource::EndRecorder, seen_gone)
+    .expect("the reading converts");
+  assert_eq!(end.clock_offset_ms, Some(400));
+  // end_server = end_remote − offset.
+  assert_eq!(end.end_at.unwrap().unix_timestamp_nanos(), 1_700_000_060_500_000_000 - 400_000_000);
+}
+
+#[test]
+fn recorder_command_detaches_like_the_cmd_launcher_and_bounds_itself() {
+  let command = end_record::recorder_command(41, "abc-123", 3600);
+  assert!(
+    command.contains("setsid sh -c 'timeout 3600 tail --pid=41 -f /dev/null"),
+    "bounded by the trigger's max wait: {command}"
+  );
+  assert!(command.contains("</dev/null >/dev/null 2>&1 &"), "fully detached: {command}");
+  assert!(command.contains("$HOME/charliebot_runs/watch-abc-123/41.end"), "end file under the remote home: {command}");
+  assert!(command.ends_with("; "), "the probe verdict follows the recorder: {command}");
+  let probe = format!("{command}kill -0 41 2>&1 && echo ALIVE || echo DEAD");
+  assert!(probe.lines().last().expect("one line").ends_with("echo DEAD"), "verdict stays last: {probe}");
+  assert_eq!(end_record::end_file_word("abc-123", 41), "\"$HOME/charliebot_runs/watch-abc-123/41.end\"");
+}
+
+// ---- End-time readback: the fire log ----
+
+#[test]
+fn fire_log_takes_the_latest_end_and_lags_from_creation_when_the_end_precedes_it() {
+  let trigger = pending_trigger(
+    "synthetic-fire-log",
+    SESSION_ID,
+    near_future(10),
+    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+  );
+  let created = trigger.created_at.into_inner();
+  let seen_gone = |offset: time::Duration| created + offset;
+  let early = RemoteTargetEnd {
+    end_at: Some(created - time::Duration::seconds(5)),
+    source: Some(EndSource::SacctEnd),
+    clock_offset_ms: Some(10),
+    seen_gone_at: seen_gone(time::Duration::seconds(1)),
+  };
+  let late = RemoteTargetEnd {
+    end_at: Some(created + time::Duration::seconds(30)),
+    source: Some(EndSource::EndRecorder),
+    clock_offset_ms: Some(20),
+    seen_gone_at: seen_gone(time::Duration::seconds(31)),
+  };
+  let fired_at = UtcDateTime::from(created + time::Duration::seconds(60));
+  let log = build_fire_log(&trigger, fired_at, &[early, late], false);
+  let end = log.end.expect("the latest end wins");
+  assert_eq!(end.source, EndSource::EndRecorder);
+  assert_eq!(end.clock_offset_ms, 20);
+  assert_eq!(end.end_at, created + time::Duration::seconds(30));
+  assert_eq!(end.lag_ms, 30_000);
+  assert_eq!(log.seen_gone_at, Some(created + time::Duration::seconds(31)));
+  assert!(!log.recovered);
+  assert!((log.wait_s - 60.0).abs() < 0.001);
+  // No recorded end: the end-derived fields stay absent and the label reads none.
+  let seen = seen_gone_only(created);
+  let log = build_fire_log(&trigger, fired_at, &[seen], true);
+  assert!(log.end.is_none());
+  assert_eq!(end_record::end_source_label(log.end.as_ref().map(|end| end.source)), "none");
+  assert_eq!(log.seen_gone_at, Some(created));
+  assert!(log.recovered);
+  let log = build_fire_log(&trigger, fired_at, &[], false);
+  assert!(log.end.is_none() && log.seen_gone_at.is_none(), "a timeout fire with nothing seen gone logs neither");
+}
+
+#[test]
+fn fire_log_lags_from_the_fire_moment_for_every_end_source() {
+  let trigger = pending_trigger(
+    "synthetic-fire-log-source",
+    SESSION_ID,
+    near_future(10),
+    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+  );
+  let created = trigger.created_at.into_inner();
+  // The job ended 4 s after registration, the server learned it 8 s later, and the wake fired 38 s after that.
+  let seen_gone_at = created + time::Duration::seconds(12);
+  let fired_at = UtcDateTime::from(created + time::Duration::seconds(50));
+  for source in [EndSource::SacctEnd, EndSource::ExitFileMtime, EndSource::EndRecorder] {
+    let end = RemoteTargetEnd {
+      end_at: Some(created + time::Duration::seconds(4)),
+      source: Some(source),
+      clock_offset_ms: Some(7),
+      seen_gone_at,
+    };
+    let log = build_fire_log(&trigger, fired_at, &[end], false);
+    let fields = log.end.expect("the recorded end is logged");
+    assert_eq!(fields.source, source);
+    assert_eq!(fields.lag_ms, 46_000, "{source} lags from the fire moment, not from seen_gone_at");
+  }
+}
+
+#[test]
+fn fire_log_counts_a_wait_registered_after_the_end_from_the_registration() {
+  let trigger = pending_trigger(
+    "synthetic-fire-log-early-end",
+    SESSION_ID,
+    near_future(10),
+    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+  );
+  let created = trigger.created_at.into_inner();
+  let end = RemoteTargetEnd {
+    end_at: Some(created - time::Duration::seconds(30)),
+    source: Some(EndSource::SacctEnd),
+    clock_offset_ms: Some(7),
+    seen_gone_at: created - time::Duration::seconds(29),
+  };
+  let log = build_fire_log(&trigger, UtcDateTime::from(created + time::Duration::seconds(20)), &[end], false);
+  let fields = log.end.expect("the recorded end is logged");
+  assert_eq!(fields.lag_ms, 20_000, "an end before the registration lags from the registration");
+}
+
+// ---- End-time readback: scripted ssh sequences ----
+
+/// The fixed end instant a scripted sequence writes, far before any test's creation time, as one epoch.ns line.
+const SCRIPTED_END_NS: i128 = 1_700_000_060_500_000_000;
+
+/// The same instant as the epoch.ns line the recorder writes.
+fn scripted_end_line() -> String {
+  format!("{}.500000000", SCRIPTED_END_NS / 1_000_000_000)
+}
+
+fn sequence(entries: serde_json::Value) -> Value {
+  json!({ "sequence": entries })
+}
+
+fn scripted_manager(
+  features: Arc<FeatureContext>,
+  root: &Path,
+  ssh_sequence: Value,
+  sacct_sequence: Value,
+) -> Arc<TriggerManager> {
+  fake_manager(features, root, sequence(ssh_sequence), sequence(sacct_sequence))
+}
+
+fn fake_calls(root: &Path, role: &str) -> usize {
+  std::fs::read_to_string(root.join("fake-bin").join(format!("{role}.calls")))
+    .expect("the fake recorded its call count")
+    .trim()
+    .parse()
+    .expect("the call count parses")
+}
+
+/// One JSON array of argv per invocation of the fake program.
+fn fake_argv(root: &Path, role: &str) -> Vec<Vec<String>> {
+  std::fs::read_to_string(root.join("fake-bin").join(format!("{role}.argv.jsonl")))
+    .expect("the fake recorded its argv")
+    .lines()
+    .map(|line| serde_json::from_str(line).expect("an argv line parses"))
+    .collect()
+}
+
+fn log_line_count(text: &str, line: &str) -> usize {
+  text.lines().filter(|logged| logged.contains(line)).count()
+}
+
+/// One `key=value` field of the rendered log text, up to the next space or newline.
+fn log_field(text: &str, field: &str) -> String {
+  let start = text.find(&format!("{field}=")).expect("the log line names the field") + field.len() + 1;
+  let rest = &text[start..];
+  let end = rest.find([' ', '\n']).unwrap_or(rest.len());
+  rest[..end].to_string()
+}
+
+async fn wait_until_fired(manager: &Arc<TriggerManager>, trigger_id: &str) -> PendingTrigger {
+  for _ in 0..500 {
+    sleep(Duration::from_millis(10)).await;
+    if let Ok(trigger) = manager.load_trigger(SESSION_ID, trigger_id).await
+      && trigger.status == TriggerStatus::Fired
+    {
+      return trigger;
+    }
+  }
+  panic!("trigger {trigger_id} never fired");
+}
+
+/// The wait until the capture holds one trigger's `trigger_fired` line. `stamp_fired` writes the Fired record before
+/// it emits that line, so a test that read the capture the moment the record turned Fired could still miss it.
+async fn wait_for_fire_line(log: &LogCapture, trigger_id: &str) {
+  for _ in 0..500 {
+    if log.text().lines().any(|line| line.contains("trigger_fired") && line.contains(trigger_id)) {
+      return;
+    }
+    sleep(Duration::from_millis(10)).await;
+  }
+  panic!("the trigger_fired line for {trigger_id} never appeared; captured:\n{}", log.text());
+}
+
+/// A scripted pid-only wake, end to end. The verify ssh starts the end recorder, the probes wake on the
+/// ALIVE→DEAD transition, and the DEAD probe reads the end file back in the same ssh.
+#[tokio::test]
+#[ignore = "integration"]
+async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let end_line = scripted_end_line();
+  let ssh_sequence = json!([
+    { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": format!("$NOW_NS\n{end_line}\nDEAD\n"), "stderr": "", "exit": 0 },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let log = LogCapture::default();
+  let _capture = log.install();
+
+  let trigger = manager
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "scripted wake",
+      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      None,
+      None,
+      true,
+    )
+    .await
+    .expect("the scripted wake registers");
+  let fired = wait_until_fired(&manager, &trigger.id).await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("completed"), "the wait that wakes today still wakes");
+
+  // ssh processes per wake: the same 3 the before build starts (1 verify + 2 probe rounds), each logged once.
+  assert_eq!(fake_calls(home.path(), "fake-ssh"), 3);
+  let started_lines = log_line_count(&log.text(), "remote_ssh_started");
+  assert_eq!(started_lines, 3, "{}", log.text());
+  let purposes: Vec<String> = log
+    .text()
+    .lines()
+    .filter(|line| line.contains("remote_ssh_started"))
+    .map(|line| log_field(line, "purpose"))
+    .collect();
+  assert_eq!(purposes, ["verify", "probe", "probe"], "{}", log.text());
+  assert_eq!(fake_argv(home.path(), "fake-ssh").len(), 3, "every logged start names one ssh process");
+
+  // The recorder rode the verify ssh, and the end readback rode the DEAD probe: no extra ssh per wake.
+  let argv = fake_argv(home.path(), "fake-ssh");
+  let verify_command = argv[0].last().expect("the remote command");
+  assert!(verify_command.contains(&format!("watch-{}/41.end", trigger.id)), "{verify_command}");
+  assert!(verify_command.contains("setsid sh -c 'timeout 3600 tail --pid=41"), "{verify_command}");
+  let dead_command = argv[2].last().expect("the remote command");
+  assert!(
+    dead_command.contains(&format!("cat \"$HOME/charliebot_runs/watch-{}/41.end\"", trigger.id)),
+    "{dead_command}"
+  );
+  assert!(
+    dead_command.contains(&format!("rm -f \"$HOME/charliebot_runs/watch-{}/41.end\"", trigger.id)),
+    "{dead_command}"
+  );
+
+  // The trigger_fired line carries the new fields, and the end converts by the offset it measured in the same ssh.
+  wait_for_fire_line(&log, &trigger.id).await;
+  let text = log.text();
+  let fired_lines: Vec<&str> =
+    text.lines().filter(|line| line.contains("trigger_fired") && line.contains(&trigger.id)).collect();
+  assert_eq!(fired_lines.len(), 1, "{text}");
+  let line = fired_lines[0];
+  for field in [
+    "remote_end_at=",
+    "end_source=end_recorder",
+    "lag_ms=",
+    "clock_offset_ms=",
+    "seen_gone_at=",
+    "recovered=false",
+    "wait_s=",
+  ] {
+    assert!(line.contains(field), "missing {field}: {line}");
+  }
+  let offset_ms: i128 = log_field(line, "clock_offset_ms").parse().expect("the offset is an integer");
+  let remote_end_at = log_field(line, "remote_end_at");
+  let end_ns = OffsetDateTime::parse(&remote_end_at, &Rfc3339).expect("the end instant parses").unix_timestamp_nanos();
+  assert_eq!(end_ns, SCRIPTED_END_NS - offset_ms * 1_000_000);
+  let lag_ms: i64 = log_field(line, "lag_ms").parse().expect("the lag is an integer");
+  assert!(lag_ms >= 0, "the job ended before the trigger was created, so the lag runs from creation: {line}");
+  let wait_s: f64 = log_field(line, "wait_s").parse().expect("the wait is a float");
+  assert!(wait_s > 0.0, "{line}");
+}
+
+/// The same scripted wake after boot recovery: the waiter the recovery started logs `recovered=true`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_recovered_remote_wake_logs_recovered_true() {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let ssh_sequence = json!([
+    { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": format!("$NOW_NS\n{}\nDEAD\n", scripted_end_line()), "stderr": "", "exit": 0 },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let trigger = pending_trigger(
+    "synthetic-recovered-remote",
+    SESSION_ID,
+    near_future(60),
+    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+  );
+  manager.save_trigger(&trigger).await.expect("save the pending trigger");
+  let log = LogCapture::default();
+  let _capture = log.install();
+  manager.recover_pending().await.expect("recover pending triggers");
+  let fired = wait_until_fired(&manager, &trigger.id).await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
+  wait_for_fire_line(&log, &trigger.id).await;
+  let text = log.text();
+  let line =
+    text.lines().find(|line| line.contains("trigger_fired") && line.contains(&trigger.id)).expect("the fire logged");
+  assert!(line.contains("recovered=true"), "{line}");
+  assert!(line.contains("end_source=end_recorder"), "{line}");
+}
+
+/// A scripted remote slurm wake: the sacct readback ssh that answers the terminal state also carries the clock
+/// and zone lines the `End` conversion reads.
+#[tokio::test]
+#[ignore = "integration"]
+async fn scripted_remote_slurm_wake_reads_the_sacct_end() {
+  let (home, features) = feature_context();
+  let end_raw = "2026-11-03T09:12:29";
+  let ssh_sequence = json!([
+    { "stdout": format!("$NOW_NS\n+0000\n123|RUNNING|0:0|\n{SQUEUE_EMPTY_TRAILER}"), "stderr": "", "exit": 0 },
+    {
+      "stdout": format!("$NOW_NS\n+0000\n123|COMPLETED|0:0|{end_raw}\n{SQUEUE_EMPTY_TRAILER}"),
+      "stderr": "",
+      "exit": 0
+    },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let trigger = pending_trigger("synthetic-scripted-slurm", SESSION_ID, near_future(10), Vec::new());
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let target = SlurmJob { kind: "slurm_job".to_string(), host: Some("synthetic-host".to_string()), job_id: 123 };
+  let outcome = manager.wait_with_sacct(&trigger, &[target]).await.expect("remote SLURM wait");
+  let (finished, still_alive, ends) = (outcome.finished, outcome.still_alive, outcome.remote_ends);
+  assert_eq!(finished, ["synthetic-host:slurm:123: COMPLETED 0:0"]);
+  assert!(still_alive.is_empty());
+  assert_eq!(fake_calls(home.path(), "fake-ssh"), 2, "one ssh per probe round, as the before build starts");
+  assert_eq!(log_line_count(&log.text(), "remote_ssh_started"), 2, "{}", log.text());
+  assert_eq!(ends.len(), 1);
+  let end = &ends[0];
+  assert_eq!(end.source, Some(EndSource::SacctEnd));
+  let expected_utc =
+    OffsetDateTime::parse("2026-11-03T09:12:29Z", &Rfc3339).expect("the end instant parses").unix_timestamp_nanos();
+  let offset_ms = i128::from(end.clock_offset_ms.expect("the readback measured an offset"));
+  assert_eq!(end.end_at.expect("the end converts").unix_timestamp_nanos(), expected_utc - offset_ms * 1_000_000);
+}
+
+/// A scripted `--cmd` wake: the exit read it pays anyway also reads the file's mtime as the end instant.
+#[tokio::test]
+#[ignore = "integration"]
+async fn scripted_remote_cmd_wake_reads_the_exit_file_mtime() {
+  let (home, features) = feature_context();
+  let ssh_sequence = json!([
+    { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "DEAD\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\n7\n1700000060.500000000\n", "stderr": "", "exit": 0 },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let trigger = pending_trigger("synthetic-scripted-cmd", SESSION_ID, near_future(10), Vec::new());
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let target = RemotePid {
+    kind: "remote_pid".to_string(),
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: Some("/synthetic/exit".to_string()),
+    log: None,
+  };
+  let WaitGroupOutcome { finished, still_alive, remote_ends: ends, .. } =
+    manager.wait_with_remote_probe(&trigger, &[target]).await.expect("remote wait");
+  assert_eq!(finished, ["synthetic-host:41: exit 7"]);
+  assert!(still_alive.is_empty());
+  // ssh processes per wake: the same 3 the before build starts (2 probe rounds + 1 exit read).
+  assert_eq!(fake_calls(home.path(), "fake-ssh"), 3);
+  assert_eq!(log_line_count(&log.text(), "remote_ssh_started"), 3, "{}", log.text());
+  assert!(ends[0].source == Some(EndSource::ExitFileMtime));
+  let offset_ms = i128::from(ends[0].clock_offset_ms.expect("the readback measured an offset"));
+  assert_eq!(
+    ends[0].end_at.expect("the end converts").unix_timestamp_nanos(),
+    1_700_000_060_500_000_000 - offset_ms * 1_000_000
+  );
+  let purposes: Vec<String> = log
+    .text()
+    .lines()
+    .filter(|line| line.contains("remote_ssh_started"))
+    .map(|line| log_field(line, "purpose"))
+    .collect();
+  assert_eq!(purposes, ["probe", "probe", "readback"], "{}", log.text());
+}
+
+/// A scripted pid-only wake whose recorder left no end file: the fire is untouched and the warning names the
+/// trigger, and the line reads `end_source=none` without the end-derived fields.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let ssh_sequence = json!([
+    { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\nDEAD\n", "stderr": "", "exit": 0 },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let trigger = manager
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "wake without an end file",
+      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      None,
+      None,
+      true,
+    )
+    .await
+    .expect("the scripted wake registers");
+  let fired = wait_until_fired(&manager, &trigger.id).await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("completed"), "the missing end file never blocks the fire");
+  wait_for_fire_line(&log, &trigger.id).await;
+  let text = log.text();
+  let warning = text.lines().find(|line| line.contains("remote_end_read_failed")).expect("the warning logged");
+  assert!(warning.contains(&trigger.id), "{warning}");
+  let line = text.lines().find(|line| line.contains("trigger_fired")).expect("the fire logged");
+  assert!(line.contains("end_source=none"), "{line}");
+  for absent in ["remote_end_at=", "lag_ms=", "clock_offset_ms="] {
+    assert!(!line.contains(absent), "{absent} must be absent: {line}");
+  }
+  assert!(line.contains("seen_gone_at="), "the server did see the target gone: {line}");
+}

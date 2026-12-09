@@ -12,6 +12,8 @@ mod live;
 mod probe;
 #[path = "../common/release_lock.rs"]
 mod release_lock;
+#[path = "../common/world.rs"]
+mod shared_world;
 mod world;
 
 use std::fs::{self, OpenOptions};

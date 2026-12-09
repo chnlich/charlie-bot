@@ -21,7 +21,8 @@ use std::process::{Child, Command, Stdio};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as URL_SAFE_NO_PAD;
 use charliebot_shell_harness::{self as harness, Env, Sandbox, write_executable};
-use sha2::{Digest as _, Sha256};
+
+use super::shared_world::{git as run_git, sha256_hex};
 
 /// The committer identity of every fixture commit.
 const IDENTITY: [(&str, &str); 4] = [
@@ -432,12 +433,6 @@ fn cli_script(body: &str, line: &str) -> String {
 /// The fake codex as a CLI script with its `--version` line; its `debug prompt-input` answer lists no skills.
 fn codex_script(line: &str) -> String {
   cli_script(&CODEX.replace("@NO_SKILLS_DISCOVERY@", NO_SKILLS_DISCOVERY), line)
-}
-
-/// The SHA-256 of a file, in the form the vendor publishes.
-fn sha256_file(path: &Path) -> String {
-  let bytes = fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-  format!("{:x}", Sha256::digest(bytes))
 }
 
 /// The launching host's `charliebot`: `backend resolve --call improve_review` prints the answer that FAKE_RESOLVE_ANSWER
@@ -1223,7 +1218,7 @@ impl World {
         assert!(status.success(), "tar could not write the fake package {}", package.display());
         let release = self.vendor_root.join(format!("api.github.com/repos/openai/codex/releases/tags/rust-v{version}"));
         fs::create_dir_all(release.parent().expect("a release directory")).expect("the release directory");
-        let digest = format!("sha256:{}", sha256_file(&package));
+        let digest = format!("sha256:{}", sha256_hex(&package));
         let listing = serde_json::json!({
           "tag_name": format!("rust-v{version}"),
           "assets": [{"name": asset, "digest": digest}],
@@ -1245,7 +1240,7 @@ impl World {
         fs::write(&binary, &script).expect("the fake Claude binary");
         let manifest = serde_json::json!({
           "version": version,
-          "platforms": {(platform): {"binary": "claude", "checksum": sha256_file(&binary), "size": script.len()}},
+          "platforms": {(platform): {"binary": "claude", "checksum": sha256_hex(&binary), "size": script.len()}},
         });
         fs::write(base.join("manifest.json"), manifest.to_string()).expect("the fake Claude manifest");
       }
@@ -1764,9 +1759,5 @@ fn git(sandbox: &Sandbox, extra: &Env, cwd: &Path, args: &[&str]) -> String {
   env.insert("HOME".to_string(), sandbox.root().display().to_string());
   env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
   env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
-  let mut command = harness::command("git", &env);
-  command.arg("-C").arg(cwd).args(args);
-  let run = harness::run(&mut command);
-  assert_eq!(run.code, 0, "git {args:?} in {}: {}", cwd.display(), run.describe());
-  run.stdout.trim().to_string()
+  run_git(&env, cwd, args)
 }

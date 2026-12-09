@@ -4,7 +4,7 @@
 //! feed that log: the `End` column of the remote `sacct` query, the mtime of a `--cmd` launch's exit file, and an
 //! end recorder for a pid-only target. The verify-on-create ssh leaves that recorder on the remote host. Every
 //! readback rides the ssh call that discovers the end, so a wake starts no extra ssh process. This module holds the
-//! remote command segments and the parsing and clock math. `triggers.rs` wires them into the probes.
+//! remote command segments and the parsing and clock math. `triggers/remote.rs` wires them into the probes.
 //!
 //! Clock math, stated once: one readback ssh carries a remote `date +%s.%N` and has a local midpoint
 //! (midway between its start and its end, on the server clock). `offset = remote epoch − local midpoint`, in ms.

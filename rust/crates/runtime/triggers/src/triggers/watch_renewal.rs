@@ -16,11 +16,10 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use futures_util::future::join_all;
 
+use super::model::{LegOutcome, ProbeStatus, SshPurpose, TriggerManager, WaitOutcome, WaitReason};
+use super::probe::pid_probe_command;
 use super::target_labels::{alive_label, probe_error_note};
-use super::{
-  LegOutcome, ProbeStatus, SshPurpose, TriggerManager, WaitOutcome, WaitReason, pid_probe_command, remote_pid,
-  slurm_job,
-};
+use super::watch_targets::{remote_pid, slurm_job};
 
 /// What a liveness check found: the still-alive label of each checked target, and whether every target answered.
 pub(super) struct LivenessCheck {

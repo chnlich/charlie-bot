@@ -12,17 +12,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
+
+use super::shared_world::{git, git_identity, sha256_hex};
 
 /// The repository slug the stub gh reports for `repo view`.
 pub const SLUG: &str = "example/charlie-bot";
-
-const GIT_IDENTITY: [(&str, &str); 4] = [
-  ("GIT_AUTHOR_NAME", "release-test"),
-  ("GIT_AUTHOR_EMAIL", "release-test@example.invalid"),
-  ("GIT_COMMITTER_NAME", "release-test"),
-  ("GIT_COMMITTER_EMAIL", "release-test@example.invalid"),
-];
 
 /// One test's throwaway repository, release root, log root, artifact fixture and stub CI behavior. The repository has
 /// one commit on `origin/main` and one commit off it.
@@ -104,8 +98,8 @@ impl World {
     env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".to_string(), sandbox.dir("user-units").display().to_string());
     env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
-    for (name, value) in GIT_IDENTITY {
-      env.insert(name.to_string(), value.to_string());
+    for (name, value) in git_identity("release-test") {
+      env.insert(name, value);
     }
     // Unset ~/.gitconfig and any user identity: the commits are the fixture's own.
     env.insert("HOME".to_string(), home.display().to_string());
@@ -296,19 +290,6 @@ fn stub_file(name: &str) -> PathBuf {
 }
 
 /// A git command in `cwd` with the fixture's identity. A failing command fails the test.
-fn git(env: &Env, cwd: &Path, args: &[&str]) -> String {
-  let mut command = harness::command("git", env);
-  command.arg("-C").arg(cwd).args(args);
-  let run = harness::run(&mut command);
-  assert_eq!(run.code, 0, "git {args:?} in {}: {}", cwd.display(), run.describe());
-  run.stdout.trim().to_string()
-}
-
-fn sha256_hex(path: &Path) -> String {
-  let bytes = fs::read(path).expect("an artifact file");
-  format!("{:x}", Sha256::digest(bytes))
-}
-
 /// Every path under `root`, for an assertion message that names what a refusal wrote.
 fn tree(root: &Path) -> String {
   if !root.exists() {

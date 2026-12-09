@@ -192,6 +192,8 @@ const EXCEPTIONS = [
     ['t!("Backend switched: {} → {}", string_default(event, "from", ""),', PROSE_REASON],
     ['Subscription quota reset: switched {from_backend} → {to_backend}")', PROSE_REASON],
     ['push_str(&format!(" — {} → {} tokens", format_k_tokens(pre_tokens)', PROSE_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/store/src/aggregator_tests.rs', [
     ['"Subscription quota reset: switched from CC · Member A (member-a) to Pool A → CC · Member B (member-b); \\', PROSE_REASON],
     ['"Timeout on CC · Member A (member-a): switched to Pool A → CC · Member B (member-b)"', PROSE_REASON],
   ]),
@@ -208,7 +210,7 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/app/server/src/routes/pages.rs', [
     ['["Auto → CC · Opus 5".to_string(), "Auto → Opus 5".to_string()]', PROSE_REASON],
   ]),
-  ...byFile('rust/crates/runtime/store/src/events.rs', [
+  ...byFile('rust/crates/runtime/store/src/events_tests.rs', [
     ['[Status · Waiting on you]\\n1. ▸ Waiting on you · session synthetic · it', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/runtime/store/src/fact_scan.rs', [
@@ -218,7 +220,7 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/store/src/status_facts.rs', [
     ['[Status · Waiting on you]\\n1. ▸ Waiting on you · session status-facts-equivalence', CHAT_TEXT_REASON],
   ]),
-  ...byFile('rust/crates/runtime/store/src/task_tree.rs', [
+  ...byFile('rust/crates/runtime/store/src/task_tree_tests.rs', [
     ['"{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2', CHAT_TEXT_REASON],
     ['"71. ▸ Waiting on you · session another-session · item fffffffffff', CHAT_TEXT_REASON],
     ['lines.push("72. ▸ Waiting on you · session synthetic · item invali', CHAT_TEXT_REASON],

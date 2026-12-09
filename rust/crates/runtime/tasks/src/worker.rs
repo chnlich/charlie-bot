@@ -621,7 +621,7 @@ impl Worker {
         Box::pin(async move { Ok((tokens, None)) })
       }),
       running_turns: None,
-      // The task thread is bound to its run (`execution.rs` `worker_binding`), so the thread id is the run id.
+      // The task thread is bound to its run (`worker_binding`, `execution/support.rs`), so the thread id is the run id.
       run_id: Some(self.thread_id.clone()),
       can_delegate: false,
       resumed: false,

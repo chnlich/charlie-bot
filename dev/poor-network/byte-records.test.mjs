@@ -1058,18 +1058,29 @@ const isWarmScript = ({ method, params }) =>
 
 // The commands that scenario 1's background link sends, through withBackground and withLink. The body does nothing:
 // the commands are the subject, and they are all sent before the body runs. `enableWorkerTransferRecord` is the bench
-// flag that scenario 1's rep passes (backgroundRep).
+// flag that scenario 1's rep passes (backgroundRep). The link sleeps through its warm-up on the mocked clock, which
+// the loop advances in steps, so the test takes no real time.
 async function backgroundCommandsWith(t, enableWorkerTransferRecord) {
   const runDir = mkdtempSync(path.join(os.tmpdir(), 'worker-record-link-'));
   t.after(() => rmSync(runDir, { recursive: true, force: true }));
   const chrome = fakeChrome();
-  await withBackground(linkContext(runDir, enableWorkerTransferRecord), {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ended = false;
+  const link = withBackground(linkContext(runDir, enableWorkerTransferRecord), {
     label: 'background',
     filter: null,
     renamed: null,
     workerRecord: enableWorkerTransferRecord,
     launch: chrome.launch,
-  }, async () => {});
+  }, async () => {}).finally(() => {
+    ended = true;
+  });
+  for (let step = 0; !ended; step += 1) {
+    assert.ok(step < 1000, 'the background link does not end under the mocked clock');
+    await settle();
+    t.mock.timers.tick(1000);
+  }
+  await link;
   return chrome.sent;
 }
 

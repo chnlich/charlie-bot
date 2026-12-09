@@ -1,9 +1,10 @@
 //! The gemini option model. The type names no field of its own, so every key of its option is refused.
 
+use charliebot_core::config::OptionField;
 use serde_yaml::Mapping;
 
 /// The `gemini` option's type-specific fields: none, as `GeminiBackend` names none.
-pub const SCHEMA: &[charliebot_core::config::OptionField] = &[];
+pub const SCHEMA: &[OptionField] = &[];
 
 /// The option check for a type with no fields: an empty option is accepted and any other key is refused.
 pub fn option_model(fields: &Mapping) -> Result<(), String> {

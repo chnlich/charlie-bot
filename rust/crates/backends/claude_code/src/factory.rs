@@ -5,6 +5,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::backend::{
   AgentBackend, BackendFactory, CLAUDE_ACCOUNT_KWARG, CLAUDE_CONFIG_DIR_FIELD, EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs,
 };
+use serde_json::Value;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 
@@ -75,8 +76,8 @@ pub fn launch_config_dir(launch: &LaunchArgs) -> anyhow::Result<Option<String>> 
     .get(CLAUDE_CONFIG_DIR_FIELD)
     .or_else(|| launch.backend_kwargs.get(CLAUDE_ACCOUNT_KWARG).and_then(|account| account.get("config_dir")));
   match value {
-    None | Some(serde_json::Value::Null) => Ok(None),
-    Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+    None | Some(Value::Null) => Ok(None),
+    Some(Value::String(value)) => Ok(Some(value.clone())),
     Some(_) => bail!("{CLAUDE_CONFIG_DIR_FIELD} must be a string"),
   }
 }

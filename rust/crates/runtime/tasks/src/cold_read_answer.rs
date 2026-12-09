@@ -3,7 +3,8 @@
 //! A cold-read answer numbers each reading of its question: `(1)`, `1.`, `（1）` or `1、`. A numbered line starts a
 //! reading, and a line without a number joins the reading before it. A one-question read is the exception: its answer
 //! may leave the number off, and its unnumbered lines are the reading of that one question. The reply check, the Now
-//! check and the optional-item check all parse their answers here, so the format has one owner.
+//! check, the optional-item check and the kind line of the ask check all read their labels here, so the format has one
+//! owner.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
@@ -17,8 +18,7 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
   for line in answer.lines() {
     let trimmed = line.trim();
     let labelled = (0..question_count).find_map(|index| {
-      let number = index + 1;
-      [format!("({number})"), format!("{number}."), format!("（{number}）"), format!("{number}、")]
+      number_labels(index + 1)
         .into_iter()
         .find_map(|label| trimmed.strip_prefix(label.as_str()).map(|rest| (index, rest)))
     });
@@ -64,6 +64,20 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
     questions.push(question_findings);
   }
   Ok(questions)
+}
+
+/// The text after the number label of question `number` on `line`, for a line whose label may sit inside bold marks,
+/// as in `**(9)** KIND: takeoff`. `None` when the line does not start with that label. Only the kind line of the ask
+/// check reads it; `parse_questions` reads its labels without bold marks.
+pub fn strip_question_label(line: &str, number: usize) -> Option<&str> {
+  let unbolded = line.trim().trim_start_matches("**");
+  let rest = number_labels(number).into_iter().find_map(|label| unbolded.strip_prefix(label.as_str()))?;
+  Some(rest.trim_start_matches("**").trim_start())
+}
+
+/// The four labels of question `number`: `(1)`, `1.`, `（1）` and `1、`.
+fn number_labels(number: usize) -> [String; 4] {
+  [format!("({number})"), format!("{number}."), format!("（{number}）"), format!("{number}、")]
 }
 
 /// The terms of a term-list answer: one term per line, or a lone `none` line when no term is listed. Each line is one
@@ -289,5 +303,16 @@ mod tests {
     let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
     assert!(error.contains("conflicts on question 2"), "{error}");
     assert!(parse_questions("(1) none\n(1) none\n(2) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty());
+  }
+
+  #[test]
+  fn strip_question_label_reads_each_label_form_with_or_without_bold_marks() {
+    let forms =
+      ["9. KIND: takeoff", "(9) KIND: takeoff", "（9）KIND: takeoff", "9、KIND: takeoff", "**(9)** KIND: takeoff"];
+    for line in forms {
+      assert_eq!(strip_question_label(line, 9), Some("KIND: takeoff"), "{line:?}");
+    }
+    assert_eq!(strip_question_label("KIND: takeoff", 9), None, "a line with no label");
+    assert_eq!(strip_question_label("8. KIND: takeoff", 9), None, "a label of another question");
   }
 }

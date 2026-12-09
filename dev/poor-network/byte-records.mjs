@@ -239,14 +239,13 @@ export function tunnelKbPerMin(before, after, minutes) {
   return kbPerMin;
 }
 
-// The byte records of one window [startAt, endAt]: its bounds, the browser total, the tunnel keys, and the tunnel
-// records as the proxy held them at the window's end. The tunnel snapshots are taken at the window's two ends. The
-// background rows of the window (background-rows.mjs) split the browser total; no row here is keyed by endpoint.
+// The byte records of one window [startAt, endAt]: its bounds, the KB per minute each tunnel target received, and the
+// tunnel records as the proxy held them at the window's end. The tunnel snapshots are taken at the window's two ends.
+// The background rows of the window (background-rows.mjs) split the browser total; no row here is keyed by endpoint.
 export function windowBytes({ context, tunnelsBefore, tunnelsAfter, startAt, endAt }) {
   const minutes = (endAt - startAt) / 60000;
   return {
     window: windowRecord(startAt, endAt),
-    arrivedKbPerMin: arrivedBytes(context, startAt, endAt) / 1000 / minutes,
     tunnelReceivedByTarget: tunnelKbPerMin(tunnelsBefore, tunnelsAfter, minutes),
     tunnels: tunnelsAfter,
   };

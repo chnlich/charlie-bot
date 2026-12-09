@@ -366,7 +366,6 @@ test('windowBytes gives each new record of a window with its exact value', () =>
     }),
     {
       window: { startAt: 10, endAt: 40, lengthMs: 30 },
-      arrivedKbPerMin: 300 / 1000 / (30 / 60000),
       tunnelReceivedByTarget: { 'front.test:443': 1200 / 1000 / (30 / 60000) },
       tunnels: tunnelsAfter,
     },
@@ -1397,7 +1396,7 @@ function occurrencesIn(value, needle) {
 // The A1 constants: the digest of the flag-0 rep that this file's A1 fixture (measureFixtureWindow and repOf) gives,
 // by repDigest, and the number of token values in it. The rep holds the background rows of the install-split-r1
 // definition, so these constants pin that definition's rep; a change to the rep moves them.
-const A1_DIGEST = '8462ded664d7184b8255b661808ad2d6880e70e8f12f8c57ebcda57819e3d940';
+const A1_DIGEST = '4d990d5b3dfaa6f1d50e7df0849ce8d9820fa091def2785237facd48ad433839';
 const A1_TOKEN_COUNT = 7;
 
 test('A1: at flag 0 the rep digests to the pinned rep, with each token value REDACTED', async (t) => {

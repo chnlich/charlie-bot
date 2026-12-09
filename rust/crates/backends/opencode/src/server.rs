@@ -1,18 +1,19 @@
 //! The shared opencode server and its turn ownership.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use charliebot_compat::http_client::Settings;
 use charliebot_core::config::{BackendOption, sessions_dir_in};
 use charliebot_core::home;
 use charliebot_core::paths;
@@ -24,30 +25,33 @@ use charliebot_registry::pages::package_directory;
 use futures_util::StreamExt;
 use memchr::memchr;
 use nix::sys::signal::Signal;
+use procfs::process::Process;
 use regex::Regex;
 use reqwest::{Client, Method, RequestBuilder};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
+use tokio::sync::watch::{self, Receiver, Sender};
 use tokio::task::{Id, JoinHandle};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::opencode_limits;
 use super::options::model_overrides_config;
 use super::protocol;
-use super::relay::{self, ServerRecord, TurnRecord};
+use super::relay::{self, ServerRecord, ServerRecordReadError, TurnRecord};
 use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity::{is_same_process, try_read_pid_stat};
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{SpawnSetup, SpawnSpec, SpawnedChild, spawn_detached_files};
 use charliebot_store::metadata::MetadataReadError;
-use charliebot_store::run_records::read_run_record_file;
+use charliebot_store::run_records::{RunRecord, read_run_record_file};
 
 const OUTPUT_TAIL_BYTES: usize = 64 * 1024;
 static LISTEN_RE: OnceLock<Regex> = OnceLock::new();
 static ACTIVE_TURNS: OnceLock<Mutex<HashMap<u32, Weak<Turn>>>> = OnceLock::new();
 
-type AdoptedRun = (charliebot_store::run_records::RunRecord, PathBuf, TurnRecord);
+type AdoptedRun = (RunRecord, PathBuf, TurnRecord);
 type AdoptionGroup = (ServerRecord, PathBuf, Vec<AdoptedRun>);
 
 /// The executable and fixed arguments that start the opencode 2.0 binary.
@@ -249,7 +253,7 @@ impl OpenCodeServerPool {
       .into_iter()
       .filter(|option| option.backend_type == "opencode")
       .map(|option| option.id)
-      .collect::<std::collections::HashSet<_>>();
+      .collect::<HashSet<_>>();
     if !sessions_directory.exists() {
       return Ok(());
     }
@@ -295,10 +299,10 @@ impl OpenCodeServerPool {
       relay::validate_server_record_name(&turn.server_record)?;
       let record_path = server_directory.join(&turn.server_record);
       let record = relay::read_server_record(&record_path).map_err(|error| match error {
-        relay::ServerRecordReadError::Read(error) => {
+        ServerRecordReadError::Read(error) => {
           anyhow::Error::new(error).context(format!("reading OpenCode server record {}", record_path.display()))
         }
-        relay::ServerRecordReadError::Decode(error) => {
+        ServerRecordReadError::Decode(error) => {
           anyhow::Error::new(error).context(format!("decoding OpenCode server record {}", record_path.display()))
         }
       })?;
@@ -312,7 +316,7 @@ impl OpenCodeServerPool {
       ));
     }
 
-    let active_records = groups.keys().cloned().collect::<std::collections::HashSet<_>>();
+    let active_records = groups.keys().cloned().collect::<HashSet<_>>();
     for (record_name, (record, record_path, turns)) in groups {
       let server = Arc::new(OpenCodeServer::new(Arc::clone(self), record.proxy_url.clone()));
       server.adopt_process(record.clone(), record_path, turns)?;
@@ -334,8 +338,8 @@ impl OpenCodeServerPool {
           continue;
         }
         let record = relay::read_server_record(&entry.path()).map_err(|error| match error {
-          relay::ServerRecordReadError::Read(error) => anyhow::Error::new(error),
-          relay::ServerRecordReadError::Decode(error) => {
+          ServerRecordReadError::Read(error) => anyhow::Error::new(error),
+          ServerRecordReadError::Decode(error) => {
             anyhow::Error::new(error).context(format!("decoding OpenCode server record {}", entry.path().display()))
           }
         })?;
@@ -344,7 +348,7 @@ impl OpenCodeServerPool {
         }
         match fs::remove_file(entry.path()) {
           Ok(()) => {}
-          Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+          Err(error) if error.kind() == ErrorKind::NotFound => {}
           Err(error) => return Err(error).with_context(|| format!("removing {}", entry.path().display())),
         }
       }
@@ -507,7 +511,7 @@ impl Turn {
 struct ServerProcess {
   pid: u32,
   pid_start: String,
-  exit: watch::Receiver<Option<Result<i32, String>>>,
+  exit: Receiver<Option<Result<i32, String>>>,
   base_url: Mutex<Option<String>>,
   client: Mutex<Option<Client>>,
   password: String,
@@ -571,10 +575,10 @@ struct ServerState {
   claims: HashMap<String, usize>,
   pending: HashMap<String, usize>,
   settled: HashMap<String, Arc<Notify>>,
-  connected: Option<watch::Receiver<bool>>,
-  connected_tx: Option<watch::Sender<bool>>,
-  reader_done: Option<watch::Receiver<Option<String>>>,
-  reader_done_tx: Option<watch::Sender<Option<String>>>,
+  connected: Option<Receiver<bool>>,
+  connected_tx: Option<Sender<bool>>,
+  reader_done: Option<Receiver<Option<String>>>,
+  reader_done_tx: Option<Sender<Option<String>>>,
   version: Option<String>,
   stopping: bool,
   adopted: bool,
@@ -692,10 +696,10 @@ impl OpenCodeServer {
     self: &Arc<Self>,
     record: ServerRecord,
     record_path: PathBuf,
-    turns: Vec<(charliebot_store::run_records::RunRecord, PathBuf, TurnRecord)>,
+    turns: Vec<(RunRecord, PathBuf, TurnRecord)>,
   ) -> anyhow::Result<()> {
-    let client = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::from_env())
-      .context("building the OpenCode HTTP client")?;
+    let client =
+      charliebot_compat::http_client::client(&Settings::from_env()).context("building the OpenCode HTTP client")?;
     let (exit_tx, exit) = watch::channel(None);
     let process = Arc::new(ServerProcess {
       pid: record.pid,
@@ -1278,8 +1282,8 @@ impl OpenCodeServer {
     });
     let url = self.read_listening_url(&process).await?;
     *process.base_url.lock().expect("opencode server URL mutex is not poisoned") = Some(url.clone());
-    let client = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::from_env())
-      .context("building the opencode HTTP client")?;
+    let client =
+      charliebot_compat::http_client::client(&Settings::from_env()).context("building the opencode HTTP client")?;
     *process.client.lock().expect("opencode HTTP client mutex is not poisoned") = Some(client);
     let info = self.client_request(Method::GET, "/api/info")?.send().await?.error_for_status()?.json::<Value>().await?;
     let version = info.get("version").and_then(Value::as_str).context("opencode /api/info has no string version")?;
@@ -1310,7 +1314,7 @@ impl OpenCodeServer {
   }
 
   async fn read_listening_url(&self, process: &ServerProcess) -> anyhow::Result<String> {
-    let deadline = tokio::time::Instant::now() + self.timeouts()?.start;
+    let deadline = Instant::now() + self.timeouts()?.start;
     let display_path = self.pool()?.host.program.display.display().to_string();
     let timeout_seconds = self.timeouts()?.start.as_secs_f64();
     let listen_re = LISTEN_RE.get_or_init(|| {
@@ -1343,7 +1347,7 @@ impl OpenCodeServer {
         state.reader_done.as_ref().expect("reader channel was registered").clone(),
       )
     };
-    let deadline = tokio::time::Instant::now() + self.timeouts()?.start;
+    let deadline = Instant::now() + self.timeouts()?.start;
     loop {
       if *connected.borrow() {
         return Ok(());
@@ -1544,7 +1548,7 @@ impl OpenCodeServer {
     {
       match fs::remove_file(&process.record_path) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("removing {}", process.record_path.display())),
       }
     }
@@ -1636,11 +1640,7 @@ pub(crate) async fn finish_active_turn(pid: u32) -> anyhow::Result<()> {
   Ok(())
 }
 
-async fn read_events(
-  process: Arc<ServerProcess>,
-  connected: watch::Sender<bool>,
-  server: Weak<OpenCodeServer>,
-) -> String {
+async fn read_events(process: Arc<ServerProcess>, connected: Sender<bool>, server: Weak<OpenCodeServer>) -> String {
   let result = async {
     let (client, base_url) = process.client().context("opening opencode event stream client")?;
     let response = client
@@ -1735,7 +1735,7 @@ async fn abort_and_join(task: JoinHandle<()>, current: Option<Id>) {
 }
 
 fn process_rss_mb(pid: u32) -> anyhow::Result<f64> {
-  let process = procfs::process::Process::new(i32::try_from(pid).context("the process id fits a pid_t")?)
+  let process = Process::new(i32::try_from(pid).context("the process id fits a pid_t")?)
     .with_context(|| format!("reading resident memory for opencode process {pid}"))?;
   let status = process.status().with_context(|| format!("reading resident memory for opencode process {pid}"))?;
   let value_kb = status.vmrss.context("opencode process status has no VmRSS field")?;

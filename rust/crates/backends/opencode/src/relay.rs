@@ -2,17 +2,21 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use charliebot_compat::http_client::Settings;
 use charliebot_core::fsutil;
 use charliebot_core::home;
 use futures_util::StreamExt;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::Instant;
 
 use super::protocol;
 use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, pin_process_identity};
@@ -58,7 +62,7 @@ pub fn run_args(args: &[OsString]) -> anyhow::Result<()> {
   let directory = PathBuf::from(directory);
   let parent_pid = parent_pid.to_string_lossy().parse::<u32>().context("parsing OpenCode relay parent pid")?;
   let parent_start = parent_start.to_string_lossy().into_owned();
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   runtime.block_on(run(&directory, parent_pid, &parent_start))
 }
 
@@ -117,7 +121,7 @@ pub fn read_turn_record(directory: &Path) -> anyhow::Result<Option<TurnRecord>> 
     Ok(bytes) => Ok(Some(
       serde_json::from_slice(&bytes).with_context(|| format!("decoding OpenCode turn record {}", path.display()))?,
     )),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error.into()),
   }
 }
@@ -196,12 +200,12 @@ async fn run_inner(directory: &Path, parent_pid: u32, parent_start: &str, raw_pa
   let record: ServerRecord = serde_json::from_slice(
     &fs::read(&record_path).with_context(|| format!("reading OpenCode server record {}", record_path.display()))?,
   )?;
-  let client = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::from_env())
-    .context("building the OpenCode relay HTTP client")?;
+  let client =
+    charliebot_compat::http_client::client(&Settings::from_env()).context("building the OpenCode relay HTTP client")?;
   let event_url = format!("{}/api/event", record.base_url);
   let response = tokio::select! {
     response = client.get(event_url).basic_auth("opencode", Some(&record.password)).send() => {
-      response.and_then(reqwest::Response::error_for_status).context("opening OpenCode event stream")?
+      response.and_then(Response::error_for_status).context("opening OpenCode event stream")?
     }
     _ = terminate.recv() => {
       interrupt_before_streaming(&client, &record, &turn, raw_path).await?;
@@ -253,14 +257,14 @@ async fn run_inner(directory: &Path, parent_pid: u32, parent_start: &str, raw_pa
           .basic_auth("opencode", Some(&record.password))
           .send()
           .await
-          .and_then(reqwest::Response::error_for_status)
+          .and_then(Response::error_for_status)
           .context("sending OpenCode interrupt for stopped relay")?;
-        interrupt_deadline = Some(tokio::time::Instant::now() + INTERRUPT_WAIT);
+        interrupt_deadline = Some(Instant::now() + INTERRUPT_WAIT);
       }
       _ = tokio::time::sleep_until(
-        interrupt_deadline.unwrap_or_else(|| tokio::time::Instant::now() + SERVER_POLL_INTERVAL)
+        interrupt_deadline.unwrap_or_else(|| Instant::now() + SERVER_POLL_INTERVAL)
       ) => {
-        if interrupt_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        if interrupt_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
           bail!("OpenCode interrupt did not produce a terminal event");
         }
         if !is_same_process(record.pid, &record.pid_start) {
@@ -325,7 +329,7 @@ async fn wait_for_server_exit_reason(path: &Path) -> anyhow::Result<Option<Strin
   for _ in 0..20 {
     let bytes = match fs::read(path) {
       Ok(bytes) => bytes,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(error.into()),
     };
     let record: ServerRecord = serde_json::from_slice(&bytes)?;

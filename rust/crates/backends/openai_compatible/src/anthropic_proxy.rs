@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::options::CcOpenAiOption;
 use super::sse::{LineFramer, sse_event};
-use super::translate::{self, Event, OpenAiChatStream};
+use super::translate::{self, Event, OpenAiChatStream, StreamRules};
 use super::value_ops::{self, Fault};
 
 const ROUTE: &str = "/api/anthropic-proxy/openai-compatible/{backend_id}/v1/messages";
@@ -177,7 +177,7 @@ async fn upstream_error(upstream: reqwest::Response) -> Refusal {
 }
 
 /// The streamed answer: the start event first, then the translated events as the upstream's lines arrive.
-fn stream_response(upstream: reqwest::Response, model: &str, rules: translate::StreamRules) -> Response {
+fn stream_response(upstream: reqwest::Response, model: &str, rules: StreamRules) -> Response {
   let translator = OpenAiChatStream::new(model, rules);
   let mut relay = Relay {
     upstream,

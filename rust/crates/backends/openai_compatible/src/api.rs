@@ -11,7 +11,7 @@ use charliebot_claude_code::USAGE_SOURCE;
 use charliebot_claude_code::claude_lifecycle::ClaudeCliLifecycle;
 
 use crate::anthropic_proxy;
-use crate::factory;
+use crate::factory::OpenAiCompatibleFactory;
 use crate::options;
 
 /// The package label the composition list registers this backend's package under.
@@ -32,7 +32,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
       resume_reloads_instructions: true,
     },
     option_model: options::option_model,
-    factory: Arc::new(factory::OpenAiCompatibleFactory),
+    factory: Arc::new(OpenAiCompatibleFactory),
     lifecycle: Some(Arc::new(ClaudeCliLifecycle) as Arc<dyn BackendLifecycle>),
     translate_fallback: false,
   })?;

@@ -7,7 +7,7 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
-use crate::{factory, options};
+use crate::{factory::GeminiFactory, options};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.gemini";
@@ -31,7 +31,7 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
       resume_reloads_instructions: true,
     },
     option_model: options::option_model,
-    factory: Arc::new(factory::GeminiFactory::new(host)),
+    factory: Arc::new(GeminiFactory::new(host)),
     lifecycle: None,
     translate_fallback: false,
   })?;

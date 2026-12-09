@@ -9,7 +9,7 @@ use charliebot_registry::usage::CLAUDE_READING_KIND;
 use charliebot_registry::{Registry, RegistryError};
 
 use crate::options::{self, TYPE_NAME};
-use crate::{factory, usage};
+use crate::{factory::AnthropicCompatibleFactory, usage};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.anthropic_compatible";
@@ -29,7 +29,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
       resume_reloads_instructions: true,
     },
     option_model: options::option_model,
-    factory: Arc::new(factory::AnthropicCompatibleFactory),
+    factory: Arc::new(AnthropicCompatibleFactory),
     lifecycle: Some(Arc::new(ClaudeCliLifecycle) as Arc<dyn BackendLifecycle>),
     translate_fallback: false,
   })?;

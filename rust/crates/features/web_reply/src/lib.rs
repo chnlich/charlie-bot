@@ -10,7 +10,6 @@ mod cli_requests;
 mod cold_read_record;
 mod entry;
 mod history_relevance;
-mod json_input;
 mod login_wait;
 pub mod metadata;
 mod now_claim;
@@ -89,7 +88,7 @@ mod tests {
 
     let (status, body) = home.send(Method::POST, reply, Some(json!({"session_id": 5, "text": "x"}))).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["detail"][0]["type"], json!("string_type"));
+    assert_eq!(body["detail"][0]["type"], json!("value_error"));
     assert_eq!(body["detail"][0]["loc"], json!(["body", "session_id"]));
 
     let (status, body) = home
@@ -162,7 +161,7 @@ mod tests {
       )
       .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["detail"][0]["type"], "dict_type");
+    assert_eq!(body["detail"][0]["type"], "value_error");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "item"]));
 
     let ask_checks =

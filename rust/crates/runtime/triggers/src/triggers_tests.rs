@@ -2003,7 +2003,7 @@ async fn schedule_route_keeps_422_validation_type_and_location() {
   .await;
   assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
   let body = response_json(response).await;
-  assert_eq!(body["detail"][0]["type"], "int_parsing");
+  assert_eq!(body["detail"][0]["type"], "value_error");
   assert_eq!(body["detail"][0]["loc"], json!(["body", "delay_seconds"]));
 }
 
@@ -2022,10 +2022,11 @@ async fn assert_validation_detail(response: Response, expected: &[(&str, Value)]
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn schedule_route_reports_member_and_field_errors_in_pydantic_order() {
+async fn schedule_route_reports_the_first_field_error_in_field_order() {
   let (_home, features) = feature_context();
   let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
   features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  // serde stops at the first failing key of the body, so the message error is the only one reported.
   let response = send(
     &routes(&features),
     Method::POST,
@@ -2033,23 +2034,27 @@ async fn schedule_route_reports_member_and_field_errors_in_pydantic_order() {
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":123,"watch_targets":[{}]}"#,
   )
   .await;
-  assert_validation_detail(
-    response,
-    &[("string_type", json!(["body", "message"])), ("union_tag_not_found", json!(["body", "watch_targets", 0]))],
+  assert_validation_detail(response, &[("value_error", json!(["body", "message"]))]).await;
+  let response = send(
+    &routes(&features),
+    Method::POST,
+    "/api/internal/schedule-trigger",
+    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{}]}"#,
   )
   .await;
+  assert_validation_detail(response, &[("missing", json!(["body", "watch_targets", 0, "kind"]))]).await;
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn schedule_route_names_the_variant_of_a_bad_member_field() {
+async fn schedule_route_locates_a_bad_watch_target_member() {
   let (_home, features) = feature_context();
   let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
   features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
   let cases = [
-    (r#"{"kind":"local_pid","pid":"x"}"#, [("int_parsing", json!(["body", "watch_targets", 0, "local_pid", "pid"]))]),
-    (r#"{"kind":"synthetic-unknown"}"#, [("union_tag_invalid", json!(["body", "watch_targets", 0]))]),
-    (r#"42"#, [("model_attributes_type", json!(["body", "watch_targets", 0]))]),
+    (r#"{"kind":"local_pid","pid":"x"}"#, [("value_error", json!(["body", "watch_targets", 0]))]),
+    (r#"{"kind":"synthetic-unknown"}"#, [("value_error", json!(["body", "watch_targets", 0, "kind"]))]),
+    (r#"42"#, [("value_error", json!(["body", "watch_targets", 0]))]),
   ];
   for (member, expected) in cases {
     let body = format!(
@@ -2066,7 +2071,7 @@ async fn schedule_route_names_the_variant_of_a_bad_member_field() {
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":"nope"}"#,
   )
   .await;
-  assert_validation_detail(response, &[("list_type", json!(["body", "watch_targets"]))]).await;
+  assert_validation_detail(response, &[("value_error", json!(["body", "watch_targets"]))]).await;
 }
 
 #[tokio::test]
@@ -2095,21 +2100,28 @@ async fn schedule_route_drops_an_undeclared_member_key_from_the_trigger_file() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn schedule_route_answers_500_for_an_integer_past_the_64_bit_range() {
+async fn schedule_route_answers_422_for_an_integer_past_the_64_bit_range() {
   let (_home, features) = feature_context();
   let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
   features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  // The body is refused before the session lookup, so a missing session answers 422, not 404.
   let missing = r#"{"session_id":"synthetic-missing-session","delay_seconds":9223372036854775808,"message":"wake"}"#;
   let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", missing).await;
-  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  assert_validation(response, "value_error", json!(["body", "delay_seconds"])).await;
   add_session(&features, SESSION_ID);
   let bodies = [
-    r#"{"session_id":"synthetic-trigger-session","delay_seconds":9223372036854775808,"message":"wake"}"#,
-    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":9223372036854775808}]}"#,
+    (
+      r#"{"session_id":"synthetic-trigger-session","delay_seconds":9223372036854775808,"message":"wake"}"#,
+      json!(["body", "delay_seconds"]),
+    ),
+    (
+      r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":9223372036854775808}]}"#,
+      json!(["body", "watch_targets", 0]),
+    ),
   ];
-  for body in bodies {
+  for (body, location) in bodies {
     let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", body).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_validation(response, "value_error", location).await;
   }
 }
 
@@ -2352,33 +2364,33 @@ async fn schedule_trigger_body_errors_precede_session_lookup() {
   assert_validation(
     send_body(&router, Method::POST, path, b"{".to_vec(), Some("application/json")).await,
     "json_invalid",
-    json!(["body", 1]),
+    json!(["body"]),
   )
   .await;
   assert_validation(
     send_body(&router, Method::POST, path, b"[]".to_vec(), Some("application/json")).await,
-    "model_attributes_type",
+    "value_error",
     json!(["body"]),
   )
   .await;
 
   let wrong_types = [
-    (r#"{"session_id":1,"delay_seconds":60,"message":"wake"}"#, "string_type", json!(["body", "session_id"])),
+    (r#"{"session_id":1,"delay_seconds":60,"message":"wake"}"#, "value_error", json!(["body", "session_id"])),
     (
       r#"{"session_id":"synthetic-session","delay_seconds":"soon","message":"wake"}"#,
-      "int_parsing",
+      "value_error",
       json!(["body", "delay_seconds"]),
     ),
-    (r#"{"session_id":"synthetic-session","delay_seconds":60,"message":1}"#, "string_type", json!(["body", "message"])),
+    (r#"{"session_id":"synthetic-session","delay_seconds":60,"message":1}"#, "value_error", json!(["body", "message"])),
     (
       r#"{"session_id":"synthetic-session","delay_seconds":60,"message":"wake","watch_targets":"wrong"}"#,
-      "list_type",
+      "value_error",
       json!(["body", "watch_targets"]),
     ),
     (
       r#"{"session_id":"synthetic-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":"bad"}]}"#,
-      "int_parsing",
-      json!(["body", "watch_targets", 0, "local_pid", "pid"]),
+      "value_error",
+      json!(["body", "watch_targets", 0]),
     ),
   ];
   for (body, error_type, location) in wrong_types {
@@ -2396,7 +2408,7 @@ async fn schedule_trigger_body_errors_precede_session_lookup() {
   assert_validation(
     send(&router, Method::POST, path, malformed_missing_session).await,
     "json_invalid",
-    json!(["body", malformed_missing_session.len()]),
+    json!(["body"]),
   )
   .await;
 }

@@ -10,12 +10,13 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_field};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_registry::FeatureContext;
 use http::StatusCode;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::json;
 
 /// The route that `foreground-call` reports a guard unit's start failure to. The router and the CLI both use it.
 pub const GUARD_START_FAILURE_PATH: &str = "/api/internal/foreground-guard-start-failure";
@@ -29,9 +30,13 @@ const STREAK_GAP: Duration = Duration::from_secs(10 * 60);
 /// The longest error text one report carries, in characters.
 const MAX_ERROR_CHARS: usize = 2000;
 
-const ERROR_FIELD: &str = "error";
-const REPORT_FIELDS: &[Field] = &[Field::required(ERROR_FIELD, FieldType::String).max_length(MAX_ERROR_CHARS)];
-const REPORT_BODY: BodyModel = BodyModel::required(REPORT_FIELDS).forbid_extra();
+/// The failure report: the error text, at most `MAX_ERROR_CHARS` characters.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureReport {
+  #[serde(deserialize_with = "extract::max_chars::<MAX_ERROR_CHARS, _>")]
+  error: String,
+}
 
 /// One streak: when its last failure came, how many failures it holds and whether its alert has gone out.
 #[derive(Clone, Copy)]
@@ -112,13 +117,12 @@ pub fn matches(path: &str) -> bool {
 /// either way.
 async fn post_failure(State(route): State<Arc<GuardStartRoute>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let fields = match body.validate(&REPORT_BODY) {
-    Ok(Some(Value::Object(fields))) => fields,
-    Ok(_) => unreachable!("a required model validates a body to its fields"),
+  let ValidatedJson(report) = match ValidatedJson::<FailureReport>::from_json(json) {
+    Ok(report) => report,
     Err(response) => return *response,
   };
   let enabled = match route.features.config.get() {
@@ -126,7 +130,7 @@ async fn post_failure(State(route): State<Arc<GuardStartRoute>>, request: Reques
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   if enabled && let Some(failures) = route.streak.record(Instant::now()) {
-    route.alert(failures, &text_field(&fields, ERROR_FIELD)).await;
+    route.alert(failures, &report.error).await;
   }
   responses::json(StatusCode::OK, &json!({"ok": true}))
 }

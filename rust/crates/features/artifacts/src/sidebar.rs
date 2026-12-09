@@ -15,7 +15,7 @@ use charliebot_store::sidebar_state;
 use serde_json::{Map, Value};
 
 use crate::plan_paths;
-use crate::plans::{self, LoadFailure, PLANS_FILE, PlanState};
+use crate::plans::{self, PLANS_FILE, PlanState};
 
 /// The artifacts package's sidebar contribution: the pending-approval flag, and the registry a fork copies.
 pub(crate) struct ArtifactsSidebar;
@@ -65,8 +65,7 @@ pub(crate) fn copy_plans_to_child(parent_dir: &Path, child_dir: &Path) -> anyhow
 }
 
 fn copy_plans_sync(parent_plans_path: &Path, parent_dir: &Path, child_dir: &Path) -> anyhow::Result<()> {
-  let mut data =
-    plans::load_registry(parent_plans_path).map_err(|failure: LoadFailure| anyhow::anyhow!("{failure}"))?;
+  let mut data = plans::load_registry(parent_plans_path).map_err(|text| anyhow::anyhow!(text))?;
   let references = plan_references(&data, parent_dir)?;
   // Every in-parent path is reserved before any outside-parent fallback is chosen, so a fallback can never alias an
   // artifact that a later version copies.

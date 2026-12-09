@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use charliebot_compat::request_body::CLIENT_TS;
+use charliebot_cli_common::fields::CLIENT_TS;
 use charliebot_core::event_types;
 use charliebot_voice::DEVICE_CAPTURE_SETTINGS_FIELD;
 use chrono::{NaiveDateTime, TimeDelta};

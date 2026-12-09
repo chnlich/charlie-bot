@@ -10,7 +10,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_agents::pool_display::session_metadata_shown;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::CharlieBotConfig;
@@ -32,34 +32,19 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::route_support::store_error;
-use crate::write_routes::{config, resolve_requested_backend, typed};
+use crate::write_routes::{config, resolve_requested_backend};
 
-/// `models.ForkSessionRequest`: the fork body is optional, and each field has a default.
-const FORK_FIELDS: &[Field] = &[
-  Field::optional(event_types::EVENT_INDEX, FieldType::NullableInteger),
-  Field::optional("backend", FieldType::NullableString),
-];
-const FORK_BODY: BodyModel = BodyModel::optional(FORK_FIELDS);
-
-/// `models.EloneSessionRequest`: the elone body is required, and `event_index` has no default.
-const ELONE_FIELDS: &[Field] = &[
-  Field::required(event_types::EVENT_INDEX, FieldType::Integer),
-  Field::optional("backend", FieldType::NullableString),
-];
-const ELONE_BODY: BodyModel = BodyModel::required(ELONE_FIELDS);
-
+/// The fork body. Every field is optional, and an absent body takes every default. Unknown keys are ignored.
 #[derive(Default, Deserialize)]
 struct ForkFields {
-  #[serde(default)]
   event_index: Option<i64>,
-  #[serde(default)]
   backend: Option<String>,
 }
 
+/// The elone body. `event_index` is required; unknown keys are ignored.
 #[derive(Deserialize)]
 struct EloneFields {
   event_index: i64,
-  #[serde(default)]
   backend: Option<String>,
 }
 
@@ -70,8 +55,8 @@ async fn fork_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let body = match request_body::read(&headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &headers).await {
@@ -89,7 +74,7 @@ async fn fork_session(
     Ok(dispatch) => dispatch,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let fields: ForkFields = match fork_fields(&body) {
+  let fields: ForkFields = match fork_fields(json) {
     Ok(fields) => fields,
     Err(response) => return *response,
   };
@@ -129,8 +114,8 @@ async fn elone_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let body = match request_body::read(&headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &headers).await {
@@ -152,7 +137,7 @@ async fn elone_session(
     Ok(completion) => completion,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let fields: EloneFields = match elone_fields(&body) {
+  let fields: EloneFields = match elone_fields(json) {
     Ok(fields) => fields,
     Err(response) => return *response,
   };
@@ -198,22 +183,13 @@ fn spawn_response(features: &FeatureContext, meta: &SessionMetadata) -> Response
 }
 
 /// The fork body's fields. An absent body takes every default.
-fn fork_fields(body: &RequestBody) -> Result<ForkFields, Box<Response>> {
-  match body.validate(&FORK_BODY) {
-    Ok(None) => Ok(ForkFields::default()),
-    Ok(Some(Value::Object(values))) => typed(values).map_err(Box::new),
-    Ok(Some(_)) => unreachable!("a validated model body is an object"),
-    Err(response) => Err(response),
-  }
+fn fork_fields(json: Option<Value>) -> Result<ForkFields, Box<Response>> {
+  Ok(extract::optional_json::<ForkFields>(json)?.unwrap_or_default())
 }
 
-/// The elone body's fields. The body is required, so the validated value is always an object.
-fn elone_fields(body: &RequestBody) -> Result<EloneFields, Box<Response>> {
-  match body.validate(&ELONE_BODY) {
-    Ok(Some(Value::Object(values))) => typed(values).map_err(Box::new),
-    Ok(_) => unreachable!("a required model body validates to an object"),
-    Err(response) => Err(response),
-  }
+/// The elone body's fields. The body is required.
+fn elone_fields(json: Option<Value>) -> Result<EloneFields, Box<Response>> {
+  Ok(ValidatedJson::<EloneFields>::from_json(json)?.0)
 }
 
 /// The backend a successor inherits when the request names none: the parent's, or the default when it has none.

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use charliebot_core::config::{ConfigSection, SectionModel};
 use charliebot_core::int_text;
-use charliebot_core::json_loads;
 use charliebot_core::paths;
 use charliebot_core::repo_root::CONFIGS_DIR_NAME;
 use charliebot_core::text_repr;
@@ -80,7 +79,7 @@ fn read_document(path: &Path) -> Result<Value, String> {
     return Ok(Value::Null);
   }
   let bytes = std::fs::read(path).map_err(|error| os_error_text(&error, path))?;
-  let text = std::str::from_utf8(&bytes).map_err(|error| json_loads::utf8_error_text(&bytes, &error))?;
+  let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
   serde_yaml::from_str(text).map_err(|error| error.to_string())
 }
 

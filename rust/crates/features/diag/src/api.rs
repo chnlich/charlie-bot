@@ -2,47 +2,34 @@
 //! logged as a single `diag_client` line carrying the event's `kind`, its fields and the browser's
 //! `forwarded_for`. No session or state is consulted. The route answers `{"ok": true}`.
 //!
-//! The five kinds and their fields follow plan section 4.1 of the poor-network line. `switch`
+//! The six kinds and their fields are the client's telemetry contract. `switch`
 //! carries the switch phases plus the bootstrap's Resource Timing, and `send` carries one message
 //! send's click-to-response and click-to-echo waits. `socket` carries a disconnect episode and one
 //! record per subscription's catch-up. `page_load` carries the document's Navigation Timing with
 //! the open case, the first chat render and catch-up, and the page's render-blocking and
 //! same-origin resource timings. `traffic` carries one tab's per-minute received bytes by endpoint.
+//! `version_mismatch` carries the versions of a page and its peer that disagree.
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
+use axum::http::HeaderMap;
 use axum::response::Response;
+use charliebot_compat::choices;
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::forwarded::first_address;
-use charliebot_compat::request_body::{
-  self, BodyModel, Field, FieldType, integer_field, optional_text_field_ref, text_field, text_field_ref,
-};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_compat::validation::Bound;
-use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use http::StatusCode;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use crate::client_event_common::{EventKind, KIND_FIELD, LogValue, MAX_TIMESTAMP_CHARS};
+use crate::client_event_common::{EventKind, LogValue, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::CLIENT_EVENT_LOG_MESSAGE;
-use crate::reload_events;
-use crate::resource_timing_fields::{
-  REQUEST_START_FIELD, RESPONSE_END_FIELD, RESPONSE_START_FIELD, TRANSFER_SIZE_FIELD,
-};
-use crate::send_fields::{CLICK_TO_ECHO_MS_FIELD, CLICK_TO_RESPONSE_MS_FIELD, RETRIES_FIELD};
-use crate::socket_fields::{
-  CATCHUP_AT_FIELD, CATCHUP_BYTES_FIELD, CLOSE_CODE_FIELD, DISCONNECT_AT_FIELD, RECONNECT_AT_FIELD,
-  RECONNECT_COUNT_FIELD, RETURN_AT_FIELD, SUBSCRIPTION_FIELD,
-};
-use crate::switch_fields::{
-  ELAPSED_MS_FIELD, ERROR_FIELD, GENERATION_FIELD, PHASE_FIELD, TO_SESSION_FIELD, WINNER_GENERATION_FIELD,
-};
-use crate::traffic_fields::{COUNT_FIELD, ENDPOINT_FIELD, ENDPOINTS_FIELD, VISIBILITY_STATE_FIELD, WINDOW_S_FIELD};
+use crate::reload_events::{self, PageLoadBody, VersionMismatchBody};
 
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
@@ -55,72 +42,68 @@ const MAX_ENDPOINT_CHARS: usize = 200;
 /// many, the heaviest first.
 const MAX_TRAFFIC_ENDPOINTS: usize = 40;
 
-impl EventKind {
-  /// The body model that validates this kind's fields.
-  fn body(self) -> &'static BodyModel {
-    match self {
-      Self::Switch => &SWITCH_BODY,
-      Self::Send => &SEND_BODY,
-      Self::Socket => &SOCKET_BODY,
-      Self::PageLoad => &reload_events::PAGE_LOAD_BODY,
-      Self::Traffic => &TRAFFIC_BODY,
-      Self::VersionMismatch => &reload_events::VERSION_MISMATCH_BODY,
-    }
-  }
-}
-
-const KINDS: &[&str] = &[
-  EventKind::Switch.as_str(),
-  EventKind::Send.as_str(),
-  EventKind::Socket.as_str(),
-  EventKind::PageLoad.as_str(),
-  EventKind::Traffic.as_str(),
-  EventKind::VersionMismatch.as_str(),
-];
-const VISIBILITY_STATES: &[&str] = &["visible", "hidden", "prerender"];
 /// The switch phases the client reports. `first_for_you_row` is reported once per switch that mounts a For-you view,
 /// when that view paints its first row (plan 5 of the For-you line; the client's `reportForYouFirstRow`).
 const PHASES: &[&str] = &["started", "completed", "superseded", "failed", "render_error", "first_for_you_row"];
+const VISIBILITY_STATES: &[&str] = &["visible", "hidden", "prerender"];
 
-/// The envelope every kind's body validates first: the `kind` selects the per-kind model, and
-/// `client_ts` is the one field the log line carries whatever the kind. Extra keys stay, because
-/// the per-kind model revalidates the whole body with `forbid_extra`.
-const ENVELOPE_FIELDS: &[Field] = &[
-  Field::required(KIND_FIELD, FieldType::Literal(KINDS)),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-];
-const ENVELOPE_BODY: BodyModel = BodyModel::required(ENVELOPE_FIELDS);
+choices!(SwitchPhase = PHASES);
+choices!(VisibilityState = VISIBILITY_STATES);
+
+/// One client event: the struct of its `kind`, read by [`read_event`]. A key that the struct does not declare refuses
+/// the event.
+pub(crate) enum ClientEventBody {
+  Switch(SwitchBody),
+  Send(SendBody),
+  Socket(SocketBody),
+  PageLoad(PageLoadBody),
+  Traffic(TrafficBody),
+  VersionMismatch(VersionMismatchBody),
+}
 
 /// The switch body: the fields the switch telemetry reports today, plus the bootstrap's Resource
 /// Timing. A cache-hit switch or the `started` phase has no Resource Timing entry and sends nulls.
-const SWITCH_FIELDS: &[Field] = &[
-  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Switch.as_str()])),
-  Field::required(PHASE_FIELD, FieldType::Literal(PHASES)),
-  Field::required(event_types::FROM_SESSION, FieldType::NullableString),
-  Field::required(TO_SESSION_FIELD, FieldType::String),
-  Field::required(GENERATION_FIELD, FieldType::Integer),
-  Field::required(WINNER_GENERATION_FIELD, FieldType::NullableInteger),
-  Field::optional(ELAPSED_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required(ERROR_FIELD, FieldType::NullableString),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(REQUEST_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(RESPONSE_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(RESPONSE_END_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-];
-const SWITCH_BODY: BodyModel = BodyModel::required(SWITCH_FIELDS).forbid_extra();
+/// The two generations are unsigned, so a negative one is refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchBody {
+  #[serde(deserialize_with = "SwitchPhase::text")]
+  phase: String,
+  from_session: Option<String>,
+  to_session: String,
+  generation: u64,
+  winner_generation: Option<u64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  elapsed_ms: Option<i64>,
+  error: Option<String>,
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
+  client_ts: String,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  request_start: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  response_start: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  response_end: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  transfer_size: Option<i64>,
+}
 
 /// The send body: one message send, from the click through the POST's response to the socket echo.
 /// A refused POST gets no echo and sends a null `click_to_echo_ms`.
-const SEND_FIELDS: &[Field] = &[
-  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Send.as_str()])),
-  Field::required(event_types::REQUEST_ID, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(CLICK_TO_RESPONSE_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(CLICK_TO_ECHO_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required(RETRIES_FIELD, FieldType::Integer).ge(Bound::Int(0)),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-];
-const SEND_BODY: BodyModel = BodyModel::required(SEND_FIELDS).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendBody {
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
+  request_id: String,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  click_to_response_ms: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  click_to_echo_ms: Option<i64>,
+  #[serde(deserialize_with = "extract::at_least::<0, _>")]
+  retries: i64,
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
+  client_ts: String,
+}
 
 /// The socket body, in two flavors. A disconnect episode runs from the disconnect through the
 /// reconnect to the replay's `catchup_complete`. An episode the page leaves before its replay
@@ -129,41 +112,58 @@ const SEND_BODY: BodyModel = BodyModel::required(SEND_FIELDS).forbid_extra();
 /// nulls for the disconnect fields. The close's kind is its `close_code`: a switch keeps the socket
 /// and rides a subscribe frame instead of closing it. `return_at` is the device time the page came
 /// back, and null when the replay finished while the page was still hidden.
-const SOCKET_FIELDS: &[Field] = &[
-  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Socket.as_str()])),
-  Field::optional(DISCONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(CLOSE_CODE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(RECONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(RECONNECT_COUNT_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(SUBSCRIPTION_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("session_id", FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(CATCHUP_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional(CATCHUP_BYTES_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional(RETURN_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-];
-const SOCKET_BODY: BodyModel = BodyModel::required(SOCKET_FIELDS).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocketBody {
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
+  disconnect_at: Option<String>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  close_code: Option<i64>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
+  reconnect_at: Option<String>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  reconnect_count: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  subscription: Option<i64>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
+  session_id: Option<String>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
+  catchup_at: Option<String>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  catchup_bytes: Option<i64>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
+  return_at: Option<String>,
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
+  client_ts: String,
+}
 
 /// One traffic row: one endpoint's received bytes and request count over the event's window.
-const TRAFFIC_ENDPOINT_FIELDS: &[Field] = &[
-  Field::required(ENDPOINT_FIELD, FieldType::String).max_length(MAX_ENDPOINT_CHARS),
-  Field::required(TRANSFER_SIZE_FIELD, FieldType::Integer).ge(Bound::Int(0)),
-  Field::required(COUNT_FIELD, FieldType::Integer).ge(Bound::Int(1)),
-];
-const TRAFFIC_ENDPOINT_BODY: BodyModel = BodyModel::required(TRAFFIC_ENDPOINT_FIELDS).forbid_extra();
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficEndpoint {
+  #[serde(deserialize_with = "extract::max_chars::<MAX_ENDPOINT_CHARS, _>")]
+  endpoint: String,
+  #[serde(deserialize_with = "extract::at_least::<0, _>")]
+  transfer_size: i64,
+  #[serde(deserialize_with = "extract::at_least::<1, _>")]
+  count: i64,
+}
 
 /// The traffic body: one tab's received bytes over one window, grouped by endpoint. The client
 /// flushes a window every minute through the page timer registry, so a hidden tab's window covers
 /// the minutes it stayed hidden and `window_s` carries the seconds it observed.
-const TRAFFIC_FIELDS: &[Field] = &[
-  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Traffic.as_str()])),
-  Field::required(WINDOW_S_FIELD, FieldType::Integer).ge(Bound::Int(1)),
-  Field::required(ENDPOINTS_FIELD, FieldType::ModelList { model: &TRAFFIC_ENDPOINT_BODY })
-    .max_length(MAX_TRAFFIC_ENDPOINTS),
-  Field::required(VISIBILITY_STATE_FIELD, FieldType::Literal(VISIBILITY_STATES)),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-];
-const TRAFFIC_BODY: BodyModel = BodyModel::required(TRAFFIC_FIELDS).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficBody {
+  #[serde(deserialize_with = "extract::at_least::<1, _>")]
+  window_s: i64,
+  #[serde(deserialize_with = "extract::max_items::<MAX_TRAFFIC_ENDPOINTS, TrafficEndpoint, _>")]
+  endpoints: Vec<TrafficEndpoint>,
+  #[serde(deserialize_with = "VisibilityState::text")]
+  visibility_state: String,
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
+  client_ts: String,
+}
 
 /// The routes, with the feature context as their state. The path has one method.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
@@ -176,122 +176,119 @@ pub fn matches(path: &str) -> bool {
   matches!(path, "/api/diag/client-events")
 }
 
-/// `POST /api/diag/client-events`: validate the event, log one `diag_client` line, answer `{"ok": true}`.
-async fn post_client_event(State(_features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+/// `POST /api/diag/client-events`: read and validate the event, log one `diag_client` line, answer `{"ok": true}`.
+async fn post_client_event(State(_features): State<Arc<FeatureContext>>, headers: HeaderMap, body: Body) -> Response {
+  let event = match read_event(&headers, body).await {
+    Ok(event) => event,
     Err(response) => return *response,
   };
-  let envelope = match body.validate(&ENVELOPE_BODY) {
-    Ok(Some(Value::Object(values))) => values,
-    Ok(_) => unreachable!("a required model validates a body to its fields"),
-    Err(response) => return *response,
-  };
-  let kind = EventKind::parse(text_field_ref(&envelope, KIND_FIELD)).expect("the envelope validated the kind");
-  // The envelope drops the keys it does not declare, so the kind model revalidates the body
-  // itself: only this pass's validated values reach the log line.
-  let values = match body.validate(kind.body()) {
-    Ok(Some(Value::Object(values))) => values,
-    Ok(_) => unreachable!("a required model validates a body to its fields"),
-    Err(response) => return *response,
-  };
-  let forwarded_for = first_address(&parts.headers);
-  ClientEvent { values: &values, forwarded_for: &forwarded_for }.log(kind);
+  event.log(&first_address(&headers));
   responses::json(StatusCode::OK, &json!({"ok": true}))
 }
 
-/// One validated client event's log line: the kind's field values and the browser's address.
-struct ClientEvent<'a> {
-  values: &'a Map<String, Value>,
-  forwarded_for: &'a str,
+/// The envelope of one event: its `kind`, read before the rest of the body.
+#[derive(Deserialize)]
+struct Envelope {
+  kind: EventKind,
 }
 
-impl ClientEvent<'_> {
-  /// The one `diag_client` line of the event's kind, its fields in declaration order and the
-  /// browser's address last.
-  fn log(&self, kind: EventKind) {
-    match kind {
-      EventKind::Switch => self.switch(),
-      EventKind::Send => self.send(),
-      EventKind::Socket => self.socket(),
-      EventKind::PageLoad => self.page_load(),
-      EventKind::Traffic => self.traffic(),
-      EventKind::VersionMismatch => reload_events::log_version_mismatch(self.values, self.forwarded_for),
+/// Reads one event from a request body. The `kind` is read first, and the kind's struct then reads the rest of the
+/// body. serde records a field's path only for a struct read from the top of the body. An internally tagged enum
+/// buffers its fields, so a refusal inside one would lose the field's name and position.
+async fn read_event(headers: &HeaderMap, body: Body) -> Result<ClientEventBody, Box<Response>> {
+  let mut json = extract::read_json(headers, body).await?;
+  let ValidatedJson(Envelope { kind }) = ValidatedJson::from_json(json.clone())?;
+  // The `kind` belongs to the envelope, not to the struct it selects, which refuses undeclared keys.
+  if let Some(object) = json.as_mut().and_then(Value::as_object_mut) {
+    object.remove("kind");
+  }
+  Ok(match kind {
+    EventKind::Switch => ClientEventBody::Switch(ValidatedJson::from_json(json)?.0),
+    EventKind::Send => ClientEventBody::Send(ValidatedJson::from_json(json)?.0),
+    EventKind::Socket => ClientEventBody::Socket(ValidatedJson::from_json(json)?.0),
+    EventKind::PageLoad => ClientEventBody::PageLoad(ValidatedJson::from_json(json)?.0),
+    EventKind::Traffic => ClientEventBody::Traffic(ValidatedJson::from_json(json)?.0),
+    EventKind::VersionMismatch => ClientEventBody::VersionMismatch(ValidatedJson::from_json(json)?.0),
+  })
+}
+
+impl ClientEventBody {
+  /// The one `diag_client` line of the event's kind, its fields in declaration order and the browser's address last.
+  fn log(&self, forwarded_for: &str) {
+    match self {
+      Self::Switch(body) => log_switch(body, forwarded_for),
+      Self::Send(body) => log_send(body, forwarded_for),
+      Self::Socket(body) => log_socket(body, forwarded_for),
+      Self::PageLoad(body) => reload_events::log_page_load(body, forwarded_for),
+      Self::Traffic(body) => log_traffic(body, forwarded_for),
+      Self::VersionMismatch(body) => reload_events::log_version_mismatch(body, forwarded_for),
     }
   }
+}
 
-  fn switch(&self) {
-    let values = self.values;
-    let error = cut_error(optional_text_field_ref(values, ERROR_FIELD));
-    tracing::info!(
-      kind = EventKind::Switch.as_str(),
-      phase = %text_field(values, PHASE_FIELD),
-      from_session = %LogValue::of(optional_text_field_ref(values, event_types::FROM_SESSION)),
-      to_session = %text_field(values, TO_SESSION_FIELD),
-      generation = %integer_field(values, GENERATION_FIELD).expect("a required integer validates to a value"),
-      winner_generation = %LogValue::of_int(integer_field(values, WINNER_GENERATION_FIELD)),
-      elapsed_ms = %LogValue::of_int(integer_field(values, ELAPSED_MS_FIELD)),
-      error = %LogValue::of(error.as_deref()),
-      client_ts = %text_field(values, request_body::CLIENT_TS),
-      request_start = %LogValue::of_int(integer_field(values, REQUEST_START_FIELD)),
-      response_start = %LogValue::of_int(integer_field(values, RESPONSE_START_FIELD)),
-      response_end = %LogValue::of_int(integer_field(values, RESPONSE_END_FIELD)),
-      transfer_size = %LogValue::of_int(integer_field(values, TRANSFER_SIZE_FIELD)),
-      forwarded_for = %self.forwarded_for,
-      message = CLIENT_EVENT_LOG_MESSAGE
-    );
-  }
+fn log_switch(body: &SwitchBody, forwarded_for: &str) {
+  let error = cut_error(body.error.as_deref());
+  tracing::info!(
+    kind = EventKind::Switch.as_str(),
+    phase = %body.phase,
+    from_session = %LogValue::of(body.from_session.as_deref()),
+    to_session = %body.to_session,
+    generation = %body.generation,
+    winner_generation = %LogValue::of_int(body.winner_generation),
+    elapsed_ms = %LogValue::of_int(body.elapsed_ms),
+    error = %LogValue::of(error.as_deref()),
+    client_ts = %body.client_ts,
+    request_start = %LogValue::of_int(body.request_start),
+    response_start = %LogValue::of_int(body.response_start),
+    response_end = %LogValue::of_int(body.response_end),
+    transfer_size = %LogValue::of_int(body.transfer_size),
+    forwarded_for = %forwarded_for,
+    message = CLIENT_EVENT_LOG_MESSAGE
+  );
+}
 
-  fn send(&self) {
-    let values = self.values;
-    tracing::info!(
-      kind = EventKind::Send.as_str(),
-      request_id = %text_field(values, event_types::REQUEST_ID),
-      click_to_response_ms = %LogValue::of_int(integer_field(values, CLICK_TO_RESPONSE_MS_FIELD)),
-      click_to_echo_ms = %LogValue::of_int(integer_field(values, CLICK_TO_ECHO_MS_FIELD)),
-      retries = %integer_field(values, RETRIES_FIELD).expect("a required integer validates to a value"),
-      client_ts = %text_field(values, request_body::CLIENT_TS),
-      forwarded_for = %self.forwarded_for,
-      message = CLIENT_EVENT_LOG_MESSAGE
-    );
-  }
+fn log_send(body: &SendBody, forwarded_for: &str) {
+  tracing::info!(
+    kind = EventKind::Send.as_str(),
+    request_id = %body.request_id,
+    click_to_response_ms = %LogValue::of_int(body.click_to_response_ms),
+    click_to_echo_ms = %LogValue::of_int(body.click_to_echo_ms),
+    retries = %body.retries,
+    client_ts = %body.client_ts,
+    forwarded_for = %forwarded_for,
+    message = CLIENT_EVENT_LOG_MESSAGE
+  );
+}
 
-  fn socket(&self) {
-    let values = self.values;
-    tracing::info!(
-      kind = EventKind::Socket.as_str(),
-      disconnect_at = %LogValue::of(optional_text_field_ref(values, DISCONNECT_AT_FIELD)),
-      close_code = %LogValue::of_int(integer_field(values, CLOSE_CODE_FIELD)),
-      reconnect_at = %LogValue::of(optional_text_field_ref(values, RECONNECT_AT_FIELD)),
-      reconnect_count = %LogValue::of_int(integer_field(values, RECONNECT_COUNT_FIELD)),
-      subscription = %LogValue::of_int(integer_field(values, SUBSCRIPTION_FIELD)),
-      session_id = %LogValue::of(optional_text_field_ref(values, "session_id")),
-      catchup_at = %LogValue::of(optional_text_field_ref(values, CATCHUP_AT_FIELD)),
-      catchup_bytes = %LogValue::of_int(integer_field(values, CATCHUP_BYTES_FIELD)),
-      return_at = %LogValue::of(optional_text_field_ref(values, RETURN_AT_FIELD)),
-      client_ts = %text_field(values, request_body::CLIENT_TS),
-      forwarded_for = %self.forwarded_for,
-      message = CLIENT_EVENT_LOG_MESSAGE
-    );
-  }
+fn log_socket(body: &SocketBody, forwarded_for: &str) {
+  tracing::info!(
+    kind = EventKind::Socket.as_str(),
+    disconnect_at = %LogValue::of(body.disconnect_at.as_deref()),
+    close_code = %LogValue::of_int(body.close_code),
+    reconnect_at = %LogValue::of(body.reconnect_at.as_deref()),
+    reconnect_count = %LogValue::of_int(body.reconnect_count),
+    subscription = %LogValue::of_int(body.subscription),
+    session_id = %LogValue::of(body.session_id.as_deref()),
+    catchup_at = %LogValue::of(body.catchup_at.as_deref()),
+    catchup_bytes = %LogValue::of_int(body.catchup_bytes),
+    return_at = %LogValue::of(body.return_at.as_deref()),
+    client_ts = %body.client_ts,
+    forwarded_for = %forwarded_for,
+    message = CLIENT_EVENT_LOG_MESSAGE
+  );
+}
 
-  fn page_load(&self) {
-    reload_events::log_page_load(self.values, self.forwarded_for);
-  }
-
-  fn traffic(&self) {
-    let values = self.values;
-    tracing::info!(
-      kind = EventKind::Traffic.as_str(),
-      window_s = %integer_field(values, WINDOW_S_FIELD).expect("a required integer validates to a value"),
-      endpoints = %values.get(ENDPOINTS_FIELD).expect("a required field validates to a value"),
-      visibility_state = %text_field(values, VISIBILITY_STATE_FIELD),
-      client_ts = %text_field(values, request_body::CLIENT_TS),
-      forwarded_for = %self.forwarded_for,
-      message = CLIENT_EVENT_LOG_MESSAGE
-    );
-  }
+fn log_traffic(body: &TrafficBody, forwarded_for: &str) {
+  let endpoints = serde_json::to_value(&body.endpoints).expect("a traffic row list serializes");
+  tracing::info!(
+    kind = EventKind::Traffic.as_str(),
+    window_s = %body.window_s,
+    endpoints = %endpoints,
+    visibility_state = %body.visibility_state,
+    client_ts = %body.client_ts,
+    forwarded_for = %forwarded_for,
+    message = CLIENT_EVENT_LOG_MESSAGE
+  );
 }
 
 /// `error` cut to its first `MAX_ERROR_CHARS` code points. The check borrows the validated string and inspects
@@ -309,39 +306,14 @@ mod tests {
   use std::fmt;
   use std::sync::{Arc, Mutex};
 
-  use charliebot_compat::request_body::RequestBody;
-  use charliebot_compat::validation::{FieldError, Kind, Loc};
+  use axum::body::to_bytes;
+  use axum::http::{HeaderValue, header};
   use charliebot_core::test_support::{EventSink, install_events};
-  use serde_json::json;
+  use serde_json::{Value, json};
   use tracing::Event;
   use tracing::field::{Field as TracingField, Visit};
 
   use super::*;
-
-  fn validate(body: Value, model: &BodyModel) -> Result<Value, Vec<FieldError>> {
-    RequestBody::Json(body).check(model).map(|value| value.expect("a required model validates an object"))
-  }
-
-  /// The two passes the route runs: the envelope selects the kind, and the kind model validates
-  /// the body itself. The envelope's validated values drop the keys it does not declare. So the
-  /// kind model's errors and values come from the body, not the envelope's stripped object.
-  fn validate_event(body: Value) -> Result<Value, Vec<FieldError>> {
-    let envelope = validate(body.clone(), &ENVELOPE_BODY)?;
-    let kind = EventKind::parse(envelope["kind"].as_str().expect("the envelope validated the kind"))
-      .expect("the envelope validated the kind");
-    validate(body, kind.body())
-  }
-
-  fn loc(error: &FieldError) -> Vec<String> {
-    error
-      .loc
-      .iter()
-      .map(|part| match part {
-        Loc::Field(name) => name.clone(),
-        Loc::Index(index) => index.to_string(),
-      })
-      .collect()
-  }
 
   /// The base body of each kind, every field set.
   fn base_body(kind: EventKind) -> Value {
@@ -436,64 +408,116 @@ mod tests {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Validation: the envelope selects the kind, and each kind validates to its fields
-  // ---------------------------------------------------------------------------
-
-  #[test]
-  fn the_envelope_selects_each_kind_and_the_kind_model_validates() {
-    for kind in EventKind::ALL {
-      validate_event(base_body(kind)).unwrap_or_else(|errors| panic!("{} is valid: {errors:?}", kind.as_str()));
+  /// The kind a validated body holds.
+  fn kind_of(event: &ClientEventBody) -> EventKind {
+    match event {
+      ClientEventBody::Switch(_) => EventKind::Switch,
+      ClientEventBody::Send(_) => EventKind::Send,
+      ClientEventBody::Socket(_) => EventKind::Socket,
+      ClientEventBody::PageLoad(_) => EventKind::PageLoad,
+      ClientEventBody::Traffic(_) => EventKind::Traffic,
+      ClientEventBody::VersionMismatch(_) => EventKind::VersionMismatch,
     }
   }
 
-  #[test]
-  fn an_unknown_kind_is_a_literal_error_at_the_kind() {
+  /// The switch body a validated switch event holds.
+  fn switch_of(event: ClientEventBody) -> SwitchBody {
+    let ClientEventBody::Switch(switch) = event else {
+      panic!("the body is a switch");
+    };
+    switch
+  }
+
+  /// The route's reader on one JSON request body: the event it accepts, or the response it refuses it with.
+  async fn read(body: Value) -> Result<ClientEventBody, Box<Response>> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    read_event(&headers, Body::from(body.to_string())).await
+  }
+
+  /// The event a body is accepted as; panics when the route refuses it.
+  async fn accepted(body: Value) -> ClientEventBody {
+    read(body).await.unwrap_or_else(|_| panic!("the body is refused"))
+  }
+
+  /// The status and the first `detail` entry of the 422 a body is refused with; panics when the route accepts it.
+  async fn refusal(body: Value) -> (StatusCode, Value) {
+    let Err(response) = read(body).await else {
+      panic!("the body is accepted");
+    };
+    let response = *response;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the refusal body reads");
+    let detail: Value = serde_json::from_slice(&bytes).expect("the refusal is JSON");
+    (status, detail["detail"][0].clone())
+  }
+
+  /// Asserts that the route refuses a body with a 422 whose first entry has this `type` and `loc`, and a `msg` that
+  /// names the failure.
+  async fn assert_refused(body: Value, kind: &str, loc: Value) {
+    let (status, entry) = refusal(body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{entry}");
+    assert_eq!(entry["type"], kind, "{entry}");
+    assert_eq!(entry["loc"], loc, "{entry}");
+    assert!(entry["msg"].as_str().is_some_and(|msg| !msg.is_empty()), "the entry names its failure: {entry}");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Validation: the kind selects the body, and each kind validates to its fields
+  // ---------------------------------------------------------------------------
+
+  #[tokio::test]
+  async fn each_kind_selects_its_body_and_validates() {
+    for kind in [
+      EventKind::Switch,
+      EventKind::Send,
+      EventKind::Socket,
+      EventKind::PageLoad,
+      EventKind::Traffic,
+      EventKind::VersionMismatch,
+    ] {
+      assert_eq!(kind_of(&accepted(base_body(kind)).await), kind);
+    }
+  }
+
+  #[tokio::test]
+  async fn an_unknown_kind_is_refused_at_the_kind() {
     let mut body = base_body(EventKind::Switch);
     body["kind"] = json!("cancelled");
-    let errors = validate(body, &ENVELOPE_BODY).expect_err("the kind is unknown");
-    assert_eq!(loc(&errors[0]), ["body", "kind"]);
-    assert!(matches!(errors[0].kind, Kind::Literal(_)));
+    assert_refused(body, "value_error", json!(["body", "kind"])).await;
   }
 
-  #[test]
-  fn a_missing_client_ts_is_an_envelope_error_before_the_kind_model_runs() {
+  #[tokio::test]
+  async fn a_missing_client_ts_is_refused_at_its_name() {
     let mut body = base_body(EventKind::Switch);
     body.as_object_mut().unwrap().remove("client_ts");
-    let errors = validate(body, &ENVELOPE_BODY).expect_err("client_ts is missing");
-    assert_eq!(loc(&errors[0]), ["body", "client_ts"]);
-    assert_eq!(errors[0].kind, Kind::Missing);
+    assert_refused(body, "missing", json!(["body", "client_ts"])).await;
   }
 
-  #[test]
-  fn an_extra_key_is_forbidden_by_the_kind_model() {
+  #[tokio::test]
+  async fn an_extra_key_is_forbidden_by_the_kind_model() {
     let mut body = base_body(EventKind::Send);
     body["stale"] = json!(true);
-    let errors = validate_event(body).expect_err("the key is undeclared");
-    assert_eq!(loc(&errors[0]), ["body", "stale"]);
-    assert_eq!(errors[0].kind, Kind::ExtraForbidden);
+    assert_refused(body, "extra_forbidden", json!(["body", "stale"])).await;
   }
 
-  #[test]
-  fn a_version_mismatch_forbids_an_extra_key() {
+  #[tokio::test]
+  async fn a_version_mismatch_forbids_an_extra_key() {
     let mut body = base_body(EventKind::VersionMismatch);
     body["navigation_type"] = json!("reload");
-    let errors = validate_event(body).expect_err("the key is undeclared on a mismatch");
-    assert_eq!(loc(&errors[0]), ["body", "navigation_type"]);
-    assert_eq!(errors[0].kind, Kind::ExtraForbidden);
+    assert_refused(body, "extra_forbidden", json!(["body", "navigation_type"])).await;
   }
 
-  #[test]
-  fn a_version_mismatch_refuses_a_cause_outside_its_two_values() {
+  #[tokio::test]
+  async fn a_version_mismatch_refuses_a_cause_outside_its_two_values() {
     let mut body = base_body(EventKind::VersionMismatch);
     body["cause"] = json!("protocol_reload");
-    let errors = validate_event(body).expect_err("a protocol reload is a page load, not a mismatch");
-    assert_eq!(loc(&errors[0]), ["body", "cause"]);
+    assert_refused(body, "value_error", json!(["body", "cause"])).await;
   }
 
-  #[test]
-  fn a_version_mismatch_logs_its_versions_and_script_path() {
-    let event = logged_event(base_body(EventKind::VersionMismatch));
+  #[tokio::test]
+  async fn a_version_mismatch_logs_its_versions_and_script_path() {
+    let event = logged_event(base_body(EventKind::VersionMismatch)).await;
     assert_eq!(field(&event, "kind"), "version_mismatch");
     assert_eq!(field(&event, "tab_id"), "tab-test-1");
     assert_eq!(field(&event, "cause"), "feature_version");
@@ -502,10 +526,11 @@ mod tests {
     assert_eq!(field(&event, "script_path"), "/static/js/usage.js");
   }
 
-  #[test]
-  fn the_switch_fields_validate_in_declaration_order() {
-    let values = validate_event(base_body(EventKind::Switch)).expect("the switch body is valid");
-    let names: Vec<&str> = values.as_object().unwrap().keys().map(String::as_str).collect();
+  #[tokio::test]
+  async fn the_switch_fields_validate_in_declaration_order() {
+    accepted(base_body(EventKind::Switch)).await;
+    let names: Vec<String> =
+      logged_event(base_body(EventKind::Switch)).await.into_iter().map(|(name, _)| name).collect();
     assert_eq!(
       names,
       [
@@ -522,13 +547,14 @@ mod tests {
         "response_start",
         "response_end",
         "transfer_size",
+        "forwarded_for",
+        "message",
       ]
     );
-    assert_eq!(values["transfer_size"], 26592);
   }
 
-  #[test]
-  fn a_started_switch_without_resource_timing_and_null_fields_validates() {
+  #[tokio::test]
+  async fn a_started_switch_without_resource_timing_and_null_fields_validates() {
     let mut body = base_body(EventKind::Switch);
     body["phase"] = json!("started");
     body["winner_generation"] = json!(null);
@@ -536,15 +562,16 @@ mod tests {
     for name in ["request_start", "response_start", "response_end", "transfer_size"] {
       body[name] = json!(null);
     }
-    let values = validate_event(body).expect("the started body is valid");
-    assert_eq!(values["request_start"], json!(null), "an explicit null optional stays null in the validated values");
-    assert_eq!(values["elapsed_ms"], 0);
+    let switch = switch_of(accepted(body).await);
+    assert_eq!(switch.request_start, None, "an explicit null optional stays null");
+    assert_eq!(switch.winner_generation, None);
+    assert_eq!(switch.elapsed_ms, Some(0));
   }
 
-  /// The body the client sent for a For-you first row, copied from a request the trial server refused
-  /// with 422 before the phase was listed (the 2026-11-27 capture, `phase` the only failing field).
-  #[test]
-  fn a_for_you_first_row_switch_body_validates() {
+  /// The body the client sent for a For-you first row, copied from a request the server refused with 422 before the
+  /// phase was listed (the 2026-11-27 capture, `phase` the only failing field).
+  #[tokio::test]
+  async fn a_for_you_first_row_switch_body_validates() {
     let body = json!({
       "kind": "switch",
       "client_ts": "2026-11-27T15:09:46.596Z",
@@ -560,81 +587,95 @@ mod tests {
       "response_end": 46,
       "transfer_size": 0,
     });
-    let values = validate_event(body).expect("the client's first-row record is a valid switch record");
-    assert_eq!(values["phase"], "first_for_you_row");
+    let switch = switch_of(accepted(body).await);
+    assert_eq!(switch.phase, "first_for_you_row");
   }
 
-  #[test]
-  fn a_switch_phase_outside_the_list_is_still_refused() {
+  #[tokio::test]
+  async fn a_switch_phase_outside_the_list_is_still_refused() {
     let mut body = base_body(EventKind::Switch);
     body["phase"] = json!("first_row");
-    let errors = validate_event(body).expect_err("the phase is not one the client reports");
-    assert_eq!(loc(&errors[0]), ["body", "phase"]);
-    assert!(matches!(errors[0].kind, Kind::Literal(_)));
+    assert_refused(body, "value_error", json!(["body", "phase"])).await;
   }
 
-  #[test]
-  fn a_negative_elapsed_ms_violates_its_ge_bound() {
+  #[tokio::test]
+  async fn a_negative_elapsed_ms_violates_its_ge_bound() {
     let mut body = base_body(EventKind::Switch);
     body["elapsed_ms"] = json!(-1);
-    let errors = validate_event(body).expect_err("the elapsed time is negative");
-    assert_eq!(loc(&errors[0]), ["body", "elapsed_ms"]);
-    assert_eq!(errors[0].kind, Kind::GreaterThanEqual(Bound::Int(0)));
+    assert_refused(body, "value_error", json!(["body", "elapsed_ms"])).await;
   }
 
-  #[test]
-  fn a_socket_cause_is_refused_and_an_unknown_page_load_cause_is_a_literal_error() {
+  #[tokio::test]
+  async fn a_socket_cause_is_refused_and_an_unknown_page_load_cause_is_refused() {
     // The socket record has no cause: the close code says what closed it, so a body that names one is refused
     // as a field the model does not declare.
     let mut socket = base_body(EventKind::Socket);
     socket["cause"] = json!("deploy");
-    let errors = validate_event(socket).expect_err("the socket record names no cause");
-    assert_eq!(loc(&errors[0]), ["body", "cause"]);
+    assert_refused(socket, "extra_forbidden", json!(["body", "cause"])).await;
 
     let mut socket = base_body(EventKind::Socket);
     socket["cause"] = json!("switch");
-    let errors = validate_event(socket).expect_err("the socket record names no cause");
-    assert_eq!(loc(&errors[0]), ["body", "cause"]);
+    assert_refused(socket, "extra_forbidden", json!(["body", "cause"])).await;
 
     let mut page_load = base_body(EventKind::PageLoad);
     page_load["cause"] = json!("crash");
-    let errors = validate_event(page_load).expect_err("the page load cause is unknown");
-    assert_eq!(loc(&errors[0]), ["body", "cause"]);
-    assert!(matches!(errors[0].kind, Kind::Literal(_)));
+    assert_refused(page_load, "value_error", json!(["body", "cause"])).await;
   }
 
-  #[test]
-  fn a_traffic_endpoint_row_validates_as_the_nested_model() {
+  #[tokio::test]
+  async fn a_traffic_endpoint_row_validates_as_the_nested_model() {
     let mut body = base_body(EventKind::Traffic);
     body["endpoints"] = json!([{"endpoint": "/api/sessions/{id}/", "transfer_size": 113004}]);
-    let errors = validate_event(body).expect_err("the row misses count");
-    assert_eq!(loc(&errors[0]), ["body", "endpoints", "0", "count"]);
-    assert_eq!(errors[0].kind, Kind::Missing);
+    assert_refused(body, "missing", json!(["body", "endpoints", 0, "count"])).await;
   }
 
-  #[test]
-  fn a_traffic_event_over_forty_endpoints_is_too_long() {
+  #[tokio::test]
+  async fn a_traffic_event_over_forty_endpoints_is_too_long() {
     let mut body = base_body(EventKind::Traffic);
     body["endpoints"] = json!(
       (0..41)
         .map(|index| json!({"endpoint": format!("/api/p{index}"), "transfer_size": 1, "count": 1}))
         .collect::<Vec<_>>()
     );
-    let errors = validate_event(body).expect_err("the endpoint list is over the limit");
-    assert_eq!(loc(&errors[0]), ["body", "endpoints"]);
-    assert!(matches!(errors[0].kind, Kind::ListTooLong { max_length: MAX_TRAFFIC_ENDPOINTS, .. }));
+    assert_refused(body, "value_error", json!(["body", "endpoints"])).await;
   }
 
-  #[test]
-  fn unsigned_values_above_i64_max_are_preserved() {
+  #[tokio::test]
+  async fn unsigned_values_above_i64_max_are_preserved() {
     let mut body = base_body(EventKind::Switch);
     body["generation"] = json!(i64::MAX as u64 + 1);
     body["winner_generation"] = json!(u64::MAX);
-    let values = validate_event(body).expect("the switch body is valid");
-    assert_eq!(values["generation"], json!(i64::MAX as u64 + 1));
-    assert_eq!(values["winner_generation"], json!(u64::MAX));
-    let error = cut_error(optional_text_field_ref(values.as_object().unwrap(), "error"));
-    assert!(error.is_none());
+    let switch = switch_of(accepted(body.clone()).await);
+    assert_eq!(switch.generation, i64::MAX as u64 + 1);
+    assert_eq!(switch.winner_generation, Some(u64::MAX));
+    assert!(switch.error.is_none());
+    let event = logged_event(body).await;
+    assert_eq!(field(&event, "generation"), "9223372036854775808");
+    assert_eq!(field(&event, "winner_generation"), "18446744073709551615");
+  }
+
+  #[tokio::test]
+  async fn a_page_load_without_a_session_validates_with_null_case_source_and_timings() {
+    let mut page_load = base_body(EventKind::PageLoad);
+    page_load["newest_message_ms"] = Value::Null;
+    page_load["current_ms"] = Value::Null;
+    page_load["open_case"] = Value::Null;
+    page_load["content_source"] = Value::Null;
+    accepted(page_load).await;
+  }
+
+  #[tokio::test]
+  async fn an_unknown_open_case_is_refused_at_the_field() {
+    let mut page_load = base_body(EventKind::PageLoad);
+    page_load["open_case"] = json!("D");
+    assert_refused(page_load, "value_error", json!(["body", "open_case"])).await;
+  }
+
+  #[tokio::test]
+  async fn a_render_blocking_row_without_a_url_is_a_missing_field() {
+    let mut page_load = base_body(EventKind::PageLoad);
+    page_load["render_blocking"][0].as_object_mut().expect("a row").remove("url");
+    assert_refused(page_load, "missing", json!(["body", "render_blocking", 0, "url"])).await;
   }
 
   #[test]
@@ -687,15 +728,12 @@ mod tests {
     }
   }
 
-  /// Logs `body` through the handler path and returns the recorded `diag_client` event.
-  fn logged_event(body: Value) -> Recorded {
+  /// Reads `body` through the route and returns the recorded `diag_client` event.
+  async fn logged_event(body: Value) -> Recorded {
     let events = Arc::new(Mutex::new(Vec::new()));
     let _capture = install_events(Arc::new(Capture(Arc::clone(&events))));
-    let values = validate_event(body).expect("the event body is valid");
-    let kind = EventKind::parse(values["kind"].as_str().expect("the kind validates to a string"))
-      .expect("the envelope validated the kind");
-    let event = ClientEvent { values: values.as_object().unwrap(), forwarded_for: "100.64.0.8" };
-    event.log(kind);
+    let event = accepted(body).await;
+    event.log("100.64.0.8");
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 1, "one diag_client event per call");
     assert_eq!(field(&events[0], "message"), "diag_client");
@@ -709,9 +747,9 @@ mod tests {
       .unwrap_or_else(|| panic!("the diag_client event has no {name} field"))
   }
 
-  #[test]
-  fn a_switch_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
-    let event = logged_event(base_body(EventKind::Switch));
+  #[tokio::test]
+  async fn a_switch_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
+    let event = logged_event(base_body(EventKind::Switch)).await;
     assert_eq!(field(&event, "kind"), EventKind::Switch.as_str());
     assert_eq!(field(&event, "phase"), "completed");
     assert_eq!(field(&event, "from_session"), "session-a");
@@ -728,9 +766,9 @@ mod tests {
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
-  #[test]
-  fn a_send_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
-    let event = logged_event(base_body(EventKind::Send));
+  #[tokio::test]
+  async fn a_send_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
+    let event = logged_event(base_body(EventKind::Send)).await;
     assert_eq!(field(&event, "kind"), EventKind::Send.as_str());
     assert_eq!(field(&event, "request_id"), "0f0e1d2c-3b4a-5968-7789-aabbccddeeff");
     assert_eq!(field(&event, "click_to_response_ms"), "300");
@@ -740,9 +778,9 @@ mod tests {
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
-  #[test]
-  fn a_socket_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
-    let event = logged_event(base_body(EventKind::Socket));
+  #[tokio::test]
+  async fn a_socket_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
+    let event = logged_event(base_body(EventKind::Socket)).await;
     assert_eq!(field(&event, "kind"), EventKind::Socket.as_str());
     assert_eq!(field(&event, "disconnect_at"), "2026-02-13T09:59:00Z");
     assert_eq!(field(&event, "close_code"), "1006");
@@ -757,8 +795,8 @@ mod tests {
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
-  #[test]
-  fn a_subscription_catchup_logs_one_socket_line_without_disconnect_fields() {
+  #[tokio::test]
+  async fn a_subscription_catchup_logs_one_socket_line_without_disconnect_fields() {
     let event = logged_event(json!({
       "kind": EventKind::Socket.as_str(),
       "subscription": 3,
@@ -766,7 +804,8 @@ mod tests {
       "catchup_at": "2026-02-13T10:00:01Z",
       "catchup_bytes": 2048,
       "client_ts": "2026-02-13T10:00:01Z",
-    }));
+    }))
+    .await;
     assert_eq!(field(&event, "kind"), EventKind::Socket.as_str());
     assert_eq!(field(&event, "disconnect_at"), "null", "a subscription record reports no disconnect");
     assert_eq!(field(&event, "return_at"), "null");
@@ -776,8 +815,8 @@ mod tests {
     assert_eq!(field(&event, "catchup_bytes"), "2048");
   }
 
-  #[test]
-  fn a_socket_episode_missing_its_disconnect_fields_still_validates() {
+  #[tokio::test]
+  async fn a_socket_episode_missing_its_disconnect_fields_still_validates() {
     let event = logged_event(json!({
       "kind": EventKind::Socket.as_str(),
       "disconnect_at": "2026-02-13T09:59:00Z",
@@ -787,14 +826,15 @@ mod tests {
       "catchup_at": null,
       "catchup_bytes": null,
       "client_ts": "2026-02-13T09:59:00Z",
-    }));
+    }))
+    .await;
     assert_eq!(field(&event, "reconnect_at"), "null");
     assert_eq!(field(&event, "catchup_bytes"), "null");
   }
 
-  #[test]
-  fn a_page_load_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
-    let event = logged_event(base_body(EventKind::PageLoad));
+  #[tokio::test]
+  async fn a_page_load_event_logs_one_diag_client_line_with_its_fields_and_the_forwarded_address() {
+    let event = logged_event(base_body(EventKind::PageLoad)).await;
     assert_eq!(field(&event, "kind"), EventKind::PageLoad.as_str());
     assert_eq!(field(&event, "response_end_ms"), "33000");
     assert_eq!(field(&event, "dom_content_loaded_ms"), "34500");
@@ -814,36 +854,9 @@ mod tests {
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
-  #[test]
-  fn a_page_load_without_a_session_validates_with_null_case_source_and_timings() {
-    let mut page_load = base_body(EventKind::PageLoad);
-    page_load["newest_message_ms"] = Value::Null;
-    page_load["current_ms"] = Value::Null;
-    page_load["open_case"] = Value::Null;
-    page_load["content_source"] = Value::Null;
-    validate_event(page_load).expect("a page with no session carries nulls");
-  }
-
-  #[test]
-  fn an_unknown_open_case_is_a_literal_error_at_the_field() {
-    let mut page_load = base_body(EventKind::PageLoad);
-    page_load["open_case"] = json!("D");
-    let errors = validate_event(page_load).expect_err("D is not an open case");
-    assert_eq!(loc(&errors[0]), ["body", "open_case"]);
-    assert!(matches!(errors[0].kind, Kind::Literal(_)));
-  }
-
-  #[test]
-  fn a_render_blocking_row_without_a_url_is_a_missing_field() {
-    let mut page_load = base_body(EventKind::PageLoad);
-    page_load["render_blocking"][0].as_object_mut().expect("a row").remove("url");
-    let errors = validate_event(page_load).expect_err("the row has no url");
-    assert_eq!(errors[0].kind, Kind::Missing);
-  }
-
-  #[test]
-  fn a_traffic_event_logs_one_diag_client_line_with_its_rows_and_the_forwarded_address() {
-    let event = logged_event(base_body(EventKind::Traffic));
+  #[tokio::test]
+  async fn a_traffic_event_logs_one_diag_client_line_with_its_rows_and_the_forwarded_address() {
+    let event = logged_event(base_body(EventKind::Traffic)).await;
     assert_eq!(field(&event, "kind"), EventKind::Traffic.as_str());
     assert_eq!(field(&event, "window_s"), "60");
     assert_eq!(
@@ -856,37 +869,37 @@ mod tests {
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
-  #[test]
-  fn a_started_switch_logs_null_resource_timing_and_a_null_error() {
+  #[tokio::test]
+  async fn a_started_switch_logs_null_resource_timing_and_a_null_error() {
     let mut body = base_body(EventKind::Switch);
     body["phase"] = json!("started");
     body["winner_generation"] = json!(null);
     for name in ["request_start", "response_start", "response_end", "transfer_size"] {
       body[name] = json!(null);
     }
-    let event = logged_event(body);
+    let event = logged_event(body).await;
     assert_eq!(field(&event, "winner_generation"), "null");
     assert_eq!(field(&event, "request_start"), "null");
     assert_eq!(field(&event, "transfer_size"), "null");
     assert_eq!(field(&event, "error"), "null");
   }
 
-  #[test]
-  fn a_for_you_first_row_logs_its_phase_and_elapsed_time() {
+  #[tokio::test]
+  async fn a_for_you_first_row_logs_its_phase_and_elapsed_time() {
     let mut body = base_body(EventKind::Switch);
     body["phase"] = json!("first_for_you_row");
     body["elapsed_ms"] = json!(534);
-    let event = logged_event(body);
+    let event = logged_event(body).await;
     assert_eq!(field(&event, "phase"), "first_for_you_row");
     assert_eq!(field(&event, "elapsed_ms"), "534");
   }
 
-  #[test]
-  fn a_long_error_is_logged_cut_to_its_first_300_code_points() {
+  #[tokio::test]
+  async fn a_long_error_is_logged_cut_to_its_first_300_code_points() {
     let long = "é".to_string() + &"𐍈".repeat(174) + &"x".repeat(175);
     let mut body = base_body(EventKind::Switch);
     body["error"] = json!(long);
-    let event = logged_event(body);
+    let event = logged_event(body).await;
     assert_eq!(field(&event, "error").chars().count(), MAX_ERROR_CHARS);
   }
 

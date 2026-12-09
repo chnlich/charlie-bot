@@ -13,26 +13,23 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{FromRequestParts, Path as AxumPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse, Response};
-use charliebot_compat::form_body::{self, Field, FormModel};
-use charliebot_compat::request_body::{
-  self, BodyModel, Field as BodyField, FieldType, flag_field, integer_field, integer_list_field,
-  optional_text_field_ref, text_field_ref,
-};
+use axum::response::Response;
+use charliebot_compat::choices;
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::event_types;
-use charliebot_core::json_loads;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
@@ -44,14 +41,6 @@ use crate::wav;
 pub(crate) const DEVICE_FIELDS: &[&str] =
   &["input_device", DEVICE_CAPTURE_SETTINGS_FIELD, "output_device", "communications_output_device", "device_error"];
 
-const UPLOAD_FIELDS: &[Field] = &[
-  Field::file("audio"),
-  Field::form(event_types::RUN_ID),
-  Field::optional_form("backend"),
-  Field::optional_form("devices"),
-];
-const UPLOAD_FORM: FormModel = FormModel::new(UPLOAD_FIELDS);
-
 /// The Recent recordings page's template, in the voice package's template directory.
 const RECORDINGS_PAGE_TEMPLATE: &str = "voice/recordings.html";
 
@@ -61,7 +50,7 @@ pub(crate) const RECORDINGS_PAGE_PATH: &str = "/voice-recordings";
 /// The routes of the voice feature, with the feature context as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
-    .route("/api/voice/{session_id}", post_only(upload_voice_recording))
+    .route("/api/voice/{session_id}", post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()))
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
     .route("/api/voice/recordings", get_only(list_voice_recordings))
     .route(RECORDINGS_PAGE_PATH, get_only(recordings_page))
@@ -114,30 +103,32 @@ pub(crate) struct UploadForm {
 
 /// The recording upload route: multipart fields carry the WAV, the run id, selected backend and device object, at
 /// `POST /api/voice/{session_id}`.
-async fn upload_voice_recording(State(features): State<Arc<FeatureContext>>, request: Request) -> Response {
-  let (mut parts, stream) = request.into_parts();
-  let form = match form_body::read(&parts.headers, stream).await {
+async fn upload_voice_recording(
+  State(features): State<Arc<FeatureContext>>,
+  AxumPath(session_id): AxumPath<String>,
+  request: Request,
+) -> Response {
+  let form = match extract::read_form(request).await {
     Ok(form) => form,
     Err(response) => return *response,
   };
-  let AxumPath(session_id) = match AxumPath::<String>::from_request_parts(&mut parts, &features).await {
-    Ok(path) => path,
-    Err(response) => return response.into_response(),
+  let audio = match form.required_file("audio") {
+    Ok(audio) => audio,
+    Err(response) => return *response,
   };
-  if let Err(response) = form.validate(&UPLOAD_FORM) {
-    return *response;
-  }
-  let audio = form.file("audio").expect("the required audio field validated");
-  let audio = match tokio::fs::read(audio.path()).await {
+  let audio = match tokio::fs::read(audio.file.path()).await {
     Ok(audio) => audio,
     Err(error) => return responses::internal_error("OSError", error.to_string()),
   };
-  let run_id = form.form(event_types::RUN_ID).expect("the required run_id field validated").to_string();
+  let run_id = match form.required_text(event_types::RUN_ID) {
+    Ok(run_id) => run_id.to_string(),
+    Err(response) => return *response,
+  };
   let upload = UploadForm {
     audio,
     run_id,
-    backend: form.form("backend").map(str::to_string),
-    devices: form.form("devices").map(str::to_string),
+    backend: form.text("backend").map(str::to_string),
+    devices: form.text("devices").map(str::to_string),
   };
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
@@ -169,58 +160,71 @@ const TRACK_READY_STATES: &[&str] = &["live", "ended"];
 /// The longest string the startup line keeps, in code points, the same cut the diag route's `error` takes.
 const MAX_STARTUP_TEXT_CHARS: usize = 300;
 
-/// The device object the browser collected, the same five fields `voice_transcribed` logs.
-const STARTUP_DEVICE_FIELDS: &[BodyField] = &[
-  BodyField::required("input_device", FieldType::NullableString),
-  BodyField::required(DEVICE_CAPTURE_SETTINGS_FIELD, FieldType::Dictionary),
-  BodyField::required("output_device", FieldType::NullableString),
-  BodyField::required("communications_output_device", FieldType::NullableString),
-  BodyField::required("device_error", FieldType::NullableString),
-];
-const STARTUP_DEVICES: BodyModel = BodyModel::required(STARTUP_DEVICE_FIELDS);
+choices!(StartupStep = STARTUP_STEPS);
+choices!(StartupEnd = STARTUP_ENDS);
+choices!(AudioContextResume = AUDIO_CONTEXT_RESUMES);
+choices!(MicPermission = MIC_PERMISSIONS);
+choices!(TrackReadyState = TRACK_READY_STATES);
 
-/// The startup body's fields in their declaration order, which is also the log line's field order. An unknown field
-/// is refused. `run_id` identifies the recording run and reaches no log line.
-const STARTUP_FIELDS: &[BodyField] = &[
-  BodyField::required(event_types::RUN_ID, FieldType::String),
-  BodyField::required("backend", FieldType::String),
-  BodyField::required("reached", FieldType::Literal(STARTUP_STEPS)),
-  BodyField::required("end", FieldType::Literal(STARTUP_ENDS)),
-  BodyField::required("error", FieldType::NullableString),
-  BodyField::required("mic_open_ms", FieldType::NullableInteger),
-  BodyField::required("graph_ready_ms", FieldType::NullableInteger),
-  BodyField::required("first_frame_ms", FieldType::NullableInteger),
-  BodyField::required("first_sound_ms", FieldType::NullableInteger),
-  BodyField::required("end_ms", FieldType::Integer),
-  BodyField::required("stop_ms", FieldType::NullableInteger),
-  BodyField::required("text_ms", FieldType::NullableInteger),
-  BodyField::required("chunk_sent_ms", FieldType::IntegerList),
-  BodyField::required("partial_shown_ms", FieldType::IntegerList),
-  BodyField::required("partial_samples", FieldType::IntegerList),
-  BodyField::required("frames", FieldType::Integer),
-  BodyField::required("samples", FieldType::Integer),
-  BodyField::required("audio_context_state", FieldType::NullableString),
-  BodyField::required("audio_context_rate", FieldType::NullableInteger),
-  BodyField::required("audio_context_settled_state", FieldType::NullableString),
-  BodyField::required("audio_context_resume", FieldType::NullableLiteral(AUDIO_CONTEXT_RESUMES)),
-  BodyField::required("mic_permission", FieldType::NullableLiteral(MIC_PERMISSIONS)),
-  BodyField::required("track_ready_state", FieldType::NullableLiteral(TRACK_READY_STATES)),
-  BodyField::required("track_muted", FieldType::NullableBoolean),
-  BodyField::required("devices", FieldType::NullableModel { class_name: "VoiceDevices", model: &STARTUP_DEVICES }),
-  BodyField::required("user_agent", FieldType::String),
-  BodyField::required(request_body::CLIENT_TS, FieldType::String),
-];
+/// The device object the browser collected: the five fields `voice_transcribed` logs.
+#[derive(Deserialize, Serialize)]
+struct StartupDevices {
+  input_device: Option<String>,
+  capture_settings: Map<String, Value>,
+  output_device: Option<String>,
+  communications_output_device: Option<String>,
+  device_error: Option<String>,
+}
 
-const STARTUP_BODY: BodyModel = BodyModel::required(STARTUP_FIELDS).forbid_extra().checked(validate_startup_arrays);
+/// The startup record. The fields follow the order of the `voice_startup` log line. `run_id` identifies the recording
+/// run and is not stored with the record.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StartupRecord {
+  #[serde(skip_serializing)]
+  run_id: String,
+  backend: String,
+  #[serde(deserialize_with = "StartupStep::text")]
+  reached: String,
+  #[serde(deserialize_with = "StartupEnd::text")]
+  end: String,
+  error: Option<String>,
+  mic_open_ms: Option<i64>,
+  graph_ready_ms: Option<i64>,
+  first_frame_ms: Option<i64>,
+  first_sound_ms: Option<i64>,
+  end_ms: i64,
+  stop_ms: Option<i64>,
+  text_ms: Option<i64>,
+  chunk_sent_ms: Vec<i64>,
+  partial_shown_ms: Vec<i64>,
+  partial_samples: Vec<i64>,
+  frames: i64,
+  samples: i64,
+  audio_context_state: Option<String>,
+  audio_context_rate: Option<i64>,
+  audio_context_settled_state: Option<String>,
+  #[serde(default, deserialize_with = "AudioContextResume::nullable")]
+  audio_context_resume: Option<String>,
+  #[serde(default, deserialize_with = "MicPermission::nullable")]
+  mic_permission: Option<String>,
+  #[serde(default, deserialize_with = "TrackReadyState::nullable")]
+  track_ready_state: Option<String>,
+  track_muted: Option<bool>,
+  devices: Option<StartupDevices>,
+  user_agent: String,
+  client_ts: String,
+}
 
-fn validate_startup_arrays(values: &serde_json::Map<String, Value>) -> Option<String> {
-  let shown = values.get("partial_shown_ms").and_then(Value::as_array).expect("the required integer list validates");
-  let samples = values.get("partial_samples").and_then(Value::as_array).expect("the required integer list validates");
-  if shown.len() != samples.len() {
-    return Some("partial_shown_ms and partial_samples must have the same length".to_string());
+impl StartupRecord {
+  /// The two cross-field rules: the partial lists pair up, and a partial needs the first frame's time.
+  fn check(&self) -> Option<String> {
+    if self.partial_shown_ms.len() != self.partial_samples.len() {
+      return Some("partial_shown_ms and partial_samples must have the same length".to_string());
+    }
+    (!self.partial_shown_ms.is_empty() && self.first_frame_ms.is_none())
+      .then(|| "partial_shown_ms requires first_frame_ms".to_string())
   }
-  (!shown.is_empty() && values.get("first_frame_ms").is_none_or(Value::is_null))
-    .then(|| "partial_shown_ms requires first_frame_ms".to_string())
 }
 
 /// The startup report route: validate one startup record, persist it as the run's `startup` part, log one
@@ -232,16 +236,18 @@ async fn post_voice_startup(
   request: Request,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let values = match body.validate(&STARTUP_BODY) {
-    Ok(Some(Value::Object(values))) => values,
-    Ok(_) => unreachable!("a required model validates a body to its fields"),
+  let ValidatedJson(record) = match ValidatedJson::<StartupRecord>::from_json(json) {
+    Ok(record) => record,
     Err(response) => return *response,
   };
-  let run_id = text_field_ref(&values, event_types::RUN_ID).to_string();
+  if let Some(message) = record.check() {
+    return *extract::unprocessable("value_error", vec![json!("body")], format!("Value error, {message}"));
+  }
+  let run_id = record.run_id.clone();
   if !recordings::valid_run_id(&run_id) {
     return error_response(VoiceRequestError::bad_request(format!(
       "run_id must be eight lowercase hex characters, got {}",
@@ -252,81 +258,78 @@ async fn post_voice_startup(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let mut startup = values.clone();
-  startup.shift_remove(event_types::RUN_ID);
+  let startup = serde_json::to_value(&record).expect("a startup record serializes to JSON");
   let startup_session_id = session_id.clone();
-  let persisted = tokio::task::spawn_blocking(move || {
-    recordings::write_startup_part(&cfg, &startup_session_id, &run_id, Value::Object(startup))
-  })
-  .await
-  .expect("the startup persistence does not panic");
+  let persisted =
+    tokio::task::spawn_blocking(move || recordings::write_startup_part(&cfg, &startup_session_id, &run_id, startup))
+      .await
+      .expect("the startup persistence does not panic");
   if let Err(error) = persisted {
     return responses::internal_error("OSError", error.to_string());
   }
-  log_voice_startup(&session_id, &VoiceStartup::from_values(&values));
+  log_voice_startup(&session_id, &VoiceStartup::from_record(&record));
   responses::fast_json(StatusCode::OK, &json!({"ok": true}))
 }
 
-/// The validated startup body, borrowed from the validated values.
+/// The startup record's fields, borrowed for the log line.
 struct VoiceStartup<'a> {
   backend: &'a str,
   reached: &'a str,
   end: &'a str,
   error: Option<&'a str>,
-  mic_open_ms: Option<i128>,
-  graph_ready_ms: Option<i128>,
-  first_frame_ms: Option<i128>,
-  first_sound_ms: Option<i128>,
-  end_ms: i128,
-  stop_ms: Option<i128>,
-  text_ms: Option<i128>,
-  chunk_sent_ms: Vec<i128>,
-  partial_shown_ms: Vec<i128>,
-  partial_samples: Vec<i128>,
-  frames: i128,
-  samples: i128,
+  mic_open_ms: Option<i64>,
+  graph_ready_ms: Option<i64>,
+  first_frame_ms: Option<i64>,
+  first_sound_ms: Option<i64>,
+  end_ms: i64,
+  stop_ms: Option<i64>,
+  text_ms: Option<i64>,
+  chunk_sent_ms: Vec<i64>,
+  partial_shown_ms: Vec<i64>,
+  partial_samples: Vec<i64>,
+  frames: i64,
+  samples: i64,
   audio_context_state: Option<&'a str>,
-  audio_context_rate: Option<i128>,
+  audio_context_rate: Option<i64>,
   audio_context_settled_state: Option<&'a str>,
   audio_context_resume: Option<&'a str>,
   mic_permission: Option<&'a str>,
   track_ready_state: Option<&'a str>,
   track_muted: Option<bool>,
-  devices: Option<&'a Value>,
+  devices: Option<Value>,
   user_agent: &'a str,
   client_ts: &'a str,
 }
 
 impl<'a> VoiceStartup<'a> {
-  /// The startup body, with its fields read from `values` in model declaration order.
-  fn from_values(values: &'a serde_json::Map<String, Value>) -> Self {
+  fn from_record(record: &'a StartupRecord) -> Self {
     Self {
-      backend: text_field_ref(values, "backend"),
-      reached: text_field_ref(values, "reached"),
-      end: text_field_ref(values, "end"),
-      error: optional_text_field_ref(values, "error"),
-      mic_open_ms: integer_field(values, "mic_open_ms"),
-      graph_ready_ms: integer_field(values, "graph_ready_ms"),
-      first_frame_ms: integer_field(values, "first_frame_ms"),
-      first_sound_ms: integer_field(values, "first_sound_ms"),
-      end_ms: integer_field(values, "end_ms").expect("a required integer validates to a value"),
-      stop_ms: integer_field(values, "stop_ms"),
-      text_ms: integer_field(values, "text_ms"),
-      chunk_sent_ms: integer_list_field(values, "chunk_sent_ms"),
-      partial_shown_ms: integer_list_field(values, "partial_shown_ms"),
-      partial_samples: integer_list_field(values, "partial_samples"),
-      frames: integer_field(values, "frames").expect("a required integer validates to a value"),
-      samples: integer_field(values, "samples").expect("a required integer validates to a value"),
-      audio_context_state: optional_text_field_ref(values, "audio_context_state"),
-      audio_context_rate: integer_field(values, "audio_context_rate"),
-      audio_context_settled_state: optional_text_field_ref(values, "audio_context_settled_state"),
-      audio_context_resume: optional_text_field_ref(values, "audio_context_resume"),
-      mic_permission: optional_text_field_ref(values, "mic_permission"),
-      track_ready_state: optional_text_field_ref(values, "track_ready_state"),
-      track_muted: flag_field(values, "track_muted"),
-      devices: values.get("devices").filter(|value| !value.is_null()),
-      user_agent: text_field_ref(values, "user_agent"),
-      client_ts: text_field_ref(values, request_body::CLIENT_TS),
+      backend: &record.backend,
+      reached: &record.reached,
+      end: &record.end,
+      error: record.error.as_deref(),
+      mic_open_ms: record.mic_open_ms,
+      graph_ready_ms: record.graph_ready_ms,
+      first_frame_ms: record.first_frame_ms,
+      first_sound_ms: record.first_sound_ms,
+      end_ms: record.end_ms,
+      stop_ms: record.stop_ms,
+      text_ms: record.text_ms,
+      chunk_sent_ms: record.chunk_sent_ms.clone(),
+      partial_shown_ms: record.partial_shown_ms.clone(),
+      partial_samples: record.partial_samples.clone(),
+      frames: record.frames,
+      samples: record.samples,
+      audio_context_state: record.audio_context_state.as_deref(),
+      audio_context_rate: record.audio_context_rate,
+      audio_context_settled_state: record.audio_context_settled_state.as_deref(),
+      audio_context_resume: record.audio_context_resume.as_deref(),
+      mic_permission: record.mic_permission.as_deref(),
+      track_ready_state: record.track_ready_state.as_deref(),
+      track_muted: record.track_muted,
+      devices: record.devices.as_ref().map(|devices| serde_json::to_value(devices).expect("devices serialize")),
+      user_agent: &record.user_agent,
+      client_ts: &record.client_ts,
     }
   }
 }
@@ -334,7 +337,7 @@ impl<'a> VoiceStartup<'a> {
 /// The one `voice_startup` line: the body's fields in declaration order. The device object is written as
 /// `voice_transcribed` writes its five device fields, and an absent optional as null.
 fn log_voice_startup(session_id: &str, startup: &VoiceStartup<'_>) {
-  let device = |field: &str| device_text(startup.devices.and_then(|devices| devices.get(field)));
+  let device = |field: &str| device_text(startup.devices.as_ref().and_then(|devices| devices.get(field)));
   let stop_to_text_ms = startup.stop_ms.zip(startup.text_ms).map(|(stop, text)| (text - stop) as f64);
   let capture_gap_ms = startup
     .stop_ms
@@ -533,7 +536,7 @@ fn devices_form_field(raw: Option<&str>) -> Result<Option<Value>, VoiceRequestEr
   let Some(raw) = raw else {
     return Ok(None);
   };
-  let parsed = json_loads::loads_text(raw)
+  let parsed: Value = serde_json::from_str(raw)
     .map_err(|error| VoiceRequestError::bad_request(format!("malformed devices form field: {error}")))?;
   let has_device_keys = parsed.as_object().is_some_and(|object| {
     object.len() == DEVICE_FIELDS.len() && DEVICE_FIELDS.iter().all(|field| object.contains_key(*field))

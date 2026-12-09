@@ -11,7 +11,6 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{anyhow, bail};
-use charliebot_core::json_loads;
 use charliebot_core::str_methods::universal_newlines;
 use charliebot_core::text_repr::str_repr;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -93,8 +92,7 @@ impl TextReadError {
 /// `\r` into `\n`.
 pub fn read_text(path: &Path) -> Result<String, TextReadError> {
   let bytes = fs::read(path).map_err(TextReadError::Io)?;
-  let text = String::from_utf8(bytes)
-    .map_err(|error| TextReadError::Decode(json_loads::utf8_error_text(error.as_bytes(), &error.utf8_error())))?;
+  let text = String::from_utf8(bytes).map_err(|error| TextReadError::Decode(error.utf8_error().to_string()))?;
   Ok(universal_newlines(&text))
 }
 

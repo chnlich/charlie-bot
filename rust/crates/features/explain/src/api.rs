@@ -14,13 +14,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_agents::slot_selector::{Choice, SelectionContext, SlotSelector};
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
+use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_compat::validation::{self, FieldError, Kind, Loc, Source};
-use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::explain;
@@ -32,8 +31,8 @@ pub async fn post_explain(
   request: Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(response) = refusal(&features, &session_id).await {
@@ -43,7 +42,7 @@ pub async fn post_explain(
     Ok(cfg) => cfg,
     Err(error) => return failure(error),
   };
-  let model = match ExplainRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<ExplainRequest>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -92,7 +91,7 @@ pub async fn get_explain(
   }
   let upto = match upto_param(&query) {
     Ok(upto) => upto,
-    Err(error) => return validation::response(&[*error]),
+    Err(response) => return *response,
   };
   match explain::get_explain_entry(&features, &session_id, upto).await {
     Ok(Some(entry)) => responses::fast_json(StatusCode::OK, &Value::Object(entry)),
@@ -134,47 +133,16 @@ fn failure(error: impl Display) -> Response {
 }
 
 /// The required `upto` query parameter, read as an int.
-fn upto_param(query: &HashMap<String, String>) -> Result<i64, Box<FieldError>> {
-  match query.get("upto") {
-    None => Err(Box::new(validation::missing(Source::Query, "upto"))),
-    Some(text) => validation::parse_int(Source::Query, "upto", text, None, None),
-  }
+fn upto_param(query: &HashMap<String, String>) -> Result<i64, Box<Response>> {
+  QueryParam::<i64>::required(query, "upto").map(|param| param.0)
 }
 
-/// The fields of `ExplainRequest`: the divider's event index and the backend option id, both required. Unknown keys are
-/// ignored.
-const EXPLAIN_FIELDS: &[Field] =
-  &[Field::required(event_types::EVENT_INDEX, FieldType::Integer), Field::required("backend", FieldType::String)];
-const EXPLAIN_BODY: BodyModel = BodyModel::required(EXPLAIN_FIELDS);
-
-/// The validated `ExplainRequest`.
+/// The body of `POST /api/sessions/{session_id}/explain`: the divider's event index and the backend option id, both
+/// required. Unknown keys are ignored.
+#[derive(Deserialize)]
 struct ExplainRequest {
   event_index: i64,
   backend: String,
-}
-
-impl ExplainRequest {
-  /// The body validated against `EXPLAIN_BODY`, with its two fields read out.
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let Some(Value::Object(mut fields)) = body.validate(&EXPLAIN_BODY)? else {
-      unreachable!("a required model validates a body to its fields")
-    };
-    let index = fields.remove(event_types::EVENT_INDEX).expect("a validated body carries event_index");
-    // The shared reader keeps integers above the signed 64-bit range as unsigned numbers; the divider index is an i64.
-    let Some(event_index) = index.as_i64() else {
-      return Err(Box::new(validation::response(&[field_error(event_types::EVENT_INDEX, index, Kind::IntParsing)])));
-    };
-    let backend = match fields.remove("backend") {
-      Some(Value::String(backend)) => backend,
-      _ => unreachable!("a validated backend is a string"),
-    };
-    Ok(Self { event_index, backend })
-  }
-}
-
-/// A validation error at `body.<field>`.
-fn field_error(field: &str, input: Value, kind: Kind) -> FieldError {
-  FieldError { loc: vec![Loc::Field("body".to_string()), Loc::Field(field.to_string())], input, kind }
 }
 
 #[cfg(test)]
@@ -235,7 +203,7 @@ mod tests {
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "json_invalid");
-    assert_eq!(detail["detail"][0]["loc"], json!(["body", 1]));
+    assert_eq!(detail["detail"][0]["loc"], json!(["body"]));
   }
 
   #[tokio::test]
@@ -358,7 +326,7 @@ mod tests {
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "json_invalid");
-    assert_eq!(detail["detail"][0]["loc"], json!(["body", 1]));
+    assert_eq!(detail["detail"][0]["loc"], json!(["body"]));
   }
 
   #[tokio::test]
@@ -370,10 +338,7 @@ mod tests {
     let (absent, body) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=7", None).await;
 
     assert_eq!(missing, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-      detail,
-      json!({"detail": [{"type": "missing", "loc": ["query", "upto"], "msg": "Field required", "input": null}]})
-    );
+    assert_eq!(detail, json!({"detail": [{"type": "missing", "loc": ["query", "upto"], "msg": "Field required"}]}));
     assert_eq!(absent, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": "no explain entry for event_index 7"}));
   }

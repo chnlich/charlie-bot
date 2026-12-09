@@ -274,8 +274,9 @@ stack names no such function; `no-stack` means it carries no stack. `workerLifec
 `{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort` or `worker-restart`. No row holds a URL, an id,
 a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. At 0 the rep has
 neither key, the browser sends no `ServiceWorker` command, and the measured window makes no extra call. Warm is captured
-on scenario 1's visible tab only. Stored traces also write each socket URL as its route template
-(`GET /ws/sessions/{id}?{param}`), so the access key in a socket's `token=` never reaches a stored trace.
+on scenario 1's visible tab only. Stored traces keep each URL whole, except that the value of every `token` query
+parameter is written `REDACTED` (`token=REDACTED`), so the access key in a socket URL never reaches a stored trace. That
+redaction is the one change the switch's 0 setting makes to the rep.
 
 Known limits: install and activate come from the CDP `ServiceWorker` events that arrive once `ServiceWorker.enable` is
 sent. No run has captured one yet, so both stay unverified until the first run. Abort is a proxy: it counts an

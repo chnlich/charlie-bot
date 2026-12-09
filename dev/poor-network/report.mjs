@@ -51,7 +51,7 @@ export const METRICS = Object.freeze([
   {
     id: 'background.steady.received',
     scenario: 1,
-    title: 'background after the last install, received',
+    title: 'background after the last install on the window clock, received',
     unit: 'KB/min',
     target: TARGETS.backgroundKbPerMinute,
     definition: BACKGROUND_ROWS_DEFINITION,
@@ -60,7 +60,7 @@ export const METRICS = Object.freeze([
   {
     id: 'background.steady.sent',
     scenario: 1,
-    title: 'background after the last install, sent',
+    title: 'background after the last install on the window clock, sent',
     unit: 'KB/min',
     target: TARGETS.backgroundKbPerMinute,
     definition: BACKGROUND_ROWS_DEFINITION,
@@ -69,7 +69,7 @@ export const METRICS = Object.freeze([
   {
     id: 'background.pre-install',
     scenario: 1,
-    title: 'background before the last install ends, non-install, received',
+    title: 'background before the last install ends on the window clock, non-install, received',
     unit: 'KB/min',
     target: null,
     definition: BACKGROUND_ROWS_DEFINITION,
@@ -619,15 +619,17 @@ export function formatSide(side) {
   if (background) {
     const gap = background.median - LIVE_READBACK.receivedKbPerMin;
     lines.push(
-      `live readback: received ${LIVE_READBACK.receivedKbPerMin} KB/min; background after the last install, ` +
-        `received median ${background.median.toFixed(1)} KB/min (gap ${gap.toFixed(1)} KB/min)`,
+      `live readback: received ${LIVE_READBACK.receivedKbPerMin} KB/min; background after the last install on the ` +
+        `window clock, received median ${background.median.toFixed(1)} KB/min (gap ${gap.toFixed(1)} KB/min)`,
     );
   }
   return lines.join('\n');
 }
 
 // The three background rows of one label, each per repetition and as a median, and the visible tab's status polls. The
-// rows name their definition. A repetition written before the rows existed holds none, so it is left out of the rows.
+// rows name their definition and the clock of each span: the install span on the page-load clock, and the steady and
+// preInstall rows' boundary E on the window clock. A repetition written before the rows existed holds none, so it is
+// left out of the rows.
 function formatBackgroundRows(label, reps) {
   const median = (values) => percentile(values, 0.5);
   const definition = BACKGROUND_ROWS_DEFINITION;
@@ -638,7 +640,7 @@ function formatBackgroundRows(label, reps) {
     const { install } = rep.backgroundRows;
     const streams = tabNames.map((tab) => `${tab} ${tabKb(rep, tab).toFixed(1)}`).join(', ');
     return `${install.totalKb.toFixed(1)} KB (${streams}; ${install.transfers} transfers; span ` +
-      `${ms(install.spanMs.fromMs)} to ${ms(install.spanMs.toMs)})`;
+      `${ms(install.spanMs.fromMs)} to ${ms(install.spanMs.toMs)} on the page-load clock)`;
   };
   const installs = reps.map((rep) => rep.backgroundRows.install);
   const medianStreams = tabNames.map((tab) => `${tab} ${median(reps.map((rep) => tabKb(rep, tab))).toFixed(1)}`);
@@ -663,13 +665,17 @@ function formatBackgroundRows(label, reps) {
   return [
     `${label} (a) install bytes per page load, definition ${definition}, KB (median): ${medianStreams.join(', ')}; ` +
       `total ${median(installs.map((row) => row.totalKb)).toFixed(1)}; ` +
-      `${median(installs.map((row) => row.transfers))} transfers; span ${ms(fromMedian)} to ${ms(toMedian)}`,
+      `${median(installs.map((row) => row.transfers))} transfers; span ${ms(fromMedian)} to ${ms(toMedian)} ` +
+      'on the page-load clock',
     `${label} (a) install bytes per page load, definition ${definition}, per repetition: ${perRep(installText)}`,
-    `${label} (b) after the last install, definition ${definition}, KB/min (median): ${steadyMedian}`,
-    `${label} (b) after the last install, definition ${definition}, per repetition: ${perRep(steadyText)}`,
-    `${label} (c) before the last install ends, non-install, definition ${definition}, KB/min (median): ${preMedian}`,
-    `${label} (c) before the last install ends, non-install, definition ${definition}, per repetition: ` +
-      perRep(preText),
+    `${label} (b) after the last install on the window clock, definition ${definition}, KB/min (median): ` +
+      steadyMedian,
+    `${label} (b) after the last install on the window clock, definition ${definition}, per repetition: ` +
+      perRep(steadyText),
+    `${label} (c) before the last install ends on the window clock, non-install, definition ${definition}, ` +
+      `KB/min (median): ${preMedian}`,
+    `${label} (c) before the last install ends on the window clock, non-install, definition ${definition}, ` +
+      `per repetition: ${perRep(preText)}`,
   ];
 }
 

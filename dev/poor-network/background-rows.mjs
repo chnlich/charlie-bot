@@ -2,12 +2,16 @@
 // is a request whose innermost frame is installFetch (INSTALL_INITIATOR, worker-records.mjs). E is the end of the
 // latest-ending install transfer of the rep.
 //
+// Two clocks read the rows, each in milliseconds from its own origin: the page-load clock, from the page load's start,
+// and the window clock, from the window's start. The install span is on the page-load clock; E and the steady and
+// preInstall spans are on the window clock.
+//
 // - install: the whole-transfer bytes of the install transfers, per tab (stream), in KB per page load, and their span
-//   from the page load's start. It has no target.
+//   on the page-load clock, from the first install transfer's start to E. It has no target.
 // - steady: the chunk bytes that arrive in [E, window end] from non-install transfers, and the proxy's sent bytes in
-//   that span, in KB per minute. The 75 KB/min target applies to these two values.
-// - preInstall: the chunk bytes that arrive in [window start, E) from non-install transfers, in KB per minute. It has
-//   no target.
+//   that span, in KB per minute, on the window clock. The 75 KB/min target applies to these two values.
+// - preInstall: the chunk bytes that arrive in [window start, E) from non-install transfers, in KB per minute, on the
+//   window clock. It has no target.
 //
 // A chunk counts in a span when it arrives within the span (byte-records.mjs). The preInstall span is half-open at E,
 // so a chunk at exactly E counts in steady alone, and the three parts sum to the window's chunk bytes. E must lie
@@ -52,8 +56,8 @@ function installEndOf(transfers, startAt, endAt) {
   return Math.max(...transfers.map(({ endAt: transferEnd }) => transferEnd));
 }
 
-// The install row: the whole-transfer bytes of the transfers per tab in KB, their total, their count, and their span
-// from the page load's start to E.
+// The install row: the whole-transfer bytes of the transfers per tab in KB, their total, their count, and their span on
+// the page-load clock, from the first install transfer's start to E.
 function installRow(transfers, loadStartAt, installEnd) {
   const bytesByTab = {};
   for (const { tab, bytes } of transfers) {
@@ -84,8 +88,9 @@ function assertSplitSums(context, startAt, endAt, installEnd) {
   }
 }
 
-// The three rows of the window [startAt, endAt]. `sentBetween(fromMs, toMs)` is the proxy's sent bytes in that span,
-// and `loadStartAt` is the wall-clock milliseconds at which the page load started.
+// The three rows of the window [startAt, endAt]. `sentBetween(fromMs, toMs)` is the proxy's sent bytes in that span.
+// `loadStartAt` is the wall-clock milliseconds at which the page load started, the origin of the page-load clock, and
+// `startAt` is the window's start, the origin of the window clock.
 export function backgroundRows({ context, sentBetween, loadStartAt, startAt, endAt }) {
   const transfers = installTransfers(context);
   const installEnd = installEndOf(transfers, startAt, endAt);
@@ -99,6 +104,7 @@ export function backgroundRows({ context, sentBetween, loadStartAt, startAt, end
   const steadyMinutes = (endAt - installEnd) / 60000;
   const preMinutes = (installEnd - startAt) / 60000;
   const sumOf = (rates) => Object.values(rates).reduce((total, rate) => total + rate, 0);
+  // steady.startMs and preInstall.endMs are E on the window clock; install.spanMs is on the page-load clock.
   return {
     definition: BACKGROUND_ROWS_DEFINITION,
     install: installRow(transfers, loadStartAt, installEnd),

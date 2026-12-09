@@ -279,12 +279,12 @@ test("a side's lines are pinned byte for byte, the calibration line aside", () =
     '| metric | median | p90 | raw median | at cap | target | verdict |',
     '|---|---|---|---|---|---|---|',
     '| background.install background, install bytes per page load, all streams (KB) | 1.2 | 1.3 | - | - | - | - |',
-    '| background.steady.received background after the last install, received (KB/min) | 209.0 | 210.0 | - | - | ' +
-      '<= 75.0 | FAIL |',
-    '| background.steady.sent background after the last install, sent (KB/min) | 40.0 | 41.0 | - | - | <= 75.0 | ' +
-      'PASS |',
-    '| background.pre-install background before the last install ends, non-install, received (KB/min) | 150.0 | ' +
-      '151.0 | - | - | - | - |',
+    '| background.steady.received background after the last install on the window clock, received (KB/min) | 209.0 | ' +
+      '210.0 | - | - | <= 75.0 | FAIL |',
+    '| background.steady.sent background after the last install on the window clock, sent (KB/min) | 40.0 | 41.0 | ' +
+      '- | - | <= 75.0 | PASS |',
+    '| background.pre-install background before the last install ends on the window clock, non-install, received ' +
+      '(KB/min) | 150.0 | 151.0 | - | - | - | - |',
     '| switch switch during background, over floor (ms) | 4.00 s | 4.10 s | 5.00 s | 0 of 2 | <= 1.00 s | FAIL ' +
       '|',
     '| send send during background, over floor (ms) | 2.20 s | 2.25 s | 3.00 s | 0 of 2 | <= 500 ms | FAIL |',
@@ -294,19 +294,19 @@ test("a side's lines are pinned byte for byte, the calibration line aside", () =
     'status churn per 75 s window: a held turn starts and is cancelled 14 times (11.2 a minute, broadcast), and ' +
       'a delayed trigger appears and is cancelled 51 times (40.8 a minute, silent)',
     'background (a) install bytes per page load, definition install-split-r1, KB (median): service worker 1.2; total ' +
-      '1.2; 2 transfers; span 300 ms to 1400 ms',
+      '1.2; 2 transfers; span 300 ms to 1400 ms on the page-load clock',
     'background (a) install bytes per page load, definition install-split-r1, per repetition: 1 1.2 KB (service ' +
-      'worker 1.2; 2 transfers; span 300 ms to 1400 ms), 2 1.3 KB (service worker 1.3; 2 transfers; span 310 ms to ' +
-      '1500 ms)',
-    'background (b) after the last install, definition install-split-r1, KB/min (median): received 209.0 KB/min ' +
-      'over 0.58 min, sent 40.0 KB/min over 0.58 min',
-    'background (b) after the last install, definition install-split-r1, per repetition: 1 received 210.0 KB/min ' +
-      'over 0.58 min, sent 40.0 KB/min over 0.58 min, 2 received 209.0 KB/min over 0.58 min, sent 41.0 KB/min over ' +
-      '0.58 min',
-    'background (c) before the last install ends, non-install, definition install-split-r1, KB/min (median): ' +
-      'received 150.0 KB/min over 0.67 min',
-    'background (c) before the last install ends, non-install, definition install-split-r1, per repetition: 1 ' +
-      'received 150.0 KB/min over 0.67 min, 2 received 151.0 KB/min over 0.67 min',
+      'worker 1.2; 2 transfers; span 300 ms to 1400 ms on the page-load clock), 2 1.3 KB (service worker 1.3; 2 ' +
+      'transfers; span 310 ms to 1500 ms on the page-load clock)',
+    'background (b) after the last install on the window clock, definition install-split-r1, KB/min (median): ' +
+      'received 209.0 KB/min over 0.58 min, sent 40.0 KB/min over 0.58 min',
+    'background (b) after the last install on the window clock, definition install-split-r1, per repetition: ' +
+      '1 received 210.0 KB/min over 0.58 min, sent 40.0 KB/min over 0.58 min, 2 received 209.0 KB/min over 0.58 min, ' +
+      'sent 41.0 KB/min over 0.58 min',
+    'background (c) before the last install ends on the window clock, non-install, definition install-split-r1, ' +
+      'KB/min (median): received 150.0 KB/min over 0.67 min',
+    'background (c) before the last install ends on the window clock, non-install, definition install-split-r1, ' +
+      'per repetition: 1 received 150.0 KB/min over 0.67 min, 2 received 151.0 KB/min over 0.67 min',
     'background status poll, visible tab (median): 27.0 per min, 20 answered 200 (share 0.87, live 0.72), 3 ' +
       'answered 304, 0 with no wire status; received per answer 5700 B on a 200 and - on a 304; of the 200s, 1 ' +
       'moved a row, 18 repeated the state and undefined answered a row set the tab held no state for; polls per ' +
@@ -321,8 +321,8 @@ test("a side's lines are pinned byte for byte, the calibration line aside", () =
       's, caught up 1.50 s)',
     'background repetition 1 (2026-12-02T01:00:00.000Z to 2026-12-02T01:01:15.000Z), other trials: none',
     'background repetition 2 (2026-12-02T01:01:15.000Z to 2026-12-02T01:02:30.000Z), other trials: none',
-    'live readback: received 206 KB/min; background after the last install, received median 209.0 KB/min ' +
-      '(gap 3.0 KB/min)',
+    'live readback: received 206 KB/min; background after the last install on the window clock, received median ' +
+      '209.0 KB/min (gap 3.0 KB/min)',
   ].join('\n'));
 });
 
@@ -333,19 +333,20 @@ test('the background rows print per repetition, each naming the definition, and 
   const definition = BACKGROUND_ROWS_DEFINITION;
   assert.ok(
     lines.includes(`background (a) install bytes per page load, definition ${definition}, per repetition: ` +
-      '1 1.2 KB (service worker 1.2; 2 transfers; span 300 ms to 1400 ms), ' +
-      '2 1.3 KB (service worker 1.3; 2 transfers; span 310 ms to 1500 ms)'),
+      '1 1.2 KB (service worker 1.2; 2 transfers; span 300 ms to 1400 ms on the page-load clock), ' +
+      '2 1.3 KB (service worker 1.3; 2 transfers; span 310 ms to 1500 ms on the page-load clock)'),
     lines.join('\n'),
   );
   assert.ok(
-    lines.includes(`background (b) after the last install, definition ${definition}, per repetition: ` +
-      '1 received 210.0 KB/min over 0.58 min, sent 40.0 KB/min over 0.58 min, ' +
+    lines.includes(`background (b) after the last install on the window clock, definition ${definition}, ` +
+      'per repetition: 1 received 210.0 KB/min over 0.58 min, sent 40.0 KB/min over 0.58 min, ' +
       '2 received 209.0 KB/min over 0.58 min, sent 41.0 KB/min over 0.58 min'),
     lines.join('\n'),
   );
   assert.ok(
-    lines.includes(`background (c) before the last install ends, non-install, definition ${definition}, ` +
-      'per repetition: 1 received 150.0 KB/min over 0.67 min, 2 received 151.0 KB/min over 0.67 min'),
+    lines.includes(`background (c) before the last install ends on the window clock, non-install, ` +
+      `definition ${definition}, per repetition: 1 received 150.0 KB/min over 0.67 min, ` +
+      '2 received 151.0 KB/min over 0.67 min'),
     lines.join('\n'),
   );
   assert.ok(lines.includes(

@@ -386,7 +386,8 @@ export async function withBackground(
   return withLink(ctx, label, ['visible', 'hidden-1', 'hidden-2'], async ({ proxy, tabs, tab, hidden }) => {
     const open = sessions.open;
     tab.keepBodies(ENDPOINTS.status);
-    // The page load starts with the visible tab's first navigation. The background rows measure the install from it.
+    // The page load starts with the visible tab's first navigation. The background rows measure the install's span in
+    // ms from it, on the page-load clock.
     const loadStartAt = Date.now();
     await tabs.navigate(tab, `/?session=${open.id}${filter ? `&filter=${filter}` : ''}`);
     for (const other of hidden) {

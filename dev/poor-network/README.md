@@ -146,9 +146,9 @@ The link is in `LINK` and the targets are in `TARGETS` of `profile.mjs`. No othe
 
 | Scenario | Measures | Target |
 |---|---|---|
-| 1 background after the last install, received and sent | KB/min, last install end to window end | <= 75 KB/min each direction |
+| 1 background after the last install, received and sent | KB/min, on the window clock, from last install end to window end | <= 75 KB/min each direction |
 | 1 background, install bytes per page load | KB per page load, all streams | reported, not scored |
-| 1 background before the last install ends | KB/min received, window start to last install end | reported, not scored |
+| 1 background before the last install ends | KB/min received, on the window clock, from window start to last install end | reported, not scored |
 | 2 switch during background | click to rendered, over the floor (300 ms + bootstrap bytes / 12.5 KB/s) | <= 1000 ms over floor |
 | 2 switch to real-time connection | click to the target session's `catchup_complete` | reported, not scored |
 | 3 send during background | click to echo, over the floor (300 ms + server processing) | <= 500 ms over floor |
@@ -183,16 +183,20 @@ during it (`trials.mjs`, a sample every 30 s), and the summary prints them.
 
 The background rows (`background-rows.mjs`) split scenario 1's bytes around the install. An install transfer is a
 request whose innermost frame is `installFetch` in `offline-shell-worker.js`, the function both the shell warm and the
-on-demand file store call. E is the end of the latest-ending install transfer of the rep. The page load starts at the
-visible tab's first navigation (`withBackground`). The steady row counts the chunk bytes that arrive in [E, window end]
-from non-install transfers, and the sent bytes the proxy counted in that span; both are KB per minute and carry the 75
-KB/min target. The preInstall row counts the non-install chunk bytes in [window start, E). The install row sums the
-whole-transfer bytes of the install transfers per tab. A chunk counts in a span when it arrives within it, and the
+on-demand file store call. E is the end of the latest-ending install transfer of the rep. Each span is read on one
+clock, and the report names that clock beside the span. The page-load clock counts milliseconds from the page load's
+start, which is the visible tab's first navigation (`withBackground`); the window clock counts milliseconds from the
+window's start. The install row's span is on the page-load clock, from the start of the first install transfer to E.
+The steady row counts the chunk bytes that arrive in [E, window end] from non-install transfers, and the sent bytes the
+proxy counted in that span, on the window clock; both are KB per minute and carry the 75 KB/min target. The preInstall
+row counts the non-install chunk bytes in [window start, E), on the window clock, in KB per minute. The install row sums
+the whole-transfer bytes of the install transfers per tab. A chunk counts in a span when it arrives within it, and the
 preInstall span excludes E itself, so the three rows sum to the window's chunk bytes; the rep fails when they do not. E
-must lie strictly inside the window: when the last install transfer ends before the window starts or is still open at
-the window's end, the run refuses with that reason. The report names the definition, `install-split-r1`, on each row, and rows of
-another definition are not compared with these. The visible tab's status polls are counted by the
-server's answer, the wire status: Chrome hands a revalidated answer to the page as its cached 200, and only the wire
+must lie strictly inside the window: when the last install transfer ends at or before the window's start, is still open
+at the window's end, or ends at or after the window's end, the run refuses with that reason. The report names the
+definition, `install-split-r1`, on each row, and rows of another definition are not compared with these. The visible
+tab's status polls are counted by the server's answer, the wire status: Chrome hands a revalidated answer to the page as
+its cached 200, and only the wire
 status says 304. Each 200 is applied to the row state the tab held for its row set — the poll's URL without its `since`
 token — so the report names the fields that changed; the change's server answers only the rows that moved
 (`{"token", "rows", "gone"}`), and the baseline's answers the whole map. A 200 that repeats the state the tab held moved
@@ -335,9 +339,9 @@ route; the measured value must match the injected value to pass. Send the file l
 
 ## Background rate check
 
-The steady background's received rate (the after-install row) sits beside the live readback in `LIVE_READBACK`: about
-206 KB a minute, from one visible tab on a live release. The table prints the gap. The check does not gate the run: a
-gap is a finding to state with the numbers.
+The steady background's received rate (the steady row, after the last install, on the window clock) sits beside the
+live readback in `LIVE_READBACK`: about 206 KB a minute, from one visible tab on a live release. The table prints the
+gap. The check does not gate the run: a gap is a finding to state with the numbers.
 
 ## Sessions and the server
 

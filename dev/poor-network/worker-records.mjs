@@ -8,7 +8,7 @@
 //   name of the source that reported it: the service worker's record name, SERVICE_WORKER_RECORD.
 // - workerLifecycle: one row per worker event, as {atMs, event}. `event` is one of LIFECYCLE_EVENTS.
 //
-// Times are whole milliseconds from the window's start, on the bench clock. A row holds no URL value, id, body,
+// Times are whole milliseconds from the window's start, on the window clock. A row holds no URL value, id, body,
 // credential or stack. The rule in byte-records.mjs covers these rows as well.
 //
 // The path tags name functions of web/static/js/offline-shell-worker.js. The drift check in byte-records.test.mjs fails

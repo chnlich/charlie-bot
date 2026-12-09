@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::exit::CliExit;
@@ -205,7 +206,7 @@ pub fn run_error(args: &[OsString]) -> Result<(), CliExit> {
   let path = run_dir(&home, &session_id, &run_id).join(RUN_EVENTS_NAME);
   let events = match read_event_values(&path) {
     Ok(events) => events,
-    Err(EventReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(EventReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Vec::new(),
     Err(error) => return Err(CliExit::error(format!("{}: {error}", path.display()))),
   };
   println!("{}", last_error_message(&events).unwrap_or_default());

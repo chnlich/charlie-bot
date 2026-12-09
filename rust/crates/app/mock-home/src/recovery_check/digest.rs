@@ -5,9 +5,9 @@
 //! identifying fields. Both normalize what differs between two correct trials: timestamps, fresh uuids, process ids,
 //! durations, byte counts and the lab's paths.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
@@ -144,7 +144,7 @@ fn body_lines(rel: &str, data: &[u8], names: &mut Names) -> Result<Vec<String>> 
 }
 
 /// The seed's copy of a trial home file: a session file, the boot marker, or a line-oriented startup file.
-fn seed_path(seed: &Path, rel: &str) -> Option<std::path::PathBuf> {
+fn seed_path(seed: &Path, rel: &str) -> Option<PathBuf> {
   match rel.split_once('/') {
     Some((SESSIONS_DIR_NAME, rest)) => Some(seed.join(rest)),
     _ if rel == state_rel_path(BOOT_RECOVERY_FILE_NAME) => Some(seed.join(BOOT_RECOVERY_FILE_NAME)),
@@ -233,7 +233,7 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
         let lines = match (&before, &after) {
           (Value::Object(before), Value::Object(after)) => {
             let absent = Value::String("<absent>".to_string());
-            let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+            let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
             keys
               .into_iter()
               .filter_map(|key| {

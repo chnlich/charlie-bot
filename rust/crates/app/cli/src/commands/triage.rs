@@ -14,6 +14,7 @@ use charliebot_cli_common::resolve;
 use charliebot_failure_triage::{BackendJudge, JudgeBackends, ScanOptions, log_dir_from_environment, preflight, scan};
 use charliebot_tasks::prompts::FAILURE_TRIAGE_JUDGE;
 use clap::{Args, Parser, Subcommand};
+use tokio::runtime::Builder;
 
 #[derive(Parser)]
 #[command(name = "triage", subcommand_required = true, arg_required_else_help = true)]
@@ -70,10 +71,8 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     }
   });
   print!("{}", json_out::render(&window, None));
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(error.to_string()))?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(error.to_string()))?;
   let judge = BackendJudge::new(JudgeBackends::new(
     &host.cfg,
     Arc::clone(&host.registry),

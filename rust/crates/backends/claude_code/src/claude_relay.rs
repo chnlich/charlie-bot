@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::SelectionContext;
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
@@ -19,9 +20,10 @@ use charliebot_registry::backend::{
 };
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
-use time::Duration;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 
-use super::claude_accounts::ShortTokenLogin;
+use super::claude_accounts::{ClaudeAccountState, ShortTokenLogin};
 use super::claude_pool;
 use super::{claude_accounts, event_types};
 
@@ -60,7 +62,7 @@ pub struct RelayWatch {
   option: BackendOption,
   cfg: Arc<CharlieBotConfig>,
   pool: Arc<BackendPool>,
-  state: Arc<claude_accounts::ClaudeAccountState>,
+  state: Arc<ClaudeAccountState>,
   used: HashSet<String>,
   now: Option<UtcDateTime>,
   reason: Option<Decision>,
@@ -79,7 +81,7 @@ impl RelayWatch {
     option: BackendOption,
     cfg: Arc<CharlieBotConfig>,
     pool: Arc<BackendPool>,
-    state: Arc<claude_accounts::ClaudeAccountState>,
+    state: Arc<ClaudeAccountState>,
     decision: Arc<Mutex<Option<String>>>,
     used: HashSet<String>,
     keyed: bool,
@@ -235,9 +237,9 @@ fn reset_far_enough(info: &Value, now: UtcDateTime) -> bool {
 fn timestamp(value: f64) -> UtcDateTime {
   let seconds = value.floor() as i64;
   let nanos = ((value - seconds as f64) * 1_000_000_000.0) as i64;
-  let date = time::OffsetDateTime::from_unix_timestamp(seconds).expect("rate-limit reset timestamp is in range")
+  let date = OffsetDateTime::from_unix_timestamp(seconds).expect("rate-limit reset timestamp is in range")
     + Duration::nanoseconds(nanos);
-  let text = date.format(&time::format_description::well_known::Rfc3339).expect("timestamp formats as RFC3339");
+  let text = date.format(&Rfc3339).expect("timestamp formats as RFC3339");
   UtcDateTime::parse(&text).expect("RFC3339 timestamp parses")
 }
 
@@ -353,7 +355,7 @@ pub fn lost_login_refusal(decision: &str, account: &str, refusal: LaunchRefused)
   }
 }
 
-pub fn login_required_event(account: &charliebot_core::accounts::ClaudeAccount, reason: &str) -> Value {
+pub fn login_required_event(account: &ClaudeAccount, reason: &str) -> Value {
   json!({
     "type": event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED,
     "account": account.label,

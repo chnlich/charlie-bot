@@ -3,7 +3,8 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::BufRead;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::Duration as StdDuration;
 
@@ -20,8 +21,10 @@ use charliebot_core::web_search::TOOL_NAME;
 use charliebot_registry::backend::{EmitFn, Env};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunKind;
+use nix::sys::signal::Signal;
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncWriteExt;
+use time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -97,7 +100,7 @@ pub fn cache_expired(last_request_at: Option<UtcDateTime>, now: Option<UtcDateTi
     return false;
   };
   let now = claude_accounts::now_or(now);
-  now.into_inner() - last_request_at.into_inner() > time::Duration::seconds(CACHE_TTL.as_secs() as i64)
+  now.into_inner() - last_request_at.into_inner() > Duration::seconds(CACHE_TTL.as_secs() as i64)
 }
 
 pub fn expired_cache_compaction_wanted(
@@ -131,8 +134,8 @@ pub fn relay_compaction_wanted(
 }
 
 fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<Vec<Value>> {
-  let file = std::fs::File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
-  let mut file = std::io::BufReader::new(file);
+  let file = File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
+  let mut file = BufReader::new(file);
   let mut rows = Vec::new();
   let mut bytes = Vec::new();
   loop {
@@ -497,18 +500,18 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   let mut stderr = child.stderr.take().expect("compaction stderr is piped");
   let stdout_reader = tokio::spawn(async move {
     let mut output = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut output).await?;
+    AsyncReadExt::read_to_end(&mut stdout, &mut output).await?;
     Ok::<_, std::io::Error>(output)
   });
   let stderr_reader = tokio::spawn(async move {
     let mut output = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut output).await?;
+    AsyncReadExt::read_to_end(&mut stderr, &mut output).await?;
     Ok::<_, std::io::Error>(output)
   });
   let status = match timeout(timeout_duration, child.wait()).await {
     Ok(result) => result?,
     Err(_) => {
-      kill::kill_process_group(pid, nix::sys::signal::Signal::SIGKILL);
+      kill::kill_process_group(pid, Signal::SIGKILL);
       child.wait().await?;
       stdout_reader.await.context("joining timed-out compaction stdout reader")??;
       stderr_reader.await.context("joining timed-out compaction stderr reader")??;

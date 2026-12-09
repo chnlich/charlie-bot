@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt;
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_compat::ws_client::{self, Options};
+use charliebot_compat::ws_client;
 use charliebot_core::event_types;
 use charliebot_registry::turn::TurnContribution;
 use charliebot_registry::turn::{CheckResult, TurnInput};
@@ -29,6 +29,7 @@ use super::{
   READ_COMMAND, ThreadAdapter, handle_message_create, is_closed, reconnect_backoff_after_drop, run_connection,
   run_listener_loop, run_listener_loop_with_initial_backoff, stop_reason, summon_session_id, thread_name,
 };
+use crate::listener_connection::{Backoff, socket_options};
 use crate::platforms::discord::discord_client::{DiscordClient, message_content_intent_enabled};
 use crate::platforms::discord::test_support::{ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake};
 use charliebot_tasks::archive_scanner;
@@ -200,16 +201,6 @@ fn discord_client(home: &Home) -> Arc<DiscordClient> {
   Arc::new(DiscordClient::new(http_client(), home.api.clone(), TEST_TOKEN.to_string()))
 }
 
-fn options() -> Options {
-  Options {
-    open_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.open_timeout,
-    close_timeout: Some(Duration::from_secs(1)),
-    max_size: None,
-    ping_interval: ws_client::WEBSOCKETS_16_DEFAULTS.ping_interval,
-    ping_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.ping_timeout,
-  }
-}
-
 fn ready(sequence: u64) -> Value {
   json!({"op": 0, "s": sequence, "t": "READY", "d": {"user": {"id": BOT_USER}}})
 }
@@ -250,7 +241,7 @@ fn configure_gateway(home: &Home, gateway: &Gateway, flags: u64) {
 }
 
 async fn run_one_connection(home: &Home, gateway: &Gateway) -> anyhow::Result<ConnectionExit> {
-  let (sender, receiver) = ws_client::connect(&gateway.url, &options(), &settings()).await?;
+  let (sender, receiver) = ws_client::connect(&gateway.url, &socket_options(), &settings()).await?;
   let result = run_connection(&sender, receiver, TEST_TOKEN, &home.features, discord_client(home)).await;
   let close_result = sender.close().await;
   if let Err(error) = close_result
@@ -375,7 +366,6 @@ async fn test_missing_ack_closes_and_reconnects() {
       Arc::clone(&home.features),
       discord_client(&home),
       TEST_TOKEN.to_string(),
-      options(),
       settings(),
       Duration::ZERO,
     ),
@@ -392,12 +382,12 @@ async fn test_missing_ack_closes_and_reconnects() {
 
 async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
   let initial_backoff = Duration::from_secs(1);
-  assert_eq!(
-    reconnect_backoff_after_drop(Duration::from_secs(32), true, initial_backoff),
-    initial_backoff,
-    "READY resets the reconnect backoff"
-  );
-  assert_eq!(reconnect_backoff_after_drop(Duration::from_secs(32), false, initial_backoff), Duration::from_secs(32));
+  let mut ready = Backoff::at_delay(initial_backoff, Duration::from_secs(32));
+  reconnect_backoff_after_drop(&mut ready, true);
+  assert_eq!(ready.delay(), initial_backoff, "READY resets the reconnect backoff");
+  let mut idle = Backoff::at_delay(initial_backoff, Duration::from_secs(32));
+  reconnect_backoff_after_drop(&mut idle, false);
+  assert_eq!(idle.delay(), Duration::from_secs(32));
 
   let home = Home::new_without_thread_runtime(true).await;
   let first = GatewayScript {
@@ -424,7 +414,6 @@ async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
       Arc::clone(&home.features),
       discord_client(&home),
       TEST_TOKEN.to_string(),
-      options(),
       settings(),
       Duration::ZERO,
     ),
@@ -463,7 +452,7 @@ async fn test_stop_close_code_stops_without_reconnecting() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
+    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -507,7 +496,7 @@ async fn test_ready_runs_the_backfill_per_connection() {
     .insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "synthetic follow")]);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
+    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -552,7 +541,7 @@ async fn test_message_create_reaches_the_handler_and_survives_its_errors() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
+    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -575,7 +564,7 @@ async fn test_preflight_intent_off_returns_before_connecting() {
   configure_gateway(&home, &gateway, 0);
   tokio::time::timeout(
     Duration::from_secs(1),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
+    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -604,7 +593,7 @@ async fn test_preflight_logs_missing_permission_names_and_keeps_running() {
   home.fake().guilds = json!([{"id": GUILD, "name": "synthetic-guild", "permissions": permissions.to_string()}]);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
+    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -1045,7 +1034,7 @@ async fn test_applies_to_turn_claims_only_a_discord_thread_session() {
       .applies_to_turn(&meta)
   );
 
-  let plain = home.plain_session("plain-session").await;
+  let plain = home.plain_session("plain-session").await.id;
   let plain_meta = home.features.store.get_session(&plain).await.unwrap().unwrap();
   assert!(
     !crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::default()

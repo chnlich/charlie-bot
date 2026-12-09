@@ -9,10 +9,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
+use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::thread_entry::ThreadAdapter;
 use anyhow::{Context, bail};
-use charliebot_compat::ws_client::{self, Message as WsMessage, Options, Receiver, Sender};
+use charliebot_compat::ws_client::{self, Message as WsMessage, Receiver, Sender};
 use charliebot_registry::FeatureContext;
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::Value;
@@ -41,14 +41,7 @@ pub(crate) async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Resul
   let bot = Bot::new(Arc::clone(&features), api_base_of(&features));
   let client = bot.client()?;
   let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
-  let options = Options {
-    open_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.open_timeout,
-    close_timeout: Some(CLOSE_TIMEOUT),
-    max_size: None,
-    ping_interval: ws_client::WEBSOCKETS_16_DEFAULTS.ping_interval,
-    ping_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.ping_timeout,
-  };
-  run_listener_loop(features, client, options, ws_client::Settings::from_env()).await
+  run_listener_loop(features, client, ws_client::Settings::from_env()).await
 }
 
 /// The bot identity read once per service start. Feishu answers 11205 while the app has no bot capability, which only
@@ -80,20 +73,19 @@ fn bot_capability_off(error: &anyhow::Error) -> bool {
 async fn run_listener_loop(
   features: Arc<FeatureContext>,
   client: FeishuClient,
-  options: Options,
   settings: ws_client::Settings,
 ) -> anyhow::Result<()> {
   let Some(bot_open_id) = preflight(&client).await? else {
     return Ok(());
   };
-  let mut backoff = INITIAL_BACKOFF;
+  let options = socket_options();
+  let mut backoff = Backoff::new(INITIAL_BACKOFF);
   loop {
     let endpoint = match client.long_connection_endpoint().await {
       Ok(endpoint) => endpoint,
       Err(error) => {
         tracing::warn!(event = "feishu_listener_connect_failed", error = %error);
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
+        backoff.wait().await;
         continue;
       }
     };
@@ -102,13 +94,12 @@ async fn run_listener_loop(
       Ok(connection) => connection,
       Err(error) => {
         tracing::warn!(event = "feishu_listener_connect_failed", error = %error);
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
+        backoff.wait().await;
         continue;
       }
     };
     tracing::info!(event = "feishu_listener_connected");
-    backoff = INITIAL_BACKOFF;
+    backoff.reset();
     let connection = Connection {
       features: Arc::clone(&features),
       client: client.clone(),
@@ -122,8 +113,7 @@ async fn run_listener_loop(
     if let Err(error) = result {
       tracing::warn!(event = "feishu_listener_connection_dropped", error = %error);
     }
-    tokio::time::sleep(backoff).await;
-    backoff = next_backoff(backoff);
+    backoff.wait().await;
   }
 }
 
@@ -277,16 +267,9 @@ mod tests {
     let client = FeishuClient::new(http, stub.base_url.clone(), "cli_listener_bot", "synthetic-secret");
     let capture = LogCapture::default();
     let _guard = capture.install();
-    let options = Options {
-      open_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.open_timeout,
-      close_timeout: Some(CLOSE_TIMEOUT),
-      max_size: None,
-      ping_interval: ws_client::WEBSOCKETS_16_DEFAULTS.ping_interval,
-      ping_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.ping_timeout,
-    };
     tokio::time::timeout(
       Duration::from_secs(2),
-      run_listener_loop(Arc::clone(&home.features), client, options, ws_client::Settings::from_env()),
+      run_listener_loop(Arc::clone(&home.features), client, ws_client::Settings::from_env()),
     )
     .await
     .expect("the listener stops instead of retrying")

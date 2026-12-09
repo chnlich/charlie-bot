@@ -6,12 +6,12 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::listener::own_post;
-use crate::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
+use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError};
 use anyhow::Context;
 use charliebot_compat::http_client;
-use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Options, Receiver, Sender};
+use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Receiver, Sender};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 use charliebot_core::str_methods;
@@ -471,45 +471,36 @@ pub(crate) async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Resul
   let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
   let credentials = features.credentials.get()?;
   let token = crate::platforms::discord::config::require_bot_token(&credentials)?;
-  let options = Options {
-    open_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.open_timeout,
-    close_timeout: Some(CLOSE_TIMEOUT),
-    max_size: None,
-    ping_interval: ws_client::WEBSOCKETS_16_DEFAULTS.ping_interval,
-    ping_timeout: ws_client::WEBSOCKETS_16_DEFAULTS.ping_timeout,
-  };
-  run_listener_loop(features, client, token, options, ws_client::Settings::from_env()).await
+  run_listener_loop(features, client, token, ws_client::Settings::from_env()).await
 }
 
 async fn run_listener_loop(
   features: Arc<FeatureContext>,
   client: Arc<DiscordClient>,
   token: String,
-  options: Options,
   settings: ws_client::Settings,
 ) -> anyhow::Result<()> {
-  run_listener_loop_with_initial_backoff(features, client, token, options, settings, INITIAL_BACKOFF).await
+  run_listener_loop_with_initial_backoff(features, client, token, settings, INITIAL_BACKOFF).await
 }
 
 async fn run_listener_loop_with_initial_backoff(
   features: Arc<FeatureContext>,
   client: Arc<DiscordClient>,
   token: String,
-  options: Options,
   settings: ws_client::Settings,
   initial_backoff: Duration,
 ) -> anyhow::Result<()> {
   if !preflight(&client).await? {
     return Ok(());
   }
-  let mut backoff = initial_backoff;
+  let options = socket_options();
+  let mut backoff = Backoff::new(initial_backoff);
   loop {
     let url = match client.get_gateway_url().await {
       Ok(url) => url,
       Err(error) => {
         tracing::warn!(event = "discord_listener_connect_failed", error = %error);
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
+        backoff.wait().await;
         continue;
       }
     };
@@ -518,8 +509,7 @@ async fn run_listener_loop_with_initial_backoff(
       Ok(connection) => connection,
       Err(error) => {
         tracing::warn!(event = "discord_listener_connect_failed", error = %error);
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
+        backoff.wait().await;
         continue;
       }
     };
@@ -543,12 +533,11 @@ async fn run_listener_loop_with_initial_backoff(
       }
       Ok(ConnectionExit::Dropped { error, saw_ready }) => {
         tracing::warn!(event = "discord_listener_connection_dropped", error);
-        backoff = reconnect_backoff_after_drop(backoff, saw_ready, initial_backoff);
+        reconnect_backoff_after_drop(&mut backoff, saw_ready);
       }
       Err(error) => tracing::warn!(event = "discord_listener_connection_dropped", error = %error),
     }
-    tokio::time::sleep(backoff).await;
-    backoff = next_backoff(backoff);
+    backoff.wait().await;
   }
 }
 
@@ -747,8 +736,11 @@ fn heartbeat_delay(interval: Duration) -> anyhow::Result<Duration> {
   Ok(Duration::from_nanos(nanos))
 }
 
-fn reconnect_backoff_after_drop(backoff: Duration, saw_ready: bool, initial_backoff: Duration) -> Duration {
-  if saw_ready { initial_backoff } else { backoff }
+/// A connection that reached READY restarts the reconnect delay; one that never did keeps the delay it has.
+fn reconnect_backoff_after_drop(backoff: &mut Backoff, saw_ready: bool) {
+  if saw_ready {
+    backoff.reset();
+  }
 }
 
 #[cfg(test)]

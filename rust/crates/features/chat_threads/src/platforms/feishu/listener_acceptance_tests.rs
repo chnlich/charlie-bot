@@ -7,24 +7,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::channel_harness::read_points;
 use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
 use crate::listener::reply::stored_message_id;
 use crate::listener::turn;
 use crate::thread_base::ThreadAdapter;
-use crate::thread_entry::follow_wake_label;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_compat::http_client;
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
-use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{TaskProfile, UtcDateTime};
-use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_store::{CreateTask, TaskCaller};
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_store::listener_files;
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
@@ -33,7 +30,7 @@ use crate::platforms::feishu::api_base::ApiEndpoint;
 use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::event::{self, RECEIVE_EVENT};
 use crate::platforms::feishu::listener_intake::{backfill_on_connect, route_inbound};
-use crate::platforms::feishu::test_support::{Answer, Home, Stub, TEST_BACKEND, serve};
+use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 const TENANT: &str = "tk_synthetic";
@@ -129,92 +126,18 @@ async fn empty_stub() -> Stub {
   serve(|_| Answer::json(json!({"code": 0, "data": {}}))).await
 }
 
-/// A session that listens to no place yet.
-async fn plain_session(home: &Home, session_id: &str) {
-  let request = CreateTask {
-    request_id: format!("plain-{session_id}"),
-    task_parent_id: None,
-    profile: TaskProfile::Manager,
-    task: None,
-    name: Some(format!("session {session_id}")),
-    backend: Some(TEST_BACKEND.to_string()),
-    group: None,
-    session_id: Some(session_id.to_string()),
-  };
-  home.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("the session is created");
-}
-
 /// Writes the listener file of the whole group for `session_id`, with its top-level read point when given.
 async fn listen_group(home: &Home, session_id: &str, read_point: Option<&str>) {
-  plain_session(home, session_id).await;
-  let root = home_of(&home.features).expect("the home resolves");
-  let read_points = read_point.map(|point| BTreeMap::from([(String::new(), point.to_string())])).unwrap_or_default();
-  let file = ListenerFile { session_id: session_id.to_string(), label: "Feishu release room".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, FEISHU.name, GROUP_KEY, &file, &guard).expect("the group listener writes");
+  home.plain_session(session_id).await;
+  home.listen(&FEISHU, GROUP_KEY, session_id, "Feishu release room", read_points("", read_point)).await;
 }
 
 /// Writes the listener file of the topic `root` for `session_id`, with its read point when given, as an attach writes it.
 /// The session opened no `@` in the topic, so its roster does not gate the topic's messages.
 async fn listen_topic(home: &Home, session_id: &str, root: &str, read_point: Option<&str>) {
-  plain_session(home, session_id).await;
-  let file_root = home_of(&home.features).expect("the home resolves");
-  let read_points = read_point.map(|point| BTreeMap::from([(root.to_string(), point.to_string())])).unwrap_or_default();
-  let file = ListenerFile { session_id: session_id.to_string(), label: "Feishu topic".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&file_root, FEISHU.name, &format!("{GROUP_KEY}-{root}"), &file, &guard)
-    .expect("the topic listener writes");
-}
-
-/// The chat log of `session_id`, as one string.
-fn stored(home: &Home, session_id: &str) -> String {
-  home
-    .features
-    .store
-    .load_chat_events_sync(session_id)
-    .expect("the chat log reads")
-    .iter()
-    .map(|event| event.to_value().to_string())
-    .collect()
-}
-
-/// The stored event whose content ends with `text`: an arrival's content is its author's id, then the text.
-fn stored_event(home: &Home, session_id: &str, text: &str) -> Value {
-  home
-    .features
-    .store
-    .load_chat_events_sync(session_id)
-    .expect("the chat log reads")
-    .iter()
-    .map(|event| event.to_value())
-    .find(|value| value.get("content").and_then(Value::as_str).is_some_and(|content| content.ends_with(text)))
-    .unwrap_or_else(|| panic!("{text:?} is stored for {session_id}: {}", stored(home, session_id)))
-}
-
-/// Writes the manager run record of a turn that received `input_id`: the input is claimed, as a round claims it.
-fn receive_input(home: &Home, session_id: &str, run_id: &str, input_id: &str) {
-  let path = home.features.store.run_metadata_path(session_id, run_id);
-  std::fs::create_dir_all(path.parent().expect("the run record has a parent")).expect("the run directory");
-  let run = json!({
-    "id": run_id,
-    "session_id": session_id,
-    "kind": "manager_turn",
-    "input_event_ids": [input_id],
-    "started_at": UtcDateTime::now().to_str(),
-  });
-  std::fs::write(&path, run.to_string()).expect("the run record writes");
-}
-
-/// The pending follow wakes of `session_id`.
-async fn pending_follow_wakes(home: &Home, session_id: &str) -> usize {
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().expect("the trigger manager is registered");
-  manager
-    .list_triggers(session_id)
-    .await
-    .expect("the triggers list")
-    .iter()
-    .filter(|trigger| trigger.status == TriggerStatus::Pending && trigger.message == follow_wake_label(&FEISHU))
-    .count()
+  home.plain_session(session_id).await;
+  let key = format!("{GROUP_KEY}-{root}");
+  home.listen(&FEISHU, &key, session_id, "Feishu topic", read_points(root, read_point)).await;
 }
 
 /// One topic message in the Open API's `thread_messages` shape: its id, its create time, its topic thread and its text.
@@ -253,7 +176,7 @@ async fn a_group_listener_takes_top_level_posts_bot_posts_and_topic_replies_no_l
   for payload in &events {
     assert_eq!(route(&home, &stub, payload).await.as_deref(), Some("s-group"), "{payload}");
   }
-  let stored = stored(&home, "s-group");
+  let stored = home.stored("s-group");
   for text in ["top-level post", "bot post", "reply in an unlistened topic"] {
     assert!(stored.contains(text), "{text} lands in the group listener: {stored}");
   }
@@ -374,7 +297,7 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
 
   assert_eq!(route(&home, &stub, &own).await, None, "the session's own post never wakes it");
   assert_eq!(route(&home, &stub, &other).await.as_deref(), Some("s-group"));
-  let stored = stored(&home, "s-group");
+  let stored = home.stored("s-group");
   assert!(!stored.contains("my own reply"), "the session's own post is not taken: {stored}");
   assert!(stored.contains("another session's post"), "another session's post is taken: {stored}");
 }
@@ -389,7 +312,7 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
 
   assert_eq!(route(&home, &stub, &mention).await.as_deref(), Some("s-group"), "the listening session answers the @");
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
-  assert!(stored(&home, "s-group").contains("please answer"), "the @ lands in the listener");
+  assert!(home.stored("s-group").contains("please answer"), "the @ lands in the listener");
 }
 
 #[tokio::test]
@@ -423,8 +346,8 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
   let landed = backfill_on_connect(&home.features, client(&stub)).await.unwrap();
 
   assert_eq!(landed, 1, "only the topic whose newest message is in the window lands");
-  assert!(stored(&home, "s-recent").contains("recent reply"), "the recent topic is backfilled");
-  assert!(!stored(&home, "s-old").contains("old reply"), "a topic older than the window is not backfilled");
+  assert!(home.stored("s-recent").contains("recent reply"), "the recent topic is backfilled");
+  assert!(!home.stored("s-old").contains("old reply"), "a topic older than the window is not backfilled");
 }
 
 #[tokio::test]
@@ -450,8 +373,8 @@ async fn a_batch_of_topic_messages_arms_one_wake_and_an_own_post_arms_none() {
   ));
   assert_eq!(route(&home, &stub, &own).await, None);
 
-  assert_eq!(pending_follow_wakes(&home, "s-batch").await, 1, "a batch arms one wake");
-  assert_eq!(pending_follow_wakes(&home, "s-quiet").await, 0, "an own post arms no wake");
+  assert_eq!(home.pending_follow_wakes(&FEISHU, "s-batch").await, 1, "a batch arms one wake");
+  assert_eq!(home.pending_follow_wakes(&FEISHU, "s-quiet").await, 0, "an own post arms no wake");
 }
 
 #[tokio::test]
@@ -464,10 +387,10 @@ async fn a_bot_post_in_a_topic_no_person_wrote_in_stores_its_marker_and_is_a_ful
 
   assert_eq!(route(&home, &stub, &post).await.as_deref(), Some("s-alert"));
 
-  let stored_post = stored_event(&home, "s-alert", "alert fired");
+  let stored_post = home.stored_event("s-alert", "alert fired");
   assert_eq!(stored_post[FEISHU.name]["bot_id"], ALERT_APP, "the arrival stores the bot marker: {stored_post}");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
-  receive_input(&home, "s-alert", "run-alert", input_id);
+  home.receive_input("s-alert", "run-alert", input_id);
   let caller = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: "s-alert".to_string(),
@@ -492,9 +415,9 @@ async fn a_bot_post_in_a_topic_a_colleague_wrote_in_makes_the_run_read_only() {
   let post = app(message("om_synthetic_alert", &recent_millis(2), Some((ROOT, TOPIC_THREAD)), "alert fired", false));
   assert_eq!(route(&home, &stub, &post).await.as_deref(), Some("s-colleague"));
 
-  let stored_post = stored_event(&home, "s-colleague", "alert fired");
+  let stored_post = home.stored_event("s-colleague", "alert fired");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
-  receive_input(&home, "s-colleague", "run-colleague", input_id);
+  home.receive_input("s-colleague", "run-colleague", input_id);
   let caller = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: "s-colleague".to_string(),
@@ -520,7 +443,7 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
   })
   .await;
   home.features.startup.insert(ApiEndpoint(stub.base_url.clone())).expect("the endpoint inserts once");
-  plain_session(&home, "s-attach").await;
+  home.plain_session("s-attach").await;
 
   attach(&home.features, "s-attach", &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"), None, false)
     .await
@@ -549,6 +472,6 @@ async fn a_stored_topic_message_is_found_under_the_feishu_thread_key() {
 
   // The stored block names the topic by `root_id`, the key the Feishu listener reads the thread by. Its message id is
   // the composite of the create time and the Feishu message id, as the listener stores it.
-  let event = stored_event(&home, "s-key", "a stored topic reply");
+  let event = home.stored_event("s-key", "a stored topic reply");
   assert_eq!(stored_message_id(&FEISHU, &event, ROOT), Some(format!("{create_time}-{id}")));
 }

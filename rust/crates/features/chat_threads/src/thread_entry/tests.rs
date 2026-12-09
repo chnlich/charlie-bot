@@ -25,7 +25,7 @@ use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, Ut
 use charliebot_store::reply_order::Receipt;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::PendingTrigger;
-use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, StoreResult, Subscription, TaskCaller};
+use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, Subscription, TaskCaller};
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
@@ -36,6 +36,7 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use crate::channel_harness::RecordingExecutor;
 use crate::listener::place::ListenerPlace;
 use crate::listener::{arrival, attach};
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
@@ -273,30 +274,6 @@ fn register_fakechat(registry: &mut Registry) -> Result<(), RegistryError> {
   })?;
   registry.listener_platform("fakechat", Arc::new(FakeChatListener));
   Ok(())
-}
-
-/// Records each launch the dispatcher asks for, and launches nothing.
-#[derive(Default)]
-struct RecordingExecutor {
-  launches: Mutex<Vec<(String, Vec<Value>)>>,
-}
-
-impl DispatchExecutor for RecordingExecutor {
-  fn launch<'a>(
-    &'a self,
-    session_id: &'a str,
-    pending_inputs: &'a [charliebot_store::ChatEvent],
-    _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
-    Box::pin(async move {
-      self
-        .launches
-        .lock()
-        .expect("the launch log is never poisoned")
-        .push((session_id.to_string(), pending_inputs.iter().map(|event| event.to_value()).collect()));
-      Ok(None)
-    })
-  }
 }
 
 /// A store, trigger manager and dispatcher over a temporary home, with the fakechat slot registered.

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::listener::arrival::home_of;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -14,6 +13,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{Bot, DISCORD};
+use crate::listener::arrival::home_of;
 use crate::platforms::discord::discord_client::REQUIRED_PERMISSIONS;
 use crate::platforms::discord::discord_listener::summon_session_id;
 use crate::platforms::discord::test_support::{ALLOWED_PERSON, ALLOWED_USER, Home, Msg, TEST_TOKEN, snowflake};
@@ -45,16 +45,7 @@ fn thread_messages(home: &Home, messages: &[Msg]) {
 }
 
 async fn listen_channel(home: &Home, session_id: &str, read_points: BTreeMap<String, String>) {
-  let home_dir = home_of(&home.features).expect("the home resolves");
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(
-    &home_dir,
-    DISCORD.name,
-    &format!("{GUILD}-{PARENT}"),
-    &ListenerFile { session_id: session_id.to_string(), label: "Discord #general".to_string(), read_points },
-    &guard,
-  )
-  .expect("the channel listener writes");
+  home.listen(&DISCORD, &format!("{GUILD}-{PARENT}"), session_id, "Discord #general", read_points).await;
 }
 
 fn messages(read: &Value) -> &[Value] {
@@ -578,7 +569,7 @@ async fn read_with_url_refuses_hidden_channel_and_bad_link() {
 #[tokio::test]
 async fn read_on_a_non_discord_session_answers_409() {
   let home = Home::new_without_thread_runtime(true).await;
-  let session_id = home.plain_session("plain").await;
+  let session_id = home.plain_session("plain").await.id;
 
   let (status, body) = send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
 
@@ -730,7 +721,7 @@ async fn a_reply_rejects_a_null_thread_target() {
 #[tokio::test]
 async fn a_channel_listener_replies_in_a_missing_message_thread() {
   let home = Home::new(true).await;
-  let session_id = home.plain_session("channel-listener").await;
+  let session_id = home.plain_session("channel-listener").await.id;
   let root = snowflake(10);
   let root_message = json!({
     "id": root,
@@ -758,7 +749,7 @@ async fn a_channel_listener_replies_in_a_missing_message_thread() {
 #[tokio::test]
 async fn a_channel_listener_freshness_check_skips_the_root_but_refuses_an_unread_reply() {
   let home = Home::new(true).await;
-  let session_id = home.plain_session("channel-listener").await;
+  let session_id = home.plain_session("channel-listener").await.id;
   let root = snowflake(10);
   let reply = snowflake(11);
   let root_message = json!({

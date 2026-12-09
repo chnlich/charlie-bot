@@ -9,14 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::listener::backfill::{self, BACKFILL_WINDOW_MILLIS};
+use crate::listener::backfill;
+use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
-use crate::thread_base::{ThreadAdapter, ThreadReplyError, archived_for_follow};
+use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
 
 use crate::platforms::feishu::adapter::{self, Bot, FeishuThreadAdapter, composite_id, rfc3339_of_millis};
@@ -104,11 +104,7 @@ pub async fn backfill_on_connect(features: &Arc<FeatureContext>, client: FeishuC
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(FeishuThreadAdapter::with_client(Bot::new(Arc::clone(features), api_base_of(features)), client.clone()));
   let mut places = backfill::catch_up_listened_threads(&adapter, features).await?;
-  let home = arrival::home_of(features)?;
-  for (key, file) in listener_files::list_listeners(&home, FEISHU.name)? {
-    if (FEISHU.listener.origin_of_key)(&key).is_some() {
-      continue;
-    }
+  for (key, file) in catch_up::channel_listeners(features, &FEISHU)? {
     if catch_up_chat(&client, &adapter, features, &key, &file).await? > 0 {
       places += 1;
     }
@@ -145,23 +141,14 @@ async fn catch_up_chat(
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
-  let Some(meta) = features.store.get_session(&file.session_id).await? else {
-    return Ok(0);
-  };
-  if archived_for_follow(features, &meta).await? {
-    tracing::info!(event = "feishu_follow_skipped_archived", session = %file.session_id, place = key);
+  if !catch_up::takes_catch_up(features, &FEISHU, key, file).await? {
     return Ok(0);
   }
   let parts = split_key(key, 2)
     .ok_or_else(|| ThreadReplyError::failure(format!("the Feishu chat listener key {key} names no chat")))?;
   let (tenant_key, chat_id) = (parts[0], parts[1]);
-  let now_millis = (UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000) as i64;
-  let window_start = now_millis - BACKFILL_WINDOW_MILLIS;
-  let floor_millis = file
-    .read_points
-    .get("")
-    .and_then(|point| FEISHU.id_key.epoch_millis(point))
-    .map_or(window_start, |point| point.min(window_start));
+  let window_start = catch_up::window_start(catch_up::now_millis());
+  let floor_millis = catch_up::floor_millis(&FEISHU, file, window_start);
   // The group's messages newest first: the walk stops at the first message older than the floor.
   let mut window: Vec<Value> = Vec::new();
   let mut page_token: Option<String> = None;
@@ -202,19 +189,17 @@ async fn catch_up_chat(
       landed += 1;
     }
   }
-  topics.extend(arrival::threads_with_taken_replies(file));
-  for topic in topics {
-    let origin = json!({(TENANT_KEY): tenant_key, (CHAT_ID): chat_id, (ROOT_ID): topic, (THREAD_ID): Value::Null});
-    // A topic with its own listener is that listener's to catch up; only the group's own topics catch up here.
-    let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
-      continue;
-    };
-    if target.key != key {
-      continue;
-    }
-    landed += backfill::catch_up_target(adapter, features, &target, &origin).await?;
-  }
-  Ok(landed)
+  let topics_landed = catch_up::catch_up_threads(
+    adapter,
+    features,
+    &FEISHU,
+    key,
+    file,
+    topics,
+    |topic| json!({(TENANT_KEY): tenant_key, (CHAT_ID): chat_id, (ROOT_ID): topic, (THREAD_ID): Value::Null}),
+  )
+  .await?;
+  Ok(landed + topics_landed)
 }
 
 /// A string field of a list item, which a listed message always names.

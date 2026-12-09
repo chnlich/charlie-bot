@@ -6,15 +6,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::listener::backfill::{self, BACKFILL_WINDOW_MILLIS};
+use crate::listener::backfill;
+use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
-use crate::thread_base::{ThreadAdapter, ThreadReplyError, archived_for_follow, arm_follow_trigger};
+use crate::thread_base::{ThreadAdapter, ThreadReplyError, arm_follow_trigger};
 use crate::thread_entry::ThreadMessage;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -193,11 +193,7 @@ pub async fn backfill_on_connect(
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   let mut places = backfill::catch_up_listened_threads(&adapter, features).await?;
-  let home = arrival::home_of(features)?;
-  for (key, file) in listener_files::list_listeners(&home, PLATFORM)? {
-    if (SLACK.listener.origin_of_key)(&key).is_some() {
-      continue;
-    }
+  for (key, file) in catch_up::channel_listeners(features, &SLACK)? {
     if catch_up_channel(&client, &adapter, features, &key, &file).await? > 0 {
       places += 1;
     }
@@ -223,8 +219,7 @@ pub async fn catch_up_session(features: &Arc<FeatureContext>, session_id: &str) 
 }
 
 /// The catch-up of one channel listener. Its top-level posts after the read point land, and every thread the window
-/// covers catches up from its own read point (`catch_up_target`). The window is the last 7 days, widened to the read
-/// point when that is older. Returns the count of messages landed.
+/// covers catches up from its own read point (`catch_up::catch_up_threads`). Returns the count of messages landed.
 async fn catch_up_channel(
   client: &SlackClient,
   adapter: &Arc<dyn ThreadAdapter>,
@@ -232,24 +227,15 @@ async fn catch_up_channel(
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
-  let Some(meta) = features.store.get_session(&file.session_id).await? else {
-    return Ok(0);
-  };
-  if archived_for_follow(features, &meta).await? {
-    tracing::info!(event = "slack_follow_skipped_archived", session = %file.session_id, place = key);
+  if !catch_up::takes_catch_up(features, &SLACK, key, file).await? {
     return Ok(0);
   }
   let parts = split_key(key, 2)
     .ok_or_else(|| ThreadReplyError::failure(format!("the Slack channel listener key {key} names no channel")))?;
   let (team_id, channel_id) = (parts[0], parts[1]);
-  let now_millis = (UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000) as i64;
-  let window_start = now_millis - BACKFILL_WINDOW_MILLIS;
+  let window_start = catch_up::window_start(catch_up::now_millis());
   let top_point = file.read_points.get("").cloned();
-  let oldest_millis = top_point
-    .as_deref()
-    .and_then(|point| SLACK.id_key.epoch_millis(point))
-    .map_or(window_start, |point| point.min(window_start));
-  let oldest = format!("{}.000000", oldest_millis / 1000);
+  let oldest = format!("{}.000000", catch_up::floor_millis(&SLACK, file, window_start) / 1000);
   let mut history = client.get_channel_history(channel_id, &oldest).await.map_err(ThreadReplyError::failure)?;
   history.sort_by(|a, b| {
     let a = a.get("ts").and_then(Value::as_str).unwrap_or_default();
@@ -273,19 +259,17 @@ async fn catch_up_channel(
       threads.insert(ts.to_string());
     }
   }
-  threads.extend(arrival::threads_with_taken_replies(file));
-  for thread in threads {
-    let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread});
-    // A thread with its own listener is that listener's to catch up; only the channel's own threads catch up here.
-    let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
-      continue;
-    };
-    if target.key != key {
-      continue;
-    }
-    landed += backfill::catch_up_target(adapter, features, &target, &origin).await?;
-  }
-  Ok(landed)
+  let threads_landed = catch_up::catch_up_threads(
+    adapter,
+    features,
+    &SLACK,
+    key,
+    file,
+    threads,
+    |thread| json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread}),
+  )
+  .await?;
+  Ok(landed + threads_landed)
 }
 
 fn required_text<'a>(event: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError> {

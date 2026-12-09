@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::listener::arrival::SENDER_USER_ID;
-use crate::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
+use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
 use anyhow::{Context, Result, bail};
-use charliebot_compat::ws_client::{self, Message, Options, Receiver, Sender, WEBSOCKETS_16_DEFAULTS};
+use charliebot_compat::ws_client::{self, Message, Receiver, Sender};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_registry::FeatureContext;
 use charliebot_triggers::triggers::TriggerManager;
@@ -158,25 +158,18 @@ async fn run_listener_loop_with_initial_backoff(
   ws_settings: ws_client::Settings,
   initial_backoff: Duration,
 ) -> Result<()> {
-  let mut backoff = initial_backoff;
-  let options = Options {
-    open_timeout: WEBSOCKETS_16_DEFAULTS.open_timeout,
-    close_timeout: Some(CLOSE_TIMEOUT),
-    max_size: None,
-    ping_interval: WEBSOCKETS_16_DEFAULTS.ping_interval,
-    ping_timeout: WEBSOCKETS_16_DEFAULTS.ping_timeout,
-  };
+  let mut backoff = Backoff::new(initial_backoff);
+  let options = socket_options();
   loop {
     let url = match client.open_connection().await {
       Ok(url) => url,
       Err(error) => {
         tracing::warn!(event = "slack_listener_connect_failed", error = %error);
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
+        backoff.wait().await;
         continue;
       }
     };
-    backoff = initial_backoff;
+    backoff.reset();
 
     match ws_client::connect(&url, &options, &ws_settings).await {
       Ok((sender, receiver)) => {
@@ -191,8 +184,7 @@ async fn run_listener_loop_with_initial_backoff(
       }
     }
 
-    tokio::time::sleep(backoff).await;
-    backoff = next_backoff(backoff);
+    backoff.wait().await;
   }
 }
 

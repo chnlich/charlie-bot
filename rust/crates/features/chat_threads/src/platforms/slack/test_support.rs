@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::{HashSet, VecDeque};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,25 +15,18 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, serve};
-use charliebot_core::config::BackendOption;
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_registry::colleague_gate::WakeGate;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
-use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::{CreateTask, Store, TaskCaller};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_store::TaskCaller;
+use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
-use serde_json::{Map, Value, json};
-use tempfile::TempDir;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
+use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::slack::slack_client::SlackClient;
+use crate::platforms::slack::thread_contract::SLACK;
 
 /// A wake gate that reads Slack through the given fake client, so the production wake check runs against the fake. Its
 /// check applies the same follow-label test as the production gate.
@@ -52,40 +46,6 @@ impl WakeGate for FixedClientWakeGate {
   }
 }
 
-/// The pending inputs that every manager wake hands to an agent executor.
-#[derive(Default)]
-pub(crate) struct RecordingExecutor {
-  pub launches: Mutex<Vec<(String, Vec<Value>)>>,
-}
-
-impl DispatchExecutor for RecordingExecutor {
-  fn launch<'a>(
-    &'a self,
-    session_id: &'a str,
-    pending_inputs: &'a [charliebot_store::ChatEvent],
-    _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
-    Box::pin(async move {
-      self
-        .launches
-        .lock()
-        .expect("the test launch log is never poisoned")
-        .push((session_id.to_string(), pending_inputs.iter().map(|event| event.to_value()).collect()));
-      Ok(None)
-    })
-  }
-}
-
-/// A store, dispatcher, trigger manager and config over a temporary synthetic home.
-pub(crate) struct Home {
-  _dir: TempDir,
-  pub features: Arc<FeatureContext>,
-  pub executor: Arc<RecordingExecutor>,
-  owner_dms: Arc<Mutex<Vec<String>>>,
-}
-
-pub(crate) struct RecordedOwnerDms(Arc<Mutex<Vec<String>>>);
-
 /// A Slack ts at the current time plus `offset` in its six fraction digits. The backfill window reads a thread's newest
 /// message as its time, so a backfill test whose thread must be taken names its replies with this.
 pub(crate) fn recent_ts(offset: u32) -> String {
@@ -94,151 +54,67 @@ pub(crate) fn recent_ts(offset: u32) -> String {
   format!("{secs}.{offset:06}")
 }
 
-pub(crate) fn record_owner_dm<'a>(
-  features: &'a FeatureContext,
-  text: &'a str,
-) -> BoxFuture<'a, anyhow::Result<String>> {
-  Box::pin(async move {
-    features
-      .startup
-      .require::<RecordedOwnerDms>()?
-      .0
-      .lock()
-      .expect("the owner DM recorder is never poisoned")
-      .push(text.to_string());
-    Ok("synthetic-owner-dm-ts".to_string())
-  })
-}
-
 /// The Slack package's registration with the owner DM recorder, so a test reads the DMs the gate sends.
-pub(crate) fn register_for_test(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_for_test(registry: &mut Registry) -> Result<(), RegistryError> {
   crate::platforms::slack::entry::register_with_owner_dm(registry, record_owner_dm)
 }
 
+/// The Slack test home: the channel harness with the Slack package registered, and the thread listener helpers.
+pub(crate) struct Home(ChannelHome);
+
+impl Deref for Home {
+  type Target = ChannelHome;
+
+  fn deref(&self) -> &ChannelHome {
+    &self.0
+  }
+}
+
 impl Home {
+  /// A home with the Slack config (one allowed user and one colleague), the Slack credentials, and task dispatch.
   pub(crate) fn new() -> Self {
-    let dir = tempfile::tempdir().expect("the synthetic home exists");
-    std::fs::write(
-      dir.path().join("config.yaml"),
-      "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n  colleague_user_ids:\n    - U_COLLEAGUE\n",
-    )
-    .expect("the synthetic config writes");
-    std::fs::write(
-      dir.path().join("credentials.yaml"),
-      "slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n",
-    )
-    .expect("the synthetic credentials write");
-    // A running home has its sessions directory from server start; the thread backfill reads it on every connect.
-    std::fs::create_dir_all(dir.path().join("sessions")).expect("the synthetic sessions directory exists");
-
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
-    registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
-    registry.register_package("features.slack", register_for_test).expect("the Slack package registers");
-    let registry = Arc::new(registry);
-    let mut loaded = registry.load_config(dir.path()).expect("the synthetic Slack config loads");
-    loaded.backends.options.push(BackendOption {
-      id: "synthetic-slack".to_string(),
-      label: "Synthetic Slack".to_string(),
-      model: "synthetic-model".to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: "synthetic".to_string(),
-      type_fields: Default::default(),
-      visible: true,
-    });
-    loaded.backends.calls = [(
-      charliebot_core::config::CallClass::NewSession,
-      charliebot_core::config::CallTarget::Backend("synthetic-slack".to_string()),
-    )]
-    .into_iter()
-    .collect();
-    let config_reload = loaded.clone();
-    let config = Arc::new(HotReload::new(
-      loaded.config_file(),
-      "slack_test_config_reload_failed",
-      Box::new(move || Ok(config_reload.clone())),
-    ));
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-    );
-    let credential_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join("credentials.yaml"),
-      "slack_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let owner_dms = Arc::new(Mutex::new(Vec::new()));
-    let startup = Arc::new(StartupState::default());
-    startup.insert(RecordedOwnerDms(Arc::clone(&owner_dms))).expect("the owner DM recorder inserts once");
-    let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
-
-    let executor = Arc::new(RecordingExecutor::default());
-    features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("task completion inserts once");
-    let completion = features.startup.require::<TaskCompletion>().expect("task completion is present");
-    let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-    let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
-    let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run);
-    let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
-    dispatcher.set_executor(Some(dyn_executor));
-    features.startup.insert(dispatcher).expect("dispatcher inserts once");
-    features
-      .startup
-      .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
-      .expect("trigger manager inserts once");
-
-    Self { _dir: dir, features, executor, owner_dms }
+    Self(ChannelHome::new(HomeSpec {
+      config: "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n  colleague_user_ids:\n    - U_COLLEAGUE\n"
+        .to_string(),
+      credentials: Some("slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n".to_string()),
+      package: "features.slack",
+      register: register_for_test,
+      backend: "synthetic-slack",
+      route_sessions: true,
+      dispatch: true,
+      caller: TaskCaller::System,
+    }))
   }
 
+  /// A Slack thread session that listens to its thread `thread_ts` (channel `C_TEST` of `T_TEST`), as the summon path
+  /// does.
   pub(crate) async fn thread_session(&self, session_id: &str, thread_ts: &str) -> SessionMetadata {
-    let request = CreateTask {
-      request_id: format!("slack-thread-{session_id}"),
-      task_parent_id: None,
-      profile: TaskProfile::Manager,
-      task: None,
-      name: Some(format!("Slack session {session_id}")),
-      backend: None,
-      group: None,
-      session_id: Some(session_id.to_string()),
-    };
-    let slots = Map::from_iter([(
-      "slack_origin".to_string(),
-      json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": thread_ts}),
-    )]);
-    let meta =
-      self.features.store.create_task(request, TaskCaller::System, slots).await.expect("the thread session creates");
-    // The summon that starts a thread session listens to its thread, as the summon path does.
+    let origin = json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": thread_ts});
+    let meta = self.origin_session(&SLACK, session_id, origin).await;
     self.listen_thread(session_id, thread_ts, None).await;
     meta
   }
 
   /// The listener file of the Slack thread `thread_ts` (channel `C_TEST` of `T_TEST`) for the session, read up to `point`.
   pub(crate) async fn listen_thread(&self, session_id: &str, thread_ts: &str, point: Option<&str>) {
-    let home = crate::listener::arrival::home_of(&self.features).expect("the home resolves");
-    let file = ListenerFile {
-      session_id: session_id.to_string(),
-      label: format!("Slack thread {thread_ts}"),
-      read_points: point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default(),
-    };
-    let guard = self.features.store.control_lock().await;
-    listener_files::write_listener(&home, "slack", &format!("T_TEST-C_TEST-{thread_ts}"), &file, &guard)
-      .expect("the listener file writes");
+    let read_points =
+      point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default();
+    self
+      .listen(
+        &SLACK,
+        &format!("T_TEST-C_TEST-{thread_ts}"),
+        session_id,
+        &format!("Slack thread {thread_ts}"),
+        read_points,
+      )
+      .await;
   }
 
   /// The read point of the Slack thread `thread_ts` as its listener file holds it.
   pub(crate) fn read_point(&self, thread_ts: &str) -> Option<String> {
-    let home = crate::listener::arrival::home_of(&self.features).expect("the home resolves");
-    listener_files::read_listener(&home, "slack", &format!("T_TEST-C_TEST-{thread_ts}"))
-      .expect("the listener file reads")
+    self
+      .listener(&SLACK, &format!("T_TEST-C_TEST-{thread_ts}"))
       .and_then(|file| file.read_points.get(thread_ts).cloned())
-  }
-
-  pub(crate) fn launches(&self) -> Vec<(String, Vec<Value>)> {
-    self.executor.launches.lock().expect("the test launch log is never poisoned").clone()
-  }
-
-  pub(crate) fn owner_dms(&self) -> Vec<String> {
-    self.owner_dms.lock().expect("the owner DM recorder is never poisoned").clone()
   }
 }
 

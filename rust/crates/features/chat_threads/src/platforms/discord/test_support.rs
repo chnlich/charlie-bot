@@ -2,27 +2,19 @@
 //! temporary home with this package registered. The client runs over real HTTP, so each request it sends is recorded.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::listener::arrival;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, StartupState};
-use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::{CreateTask, Store, TaskCaller};
-
-use crate::platforms::discord::thread_contract::DISCORD;
+use charliebot_store::TaskCaller;
 use serde_json::{Map, Value, json};
-use tempfile::TempDir;
+
+use crate::channel_harness::{ChannelHome, HomeSpec};
+use crate::platforms::discord::thread_contract::DISCORD;
 
 /// One request a fake Discord server received.
 #[derive(Clone, Debug)]
@@ -247,95 +239,43 @@ impl FakeDiscord {
   }
 }
 
-/// A store-backed feature context over a temporary home, with this package registered and a fake Discord server.
+/// A channel-harness home with this package registered, and a fake Discord server behind its API endpoint.
 pub struct Home {
-  _dir: TempDir,
-  pub features: Arc<FeatureContext>,
+  home: ChannelHome,
   pub api: String,
   pub discord: Arc<Mutex<FakeDiscord>>,
 }
 
-#[derive(Clone, Copy)]
-enum ListenerRuntime {
-  Full,
-  None,
+impl Deref for Home {
+  type Target = ChannelHome;
+
+  fn deref(&self) -> &ChannelHome {
+    &self.home
+  }
 }
 
 impl Home {
   /// A home whose config allows `ALLOWED_USER` and whose credentials hold `TEST_TOKEN` when `token`.
   pub async fn new(token: bool) -> Self {
-    Self::create_home(token, ListenerRuntime::Full).await
+    Self::create_home(token, true).await
   }
 
   /// A home for listener cases with no followed sessions or task dispatch.
   pub async fn new_without_thread_runtime(token: bool) -> Self {
-    Self::create_home(token, ListenerRuntime::None).await
+    Self::create_home(token, false).await
   }
 
-  async fn create_home(token: bool, runtime: ListenerRuntime) -> Self {
-    let dir = tempfile::tempdir().expect("temporary directory exists");
-    fs::write(
-      dir.path().join(CONFIG_FILENAME),
-      format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
-    )
-    .expect("the config writes");
-    if token {
-      fs::write(dir.path().join(CREDENTIALS_FILENAME), format!("discord:\n  bot_token: {TEST_TOKEN}\n"))
-        .expect("the credentials write");
-    }
-    let mut registry = Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
-    registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
-    registry
-      .register_package("features.discord", crate::platforms::discord::register)
-      .expect("the discord package registers");
-    let registry = Arc::new(registry);
-    let config_home = dir.path().to_path_buf();
-    let config_registry = Arc::clone(&registry);
-    let config = Arc::new(HotReload::new(
-      dir.path().join(CONFIG_FILENAME),
-      "discord_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join(CREDENTIALS_FILENAME),
-      "discord_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let mut loaded = registry.load_config(dir.path()).expect("the synthetic config loads");
-    loaded.backends.options.push(BackendOption {
-      id: FIXTURE_BACKEND.to_string(),
-      label: "Synthetic fixture".to_string(),
-      model: "synthetic-model".to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: "synthetic".to_string(),
-      type_fields: Default::default(),
-      visible: true,
+  async fn create_home(token: bool, dispatch: bool) -> Self {
+    let home = ChannelHome::new(HomeSpec {
+      config: format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
+      credentials: token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n")),
+      package: "features.discord",
+      register: crate::platforms::discord::register,
+      backend: FIXTURE_BACKEND,
+      route_sessions: true,
+      dispatch,
+      caller: TaskCaller::Operator,
     });
-    loaded.backends.calls = [(
-      charliebot_core::config::CallClass::NewSession,
-      charliebot_core::config::CallTarget::Backend(FIXTURE_BACKEND.to_string()),
-    )]
-    .into_iter()
-    .collect();
-    fs::create_dir_all(loaded.sessions_dir()).expect("the synthetic sessions directory exists");
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-    );
-    let startup = StartupState::default();
-    let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
-    features.registry.bind_feature_context(&features).expect("the registry binds its feature context once");
-    if matches!(runtime, ListenerRuntime::Full) {
-      crate::test_support::install_test_dispatcher(&features);
-    }
-    if matches!(runtime, ListenerRuntime::Full) {
-      features
-        .startup
-        .insert(Arc::new(charliebot_triggers::triggers::TriggerManager::new(Arc::clone(&features))))
-        .expect("the trigger manager inserts once");
-    }
     let fake_discord = FakeDiscord {
       channels: HashMap::new(),
       channel_objects: HashMap::new(),
@@ -356,11 +296,12 @@ impl Home {
     let discord = Arc::new(Mutex::new(fake_discord));
     let fake = Arc::clone(&discord);
     let api = serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request)).await;
-    features
+    home
+      .features
       .startup
       .insert(crate::platforms::discord::api_base::ApiEndpoint(api.clone()))
       .expect("the endpoint inserts once");
-    Self { _dir: dir, features, api, discord }
+    Self { home, api, discord }
   }
 
   /// The routes of this package, answering on the fake's API base.
@@ -371,81 +312,22 @@ impl Home {
   /// A Discord-origin manager session `session_id` (or a generated id) listening to `thread`, with an optional read
   /// point. A summon claims its thread's listener, so the session always holds the thread's file.
   pub async fn thread_session(&self, session_id: &str, origin: Value, read_point: Option<&str>) -> String {
-    let mut slots = Map::new();
-    slots.insert("discord_origin".to_string(), origin.clone());
-    let meta = self.create(session_id, "discord session", slots).await;
-    let home = arrival::home_of(&self.features).expect("the home resolves");
+    let slots = Map::from_iter([("discord_origin".to_string(), origin.clone())]);
+    let meta = self.create_session(session_id, "discord session", slots).await;
     let key = (DISCORD.listener.key_of)(&origin).expect("the origin names a place");
     let thread = (DISCORD.listener.thread_of)(&origin).expect("the origin names a thread");
     let read_points =
       read_point.map_or_else(BTreeMap::new, |read_point| BTreeMap::from([(thread, read_point.to_string())]));
-    let file = ListenerFile { session_id: meta.id.clone(), label: "discord session".to_string(), read_points };
-    let guard = self.features.store.control_lock().await;
-    listener_files::write_listener(&home, DISCORD.name, &key, &file, &guard).expect("the listener file writes");
+    self.listen(&DISCORD, &key, &meta.id, "discord session", read_points).await;
     meta.id
   }
 
   /// The read point of the session's thread as its listener file holds it; None when the file or the point is absent.
   pub async fn read_point(&self, session_id: &str) -> Option<String> {
-    let meta =
-      self.features.store.get_session(session_id).await.expect("the metadata reads").expect("the session exists");
-    let origin = meta.extra("discord_origin").filter(|origin| !origin.is_null())?.clone();
-    arrival::read_point(&self.features, &DISCORD, &origin).expect("the read point reads")
+    self.origin_read_point(&DISCORD, session_id).await
   }
 
-  /// A manager session with no Discord origin.
-  pub async fn plain_session(&self, name: &str) -> String {
-    self.create(&format!("plain-{name}"), name, Map::new()).await.id
-  }
-
-  async fn create(&self, session_id: &str, name: &str, slots: Map<String, Value>) -> SessionMetadata {
-    let request = CreateTask {
-      request_id: format!("root-{session_id}"),
-      task_parent_id: None,
-      profile: TaskProfile::Manager,
-      task: None,
-      name: Some(name.to_string()),
-      // No backend runs in these tests, so the session names one the config does not define.
-      backend: Some(FIXTURE_BACKEND.to_string()),
-      group: None,
-      session_id: Some(session_id.to_string()),
-    };
-    self.features.store.create_task(request, TaskCaller::Operator, slots).await.expect("the session is created")
-  }
-
-  /// One chat event appended, returned with its stamped id.
-  pub async fn append(&self, session_id: &str, event: Value) -> Value {
-    self.features.store.persist_and_broadcast(session_id, event).await.expect("the chat event appends").to_value()
-  }
-
-  /// The manager run record the order rule reads: `run_id` received `input_event_ids` at `started_at`.
-  pub fn launch_run(&self, session_id: &str, run_id: &str, input_event_ids: &[&str], started_at: &str) {
-    let run_path = self.features.store.run_metadata_path(session_id, run_id);
-    fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-    let run = json!({
-      "id": run_id,
-      "session_id": session_id,
-      "kind": "manager_turn",
-      "input_event_ids": input_event_ids,
-      "started_at": started_at,
-    });
-    fs::write(&run_path, run.to_string()).expect("run record");
-  }
-
-  /// The session's chat events in log order.
-  pub fn events(&self, session_id: &str) -> Vec<Value> {
-    self
-      .features
-      .store
-      .load_chat_events_sync(session_id)
-      .expect("the chat log reads")
-      .iter()
-      .map(charliebot_store::ChatEvent::to_value)
-      .collect()
-  }
-
-  /// The session's metadata as the store reads it.
-  /// The fake's recorded state.
+  /// The recorded state of the fake Discord server.
   pub fn fake(&self) -> std::sync::MutexGuard<'_, FakeDiscord> {
     self.discord.lock().expect("the fake lock is never poisoned")
   }

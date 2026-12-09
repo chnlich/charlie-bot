@@ -6,6 +6,7 @@ use http::StatusCode;
 use serde_json::json;
 
 use super::*;
+use crate::listener_connection::CLOSE_TIMEOUT;
 use crate::platforms::slack::test_support::{FakeApi, FixedClientWakeGate, Home, SocketPlan, recent_ts};
 use crate::platforms::slack::thread_adapter::ACCEPTANCE_REACTION;
 use crate::thread_entry::ThreadMessage;

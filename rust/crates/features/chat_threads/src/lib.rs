@@ -6,6 +6,8 @@
 mod api;
 pub mod archive_policy;
 pub mod backfill;
+#[cfg(test)]
+mod channel_harness;
 pub mod channel_service;
 pub mod config;
 pub mod driver;
@@ -20,6 +22,7 @@ pub mod summon_backlog;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod thread_base;
+mod thread_contract;
 pub mod thread_entry;
 mod thread_event;
 mod thread_message;

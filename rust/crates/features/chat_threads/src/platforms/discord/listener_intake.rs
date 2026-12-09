@@ -10,15 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::listener::backfill::{self, BACKFILL_WINDOW_MILLIS};
+use crate::listener::backfill;
+use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
-use crate::thread_base::{ThreadAdapter, ThreadReplyError, archived_for_follow};
+use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
 use anyhow::Context;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
 
 use crate::platforms::discord::config::DiscordConfig;
@@ -143,11 +143,7 @@ pub async fn backfill_on_connect(
   client: &DiscordClient,
 ) -> Result<usize, ThreadReplyError> {
   let mut places = backfill::catch_up_listened_threads(adapter, features).await?;
-  let home = arrival::home_of(features)?;
-  for (key, file) in listener_files::list_listeners(&home, DISCORD.name)? {
-    if (DISCORD.listener.origin_of_key)(&key).is_some() {
-      continue;
-    }
+  for (key, file) in catch_up::channel_listeners(features, &DISCORD)? {
     if catch_up_channel(client, adapter, features, &key, &file).await? > 0 {
       places += 1;
     }
@@ -176,9 +172,7 @@ pub async fn catch_up_session(
 }
 
 /// The catch-up of one channel listener. The channel's top-level posts after its read point land, and every thread the
-/// window covers catches up from its own read point. The window is the last 7 days, widened to the read point when that
-/// is older. A thread counts when its newest message is in the window (the starter message's `thread.last_message_id`).
-/// Returns the count of messages landed.
+/// window covers catches up from its own read point (`catch_up::catch_up_threads`). Returns the count of messages landed.
 async fn catch_up_channel(
   client: &DiscordClient,
   adapter: &Arc<dyn ThreadAdapter>,
@@ -186,11 +180,7 @@ async fn catch_up_channel(
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
-  let Some(meta) = features.store.get_session(&file.session_id).await? else {
-    return Ok(0);
-  };
-  if archived_for_follow(features, &meta).await? {
-    tracing::info!(event = "discord_follow_skipped_archived", session = %file.session_id, place = key);
+  if !catch_up::takes_catch_up(features, &DISCORD, key, file).await? {
     return Ok(0);
   }
   let parts = split_key(key, 2)
@@ -198,13 +188,9 @@ async fn catch_up_channel(
   let (guild_id, channel_id) = (parts[0], parts[1]);
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-  let now_millis = (UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000) as i64;
-  let window_start = now_millis - BACKFILL_WINDOW_MILLIS;
+  let window_start = catch_up::window_start(catch_up::now_millis());
   let top_point = file.read_points.get("").cloned();
-  let floor_millis = top_point
-    .as_deref()
-    .and_then(|point| DISCORD.id_key.epoch_millis(point))
-    .map_or(window_start, |point| point.min(window_start));
+  let floor_millis = catch_up::floor_millis(&DISCORD, file, window_start);
   let history = client
     .messages_after(channel_id, &IdOrdering::snowflake_at(floor_millis))
     .await
@@ -231,22 +217,14 @@ async fn catch_up_channel(
       }
     }
   }
-  threads.extend(arrival::threads_with_taken_replies(file));
-  for thread in threads {
-    let origin = json!({
+  let threads_landed = catch_up::catch_up_threads(adapter, features, &DISCORD, key, file, threads, |thread| {
+    json!({
       (GUILD_ID): guild_id,
       (PARENT_CHANNEL_ID): channel_id,
       (THREAD_ID): thread,
       (CHANNEL_ID): thread,
-    });
-    // A thread with its own listener is that listener's to catch up; only the channel's own threads catch up here.
-    let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
-      continue;
-    };
-    if target.key != key {
-      continue;
-    }
-    landed += backfill::catch_up_target(adapter, features, &target, &origin).await?;
-  }
-  Ok(landed)
+    })
+  })
+  .await?;
+  Ok(landed + threads_landed)
 }

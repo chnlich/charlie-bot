@@ -4,9 +4,9 @@
 //! answers the fake serves. Snowflakes that the backfill window reads are the current time (`recent_snowflake`); the
 //! places an old message sits in are fixed ids from 2021, which the window does not reach.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::channel_harness::read_points;
 use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
@@ -17,12 +17,8 @@ use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
-use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{TaskProfile, UtcDateTime};
-use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_store::{CreateTask, TaskCaller};
-use charliebot_triggers::triggers::TriggerManager;
-use serde_json::{Map, Value, json};
+use charliebot_store::listener_files;
+use serde_json::{Value, json};
 
 use crate::platforms::discord::discord_client::{DiscordClient, nonce_of};
 use crate::platforms::discord::discord_listener::{handle_message_create, listener_adapter};
@@ -67,41 +63,17 @@ fn describe_places(home: &Home) {
   }
 }
 
-/// A session that listens to no place yet.
-async fn plain_session(home: &Home, session_id: &str) {
-  let request = CreateTask {
-    request_id: format!("plain-{session_id}"),
-    task_parent_id: None,
-    profile: TaskProfile::Manager,
-    task: None,
-    name: Some(format!("session {session_id}")),
-    backend: None,
-    group: None,
-    session_id: Some(session_id.to_string()),
-  };
-  home.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("the session is created");
-}
-
 /// Writes the listener file of `thread` for `session_id`, with its read point when given, as an attach writes it. The
 /// session opened no `@` in the thread, so its roster does not gate the thread's messages.
 async fn listen_thread(home: &Home, session_id: &str, thread: &str, read_point: Option<&str>) {
-  plain_session(home, session_id).await;
-  let root = home_of(&home.features).expect("the home resolves");
-  let read_points =
-    read_point.map(|point| BTreeMap::from([(thread.to_string(), point.to_string())])).unwrap_or_default();
-  let file = ListenerFile { session_id: session_id.to_string(), label: "Discord thread".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, DISCORD.name, &format!("{CHANNEL_KEY}-{thread}"), &file, &guard)
-    .expect("the thread listener writes");
+  home.plain_session(session_id).await;
+  let key = format!("{CHANNEL_KEY}-{thread}");
+  home.listen(&DISCORD, &key, session_id, "Discord thread", read_points(thread, read_point)).await;
 }
 
 /// Writes the listener file of the whole `PARENT` channel for `session_id`, with its top-level read point when given.
 async fn listen_channel(home: &Home, session_id: &str, read_point: Option<&str>) {
-  let root = home_of(&home.features).expect("the home resolves");
-  let read_points = read_point.map(|point| BTreeMap::from([(String::new(), point.to_string())])).unwrap_or_default();
-  let file = ListenerFile { session_id: session_id.to_string(), label: "Discord #general".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, DISCORD.name, CHANNEL_KEY, &file, &guard).expect("the channel listener writes");
+  home.listen(&DISCORD, CHANNEL_KEY, session_id, "Discord #general", read_points("", read_point)).await;
 }
 
 /// A `MESSAGE_CREATE` payload in a channel or thread: the author, whether it is a bot, and the text.
@@ -130,62 +102,11 @@ async fn handle(home: &Home, payload: &Value) -> Option<String> {
   handle_message_create(payload, &home.features, discord_client(home), BOT_USER).await.expect("the payload is handled")
 }
 
-/// The chat log of `session_id`, as one string.
-fn stored(home: &Home, session_id: &str) -> String {
-  home
-    .features
-    .store
-    .load_chat_events_sync(session_id)
-    .expect("the chat log reads")
-    .iter()
-    .map(|event| event.to_value().to_string())
-    .collect()
-}
-
-/// The stored event whose content ends with `text`: an arrival's content is its author's id, then the text.
-fn stored_event(home: &Home, session_id: &str, text: &str) -> Value {
-  home
-    .features
-    .store
-    .load_chat_events_sync(session_id)
-    .expect("the chat log reads")
-    .iter()
-    .map(|event| event.to_value())
-    .find(|value| value.get("content").and_then(Value::as_str).is_some_and(|content| content.ends_with(text)))
-    .unwrap_or_else(|| panic!("{text:?} is stored for {session_id}: {}", stored(home, session_id)))
-}
-
-/// Writes the manager run record of a turn that received `input_id`: the input is claimed, as a round claims it.
-fn receive_input(home: &Home, session_id: &str, run_id: &str, input_id: &str) {
-  let path = home.features.store.run_metadata_path(session_id, run_id);
-  std::fs::create_dir_all(path.parent().expect("the run record has a parent")).expect("the run directory");
-  let run = json!({
-    "id": run_id,
-    "session_id": session_id,
-    "kind": "manager_turn",
-    "input_event_ids": [input_id],
-    "started_at": UtcDateTime::now().to_str(),
-  });
-  std::fs::write(&path, run.to_string()).expect("the run record writes");
-}
-
-/// The pending follow wakes of `session_id`.
-async fn pending_follow_wakes(home: &Home, session_id: &str) -> usize {
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().expect("the trigger manager is registered");
-  manager
-    .list_triggers(session_id)
-    .await
-    .expect("the triggers list")
-    .iter()
-    .filter(|trigger| trigger.status == TriggerStatus::Pending && trigger.message == "discord-thread-follow")
-    .count()
-}
-
 #[tokio::test]
 async fn a_channel_listener_takes_top_level_posts_bot_posts_and_replies_in_threads_no_listener_holds() {
   let home = Home::new(true).await;
   describe_places(&home);
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let events = [
     message(&recent_snowflake(1), PARENT, ALLOWED_USER, false, "top-level post"),
@@ -196,7 +117,7 @@ async fn a_channel_listener_takes_top_level_posts_bot_posts_and_replies_in_threa
   for event in &events {
     assert_eq!(handle(&home, event).await.as_deref(), Some("s-channel"), "{event}");
   }
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   for text in ["top-level post", "bot post", "reply in an unlistened thread"] {
     assert!(stored.contains(text), "{text} lands in the channel listener: {stored}");
   }
@@ -206,7 +127,7 @@ async fn a_channel_listener_takes_top_level_posts_bot_posts_and_replies_in_threa
 async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_sessions() {
   let home = Home::new(true).await;
   describe_places(&home);
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   own_post::record_post(&home.features, &DISCORD, &nonce_of("reply#1"), "s-channel")
     .await
@@ -220,7 +141,7 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
 
   assert_eq!(handle(&home, &own).await, None, "the session's own post never wakes it");
   assert_eq!(handle(&home, &other).await.as_deref(), Some("s-channel"));
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   assert!(!stored.contains("my own reply"), "the session's own post is not taken: {stored}");
   assert!(stored.contains("another session's post"), "another session's post is taken: {stored}");
 }
@@ -229,7 +150,7 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
 async fn an_at_in_a_listened_channel_lands_in_the_listener_and_opens_no_session() {
   let home = Home::new(true).await;
   describe_places(&home);
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
 
@@ -237,7 +158,7 @@ async fn an_at_in_a_listened_channel_lands_in_the_listener_and_opens_no_session(
 
   assert_eq!(answered.as_deref(), Some("s-channel"), "the listening session answers the @");
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
-  assert!(stored(&home, "s-channel").contains("please answer"), "the @ lands in the listener");
+  assert!(home.stored("s-channel").contains("please answer"), "the @ lands in the listener");
 }
 
 #[tokio::test]
@@ -260,8 +181,8 @@ async fn a_thread_listener_backfills_at_connect_only_when_its_newest_message_is_
   let landed = backfill_on_connect(&adapter, &home.features, &client).await.unwrap();
 
   assert_eq!(landed, 1, "only the thread whose newest message is in the window lands");
-  assert!(stored(&home, "s-recent").contains("recent reply"), "the recent thread is backfilled");
-  assert!(!stored(&home, "s-old").contains("old reply"), "a thread older than the window is not backfilled");
+  assert!(home.stored("s-recent").contains("recent reply"), "the recent thread is backfilled");
+  assert!(!home.stored("s-old").contains("old reply"), "a thread older than the window is not backfilled");
 }
 
 #[tokio::test]
@@ -280,8 +201,8 @@ async fn a_batch_of_thread_messages_arms_one_wake_and_an_own_post_arms_none() {
   own["nonce"] = json!(nonce_of("reply#9"));
   assert_eq!(handle(&home, &own).await, None);
 
-  assert_eq!(pending_follow_wakes(&home, "s-batch").await, 1, "a batch arms one wake");
-  assert_eq!(pending_follow_wakes(&home, "s-quiet").await, 0, "an own post arms no wake");
+  assert_eq!(home.pending_follow_wakes(&DISCORD, "s-batch").await, 1, "a batch arms one wake");
+  assert_eq!(home.pending_follow_wakes(&DISCORD, "s-quiet").await, 0, "an own post arms no wake");
 }
 
 #[tokio::test]
@@ -295,10 +216,10 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
 
   assert_eq!(handle(&home, &post).await.as_deref(), Some(session.as_str()));
 
-  let stored_post = stored_event(&home, &session, "alert fired");
+  let stored_post = home.stored_event(&session, "alert fired");
   assert_eq!(stored_post[DISCORD.name]["bot_id"], ALERT_BOT, "the arrival stores the bot marker: {stored_post}");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
-  receive_input(&home, &session, "run-alert", input_id);
+  home.receive_input(&session, "run-alert", input_id);
   let caller = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: session.clone(),
@@ -321,9 +242,9 @@ async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
   let post = message(&recent_snowflake(2), THREAD, ALERT_BOT, true, "alert fired");
   assert_eq!(handle(&home, &post).await.as_deref(), Some(session.as_str()));
 
-  let stored_post = stored_event(&home, &session, "alert fired");
+  let stored_post = home.stored_event(&session, "alert fired");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
-  receive_input(&home, &session, "run-colleague", input_id);
+  home.receive_input(&session, "run-colleague", input_id);
   let caller = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: session.clone(),
@@ -341,7 +262,7 @@ async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
 async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_name() {
   let home = Home::new(true).await;
   describe_places(&home);
-  plain_session(&home, "s-attach").await;
+  home.plain_session("s-attach").await;
 
   attach(&home.features, "s-attach", &format!("https://discord.com/channels/{GUILD}/{THREAD}"), None, false)
     .await
@@ -371,6 +292,6 @@ async fn a_stored_thread_message_is_found_under_the_discord_thread_key() {
   );
 
   // The stored block names the thread by `thread_id`, the key the Discord listener reads the thread by.
-  let event = stored_event(&home, "s-key", "a stored thread reply");
+  let event = home.stored_event("s-key", "a stored thread reply");
   assert_eq!(stored_message_id(&DISCORD, &event, THREAD).as_deref(), Some(id.as_str()));
 }

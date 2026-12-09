@@ -2,14 +2,21 @@
 //! and joins the part with the common docs.
 
 use crate::listener::arrival::SENDER_USER_ID;
-use crate::listener::place::{ListenerPlace, split_key, str_field};
+use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
 
-use serde_json::{Value, json};
-
 use crate::platforms::discord::metadata::DISCORD_ORIGIN;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
+
+/// Discord's origin fields: the guild, the parent channel, and the thread id. A channel listener's thread origin also
+/// carries the channel id.
+pub struct DiscordShape;
+
+impl OriginShape for DiscordShape {
+  const FIELDS: [&'static str; 3] = [GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID];
+  const CHANNEL_ID_FIELD: Option<&'static str> = Some(CHANNEL_ID);
+}
 
 /// The command the reply-format contract names for posting a reply.
 pub const REPLY_COMMAND: &str = "charliebot discord reply";
@@ -37,51 +44,8 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   mention_key: MENTION_ID,
   block_keys: &[GUILD_ID, CHANNEL_ID, THREAD_ID, MENTION_ID, SENDER_USER_ID],
   summon_line: "Discord 线程召唤",
-  listener: ListenerPlace {
-    key_of: listener_key,
-    channel_key_of: listener_channel_key,
-    thread_of: listener_thread,
-    origin_of_key: listener_origin,
-    thread_origin_in_channel: listener_thread_origin,
-  },
+  listener: listener_place::<DiscordShape>(),
 };
-
-/// The listener file key of a Discord thread: `<guild>-<parent channel>-<thread>`.
-fn listener_key(origin: &Value) -> Option<String> {
-  Some(format!(
-    "{}-{}-{}",
-    str_field(origin, GUILD_ID)?,
-    str_field(origin, PARENT_CHANNEL_ID)?,
-    str_field(origin, THREAD_ID)?
-  ))
-}
-
-/// The listener file key of the channel a Discord thread sits in: `<guild>-<parent channel>`.
-fn listener_channel_key(origin: &Value) -> Option<String> {
-  Some(format!("{}-{}", str_field(origin, GUILD_ID)?, str_field(origin, PARENT_CHANNEL_ID)?))
-}
-
-/// The origin of one thread of the Discord channel a channel listener's file key names.
-fn listener_thread_origin(channel_key: &str, thread_id: &str) -> Option<Value> {
-  let parts = split_key(channel_key, 2)?;
-  Some(json!({
-    (GUILD_ID): parts[0],
-    (PARENT_CHANNEL_ID): parts[1],
-    (THREAD_ID): thread_id,
-    (CHANNEL_ID): parts[1],
-  }))
-}
-
-/// The thread id that keys a Discord thread's read point: its `thread_id`.
-fn listener_thread(origin: &Value) -> Option<String> {
-  str_field(origin, THREAD_ID)
-}
-
-/// The Discord thread origin a listener file key names.
-fn listener_origin(key: &str) -> Option<Value> {
-  let parts = split_key(key, 3)?;
-  Some(json!({(GUILD_ID): parts[0], (PARENT_CHANNEL_ID): parts[1], (THREAD_ID): parts[2]}))
-}
 
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part() -> String {

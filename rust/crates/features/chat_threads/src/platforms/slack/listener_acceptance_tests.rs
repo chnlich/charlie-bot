@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::channel_harness::read_points;
 use crate::listener::arrival::{self, home_of};
 use crate::listener::attach;
 use crate::listener::reply;
@@ -17,9 +18,7 @@ use charliebot_core::run_token::RunTokenClaims;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::{CreateTask, TaskCaller};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::platforms::slack::listener_intake::{catch_up_session, handle_message};
 use crate::platforms::slack::slack_client::ApiEndpoint;
@@ -35,86 +34,28 @@ const CHANNEL_KEY: &str = "T_TEST-C_TEST";
 /// A thread root from 2023: older than the backfill window.
 const OLD_ROOT: &str = "1700000000.000100";
 
-/// A session that listens to no place yet.
-async fn plain_session(home: &Home, session_id: &str) -> SessionMetadata {
-  let request = CreateTask {
-    request_id: format!("plain-{session_id}"),
-    task_parent_id: None,
-    profile: TaskProfile::Manager,
-    task: None,
-    name: Some(format!("session {session_id}")),
-    backend: None,
-    group: None,
-    session_id: Some(session_id.to_string()),
-  };
-  home.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("the session is created")
-}
-
 /// Writes the listener file of the whole channel for `session_id`, with its top-level read point when one is given.
 async fn listen_channel(home: &Home, session_id: &str, read_point: Option<&str>) {
-  let root = home_of(&home.features).expect("the home resolves");
-  let read_points = read_point.map(|point| BTreeMap::from([(String::new(), point.to_string())])).unwrap_or_default();
-  let file =
-    ListenerFile { session_id: session_id.to_string(), label: "Slack #synthetic-room".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, SLACK.name, CHANNEL_KEY, &file, &guard).expect("the channel listener writes");
+  home.listen(&SLACK, CHANNEL_KEY, session_id, "Slack #synthetic-room", read_points("", read_point)).await;
 }
 
 /// Writes the listener file of the thread `thread_ts` for `session_id`, with its read point when one is given.
 async fn listen_thread(home: &Home, session_id: &str, thread_ts: &str, read_point: Option<&str>) {
-  let root = home_of(&home.features).expect("the home resolves");
-  let read_points =
-    read_point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default();
-  let file = ListenerFile { session_id: session_id.to_string(), label: "Slack thread".to_string(), read_points };
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{thread_ts}"), &file, &guard)
-    .expect("the thread listener writes");
+  let key = format!("{CHANNEL_KEY}-{thread_ts}");
+  home.listen(&SLACK, &key, session_id, "Slack thread", read_points(thread_ts, read_point)).await;
 }
 
 /// Drops the read point of the thread `thread_ts` from the channel listener file, as a file written before read points
 /// were keyed per thread has none.
 async fn forget_thread_read_point(home: &Home, thread_ts: &str) {
-  let root = home_of(&home.features).expect("the home resolves");
-  let mut file = listener_files::read_listener(&root, SLACK.name, CHANNEL_KEY)
-    .expect("the channel listener reads")
-    .expect("the channel listener exists");
+  let mut file = home.listener(&SLACK, CHANNEL_KEY).expect("the channel listener exists");
   file.read_points.remove(thread_ts);
-  let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&root, SLACK.name, CHANNEL_KEY, &file, &guard).expect("the channel listener writes");
+  home.listen(&SLACK, CHANNEL_KEY, &file.session_id, &file.label, file.read_points).await;
 }
 
 /// Removes the listener file of the thread `thread_ts`.
 async fn unlisten_thread(home: &Home, thread_ts: &str) {
-  let root = home_of(&home.features).expect("the home resolves");
-  let guard = home.features.store.control_lock().await;
-  listener_files::remove_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{thread_ts}"), &guard)
-    .expect("the thread listener removes");
-}
-
-/// Writes the manager run record of a turn that received `input_id`: the input is claimed, as a round claims it.
-fn receive_input(home: &Home, session_id: &str, run_id: &str, input_id: &str) {
-  let path = home.features.store.run_metadata_path(session_id, run_id);
-  std::fs::create_dir_all(path.parent().expect("the run record has a parent")).expect("the run directory");
-  let run = json!({
-    "id": run_id,
-    "session_id": session_id,
-    "kind": "manager_turn",
-    "input_event_ids": [input_id],
-    "started_at": charliebot_store::metadata::UtcDateTime::now().to_str(),
-  });
-  std::fs::write(&path, run.to_string()).expect("the run record writes");
-}
-
-/// The chat log of `session_id`, as one string.
-fn stored(home: &Home, session_id: &str) -> String {
-  home
-    .features
-    .store
-    .load_chat_events_sync(session_id)
-    .expect("the chat log reads")
-    .iter()
-    .map(|event| event.to_value().to_string())
-    .collect()
+  home.unlisten(&SLACK, &format!("{CHANNEL_KEY}-{thread_ts}")).await;
 }
 
 /// A channel-level message event in `C_TEST` from `user`, carrying `extra` fields.
@@ -130,7 +71,7 @@ fn channel_message(user: &str, ts: &str, text: &str, extra: Value) -> Value {
 async fn a_channel_listener_takes_top_level_posts_old_thread_replies_and_bot_posts() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let events = [
     channel_message("U_OTHER", &recent_ts(1), "top-level post", json!({})),
@@ -143,7 +84,7 @@ async fn a_channel_listener_takes_top_level_posts_old_thread_replies_and_bot_pos
     let landed = handle_message(event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(landed.as_deref(), Some("s-channel"), "{event}");
   }
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   for text in ["top-level post", "old thread reply", "bot post"] {
     assert!(stored.contains(text), "{text} lands in the channel listener: {stored}");
   }
@@ -153,7 +94,7 @@ async fn a_channel_listener_takes_top_level_posts_old_thread_replies_and_bot_pos
 async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_sessions() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let own = channel_message(
     "U_BOT",
@@ -180,7 +121,7 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
     Some("s-channel")
   );
 
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   assert!(!stored.contains("my own reply"), "the session's own post is not taken: {stored}");
   assert!(stored.contains("another session's post"), "another session's post is taken: {stored}");
 }
@@ -189,7 +130,7 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
 async fn an_at_in_a_listened_channel_lands_in_the_listener_and_is_answered_in_its_own_thread() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
   let mention_ts = recent_ts(10);
@@ -201,7 +142,7 @@ async fn an_at_in_a_listened_channel_lands_in_the_listener_and_is_answered_in_it
 
   assert_eq!(answered.as_deref(), Some("s-channel"), "the listening session answers the @");
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
-  assert!(stored(&home, "s-channel").contains("please answer"), "the @ lands in the listener");
+  assert!(home.stored("s-channel").contains("please answer"), "the @ lands in the listener");
   let root = home_of(&home.features).expect("the home resolves");
   let thread_file = listener_files::read_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{mention_ts}")).unwrap();
   assert!(thread_file.is_none(), "the @ writes no listener file for its thread");
@@ -220,7 +161,7 @@ async fn a_thread_whose_newest_reply_is_in_the_window_is_backfilled_and_an_older
     json!({"ts": recent_ts(5), "user": "U_ALLOWED", "text": "missed reply"}),
   ]);
   assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 1);
-  assert!(stored(&home, &session_id).contains("missed reply"));
+  assert!(home.stored(&session_id).contains("missed reply"));
 
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
@@ -230,7 +171,7 @@ async fn a_thread_whose_newest_reply_is_in_the_window_is_backfilled_and_an_older
     json!({"ts": "1700000100.000200", "user": "U_ALLOWED", "text": "stale reply"}),
   ]);
   assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 0);
-  assert!(!stored(&home, &session_id).contains("stale reply"), "a reply older than the window is not backfilled");
+  assert!(!home.stored(&session_id).contains("stale reply"), "a reply older than the window is not backfilled");
 }
 
 #[tokio::test]
@@ -248,18 +189,18 @@ async fn an_archived_listener_is_skipped_at_connect_and_backfilled_at_reopen() {
   ]);
 
   assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 0);
-  assert!(!stored(&home, &session_id).contains("posted while archived"), "connect does not read an archived listener");
+  assert!(!home.stored(&session_id).contains("posted while archived"), "connect does not read an archived listener");
 
   home.features.store.unarchive_session(&session_id).await.unwrap();
   catch_up_session(&home.features, &session_id).await.unwrap();
-  assert!(stored(&home, &session_id).contains("posted while archived"), "the reopen's backfill reads the thread");
+  assert!(home.stored(&session_id).contains("posted while archived"), "the reopen's backfill reads the thread");
 }
 
 #[tokio::test]
 async fn a_channel_reply_names_its_thread_and_is_refused_while_that_thread_holds_an_unread_message() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let thread = recent_ts(20);
   api.set_thread_messages(vec![json!({"ts": thread, "user": "U_ALLOWED", "text": "unread follow-up"})]);
@@ -283,7 +224,7 @@ async fn a_channel_reply_names_its_thread_and_is_refused_while_that_thread_holds
 async fn a_channel_listener_backfills_the_top_level_posts_missed_at_connect() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   let read = recent_ts(1);
   listen_channel(&home, "s-channel", Some(&read)).await;
   api.set_channel_history(vec![
@@ -299,7 +240,7 @@ async fn a_channel_listener_backfills_the_top_level_posts_missed_at_connect() {
 
   assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 1);
 
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   assert!(stored.contains("missed top-level post"), "{stored}");
   assert!(stored.contains("missed bot post"), "{stored}");
   assert!(!stored.contains("already read"), "a message at the read point is not taken again: {stored}");
@@ -311,7 +252,7 @@ async fn an_at_reopens_an_archived_channel_listener_and_its_missed_posts_land_be
   let api = FakeApi::start(&[]).await;
   // The reopen's catch-up builds its client from the features, so it reads the fake.
   home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
   home.features.store.archive_session("s-channel").await.unwrap();
   let missed = recent_ts(2);
@@ -328,7 +269,7 @@ async fn an_at_reopens_an_archived_channel_listener_and_its_missed_posts_land_be
 
   assert_eq!(answered.as_deref(), Some("s-channel"));
   assert_eq!(home.features.store.task_state("s-channel").unwrap(), "open", "the @ reopens the listener's session");
-  let stored = stored(&home, "s-channel");
+  let stored = home.stored("s-channel");
   assert!(
     stored.contains("posted while archived"),
     "the missed post lands before the @ moves the read point: {stored}"
@@ -378,7 +319,7 @@ async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and
     .find(|event| event.to_value()[SLACK.name]["mention_ts"].as_str() == Some(mention_ts.as_str()))
     .and_then(|event| event.to_value()["id"].as_str().map(str::to_string))
     .expect("the @ is stored in the session");
-  receive_input(&home, &session_id, "run-mention", &summon_id);
+  home.receive_input(&session_id, "run-mention", &summon_id);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   let posted =
@@ -393,9 +334,9 @@ async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and
 async fn a_channel_backfill_leaves_a_thread_that_has_its_own_listener_to_that_listener() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
-  plain_session(&home, "s-thread").await;
+  home.plain_session("s-thread").await;
   let root = recent_ts(5);
   let reply = recent_ts(6);
   listen_thread(&home, "s-thread", &root, Some(&root)).await;
@@ -409,13 +350,10 @@ async fn a_channel_backfill_leaves_a_thread_that_has_its_own_listener_to_that_li
 
   backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
 
-  assert!(stored(&home, "s-thread").contains("thread reply"), "the thread's own listener takes its reply");
+  assert!(home.stored("s-thread").contains("thread reply"), "the thread's own listener takes its reply");
+  assert!(!home.stored("s-channel").contains("thread reply"), "the channel listener leaves the thread to its listener");
   assert!(
-    !stored(&home, "s-channel").contains("thread reply"),
-    "the channel listener leaves the thread to its listener"
-  );
-  assert!(
-    !stored(&home, "s-channel").contains("top-level root"),
+    !home.stored("s-channel").contains("top-level root"),
     "the thread's root post belongs to the thread's listener too"
   );
 }
@@ -424,7 +362,7 @@ async fn a_channel_backfill_leaves_a_thread_that_has_its_own_listener_to_that_li
 async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_full_turn() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-alert").await;
+  home.plain_session("s-alert").await;
   listen_thread(&home, "s-alert", OLD_ROOT, None).await;
   turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   // A bot's post names no user, and the thread holds no person's message.
@@ -449,7 +387,7 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
   assert!(stored_post[SLACK.name].get("sender_user_id").is_none(), "{stored_post}");
   // The run claims the post. A turn that is not read-only passes the gate that status set and delegate consult.
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
-  receive_input(&home, "s-alert", "run-alert", input_id);
+  home.receive_input("s-alert", "run-alert", input_id);
   let caller = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: "s-alert".to_string(),
@@ -488,7 +426,7 @@ fn sender_label_of(home: &Home, session_id: &str, ts: &str) -> String {
 async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_have_taken_the_thread() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
@@ -501,7 +439,7 @@ async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_hav
     handle_message(&root_post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
     Some("s-channel")
   );
-  receive_input(&home, "s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
+  home.receive_input("s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
   api.set_thread_messages(vec![json!({"ts": root, "bot_id": "B_OTHER", "text": root_text})]);
   thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
     .await
@@ -536,7 +474,7 @@ async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_hav
   assert_eq!(api.posts().len(), 1, "a refused reply posts nothing");
 
   // The round takes the reply: the thread passes.
-  receive_input(&home, "s-channel", "run-reply", &arrival_id(&home, "s-channel", &reply));
+  home.receive_input("s-channel", "run-reply", &arrival_id(&home, "s-channel", &reply));
   thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
     .await
     .expect("the reply passes once the round has taken the thread");
@@ -547,7 +485,7 @@ async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_hav
 async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newest_stored_message() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
+  home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
@@ -561,7 +499,7 @@ async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newes
     Some("s-channel")
   );
   forget_thread_read_point(&home, &root).await;
-  receive_input(&home, "s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
+  home.receive_input("s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
   api.set_thread_messages(vec![json!({"ts": root, "bot_id": "B_OTHER", "text": root_text})]);
 
   thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
@@ -573,8 +511,8 @@ async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newes
 async fn a_listener_arrival_is_labeled_by_its_sender_and_a_session_post_by_its_session() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-channel").await;
-  plain_session(&home, "s-poster").await;
+  home.plain_session("s-channel").await;
+  home.plain_session("s-poster").await;
   listen_channel(&home, "s-channel", None).await;
   api.set_user_display_name("U_OTHER", "Dana Park");
   let (person, unnamed, bot, session_post) = (recent_ts(1), recent_ts(2), recent_ts(3), recent_ts(4));
@@ -619,8 +557,8 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
   let api = FakeApi::start(&[]).await;
   // The move reads the place through the features' client, so it reads the fake.
   home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
-  plain_session(&home, "s-old").await;
-  plain_session(&home, "s-new").await;
+  home.plain_session("s-old").await;
+  home.plain_session("s-new").await;
   let root_file =
     ListenerFile { session_id: "s-old".to_string(), label: "Slack #moved".to_string(), read_points: BTreeMap::new() };
   let guard = home.features.store.control_lock().await;
@@ -642,10 +580,10 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   let root_post = in_moved(bot_post(&root, "bot post that starts the thread"));
   handle_message(&root_post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
-  receive_input(&home, "s-old", "run-root", &arrival_id(&home, "s-old", &root));
+  home.receive_input("s-old", "run-root", &arrival_id(&home, "s-old", &root));
   let taken_reply = in_moved(channel_message("U_ALLOWED", &taken, "taken reply", json!({"thread_ts": root})));
   handle_message(&taken_reply, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
-  receive_input(&home, "s-old", "run-taken", &arrival_id(&home, "s-old", &taken));
+  home.receive_input("s-old", "run-taken", &arrival_id(&home, "s-old", &taken));
   let waiting_reply = in_moved(channel_message("U_ALLOWED", &waiting, "waiting reply", json!({"thread_ts": root})));
   handle_message(&waiting_reply, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 
@@ -674,7 +612,7 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
     .collect();
   assert_eq!(listed, vec![waiting.as_str()], "the moved place lists only the message that waits: {detail}");
 
-  receive_input(&home, "s-new", "run-waiting", &arrival_id(&home, "s-new", &waiting));
+  home.receive_input("s-new", "run-waiting", &arrival_id(&home, "s-new", &waiting));
   thread_entry::post_reply_to_thread(&adapter, &home.features, "s-new", "answer", Some(&root), None, None)
     .await
     .expect("the moved thread passes once the round takes the waiting message");
@@ -684,7 +622,7 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
 async fn a_stored_thread_reply_is_found_under_the_slack_thread_key() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  plain_session(&home, "s-key").await;
+  home.plain_session("s-key").await;
   listen_thread(&home, "s-key", OLD_ROOT, None).await;
   turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let ts = recent_ts(1);

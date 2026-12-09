@@ -43,32 +43,38 @@ async function fetchThroughProxy(upstreamPort) {
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: upstreamPort }, link: FAST_LINK });
   const proxyPort = await proxy.start();
   try {
-    return await new Promise((resolve) => {
-      const socket = net.connect(proxyPort, '127.0.0.1');
-      let received = Buffer.alloc(0);
-      let tunnelOpen = false;
-      socket.on('data', (chunk) => {
-        received = Buffer.concat([received, chunk]);
-        if (tunnelOpen) {
-          return;
-        }
-        const end = received.indexOf('\r\n\r\n');
-        if (end >= 0) {
-          tunnelOpen = true;
-          received = received.subarray(end + 4);
-          socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
-        }
-      });
-      socket.on('error', () => {});
-      socket.on('close', () => {
-        const head = received.indexOf('\r\n\r\n');
-        resolve(head < 0 ? Buffer.alloc(0) : received.subarray(head + 4));
-      });
-      socket.write(`CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\n\r\n`);
-    });
+    return await fetchVia(proxyPort, upstreamPort);
   } finally {
     await proxy.stop();
   }
+}
+
+// One CONNECT and one GET through the proxy listening on `proxyPort`. Resolves with the body bytes the browser side
+// received, at the stream's end.
+function fetchVia(proxyPort, upstreamPort) {
+  return new Promise((resolve) => {
+    const socket = net.connect(proxyPort, '127.0.0.1');
+    let received = Buffer.alloc(0);
+    let tunnelOpen = false;
+    socket.on('data', (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      if (tunnelOpen) {
+        return;
+      }
+      const end = received.indexOf('\r\n\r\n');
+      if (end >= 0) {
+        tunnelOpen = true;
+        received = received.subarray(end + 4);
+        socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+      }
+    });
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      const head = received.indexOf('\r\n\r\n');
+      resolve(head < 0 ? Buffer.alloc(0) : received.subarray(head + 4));
+    });
+    socket.write(`CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\n\r\n`);
+  });
 }
 
 for (let fetch = 1; fetch <= FETCHES; fetch++) {
@@ -152,6 +158,30 @@ test('a tunnel record carries its target host:port, two times and two byte count
     const port = upstream.address().port;
     await assertTunnelRecord({ authority: `127.0.0.1:${port}`, upstreamPort: port });
   } finally {
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});
+
+// bytesBetween reads the quanta the link started, by their wall-clock start: over the whole run they give the counters,
+// and a span that lies outside the traffic reads 0.
+test('bytesBetween sums to the counters, and reads 0 outside the traffic', { timeout: 30000 }, async () => {
+  const upstream = await startUpstream();
+  const port = upstream.address().port;
+  const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port }, link: FAST_LINK });
+  const proxyPort = await proxy.start();
+  const startedAt = Date.now();
+  try {
+    await fetchVia(proxyPort, port);
+    const endedAt = Date.now();
+    const counters = proxy.counters();
+    for (const dir of ['sent', 'received']) {
+      assert.ok(counters[dir] > 0, `${dir} carried no bytes`);
+      assert.equal(proxy.bytesBetween(dir, 0, Infinity), counters[dir], `${dir} spans do not sum to its counter`);
+      assert.equal(proxy.bytesBetween(dir, 0, startedAt - 1000), 0, `${dir} counted bytes before the proxy started`);
+      assert.equal(proxy.bytesBetween(dir, endedAt + 1000, Infinity), 0, `${dir} counted bytes after the fetch`);
+    }
+  } finally {
+    await proxy.stop();
     await new Promise((resolve) => upstream.close(resolve));
   }
 });

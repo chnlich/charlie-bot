@@ -146,7 +146,9 @@ The link is in `LINK` and the targets are in `TARGETS` of `profile.mjs`. No othe
 
 | Scenario | Measures | Target |
 |---|---|---|
-| 1 background, received and sent | KB/min at the proxy over one task-tree window | <= 75 KB/min each direction |
+| 1 background after the last install, received and sent | KB/min, last install end to window end | <= 75 KB/min each direction |
+| 1 background, install bytes per page load | KB per page load, all streams | reported, not scored |
+| 1 background before the last install ends | KB/min received, window start to last install end | reported, not scored |
 | 2 switch during background | click to rendered, over the floor (300 ms + bootstrap bytes / 12.5 KB/s) | <= 1000 ms over floor |
 | 2 switch to real-time connection | click to the target session's `catchup_complete` | reported, not scored |
 | 3 send during background | click to echo, over the floor (300 ms + server processing) | <= 500 ms over floor |
@@ -179,7 +181,17 @@ timings, while byte counts stay the same. Bench runs on a host never overlap: ev
 one bench lock, which the remote-wake bench also holds while its container runs and each improve trial side holds too. Every repetition also records its start, its end and the other serve trials on the host
 during it (`trials.mjs`, a sample every 30 s), and the summary prints them.
 
-Below the table, scenario 1's received bytes are split by endpoint. The visible tab's status polls are counted by the
+The background rows (`background-rows.mjs`) split scenario 1's bytes around the install. An install transfer is a
+request whose innermost frame is `installFetch` in `offline-shell-worker.js`, the function both the shell warm and the
+on-demand file store call. E is the end of the latest-ending install transfer of the rep. The page load starts at the
+visible tab's first navigation (`withBackground`). The steady row counts the chunk bytes that arrive in [E, window end]
+from non-install transfers, and the sent bytes the proxy counted in that span; both are KB per minute and carry the 75
+KB/min target. The preInstall row counts the non-install chunk bytes in [window start, E). The install row sums the
+whole-transfer bytes of the install transfers per tab. A chunk counts in a span when it arrives within it, and the
+preInstall span excludes E itself, so the three rows sum to the window's chunk bytes; the rep fails when they do not. E
+must lie strictly inside the window: when the last install transfer ends before the window starts or is still open at
+the window's end, the run refuses with that reason. The report names the definition, `install-split-r1`, on each row, and rows of
+another definition are not compared with these. The visible tab's status polls are counted by the
 server's answer, the wire status: Chrome hands a revalidated answer to the page as its cached 200, and only the wire
 status says 304. Each 200 is applied to the row state the tab held for its row set — the poll's URL without its `since`
 token — so the report names the fields that changed; the change's server answers only the rows that moved
@@ -222,8 +234,8 @@ At its first repetition, the bench fills the view to the live size in `OTHER_VIE
 The task-tree driver renames a row of the view, and the status churn flips another, so the view's rows change at the
 rate the Workspace's rows change in scenario 1. A task-tree frame fetches the named row alone on both of the change's
 paths — the row refresh and the status delta — so the whole list is fetched only on the page's open, a view change and
-a reconnect after a network loss. These scenarios have no target. The report prints their received and sent bytes, the
-endpoint split, the status polls and the rows the tab painted.
+a reconnect after a network loss. These scenarios have no target. The report prints their three background rows, the
+status polls and the rows the tab painted.
 
 ## Switch clicks
 
@@ -279,8 +291,11 @@ has one row per request the page's service worker sent since it attached: `start
 window's start (`endMs` is null while the transfer is open at the window's end), `bytes`, `status`, `route` (the route
 template of the request, written as the byte keys write it) and `path`. `path` is a closed tag: `install`, `warm`,
 `answerFile`, `navigationFallback` or `refresh` name the product function that issued the request; `other` means its
-stack names no such function; `no-stack` means it carries no stack. `workerLifecycle` has one row per worker event,
-`{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort` or `worker-restart`. No row holds a URL, an id,
+stack names no such function; `no-stack` means it carries no stack. `initiatorFunction` is the name of the innermost
+frame of that stack, or null when there is none; an install transfer is one whose `initiatorFunction` is
+`installFetch`. `tab` names the source that reported the transfer, which is `service worker` for every row.
+`workerLifecycle` has one row per worker event, `{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort`
+or `worker-restart`. No row holds a URL, an id,
 a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the
 bare flag `--enable-worker-transfer-record` (default off) and passes `1` to `bench.mjs`, so a run through the lock turns
 it on. At 0 the rep has neither key, no `ServiceWorker` command is sent, and the measured window makes no extra
@@ -320,9 +335,9 @@ route; the measured value must match the injected value to pass. Send the file l
 
 ## Background rate check
 
-The background scenario's received rate sits beside the live readback in `LIVE_READBACK`: about 206 KB a minute, from
-one visible tab on a live release. The table prints the gap. The check does not gate the run: a gap is a finding to
-state with the numbers.
+The steady background's received rate (the after-install row) sits beside the live readback in `LIVE_READBACK`: about
+206 KB a minute, from one visible tab on a live release. The table prints the gap. The check does not gate the run: a
+gap is a finding to state with the numbers.
 
 ## Sessions and the server
 

@@ -140,30 +140,42 @@ function assertResidualsNonNegative(source) {
   }
 }
 
-// Every transfer that reached the browser in [from, to], one per chunk and per frame of each source, as {bytes, key}.
-function arrivals(context, from, to) {
+// Every transfer that reached the browser in [from, to], one per chunk and per frame of each source, as {at, bytes,
+// key, initiatorFunction}. A chunk takes the initiatorFunction of its request; a frame and a chunk with no request
+// take null.
+export function arrivals(context, from, to) {
   const found = [];
   for (const source of context.sources) {
     assertResidualsNonNegative(source);
     for (const chunk of source.dataChunks) {
       if (chunk.at >= from && chunk.at <= to) {
-        found.push({ bytes: chunk.bytes, key: chunkKey(source, chunk, context) });
+        found.push({
+          at: chunk.at,
+          bytes: chunk.bytes,
+          key: chunkKey(source, chunk, context),
+          initiatorFunction: source.requests.get(chunk.requestId)?.initiatorFunction ?? null,
+        });
       }
     }
     for (const frame of source.frames) {
       if (frame.at >= from && frame.at <= to) {
-        found.push({ bytes: frame.bytes, key: frameKey(source, frame, context) });
+        found.push({
+          at: frame.at, bytes: frame.bytes, key: frameKey(source, frame, context), initiatorFunction: null,
+        });
       }
     }
   }
   return found;
 }
 
-// The bytes that reached the browser in [from, to], by key. A key is written only for bytes that arrived, so the record
-// holds only keys with traffic: a key that a window lacks has 0 bytes there.
-export function routeBytes(context, from, to) {
+// Admits every arrival: the `keep` default of the readers below.
+const KEEP_ALL = () => true;
+
+// The bytes that reached the browser in [from, to] and that `keep` admits, by key. A key is written only for bytes that
+// arrived, so the record holds only keys with traffic: a key that a window lacks has 0 bytes there.
+export function routeBytes(context, from, to, keep = KEEP_ALL) {
   const bytes = {};
-  for (const { bytes: size, key } of arrivals(context, from, to)) {
+  for (const { bytes: size, key } of arrivals(context, from, to).filter(keep)) {
     if (size > 0) {
       bytes[key] = (bytes[key] ?? 0) + size;
     }
@@ -172,15 +184,16 @@ export function routeBytes(context, from, to) {
   return bytes;
 }
 
-// The browser total of [from, to]: every byte the browser received in the window, the harness's assets included.
-export function arrivedBytes(context, from, to) {
-  return arrivals(context, from, to).reduce((total, arrival) => total + arrival.bytes, 0);
+// The browser total of [from, to] that `keep` admits: every byte the browser received in the window, the harness's
+// assets included, unless `keep` leaves some out.
+export function arrivedBytes(context, from, to, keep = KEEP_ALL) {
+  return arrivals(context, from, to).filter(keep).reduce((total, arrival) => total + arrival.bytes, 0);
 }
 
-// The bytes of each route in [from, to], in KB per minute.
-export function routeKbPerMin(context, from, to, minutes) {
+// The bytes of each route in [from, to] that `keep` admits, in KB per minute.
+export function routeKbPerMin(context, from, to, minutes, keep = KEEP_ALL) {
   return Object.fromEntries(
-    Object.entries(routeBytes(context, from, to)).map(([key, bytes]) => [key, bytes / 1000 / minutes]),
+    Object.entries(routeBytes(context, from, to, keep)).map(([key, bytes]) => [key, bytes / 1000 / minutes]),
   );
 }
 
@@ -226,15 +239,14 @@ export function tunnelKbPerMin(before, after, minutes) {
   return kbPerMin;
 }
 
-// The byte records of one window [startAt, endAt]: its bounds, the browser total and the browser keys, the tunnel keys,
-// and the tunnel records as the proxy held them at the window's end. The tunnel snapshots are taken at the window's
-// two ends.
+// The byte records of one window [startAt, endAt]: its bounds, the browser total, the tunnel keys, and the tunnel
+// records as the proxy held them at the window's end. The tunnel snapshots are taken at the window's two ends. The
+// background rows of the window (background-rows.mjs) split the browser total; no row here is keyed by endpoint.
 export function windowBytes({ context, tunnelsBefore, tunnelsAfter, startAt, endAt }) {
   const minutes = (endAt - startAt) / 60000;
   return {
     window: windowRecord(startAt, endAt),
     arrivedKbPerMin: arrivedBytes(context, startAt, endAt) / 1000 / minutes,
-    receivedByEndpoint: routeKbPerMin(context, startAt, endAt, minutes),
     tunnelReceivedByTarget: tunnelKbPerMin(tunnelsBefore, tunnelsAfter, minutes),
     tunnels: tunnelsAfter,
   };

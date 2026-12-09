@@ -2,8 +2,10 @@
 // them when ENABLE_WORKER_TRANSFER_RECORD is 1. Each is a list, read at the window's end:
 //
 // - workerTransfers: one row per request the worker sent since it attached, as {startMs, endMs, bytes, status, route,
-//   path}. `route` is the routeTemplate of the request. `path` is the closed tag of the product function that issued
-//   it (WORKER_PATH_TAGS).
+//   path, initiatorFunction, tab}. `route` is the routeTemplate of the request. `path` is the closed tag of the product
+//   function that issued it (WORKER_PATH_TAGS). `initiatorFunction` is the name of the innermost frame of its stack, or
+//   null (initiatorFunctionOf); an install transfer is one whose initiatorFunction is INSTALL_INITIATOR. `tab` is the
+//   name of the source that reported it: the service worker's record name, SERVICE_WORKER_RECORD.
 // - workerLifecycle: one row per worker event, as {atMs, event}. `event` is one of LIFECYCLE_EVENTS.
 //
 // Times are whole milliseconds from the window's start, on the bench clock. A row holds no URL value, id, body,
@@ -42,6 +44,10 @@ export const WORKER_PATH_FUNCTIONS = new Map([
   ['refreshStoredCopies', 'refresh'],
 ]);
 
+// The function both installs call (warmShell and storeOnDemandFiles reach the network through it). A transfer whose
+// innermost frame is this function is an install transfer. The drift check in byte-records.test.mjs covers its name.
+export const INSTALL_INITIATOR = 'installFetch';
+
 export const LIFECYCLE_EVENTS = new Set(['install', 'activate', 'warm', 'abort', 'worker-restart']);
 
 // The event of a worker version's status: the first status a version reaches names its event.
@@ -73,6 +79,18 @@ export function workerPathOf(initiator) {
   return 'other';
 }
 
+// The name of the innermost frame of an initiator's stack: the function that issued the request. A request with no
+// stack, or whose innermost frame is anonymous, gives null.
+export function initiatorFunctionOf(initiator) {
+  return initiator?.stack?.callFrames[0]?.functionName || null;
+}
+
+// The whole-transfer bytes of a request of `source`: its encoded length once it finished, and the chunks it had
+// received when it did not.
+export function transferBytesOf(source, requestId, request) {
+  return request.finishAt !== null ? request.bytes : (source.chunkBytes.get(requestId) ?? 0);
+}
+
 // The worker events of one message from the first tab's page session, as {versionId, event}. The versionId only tells
 // a version's first status from its later ones, so the caller drops it. Any other message gives none.
 export function lifecycleOf(message) {
@@ -98,18 +116,23 @@ export function workerRecordFields(context, windowStart) {
   const worker = context.sources.find((source) => source.name === SERVICE_WORKER_RECORD);
   const requests = [...worker.requests.entries()];
   const transfers = requests.map(([requestId, request]) => {
-    const finished = request.finishAt !== null;
     const endAt = request.finishAt ?? request.failedAt;
     return {
       startMs: relative(request.startAt),
       endMs: endAt === null ? null : relative(endAt),
-      bytes: finished ? request.bytes : (worker.chunkBytes.get(requestId) ?? 0),
+      bytes: transferBytesOf(worker, requestId, request),
       status: request.status,
       route: routeTemplate(request.method, request.url),
       path: request.path,
+      initiatorFunction: request.initiatorFunction,
+      tab: request.tab,
     };
   });
   assertNoCredentialTexts('workerTransfers route', transfers.map(({ route }) => route));
+  assertNoCredentialTexts(
+    'workerTransfers initiatorFunction',
+    transfers.map(({ initiatorFunction }) => initiatorFunction).filter((name) => name !== null),
+  );
   const aborts = requests
     .map(([, request]) => request)
     .filter((request) => request.failed !== null && request.failed.startsWith(ABORTED_ERROR))

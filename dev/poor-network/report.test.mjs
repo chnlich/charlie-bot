@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { BACKGROUND_ROWS_DEFINITION } from './background-definition.mjs';
 import { METRICS, deriveSide, formatProbeFlag, formatSide, probeFlags, regressions, summarize } from './report.mjs';
 import { TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
@@ -207,10 +208,19 @@ test('a held row names the origin commit and its tree, and says what a side reco
   assert.match(heldRow({}), /\(harness not recorded, /);
 });
 
-// The pin of a normal run's output: every line the report prints for a side's own scenarios, byte for byte. The
-// golden is origin/main's output for this side with the calibration line taken out — the line and the JSON
-// `calibration` field are the only run output the gate's removal dropped. A change here needs that check rerun
-// against origin/main before the golden moves.
+// The background rows of one repetition, as backgroundRows gives them, for a 75 s window.
+function rowsOf({ installKb, transfers, fromMs, toMs, received, sent, preReceived }) {
+  return {
+    definition: BACKGROUND_ROWS_DEFINITION,
+    install: { kbByTab: { 'service worker': installKb }, totalKb: installKb, transfers, spanMs: { fromMs, toMs } },
+    steady: { startMs: 40000, minutes: 0.58, receivedKbPerMin: received, sentKbPerMin: sent },
+    preInstall: { endMs: 40000, minutes: 0.67, receivedKbPerMin: preReceived },
+  };
+}
+
+// The pin of one side's report, byte for byte: every line the report prints for the side's own scenarios, apart from
+// the calibration line and the JSON `calibration` field, which the report does not pin. The background lines are the
+// rows of the install-split-r1 definition.
 const pinSide = {
   side: 'before',
   commit: 'abcd1234',
@@ -222,10 +232,12 @@ const pinSide = {
     background: [
       {
         startedAt: '2026-12-02T01:00:00.000Z', finishedAt: '2026-12-02T01:01:15.000Z', otherTrials: [],
-        receivedKbPerMin: 210, sentKbPerMin: 40, switchMs: 5000, switchFloorMs: 1000, switchCapped: false,
+        switchMs: 5000, switchFloorMs: 1000, switchCapped: false,
         switchListRefreshes: ['2026-12-02T01:00:10.000Z'], sendMs: 3000, sendFloorMs: 800, sendCapped: false,
         switchDuringRefreshMs: 11000, switchDuringRefreshCapped: false,
-        receivedByEndpoint: { statusPolls: 1200, fullList: 90000 },
+        backgroundRows: rowsOf({
+          installKb: 1.2, transfers: 2, fromMs: 300, toMs: 1400, received: 210, sent: 40, preReceived: 150,
+        }),
         statusPoll: {
           perMinute: 27, answered200: 20, answered304: 3, noWireStatus: 0, bytes200: 5700, bytes304: null,
           changedBodies: 1, unchangedBodies: 18, changedFields: { has_pending_trigger: 2 },
@@ -234,10 +246,12 @@ const pinSide = {
       },
       {
         startedAt: '2026-12-02T01:01:15.000Z', finishedAt: '2026-12-02T01:02:30.000Z', otherTrials: [],
-        receivedKbPerMin: 209, sentKbPerMin: 41, switchMs: 5100, switchFloorMs: 1000, switchCapped: false,
+        switchMs: 5100, switchFloorMs: 1000, switchCapped: false,
         switchListRefreshes: [], sendMs: 3050, sendFloorMs: 800, sendCapped: false,
         switchDuringRefreshMs: 11500, switchDuringRefreshCapped: false,
-        receivedByEndpoint: { statusPolls: 1201, fullList: 90001 },
+        backgroundRows: rowsOf({
+          installKb: 1.3, transfers: 2, fromMs: 310, toMs: 1500, received: 209, sent: 41, preReceived: 151,
+        }),
         statusPoll: {
           perMinute: 27, answered200: 20, answered304: 3, noWireStatus: 0, bytes200: 5700, bytes304: null,
           changedBodies: 1, unchangedBodies: 18, changedFields: { has_pending_trigger: 2 },
@@ -258,13 +272,19 @@ const pinSide = {
   statusChurn: { windowMs: 75000, turnFlipsPerWindow: 14, triggerFlipsPerWindow: 51 },
 };
 
-test("a normal run's side lines are byte-identical with origin/main's, the calibration line aside", () => {
+test("a side's lines are pinned byte for byte, the calibration line aside", () => {
   assert.equal(formatSide(deriveSide(pinSide)), [
     'side before  commit abcd1234  chrome 150',
+    'background rows: definition install-split-r1; a row of another definition is not compared with these',
     '| metric | median | p90 | raw median | at cap | target | verdict |',
     '|---|---|---|---|---|---|---|',
-    '| background.received background, received (KB/min) | 209.0 | 210.0 | - | - | <= 75.0 | FAIL |',
-    '| background.sent background, sent (KB/min) | 40.0 | 41.0 | - | - | <= 75.0 | PASS |',
+    '| background.install background, install bytes per page load, all streams (KB) | 1.2 | 1.3 | - | - | - | - |',
+    '| background.steady.received background after the last install, received (KB/min) | 209.0 | 210.0 | - | - | ' +
+      '<= 75.0 | FAIL |',
+    '| background.steady.sent background after the last install, sent (KB/min) | 40.0 | 41.0 | - | - | <= 75.0 | ' +
+      'PASS |',
+    '| background.pre-install background before the last install ends, non-install, received (KB/min) | 150.0 | ' +
+      '151.0 | - | - | - | - |',
     '| switch switch during background, over floor (ms) | 4.00 s | 4.10 s | 5.00 s | 0 of 2 | <= 1.00 s | FAIL ' +
       '|',
     '| send send during background, over floor (ms) | 2.20 s | 2.25 s | 3.00 s | 0 of 2 | <= 500 ms | FAIL |',
@@ -273,7 +293,20 @@ test("a normal run's side lines are byte-identical with origin/main's, the calib
     'view: 124 rows, raw median row 3260 B (live view: 124 rows, 3260 B)',
     'status churn per 75 s window: a held turn starts and is cancelled 14 times (11.2 a minute, broadcast), and ' +
       'a delayed trigger appears and is cancelled 51 times (40.8 a minute, silent)',
-    'background received by endpoint, KB/min (median): statusPolls 1200.0, fullList 90000.0',
+    'background (a) install bytes per page load, definition install-split-r1, KB (median): service worker 1.2; total ' +
+      '1.2; 2 transfers; span 300 ms to 1400 ms',
+    'background (a) install bytes per page load, definition install-split-r1, per repetition: 1 1.2 KB (service ' +
+      'worker 1.2; 2 transfers; span 300 ms to 1400 ms), 2 1.3 KB (service worker 1.3; 2 transfers; span 310 ms to ' +
+      '1500 ms)',
+    'background (b) after the last install, definition install-split-r1, KB/min (median): received 209.0 KB/min ' +
+      'over 0.58 min, sent 40.0 KB/min over 0.58 min',
+    'background (b) after the last install, definition install-split-r1, per repetition: 1 received 210.0 KB/min ' +
+      'over 0.58 min, sent 40.0 KB/min over 0.58 min, 2 received 209.0 KB/min over 0.58 min, sent 41.0 KB/min over ' +
+      '0.58 min',
+    'background (c) before the last install ends, non-install, definition install-split-r1, KB/min (median): ' +
+      'received 150.0 KB/min over 0.67 min',
+    'background (c) before the last install ends, non-install, definition install-split-r1, per repetition: 1 ' +
+      'received 150.0 KB/min over 0.67 min, 2 received 151.0 KB/min over 0.67 min',
     'background status poll, visible tab (median): 27.0 per min, 20 answered 200 (share 0.87, live 0.72), 3 ' +
       'answered 304, 0 with no wire status; received per answer 5700 B on a 200 and - on a 304; of the 200s, 1 ' +
       'moved a row, 18 repeated the state and undefined answered a row set the tab held no state for; polls per ' +
@@ -288,33 +321,71 @@ test("a normal run's side lines are byte-identical with origin/main's, the calib
       's, caught up 1.50 s)',
     'background repetition 1 (2026-12-02T01:00:00.000Z to 2026-12-02T01:01:15.000Z), other trials: none',
     'background repetition 2 (2026-12-02T01:01:15.000Z to 2026-12-02T01:02:30.000Z), other trials: none',
-    'live readback: received 206 KB/min; background received median 209.0 KB/min (gap 3.0 KB/min)',
+    'live readback: received 206 KB/min; background after the last install, received median 209.0 KB/min ' +
+      '(gap 3.0 KB/min)',
   ].join('\n'));
 });
 
-// Two repetitions whose records hold different keys: a key that a repetition does not hold counts as 0 for it. The
-// median of two values is the lower one, so each key the other repetition lacks has the cell 0.
-test('a background key that one repetition does not hold counts as 0 for it, and the report renders the union', () => {
-  const background = [
-    { ...pinSide.reps.background[0], receivedByEndpoint: { statusPolls: 1200, fullList: 90000 } },
-    { ...pinSide.reps.background[1], receivedByEndpoint: { statusPolls: 1201, rows: 3000 } },
-  ];
-  const lines = formatSide(deriveSide({ ...pinSide, reps: { ...pinSide.reps, background } })).split('\n');
+// The three background rows print per repetition, and each row names the definition. The whole-window endpoint row and
+// its harness line are gone: no line of the side names them.
+test('the background rows print per repetition, each naming the definition, and the whole-window row is gone', () => {
+  const lines = formatSide(deriveSide(pinSide)).split('\n');
+  const definition = BACKGROUND_ROWS_DEFINITION;
   assert.ok(
-    lines.includes('background received by endpoint, KB/min (median): statusPolls 1200.0, fullList 0.0, rows 0.0'),
+    lines.includes(`background (a) install bytes per page load, definition ${definition}, per repetition: ` +
+      '1 1.2 KB (service worker 1.2; 2 transfers; span 300 ms to 1400 ms), ' +
+      '2 1.3 KB (service worker 1.3; 2 transfers; span 310 ms to 1500 ms)'),
     lines.join('\n'),
   );
+  assert.ok(
+    lines.includes(`background (b) after the last install, definition ${definition}, per repetition: ` +
+      '1 received 210.0 KB/min over 0.58 min, sent 40.0 KB/min over 0.58 min, ' +
+      '2 received 209.0 KB/min over 0.58 min, sent 41.0 KB/min over 0.58 min'),
+    lines.join('\n'),
+  );
+  assert.ok(
+    lines.includes(`background (c) before the last install ends, non-install, definition ${definition}, ` +
+      'per repetition: 1 received 150.0 KB/min over 0.67 min, 2 received 151.0 KB/min over 0.67 min'),
+    lines.join('\n'),
+  );
+  assert.ok(lines.includes(
+    `background rows: definition ${definition}; a row of another definition is not compared with these`,
+  ));
+  const oldRow = /received by endpoint|harness class|background, received|background, sent/;
+  assert.ok(!lines.some((line) => oldRow.test(line)), lines.join('\n'));
 });
 
-test('the harness class total is listed on its own line, and a run with no harness key lists none', () => {
-  const harnessKeys = { 'harness GET /{id}/{id}': 25, 'harness GET /api/{id}': 15 };
-  const background = pinSide.reps.background.map((rep) => ({
-    ...rep, receivedByEndpoint: { statusPolls: 1200, ...harnessKeys },
-  }));
-  const withHarness = formatSide(deriveSide({ ...pinSide, reps: { ...pinSide.reps, background } })).split('\n');
-  assert.ok(withHarness.includes('background harness class, KB/min (median): 40.0'), withHarness.join('\n'));
-  const withoutHarness = formatSide(deriveSide(pinSide)).split('\n');
-  assert.ok(!withoutHarness.some((line) => line.includes('harness class')), withoutHarness.join('\n'));
+// A repetition written before the rows existed holds none: the side prints no row line for it and does not fail.
+test('a repetition without background rows prints no row line, and its side has no rows header', () => {
+  const unmeasured = { ...pinSide.reps.background[0], backgroundRows: undefined };
+  const lines = formatSide(deriveSide({ ...pinSide, reps: { ...pinSide.reps, background: [unmeasured] } })).split('\n');
+  assert.ok(!lines.some((line) => line.includes('definition')), lines.join('\n'));
+});
+
+test('only the steady received and sent rows carry a target, at 75 KB/min', () => {
+  const targetOf = (id) => METRICS.find((metric) => metric.id === id)?.target;
+  assert.equal(targetOf('background.steady.received'), 75);
+  assert.equal(targetOf('background.steady.sent'), 75);
+  assert.equal(targetOf('background.install'), null);
+  assert.equal(targetOf('background.pre-install'), null);
+});
+
+// A row of an earlier definition is refused against a row of this one, as every named definition is. A side with no
+// rows of its own has nothing to compare.
+test('a row of an earlier definition is refused against a row of this definition', () => {
+  // deriveSide fills its side in place, so the earlier side is a copy.
+  const before = deriveSide(structuredClone(pinSide));
+  before.metrics['background.steady.received'] = {
+    ...before.metrics['background.steady.received'], definition: 'install-split-r0',
+  };
+  const after = deriveSide(pinSide);
+  assert.throws(
+    () => regressions(before, after),
+    /background\.steady\.received.*refuses to compare rows of different definitions/,
+  );
+  const unrun = { startedAt: 'x', finishedAt: 'y' };
+  const noRows = deriveSide({ ...pinSide, reps: { ...pinSide.reps, background: [unrun] } });
+  assert.deepEqual(regressions(noRows, after), [], 'a side with no rows has nothing to compare');
 });
 
 // One side with one long-stream row, summarized from one repetition: `socketBytes` over the reply's 8,192 text bytes.

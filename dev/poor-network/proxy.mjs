@@ -39,6 +39,9 @@ class Direction {
   nextFreeAt = 0;
   timer = null;
   bytes = 0;
+  // Every quantum the link started, oldest first, as {at, bytes}: `at` is the wall-clock milliseconds the quantum began
+  // to cross, the clock the windows are bounded on. bytesBetween reads a span of it.
+  marks = [];
   // The deliveries the link has sent and not yet handed to their destinations, in the order the link sent them.
   deliveries = [];
 
@@ -111,6 +114,14 @@ export class ShapingProxy {
   // The bytes that have crossed the link so far, per direction.
   counters() {
     return { sent: this.#dirs.sent.bytes, received: this.#dirs.received.bytes };
+  }
+
+  // The bytes that began to cross the link in `dirName` ('sent' or 'received') between the wall-clock milliseconds
+  // `fromMs` and `toMs`, both inclusive. A quantum counts at its start, as counters() counts it.
+  bytesBetween(dirName, fromMs, toMs) {
+    return this.#dirs[dirName].marks
+      .filter(({ at }) => at >= fromMs && at <= toMs)
+      .reduce((total, { bytes }) => total + bytes, 0);
   }
 
   // Every tunnel the proxy accepted, oldest first, as {target, startAt, endAt, upstreamBytes, downstreamBytes}: the
@@ -414,6 +425,7 @@ export class ShapingProxy {
       }
       dir.nextFreeAt = freeAt + (size * 1000) / this.#bytesPerSecond;
       dir.bytes += size;
+      dir.marks.push({ at: performance.timeOrigin + freeAt, bytes: size });
       conn.tunnel[TUNNEL_BYTES[dir.name]] += size;
       this.#deliverAt(dir, dir.nextFreeAt + this.#oneWayMs, { conn, dirName: dir.name, buf: chunk, connectAnswer });
       this.#advance(dir, conn, queue);

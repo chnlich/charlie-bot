@@ -12,8 +12,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
+import { BACKGROUND_ROWS_DEFINITION } from './background-definition.mjs';
+import { backgroundRows } from './background-rows.mjs';
 import {
   SERVICE_WORKER_RECORD,
+  arrivals,
   arrivedBytes,
   assertNoCredentialTexts,
   clickRecord,
@@ -32,10 +35,12 @@ import { TASK_TREE_LOAD } from './profile.mjs';
 import { measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
 import {
+  INSTALL_INITIATOR,
   LIFECYCLE_EVENTS,
   OFFLINE_SHELL_WARM_EVENT,
   WORKER_PATH_FUNCTIONS,
   WORKER_PATH_TAGS,
+  initiatorFunctionOf,
   lifecycleOf,
   workerPathOf,
   workerRecordFields,
@@ -362,11 +367,138 @@ test('windowBytes gives each new record of a window with its exact value', () =>
     {
       window: { startAt: 10, endAt: 40, lengthMs: 30 },
       arrivedKbPerMin: 300 / 1000 / (30 / 60000),
-      receivedByEndpoint: { 'GET /api/sessions/status?filter': 300 / 1000 / (30 / 60000) },
       tunnelReceivedByTarget: { 'front.test:443': 1200 / 1000 / (30 / 60000) },
       tunnels: tunnelsAfter,
     },
   );
+});
+
+// The background rows' fixture. The window is [ROWS_START, ROWS_END], three minutes; the page load starts at
+// LOAD_START.
+// The visible tab's chunks: one before the window, one before E, one exactly at E, one inside the steady span, one
+// exactly at the window's end, and one after the window. The service worker's one install transfer ends at E and
+// carries three chunks: two in the window, and one exactly at E.
+const ROWS_START = 1000;
+const ROWS_END = 181000;
+const LOAD_START = 500;
+const ROWS_SENT_BYTES = 9000;
+const PAGE_CHUNKS = [
+  { at: 500, requestId: 'doc', bytes: 999 },
+  { at: 30000, requestId: 'doc', bytes: 6000 },
+  { at: 61000, requestId: 'doc', bytes: 2000 },
+  { at: 100000, requestId: 'doc', bytes: 4000 },
+  { at: 181000, requestId: 'doc', bytes: 1000 },
+  { at: 200000, requestId: 'doc', bytes: 7777 },
+];
+const INSTALL_CHUNKS = [
+  { at: 20000, requestId: 'install', bytes: 1000 },
+  { at: 50000, requestId: 'install', bytes: 2000 },
+  { at: 61000, requestId: 'install', bytes: 500 },
+];
+
+// A request as Tab keeps it, with the fields the background rows read.
+const transferOf = (fields) => ({
+  method: 'GET', url: PAGE_URL, status: 200, failed: null, failedAt: null, finishAt: null, bytes: 0,
+  initiatorFunction: null, tab: 'visible', ...fields,
+});
+
+// The context of the rows' fixture. `installEnd` is the install transfer's end, or it stays open when `installOpen`;
+// `withInstall` false leaves the rep with no install transfer. `extraWorker` and `extraChunks` add worker transfers.
+function rowsContext({
+  installEnd = 61000, installOpen = false, withInstall = true, extraWorker = [], extraChunks = [],
+} = {}) {
+  const visible = sourceOf('visible', {
+    requests: [['doc', transferOf({ startAt: 500, finishAt: 1000, bytes: 999 })]],
+    chunks: PAGE_CHUNKS,
+  });
+  const install = [['install', transferOf({
+    url: `${ORIGIN}/?session=`, tab: SERVICE_WORKER_RECORD, initiatorFunction: INSTALL_INITIATOR,
+    startAt: 10000, finishAt: installOpen ? null : installEnd, bytes: 3500,
+  })]];
+  const worker = {
+    ...sourceOf(SERVICE_WORKER_RECORD, {
+      requests: [...(withInstall ? install : []), ...extraWorker],
+      chunks: [...INSTALL_CHUNKS, ...extraChunks],
+    }),
+    chunkBytes: new Map([['install', 3500]]),
+  };
+  return contextOf([visible, worker]);
+}
+
+// The rows of the fixture's window: the proxy's sent bytes read as ROWS_SENT_BYTES, and the spans it was asked for.
+function rowsOfFixture(context) {
+  const sentSpans = [];
+  const rows = backgroundRows({
+    context,
+    sentBetween: (fromMs, toMs) => {
+      sentSpans.push([fromMs, toMs]);
+      return ROWS_SENT_BYTES;
+    },
+    loadStartAt: LOAD_START,
+    startAt: ROWS_START,
+    endAt: ROWS_END,
+  });
+  return { rows, sentSpans };
+}
+
+test('the rows split the window at E: steady takes [E, end], preInstall takes [start, E)', () => {
+  const { rows, sentSpans } = rowsOfFixture(rowsContext());
+  assert.equal(rows.definition, BACKGROUND_ROWS_DEFINITION);
+  assert.deepEqual(rows.install, {
+    kbByTab: { [SERVICE_WORKER_RECORD]: 3.5 }, totalKb: 3.5, transfers: 1, spanMs: { fromMs: 9500, toMs: 60500 },
+  });
+  // The chunk at exactly E (2000 bytes) is steady; the install's own chunk at E is in neither non-install span.
+  assert.deepEqual(rows.steady, { startMs: 60000, minutes: 2, receivedKbPerMin: 3.5, sentKbPerMin: 4.5 });
+  assert.deepEqual(rows.preInstall, { endMs: 60000, minutes: 1, receivedKbPerMin: 6 });
+  assert.deepEqual(sentSpans, [[61000, 181000]], 'the sent bytes are read over [E, window end]');
+});
+
+test('E outside the window refuses with that reason: before its start, at its start, after its end, or open', () => {
+  const refusal = (context) => () => rowsOfFixture(context);
+  const notInside = /is not inside the window \[1000, 181000\]/;
+  assert.throws(refusal(rowsContext({ installEnd: 500 })), notInside);
+  assert.throws(refusal(rowsContext({ installEnd: 1000 })), notInside, 'E at the window start is not inside it');
+  assert.throws(refusal(rowsContext({ installEnd: 181000 })), notInside, 'E at the window end is not inside it');
+  assert.throws(refusal(rowsContext({ installEnd: 250000 })), notInside, 'E after the window end is not inside it');
+  const open = refusal(rowsContext({ installOpen: true }));
+  assert.throws(open, /still open at the window's end.*E is not inside the window/);
+  assert.throws(refusal(rowsContext({ withInstall: false })), /no install transfer, so E/);
+});
+
+test('an install transfer is one whose initiatorFunction is installFetch, whatever its path tag', () => {
+  // warmShell's own only-if-cached read has the warm path but no install initiator: it is a non-install transfer.
+  const cacheRead = [['cache-read', transferOf({
+    url: PAGE_URL, tab: SERVICE_WORKER_RECORD, initiatorFunction: 'warmShell', path: 'warm',
+    startAt: 70000, finishAt: 71000, bytes: 500,
+  })]];
+  const extraChunks = [{ at: 70500, requestId: 'cache-read', bytes: 500 }];
+  const { rows } = rowsOfFixture(rowsContext({ extraWorker: cacheRead, extraChunks }));
+  assert.equal(rows.install.transfers, 1);
+  assert.equal(rows.install.totalKb, 3.5);
+  assert.equal(rows.steady.receivedKbPerMin, 3.75, 'the cache read\'s 500 bytes are steady bytes');
+});
+
+test('an arrival carries the initiatorFunction of its request, and a chunk with no request carries null', () => {
+  const found = arrivals(rowsContext(), 0, 200000);
+  assert.deepEqual(
+    found.filter(({ initiatorFunction }) => initiatorFunction === INSTALL_INITIATOR).map(({ bytes }) => bytes),
+    [1000, 2000, 500],
+  );
+  const orphanSource = sourceOf('visible', { chunks: [{ at: 5, requestId: 'gone', bytes: 9 }] });
+  const orphan = arrivals(contextOf([orphanSource]), 0, 10);
+  assert.deepEqual(orphan.map(({ initiatorFunction }) => initiatorFunction), [null]);
+});
+
+test('the sum check: the window\'s chunk bytes are the steady, preInstall and in-window install bytes', () => {
+  const context = rowsContext();
+  const { rows } = rowsOfFixture(context);
+  const whole = arrivedBytes(context, ROWS_START, ROWS_END);
+  const isInstallArrival = (arrival) => arrival.initiatorFunction === INSTALL_INITIATOR;
+  const installBytes = arrivedBytes(context, ROWS_START, ROWS_END, isInstallArrival);
+  const steadyBytes = rows.steady.receivedKbPerMin * rows.steady.minutes * 1000;
+  const preBytes = rows.preInstall.receivedKbPerMin * rows.preInstall.minutes * 1000;
+  assert.deepEqual([whole, steadyBytes, preBytes, installBytes], [16500, 7000, 6000, 3500]);
+  assert.equal(whole, steadyBytes + preBytes + installBytes);
 });
 
 // The frame a stream rep holds for `text`, as the tab keeps it.
@@ -494,7 +626,8 @@ const stackOf = (...names) => ({ callFrames: names.map(frameNamed) });
 // A worker request as Tab keeps it, with the fields the record reads. Unlisted fields take the values of a request that
 // has not answered.
 const workerRequest = (fields) => ({
-  method: 'GET', status: null, failed: null, failedAt: null, finishAt: null, bytes: 0, path: 'other', ...fields,
+  method: 'GET', status: null, failed: null, failedAt: null, finishAt: null, bytes: 0, path: 'other',
+  initiatorFunction: null, tab: SERVICE_WORKER_RECORD, ...fields,
 });
 
 test('a worker transfer takes the path tag of its outermost product function', () => {
@@ -503,6 +636,26 @@ test('a worker transfer takes the path tag of its outermost product function', (
   assert.equal(workerPathOf({ stack: stackOf('fetchStaleNavigation', 'answerShell') }), 'navigationFallback');
   assert.equal(workerPathOf({ stack: stackOf('answerFile') }), 'answerFile');
   assert.equal(workerPathOf({ stack: stackOf('networkAnswer', 'answerCopy') }), 'refresh');
+});
+
+test('a transfer is classed by its innermost frame: the install initiator is the function both installs call', () => {
+  assert.equal(initiatorFunctionOf({ stack: stackOf('installFetch', 'warmShell') }), 'installFetch');
+  assert.equal(initiatorFunctionOf({ stack: stackOf('installFetch', 'storeOnDemandFiles') }), 'installFetch');
+  assert.equal(
+    initiatorFunctionOf({ stack: stackOf('warmShell') }),
+    'warmShell',
+    'the innermost frame, not the caller',
+  );
+  assert.equal(initiatorFunctionOf({ stack: { callFrames: [frameNamed('')], parent: stackOf('installFetch') } }), null);
+  assert.equal(initiatorFunctionOf({ type: 'parser', url: 'x' }), null);
+  assert.equal(initiatorFunctionOf(undefined), null);
+});
+
+test('the install initiator names the function both installs call', () => {
+  const worker = readFileSync(WORKER_SHELL, 'utf8');
+  assert.match(worker, new RegExp(`async function ${INSTALL_INITIATOR}\\(`));
+  const callers = [...worker.matchAll(new RegExp(`${INSTALL_INITIATOR}\\(`, 'g'))].length - 1;
+  assert.equal(callers, 2, `${INSTALL_INITIATOR} has ${callers} callers, not the two warmShell and storeOnDemandFiles`);
 });
 
 test('a transfer with no stack is no-stack, and a stack that names no table function is other', () => {
@@ -558,17 +711,20 @@ test('the warm init script reports the warm through the page report binding, wit
 
 test('the worker lists hold each transfer by its route template and path, and each lifecycle event by its time', () => {
   const requests = new Map([
-    ['warm', workerRequest({ url: PAGE_URL, startAt: 1100, finishAt: 1260, bytes: 160, status: 200, path: 'warm' })],
+    ['warm', workerRequest({
+      url: PAGE_URL, startAt: 1100, finishAt: 1260, bytes: 160, status: 200, path: 'warm',
+      initiatorFunction: INSTALL_INITIATOR,
+    })],
     ['static', workerRequest({
       url: `${ORIGIN}/static/js/a/b.js?v=synthetic`, startAt: 900, status: 200, path: 'answerFile',
     })],
     ['install-abort', workerRequest({
       url: `${ORIGIN}/static/js/c.js?v=synthetic`, startAt: 1200, failed: 'net::ERR_ABORTED', failedAt: 1230,
-      path: 'install',
+      path: 'install', initiatorFunction: INSTALL_INITIATOR,
     })],
     ['install-reset', workerRequest({
       url: `${ORIGIN}/static/js/d.js?v=synthetic`, startAt: 1210, failed: 'net::ERR_CONNECTION_RESET', failedAt: 1215,
-      path: 'install',
+      path: 'install', initiatorFunction: INSTALL_INITIATOR,
     })],
     ['refresh-abort', workerRequest({
       url: `${ORIGIN}/static/js/e.js?v=synthetic`, startAt: 1220, failed: 'net::ERR_ABORTED', failedAt: 1225,
@@ -585,9 +741,19 @@ test('the worker lists hold each transfer by its route template and path, and ea
       { at: 1300, event: 'worker-restart' },
     ],
   };
+  const tab = SERVICE_WORKER_RECORD;
   assert.deepEqual(workerRecordFields(context, WINDOW_START), {
     workerTransfers: [
-      { startMs: 100, endMs: 260, bytes: 160, status: 200, route: 'GET /?{param}', path: 'warm' },
+      {
+        startMs: 100,
+        endMs: 260,
+        bytes: 160,
+        status: 200,
+        route: 'GET /?{param}',
+        path: 'warm',
+        initiatorFunction: INSTALL_INITIATOR,
+        tab,
+      },
       {
         startMs: -100,
         endMs: null,
@@ -595,10 +761,39 @@ test('the worker lists hold each transfer by its route template and path, and ea
         status: 200,
         route: 'GET /{id}/{id}/{id}/{id}?{param}',
         path: 'answerFile',
+        initiatorFunction: null,
+        tab,
       },
-      { startMs: 200, endMs: 230, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'install' },
-      { startMs: 210, endMs: 215, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'install' },
-      { startMs: 220, endMs: 225, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'refresh' },
+      {
+        startMs: 200,
+        endMs: 230,
+        bytes: 0,
+        status: null,
+        route: 'GET /{id}/{id}/{id}?{param}',
+        path: 'install',
+        initiatorFunction: INSTALL_INITIATOR,
+        tab,
+      },
+      {
+        startMs: 210,
+        endMs: 215,
+        bytes: 0,
+        status: null,
+        route: 'GET /{id}/{id}/{id}?{param}',
+        path: 'install',
+        initiatorFunction: INSTALL_INITIATOR,
+        tab,
+      },
+      {
+        startMs: 220,
+        endMs: 225,
+        bytes: 0,
+        status: null,
+        route: 'GET /{id}/{id}/{id}?{param}',
+        path: 'refresh',
+        initiatorFunction: null,
+        tab,
+      },
     ],
     workerLifecycle: [
       { atMs: 50, event: 'install' },
@@ -628,7 +823,9 @@ test('the serialized worker lists hold no token, session id, URL key, body, cred
     assert.equal(text.includes(forbidden), false, `the serialized record holds ${forbidden}`);
   }
   for (const row of record.workerTransfers) {
-    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.deepEqual(Object.keys(row), [
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+    ]);
     assert.match(row.route, /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|unknown|WS) \//);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }
@@ -905,7 +1102,9 @@ test('with the worker record on, a window holds its transfers and lifecycle, fro
     ['GET /{id}/{id}/{id}?{param}', 'install', null, 0],
   ]);
   for (const row of record.workerTransfers) {
-    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.deepEqual(Object.keys(row), [
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+    ]);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }
   assert.deepEqual(record.workerLifecycle.map(({ event }) => event), ['install', 'abort']);
@@ -1119,15 +1318,17 @@ test('A3: a link that keeps no worker lists sends no ServiceWorker command, even
 const CLOCK_START = 1000000;
 const TICK_MS = 7;
 const SENT_BYTES = 3000;
-const RECEIVED_BYTES = 60000;
 
-// A proxy whose byte counters the test sets: the window reads them before and after its sleep.
+// A proxy whose sent bytes the test adds when it chooses; its span reads them as the proxy's bytesBetween does.
 function countingProxy() {
-  const counters = { sent: 0, received: 0 };
+  const sent = [];
   return {
-    counters: () => ({ ...counters }),
     tunnels: () => [],
-    set: (values) => Object.assign(counters, values),
+    bytesBetween: (dirName, fromMs, toMs) => {
+      assert.equal(dirName, 'sent');
+      return sent.filter(({ at }) => at >= fromMs && at <= toMs).reduce((total, { bytes }) => total + bytes, 0);
+    },
+    addSent: (bytes) => sent.push({ at: Date.now(), bytes }),
   };
 }
 
@@ -1140,10 +1341,10 @@ async function measureFixtureWindow(t, mod, enableWorkerTransferRecord, workerRe
     const fixture = await openWindowTabs(mod.Tabs, enableWorkerTransferRecord);
     const proxy = countingProxy();
     const start = Date.now();
-    const measuring = mod.measureWindow(proxy, fixture.tab, new Map([[UUID, 'open']]), workerRecord);
+    const measuring = mod.measureWindow(proxy, fixture.tab, new Map([[UUID, 'open']]), workerRecord, CLOCK_START);
     await settle();
     await deliverWindowEvents(fixture, () => t.mock.timers.tick(TICK_MS));
-    proxy.set({ sent: SENT_BYTES, received: RECEIVED_BYTES });
+    proxy.addSent(SENT_BYTES);
     t.mock.timers.tick(TASK_TREE_LOAD.windowMs - (Date.now() - start));
     return { fixture, measured: await measuring };
   } finally {
@@ -1193,34 +1394,22 @@ function occurrencesIn(value, needle) {
   return Object.values(value).reduce((sum, child) => sum + occurrencesIn(child, needle), 0);
 }
 
-// The A1 constants. Generated 2026-12-08 from origin/main at b236f87000. Its dev/poor-network, extracted with
-// `git archive b236f87000 dev/poor-network` into a scratch tree outside the repository, ran this file's A1 fixture
-// (measureFixtureWindow and repOf) with its scenarios.mjs exporting measureWindow, through
-// `dev/remote-run/run.sh node --test --test-name-pattern='A1 generate' dev/poor-network/byte-records.test.mjs`. The
-// generator is a scratch test and is not committed. It replaced each token value of that rep with the marker through
-// redactTokenText, the redaction the flag-0 output receives, and printed repDigest of the result and the number of
-// token values replaced.
-const A1_ORIGIN_MAIN_DIGEST = 'c949337294f81bde6607d30d53f0919d563d2f5e5e4c2e353bb1d3160cca0ec0';
-const A1_ORIGIN_MAIN_TOKEN_COUNT = 7;
+// The A1 constants: the digest of the flag-0 rep that this file's A1 fixture (measureFixtureWindow and repOf) gives,
+// by repDigest, and the number of token values in it. The rep holds the background rows of the install-split-r1
+// definition, so these constants pin that definition's rep; a change to the rep moves them.
+const A1_DIGEST = '8462ded664d7184b8255b661808ad2d6880e70e8f12f8c57ebcda57819e3d940';
+const A1_TOKEN_COUNT = 7;
 
-test('A1: at flag 0 the rep digests to origin/main\'s rep with each token value REDACTED', async (t) => {
+test('A1: at flag 0 the rep digests to the pinned rep, with each token value REDACTED', async (t) => {
   const rep = repOf(await measureFixtureWindow(t, { Tabs, measureWindow }, false, false));
   const digest = repDigest(rep);
   const tokenCount = occurrencesIn(rep, 'token=REDACTED');
   t.diagnostic(`flag-0 rep digest ${digest}, ${tokenCount} token values`);
-  assert.equal(
-    digest,
-    A1_ORIGIN_MAIN_DIGEST,
-    `A1 digest: flag-0 rep ${digest}, origin/main's rep ${A1_ORIGIN_MAIN_DIGEST}`,
-  );
-  assert.equal(
-    tokenCount,
-    A1_ORIGIN_MAIN_TOKEN_COUNT,
-    `A1 token count: flag-0 rep ${tokenCount}, origin/main's rep ${A1_ORIGIN_MAIN_TOKEN_COUNT}`,
-  );
+  assert.equal(digest, A1_DIGEST, `A1 digest: flag-0 rep ${digest}, pinned ${A1_DIGEST}`);
+  assert.equal(tokenCount, A1_TOKEN_COUNT, `A1 token count: flag-0 rep ${tokenCount}, pinned ${A1_TOKEN_COUNT}`);
 });
 
-test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLifecycle (two)', async (t) => {
+test('A2: at flag 1 the window holds workerTransfers (eight fields) and workerLifecycle (two)', async (t) => {
   const { measured } = await measureFixtureWindow(t, { Tabs, measureWindow }, true, true);
   assert.deepEqual(
     Object.keys(measured).filter((key) => key.startsWith('worker')),
@@ -1232,7 +1421,9 @@ test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLife
     ['GET /{id}/{id}/{id}?{param}', 'install', null, 0],
   ]);
   for (const row of measured.workerTransfers) {
-    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.deepEqual(Object.keys(row), [
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+    ]);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }
   assert.deepEqual(measured.workerLifecycle.map(({ event }) => event), ['install', 'abort']);

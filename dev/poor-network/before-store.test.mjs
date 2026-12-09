@@ -95,7 +95,7 @@ test('saveRows stores only the load-safe rows, marks a row that failed its targe
       background: [{ startedAt: '2026-11-22T10:00:00Z', finishedAt: '2026-11-22T10:01:00Z' }],
       held: [{ startedAt: '2026-11-22T10:01:00Z', finishedAt: '2026-11-22T10:02:00Z' }],
     },
-    metrics: { 'background.received': { pass: false } },
+    metrics: { 'background.steady.received': { pass: false } },
     open: { cpu: null, reference: null, cells: [] },
   };
   const saved = saveRows({

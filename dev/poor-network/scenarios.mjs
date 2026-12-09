@@ -10,6 +10,7 @@ import fs from 'node:fs';
 
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { startTaskTreeDriver, startTriggerChurn, startTurnChurn } from './api.mjs';
+import { backgroundRows } from './background-rows.mjs';
 import { assertNoCredentialTexts, frameTextRecords, windowBytes } from './byte-records.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
@@ -385,6 +386,8 @@ export async function withBackground(
   return withLink(ctx, label, ['visible', 'hidden-1', 'hidden-2'], async ({ proxy, tabs, tab, hidden }) => {
     const open = sessions.open;
     tab.keepBodies(ENDPOINTS.status);
+    // The page load starts with the visible tab's first navigation. The background rows measure the install from it.
+    const loadStartAt = Date.now();
     await tabs.navigate(tab, `/?session=${open.id}${filter ? `&filter=${filter}` : ''}`);
     for (const other of hidden) {
       await tabs.navigate(other, `/?session=${open.id}`);
@@ -403,7 +406,7 @@ export async function withBackground(
     const triggerChurn = startTriggerChurn(api, churnId);
     return withCleanup(async () => {
       await sleep(WARM_UP_MS);
-      return body({ proxy, tab, hidden });
+      return body({ proxy, tab, hidden, loadStartAt });
     }, async () => {
       await triggerChurn.stop();
       await turnChurn.stop();
@@ -423,31 +426,35 @@ function churnRoles(sessions, churnId) {
   ]);
 }
 
-// Scenario 1: bytes per minute at the proxy, each direction, over one task-tree window, with the received bytes split
-// by endpoint and the visible tab's status polls. `workerRecord` adds the worker's two lists, read at the window's end.
-export async function measureWindow(proxy, tab, roles, workerRecord) {
+// Scenario 1: one task-tree window. The browser's bytes split into the background rows (background-rows.mjs), with the
+// tunnel records, the visible tab's status polls and its sidebar spinner counts. `loadStartAt` is the page load's start
+// (withBackground). `workerRecord` adds the worker's two lists, read at the window's end.
+export async function measureWindow(proxy, tab, roles, workerRecord, loadStartAt) {
   // The sidebar spinner counters run over the same window as the byte counts: the visible tab's full sidebar
   // repaints and spinner restarts while the turn runs.
   await tab.installSidebarProbe();
-  const beforeWindow = proxy.counters();
   const tunnelsBefore = proxy.tunnels();
   const windowStart = Date.now();
   await sleep(TASK_TREE_LOAD.windowMs);
-  const afterWindow = proxy.counters();
   const tunnelsAfter = proxy.tunnels();
   const windowEnd = Date.now();
   const minutes = (windowEnd - windowStart) / 60000;
-  const received = ((afterWindow.received - beforeWindow.received) / 1000) / minutes;
-  const sent = ((afterWindow.sent - beforeWindow.sent) / 1000) / minutes;
   const context = tab.recordContext();
   const bytes = windowBytes({ context, tunnelsBefore, tunnelsAfter, startAt: windowStart, endAt: windowEnd });
+  const rows = backgroundRows({
+    context,
+    sentBetween: (fromMs, toMs) => proxy.bytesBetween('sent', fromMs, toMs),
+    loadStartAt,
+    startAt: windowStart,
+    endAt: windowEnd,
+  });
   // The worker lists are read here, before the first await, so they and the byte counts read the same instant.
   const workerFields = workerRecord ? workerRecordFields(context, windowStart) : {};
   await tab.bodiesRead();
   const probe = await tab.sidebarProbeCounts();
   return {
-    receivedKbPerMin: received,
     ...bytes,
+    backgroundRows: rows,
     statusPoll: statusPollCounts(tab, windowStart, windowEnd, minutes, roles),
     sidebarSpin: probe && {
       repaints: probe.repaints,
@@ -455,7 +462,6 @@ export async function measureWindow(proxy, tab, roles, workerRecord) {
       repaintsPerMin: probe.repaints / minutes,
       restartsPerMin: probe.restarts / minutes,
     },
-    sentKbPerMin: sent,
     ...workerFields,
   };
 }
@@ -466,8 +472,8 @@ export async function backgroundRep(ctx, repetition) {
   const processing = await serverProcessingMs(ctx, sessions.probes);
   const workerRecord = ctx.enableWorkerTransferRecord;
   const options = { label: 'background', filter: null, renamed: null, workerRecord };
-  return withBackground(ctx, options, async ({ proxy, tab }) => {
-    const window = await measureWindow(proxy, tab, churnRoles(sessions, sessions.churn.id), workerRecord);
+  return withBackground(ctx, options, async ({ proxy, tab, loadStartAt }) => {
+    const window = await measureWindow(proxy, tab, churnRoles(sessions, sessions.churn.id), workerRecord, loadStartAt);
 
     // Scenario 2: click to rendered, for a session that this page has not loaded. Every repetition's send adds messages
     // to this session; this repetition's turn is the newest one, so its reply is the newest text the switch's first
@@ -622,14 +628,14 @@ export function viewBackgroundRep(filter) {
     ctx.otherViews[filter] ??= await populateView(ctx, filter);
     const view = ctx.otherViews[filter];
     return withBackground(ctx, { label: filter, filter, renamed: view.renamed, churn: view.churn },
-      async ({ proxy, tab }) => {
+      async ({ proxy, tab, loadStartAt }) => {
         const rows = `document.querySelectorAll('#session-list a[id^="session-"]').length`;
         const painted = await tab.evaluate(`currentFilter === ${JSON.stringify(filter)} ? ${rows} : -1`);
         if (painted < 0) {
           throw new Error(`the visible tab does not show the ${filter} view`);
         }
         return {
-          ...(await measureWindow(proxy, tab, churnRoles(ctx.sessions, view.churn), false)),
+          ...(await measureWindow(proxy, tab, churnRoles(ctx.sessions, view.churn), false, loadStartAt)),
           viewRowsPainted: painted,
         };
       });

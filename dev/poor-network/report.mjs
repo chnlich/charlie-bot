@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 
+import { BACKGROUND_ROWS_DEFINITION } from './background-definition.mjs';
 import { LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
 import { TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
@@ -39,20 +40,40 @@ const probeRowCell = (cell, title) => ({
 // their target is the allowance; the rest are compared as they are.
 export const METRICS = Object.freeze([
   {
-    id: 'background.received',
+    id: 'background.install',
     scenario: 1,
-    title: 'background, received',
-    unit: 'KB/min',
-    target: TARGETS.backgroundKbPerMinute,
-    value: (rep) => rep.receivedKbPerMin,
+    title: 'background, install bytes per page load, all streams',
+    unit: 'KB',
+    target: null,
+    definition: BACKGROUND_ROWS_DEFINITION,
+    value: (rep) => rep.backgroundRows?.install.totalKb,
   },
   {
-    id: 'background.sent',
+    id: 'background.steady.received',
     scenario: 1,
-    title: 'background, sent',
+    title: 'background after the last install, received',
     unit: 'KB/min',
     target: TARGETS.backgroundKbPerMinute,
-    value: (rep) => rep.sentKbPerMin,
+    definition: BACKGROUND_ROWS_DEFINITION,
+    value: (rep) => rep.backgroundRows?.steady.receivedKbPerMin,
+  },
+  {
+    id: 'background.steady.sent',
+    scenario: 1,
+    title: 'background after the last install, sent',
+    unit: 'KB/min',
+    target: TARGETS.backgroundKbPerMinute,
+    definition: BACKGROUND_ROWS_DEFINITION,
+    value: (rep) => rep.backgroundRows?.steady.sentKbPerMin,
+  },
+  {
+    id: 'background.pre-install',
+    scenario: 1,
+    title: 'background before the last install ends, non-install, received',
+    unit: 'KB/min',
+    target: null,
+    definition: BACKGROUND_ROWS_DEFINITION,
+    value: (rep) => rep.backgroundRows?.preInstall.receivedKbPerMin,
   },
   {
     id: 'switch',
@@ -433,6 +454,12 @@ function formatValue(metric, value) {
 // One side's rows: the metric, its median and p90 over the repetitions, its target and the verdict.
 export function formatSide(side) {
   const lines = [`side ${side.side}  commit ${side.commit}  chrome ${side.chrome.version}`];
+  if (side.reps?.background?.some((rep) => rep.backgroundRows !== undefined)) {
+    lines.push(
+      `background rows: definition ${BACKGROUND_ROWS_DEFINITION}; ` +
+        'a row of another definition is not compared with these',
+    );
+  }
   lines.push('| metric | median | p90 | raw median | at cap | target | verdict |');
   lines.push('|---|---|---|---|---|---|---|');
   for (const metric of METRICS) {
@@ -547,13 +574,9 @@ export function formatSide(side) {
       continue;
     }
     const view = side.otherViews[name];
-    const received = reps.map((rep) => rep.receivedKbPerMin);
-    const sent = reps.map((rep) => rep.sentKbPerMin);
     lines.push(
       `background on the ${name} view (${view.rows} rows, raw median row ${view.rawRowMedianBytes} B, ` +
-        `${percentile(reps.map((rep) => rep.viewRowsPainted), 0.5)} painted): received median ` +
-        `${percentile(received, 0.5).toFixed(1)}, p90 ${percentile(received, 0.9).toFixed(1)} KB/min; sent median ` +
-        `${percentile(sent, 0.5).toFixed(1)}, p90 ${percentile(sent, 0.9).toFixed(1)} KB/min`,
+        `${percentile(reps.map((rep) => rep.viewRowsPainted), 0.5)} painted)`,
     );
     lines.push(...formatBackground(`${name} view`, reps));
   }
@@ -592,33 +615,71 @@ export function formatSide(side) {
         `${median('repaintsPerMin').toFixed(1)} full sidebar repaints/min`,
     );
   }
-  const background = side.metrics['background.received'];
+  const background = side.metrics['background.steady.received'];
   if (background) {
     const gap = background.median - LIVE_READBACK.receivedKbPerMin;
     lines.push(
-      `live readback: received ${LIVE_READBACK.receivedKbPerMin} KB/min; background received median ${background.median.toFixed(1)} KB/min (gap ${gap.toFixed(1)} KB/min)`,
+      `live readback: received ${LIVE_READBACK.receivedKbPerMin} KB/min; background after the last install, ` +
+        `received median ${background.median.toFixed(1)} KB/min (gap ${gap.toFixed(1)} KB/min)`,
     );
   }
   return lines.join('\n');
 }
 
-// The background repetitions' received bytes by endpoint and the visible tab's status polls, as medians over the
-// repetitions. A status poll's fields are counted in the polls whose body they changed. The share of 200 answers is
-// compared with the live device's, which the churn model reproduces.
+// The three background rows of one label, each per repetition and as a median, and the visible tab's status polls. The
+// rows name their definition. A repetition written before the rows existed holds none, so it is left out of the rows.
+function formatBackgroundRows(label, reps) {
+  const median = (values) => percentile(values, 0.5);
+  const definition = BACKGROUND_ROWS_DEFINITION;
+  const ms = (value) => `${value.toFixed(0)} ms`;
+  const tabNames = [...new Set(reps.flatMap((rep) => Object.keys(rep.backgroundRows.install.kbByTab)))].sort();
+  const tabKb = (rep, tab) => rep.backgroundRows.install.kbByTab[tab] ?? 0;
+  const installText = (rep) => {
+    const { install } = rep.backgroundRows;
+    const streams = tabNames.map((tab) => `${tab} ${tabKb(rep, tab).toFixed(1)}`).join(', ');
+    return `${install.totalKb.toFixed(1)} KB (${streams}; ${install.transfers} transfers; span ` +
+      `${ms(install.spanMs.fromMs)} to ${ms(install.spanMs.toMs)})`;
+  };
+  const installs = reps.map((rep) => rep.backgroundRows.install);
+  const medianStreams = tabNames.map((tab) => `${tab} ${median(reps.map((rep) => tabKb(rep, tab))).toFixed(1)}`);
+  const fromMedian = median(installs.map((row) => row.spanMs.fromMs));
+  const toMedian = median(installs.map((row) => row.spanMs.toMs));
+  // A rate and the length of the span it was counted over, as the row prints them: the span beside each value.
+  const rate = (value, minutes) => `${value.toFixed(1)} KB/min over ${minutes.toFixed(2)} min`;
+  const medianOf = (section, key) => median(reps.map((rep) => rep.backgroundRows[section][key]));
+  const steadyText = (rep) => {
+    const { steady } = rep.backgroundRows;
+    return `received ${rate(steady.receivedKbPerMin, steady.minutes)}, ` +
+      `sent ${rate(steady.sentKbPerMin, steady.minutes)}`;
+  };
+  const preText = (rep) => {
+    const { preInstall } = rep.backgroundRows;
+    return `received ${rate(preInstall.receivedKbPerMin, preInstall.minutes)}`;
+  };
+  const perRep = (text) => reps.map((rep, index) => `${index + 1} ${text(rep)}`).join(', ');
+  const steadyMedian = `received ${rate(medianOf('steady', 'receivedKbPerMin'), medianOf('steady', 'minutes'))}, ` +
+    `sent ${rate(medianOf('steady', 'sentKbPerMin'), medianOf('steady', 'minutes'))}`;
+  const preMedian = `received ${rate(medianOf('preInstall', 'receivedKbPerMin'), medianOf('preInstall', 'minutes'))}`;
+  return [
+    `${label} (a) install bytes per page load, definition ${definition}, KB (median): ${medianStreams.join(', ')}; ` +
+      `total ${median(installs.map((row) => row.totalKb)).toFixed(1)}; ` +
+      `${median(installs.map((row) => row.transfers))} transfers; span ${ms(fromMedian)} to ${ms(toMedian)}`,
+    `${label} (a) install bytes per page load, definition ${definition}, per repetition: ${perRep(installText)}`,
+    `${label} (b) after the last install, definition ${definition}, KB/min (median): ${steadyMedian}`,
+    `${label} (b) after the last install, definition ${definition}, per repetition: ${perRep(steadyText)}`,
+    `${label} (c) before the last install ends, non-install, definition ${definition}, KB/min (median): ${preMedian}`,
+    `${label} (c) before the last install ends, non-install, definition ${definition}, per repetition: ` +
+      perRep(preText),
+  ];
+}
+
+// The background repetitions' rows and the visible tab's status polls, as medians over the repetitions. A status poll's
+// fields are counted in the polls whose body they changed. The share of 200 answers is compared with the live device's,
+// which the churn model reproduces.
 function formatBackground(label, reps) {
   const median = (values) => percentile(values, 0.5);
-  // The keys of every repetition, in the order they first appear. A key that a repetition does not hold counts as 0 for
-  // it: the record writes only keys with traffic.
-  const names = [...new Set(reps.flatMap((rep) => Object.keys(rep.receivedByEndpoint)))];
-  const endpoints = names.map(
-    (name) => `${name} ${median(reps.map((rep) => rep.receivedByEndpoint[name] ?? 0)).toFixed(1)}`,
-  );
-  // The harness class's total in each repetition is the sum of its keys; the line gives the median of those totals.
-  const harnessNames = names.filter((name) => name.startsWith('harness '));
-  const harnessTotal = (rep) => harnessNames.reduce((total, name) => total + (rep.receivedByEndpoint[name] ?? 0), 0);
-  const harnessLines = harnessNames.length === 0
-    ? []
-    : [`${label} harness class, KB/min (median): ${median(reps.map(harnessTotal)).toFixed(1)}`];
+  const measured = reps.filter((rep) => rep.backgroundRows !== undefined);
+  const rowLines = measured.length === 0 ? [] : formatBackgroundRows(label, measured);
   const poll = (name) => median(reps.map((rep) => rep.statusPoll[name]));
   const share = (reps) => {
     const polls = reps.map((rep) => rep.statusPoll.answered200 + rep.statusPoll.answered304);
@@ -637,8 +698,7 @@ function formatBackground(label, reps) {
     (name) => `${name} ${median(reps.map((rep) => rep.statusPoll.changedRows?.[name] ?? 0))}`,
   );
   return [
-    `${label} received by endpoint, KB/min (median): ${endpoints.join(', ')}`,
-    ...harnessLines,
+    ...rowLines,
     `${label} status poll, visible tab (median): ${poll('perMinute').toFixed(1)} per min, ${poll('answered200')} ` +
       `answered 200 (share ${share(reps).toFixed(2)}, live ${LIVE_READBACK.status200Share.toFixed(2)}), ` +
       `${poll('answered304')} answered 304, ${poll('noWireStatus')} with no wire status; received per answer ` +

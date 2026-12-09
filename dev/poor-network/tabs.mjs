@@ -7,7 +7,7 @@ import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
 import { redactTokenText } from './netlog-redact.mjs';
-import { ABORTED_ERROR, lifecycleOf, workerPathOf } from './worker-records.mjs';
+import { ABORTED_ERROR, initiatorFunctionOf, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
@@ -128,8 +128,9 @@ export class Tab {
   page;
   // requestId -> {url, startAt, finishAt, bytes, status, wireStatus, failed, failedAt, path}, in the order the browser
   // sent them. `status` is the answer the page got. `wireStatus` is the one the server sent: a revalidated answer
-  // reaches the page as the cached 200, while its wire status is 304. `failedAt` and `path` (the worker path tag of
-  // worker-records.mjs) feed the worker record only. `url` and `initiatorUrl` hold their token values redacted.
+  // reaches the page as the cached 200, while its wire status is 304. `failedAt`, `path` (the worker path tag of
+  // worker-records.mjs), `initiatorFunction` (the innermost frame's function name) and `tab` (this tab's name) feed the
+  // worker record and the background rows. `url` and `initiatorUrl` hold their token values redacted.
   requests = new Map();
   // Every WebSocket frame the page received: {at, bytes, type, text, requestId}.
   frames = [];
@@ -515,6 +516,8 @@ export class Tab {
           type: message.params.type ?? null,
           initiator: message.params.initiator?.type ?? null,
           initiatorUrl: initiatorUrl === null ? null : redactTokenText(initiatorUrl),
+          initiatorFunction: initiatorFunctionOf(message.params.initiator),
+          tab: this.name,
           path: workerPathOf(message.params.initiator),
           connectionId: null,
           fromServiceWorker: null,

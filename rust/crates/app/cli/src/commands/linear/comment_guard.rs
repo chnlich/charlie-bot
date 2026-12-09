@@ -2,6 +2,7 @@
 //! `(issueId, body)` matches one already posted through this profile home within the dedup window.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -135,7 +136,7 @@ fn load_ledger(path: &Path) -> Result<Vec<RecentComment>, CliExit> {
     Ok(raw) => {
       serde_json::from_str(&raw).map_err(|error| CliExit::error(format!("could not parse {}: {error}", path.display())))
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(CliExit::error(format!("could not read {}: {error}", path.display()))),
   }
 }

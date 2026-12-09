@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 const PACKAGES: [(&str, &str, RegisterFn); 3] = [
   ("web_reply", "features.web_reply", charliebot_web_reply::register),
-  ("slack", "features.slack", charliebot_slack::register),
-  ("discord", "features.discord", charliebot_discord::register),
+  ("slack", "features.slack", charliebot_chat_threads::platforms::slack::register),
+  ("discord", "features.discord", charliebot_chat_threads::platforms::discord::register),
 ];
 
 macro_rules! checkout_case_group {

@@ -4,6 +4,7 @@
 //! here.
 
 use std::future::Future;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -20,35 +21,8 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::backfill::run_backfill;
+use crate::driver::ChannelDriver;
 use crate::thread_entry::{ThreadDetail, ThreadReplyError, spawn_logged};
-
-/// The listener surface a chat channel hands the entrypoint service (`ChannelListener`).
-pub trait ChannelListener: Send + Sync + 'static {
-  /// The gateway loop. It runs until its task is cancelled.
-  fn run_listener(&self, features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>>;
-
-  /// The boot backfill over the summons lost across the restart. It returns how many notices it posted.
-  fn backfill_lost_summons(&self, features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>>;
-}
-
-/// A chat channel's entrypoint identity: the listener its service runs, the platform name its credentials section
-/// spells, the name its service registers under, and the gate its stored settings pass.
-///
-/// The channel's crate implements this for its listener and names the registered service by the alias
-/// `type <Channel>Service = ChannelService<Listener>`. The `Service` lifecycle is implemented once, here.
-pub trait ChatChannel: ChannelListener + Sized {
-  /// The platform name that the credentials section and the task prefixes spell.
-  const NAME: &'static str;
-
-  /// The name the entrypoint service registers under, one of `charliebot_registry::service_names`.
-  const SERVICE_NAME: &'static str;
-
-  /// The listener value the entrypoint service runs.
-  fn listener() -> Self;
-
-  /// Whether the channel's stored settings and credentials start its entrypoint.
-  fn allows(features: &FeatureContext) -> anyhow::Result<bool>;
-}
 
 /// One chat channel's entrypoint tasks: the gateway listener and the boot backfill.
 ///
@@ -56,27 +30,22 @@ pub trait ChatChannel: ChannelListener + Sized {
 /// started service runs its tasks as `<channel>-listener` and `<channel>-backfill` and logs
 /// `<channel>_entrypoint_started`. `Service::stop` cancels what `start` launched, and returns at once for a service
 /// that never started.
-pub struct ChannelService<L: ChannelListener> {
+pub struct ChannelService<D: ChannelDriver> {
   channel: &'static str,
-  listener: Arc<L>,
   listener_task: Mutex<Option<JoinHandle<()>>>,
   backfill_task: Mutex<Option<JoinHandle<()>>>,
+  driver: PhantomData<fn() -> D>,
 }
 
-impl<L: ChatChannel> Default for ChannelService<L> {
+impl<D: ChannelDriver> Default for ChannelService<D> {
   fn default() -> Self {
-    Self {
-      channel: L::NAME,
-      listener: Arc::new(L::listener()),
-      listener_task: Mutex::new(None),
-      backfill_task: Mutex::new(None),
-    }
+    Self { channel: D::NAME, listener_task: Mutex::new(None), backfill_task: Mutex::new(None), driver: PhantomData }
   }
 }
 
-impl<L: ChatChannel> Service for ChannelService<L> {
+impl<D: ChannelDriver> Service for ChannelService<D> {
   fn name(&self) -> &'static str {
-    L::SERVICE_NAME
+    D::SERVICE_NAME
   }
 
   fn phase(&self) -> Phase {
@@ -85,7 +54,7 @@ impl<L: ChatChannel> Service for ChannelService<L> {
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let configured = L::allows(&ctx.features)?;
+      let configured = D::configured(&ctx.features)?;
       self.start_tasks(ctx, configured);
       Ok(())
     })
@@ -96,19 +65,16 @@ impl<L: ChatChannel> Service for ChannelService<L> {
   }
 }
 
-impl<L: ChannelListener> ChannelService<L> {
+impl<D: ChannelDriver> ChannelService<D> {
   /// Launch the listener and the backfill when the channel is configured.
   fn start_tasks(&self, ctx: ServiceContext, configured: bool) {
     if !configured {
       tracing::info!(event = %format!("{}_entrypoint_off", self.channel));
       return;
     }
-    let listener = self.listener.run_listener(Arc::clone(&ctx.features));
-    let listener_task = spawn_logged(format!("{}-listener", self.channel), listener);
-    let listener = Arc::clone(&self.listener);
+    let listener_task = spawn_logged(format!("{}-listener", self.channel), D::run_listener(Arc::clone(&ctx.features)));
     let backfill_features = Arc::clone(&ctx.features);
-    let backfill =
-      run_backfill(ctx.recovery_done, move || listener.backfill_lost_summons(backfill_features), self.channel);
+    let backfill = run_backfill(ctx.recovery_done, move || D::backfill_lost_summons(backfill_features), self.channel);
     let backfill_task = spawn_logged(format!("{}-backfill", self.channel), backfill);
     *self.listener_task.lock().expect("the listener task slot is never poisoned") = Some(listener_task);
     *self.backfill_task.lock().expect("the backfill task slot is never poisoned") = Some(backfill_task);
@@ -205,41 +171,4 @@ pub async fn check_response(
     return *response;
   }
   reply_response(check.await)
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  struct FakeChannel;
-
-  impl ChannelListener for FakeChannel {
-    fn run_listener(&self, _features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-      Box::pin(async { Ok(()) })
-    }
-
-    fn backfill_lost_summons(&self, _features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>> {
-      Box::pin(async { Ok(0) })
-    }
-  }
-
-  impl ChatChannel for FakeChannel {
-    const NAME: &'static str = "fake";
-    const SERVICE_NAME: &'static str = "fake";
-
-    fn listener() -> Self {
-      FakeChannel
-    }
-
-    fn allows(_features: &FeatureContext) -> anyhow::Result<bool> {
-      Ok(false)
-    }
-  }
-
-  #[test]
-  fn the_service_takes_its_name_and_phase_from_the_channel() {
-    let service = ChannelService::<FakeChannel>::default();
-    assert_eq!(service.name(), "fake");
-    assert_eq!(service.phase(), Phase::Ready);
-  }
 }

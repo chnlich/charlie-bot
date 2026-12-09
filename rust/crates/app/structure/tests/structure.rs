@@ -1560,15 +1560,23 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "tenant_key",
-    owner: "features/feishu",
-    hint: "Use `TENANT_KEY` in `features/feishu/src/fields.rs`.",
+    owner: "features/chat_threads",
+    hint: "Use `TENANT_KEY` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
   },
-  OwnerRow { name: "chat_id", owner: "features/feishu", hint: "Use `CHAT_ID` in `features/feishu/src/fields.rs`." },
-  OwnerRow { name: "root_id", owner: "features/feishu", hint: "Use `ROOT_ID` in `features/feishu/src/fields.rs`." },
+  OwnerRow {
+    name: "chat_id",
+    owner: "features/chat_threads",
+    hint: "Use `CHAT_ID` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
+  },
+  OwnerRow {
+    name: "root_id",
+    owner: "features/chat_threads",
+    hint: "Use `ROOT_ID` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
+  },
   OwnerRow {
     name: "message_type",
-    owner: "features/feishu",
-    hint: "Use `MESSAGE_TYPE` in `features/feishu/src/fields.rs`.",
+    owner: "features/chat_threads",
+    hint: "Use `MESSAGE_TYPE` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
   },
 ];
 
@@ -2792,15 +2800,15 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Chinese historical-status words that a page writes beside a cited precedent, and the GPU terms.",
   },
   UiTextExemption {
-    file: "rust/crates/features/slack/src/thread_contract.rs",
+    file: "rust/crates/features/chat_threads/src/platforms/slack/thread_contract.rs",
     reason: "The Slack thread contract a model reads on each turn; its Chinese text is the instruction.",
   },
   UiTextExemption {
-    file: "rust/crates/features/feishu/src/thread_contract.rs",
+    file: "rust/crates/features/chat_threads/src/platforms/feishu/thread_contract.rs",
     reason: "The Feishu thread contract a model reads on each turn; its Chinese text is the instruction.",
   },
   UiTextExemption {
-    file: "rust/crates/features/discord/src/thread_contract.rs",
+    file: "rust/crates/features/chat_threads/src/platforms/discord/thread_contract.rs",
     reason: "The Discord thread contract a model reads on each turn; its Chinese text is the instruction.",
   },
   UiTextExemption {

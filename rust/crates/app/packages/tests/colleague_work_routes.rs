@@ -33,7 +33,7 @@ const ROUTE_PACKAGES: &[(&str, RegisterFn)] = &[
   ("runtime.triggers", charliebot_triggers::register),
   ("features.chat_threads", charliebot_chat_threads::register),
   ("features.cron", charliebot_cron::register),
-  ("features.slack", charliebot_slack::register),
+  ("features.slack", charliebot_chat_threads::platforms::slack::register),
   ("features.improve", charliebot_improve::register),
 ];
 

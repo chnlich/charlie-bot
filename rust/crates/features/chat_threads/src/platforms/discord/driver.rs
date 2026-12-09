@@ -1,0 +1,121 @@
+//! The Discord driver: the facts, gates and listener entry points of the Discord platform that the shared engine reads.
+
+use std::sync::Arc;
+
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::credentials::{CredentialValue, Credentials};
+use charliebot_registry::listener::ResolvedPlace;
+use charliebot_registry::{FeatureContext, service_names};
+use charliebot_store::metadata::SessionMetadata;
+use futures_util::future::BoxFuture;
+
+use crate::driver::ChannelDriver;
+use crate::listener::arrival::listened_origin;
+use crate::platforms::discord::api_base::api_base_of;
+use crate::platforms::discord::config::{DiscordConfig, NAME};
+use crate::platforms::discord::discord_listener::{
+  Bot, backfill_lost_summons, client_of, listener_adapter, run_listener,
+};
+use crate::platforms::discord::listener_intake;
+use crate::platforms::discord::listener_platform;
+use crate::platforms::discord::metadata::discord_origin;
+use crate::platforms::discord::thread_contract::{DISCORD, thread_contract_part};
+use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+
+/// The Discord driver, the one value the shared engine is parameterized over for Discord.
+pub struct DiscordDriver;
+
+impl ChannelDriver for DiscordDriver {
+  const NAME: &'static str = DISCORD.name;
+  const SERVICE_NAME: &'static str = service_names::DISCORD;
+
+  fn platform() -> &'static ThreadPlatform {
+    &DISCORD
+  }
+
+  fn configured(features: &FeatureContext) -> anyhow::Result<bool> {
+    let config = features.config.get()?;
+    let credentials = features.credentials.get()?;
+    Ok(configured_settings(config.section::<DiscordConfig>(NAME), &credentials))
+  }
+
+  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(run_listener(features))
+  }
+
+  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>> {
+    Box::pin(async move { backfill_lost_summons(&features).await })
+  }
+
+  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+    let answers =
+      discord_origin(meta)?.is_some() || listened_origin(&DISCORD, &cfg.charliebot_home, &meta.id)?.is_some();
+    Ok(answers.then(thread_contract_part))
+  }
+
+  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter> {
+    Bot::new(Arc::clone(features), api_base_of(features)).adapter()
+  }
+
+  fn resolve_link<'a>(
+    features: &'a FeatureContext,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    listener_platform::resolve_link(features, link)
+  }
+
+  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async move {
+      let client = client_of(features, &api_base_of(features))?;
+      let adapter = listener_adapter(features, client.clone());
+      listener_intake::catch_up_session(&adapter, &client, features, session_id).await
+    })
+  }
+
+  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+    listener_platform::is_operator(features, sender)
+  }
+}
+
+fn configured_settings(config: &DiscordConfig, credentials: &Credentials) -> bool {
+  crate::platforms::discord::config::bot_token(credentials).is_some_and(CredentialValue::is_truthy)
+    && !config.allowed_users.is_empty()
+}
+
+#[cfg(test)]
+impl crate::driver::OriginFixture for DiscordDriver {
+  fn complete_origin() -> serde_json::Value {
+    serde_json::json!({"guild_id": "G1", "parent_channel_id": "C1", "thread_id": "1234567890"})
+  }
+
+  fn origin_missing_a_field() -> serde_json::Value {
+    serde_json::json!({"guild_id": "G1", "parent_channel_id": "C1"})
+  }
+}
+
+#[cfg(test)]
+mod gate_tests {
+  use std::collections::BTreeMap;
+
+  use charliebot_core::credentials::load_credentials;
+
+  use super::*;
+
+  fn credentials(text: &str) -> (tempfile::TempDir, Credentials) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
+    let credentials = load_credentials(dir.path()).unwrap();
+    (dir, credentials)
+  }
+
+  #[test]
+  fn the_entrypoint_requires_a_truthy_token_and_an_allowed_user() {
+    let (_dir, token) = credentials("discord:\n  bot_token: synthetic-token\n");
+    let (_dir, no_token) = credentials("discord:\n  bot_token: \"\"\n");
+    let allowed =
+      DiscordConfig { allowed_users: BTreeMap::from([("700000000000000001".to_string(), "tester".to_string())]) };
+    assert!(!configured_settings(&DiscordConfig::default(), &token));
+    assert!(!configured_settings(&allowed, &no_token));
+    assert!(configured_settings(&allowed, &token));
+  }
+}

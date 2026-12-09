@@ -1,0 +1,146 @@
+//! The Slack driver: the facts, gates and listener entry points of the Slack platform that the shared engine reads.
+
+use std::sync::Arc;
+
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
+use charliebot_registry::listener::ResolvedPlace;
+use charliebot_registry::{FeatureContext, service_names};
+use charliebot_store::metadata::SessionMetadata;
+use futures_util::future::BoxFuture;
+
+use crate::driver::ChannelDriver;
+use crate::listener::arrival::listened_origin;
+use crate::platforms::slack::config::{NAME, SlackConfig};
+use crate::platforms::slack::listener_platform;
+use crate::platforms::slack::metadata::{SlackOrigin, slack_origin};
+use crate::platforms::slack::slack_listener;
+use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
+use crate::platforms::slack::thread_contract::{SLACK, thread_contract_part};
+use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+
+/// The Slack driver, the one value the shared engine is parameterized over for Slack.
+pub struct SlackDriver;
+
+impl ChannelDriver for SlackDriver {
+  const NAME: &'static str = SLACK.name;
+  const SERVICE_NAME: &'static str = service_names::SLACK;
+
+  fn platform() -> &'static ThreadPlatform {
+    &SLACK
+  }
+
+  fn configured(features: &FeatureContext) -> anyhow::Result<bool> {
+    let config = features.config.get()?;
+    let credentials = features.credentials.get()?;
+    Ok(configured_settings(config.section::<SlackConfig>(NAME), &credentials))
+  }
+
+  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(slack_listener::run_listener(features))
+  }
+
+  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>> {
+    Box::pin(async move { slack_listener::backfill_lost_summons(&features).await.map_err(anyhow::Error::from) })
+  }
+
+  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+    Ok(answered_thread(meta, cfg)?.map(|origin| thread_contract_part(&origin)))
+  }
+
+  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter> {
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(features)))
+  }
+
+  fn resolve_link<'a>(
+    features: &'a FeatureContext,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    listener_platform::resolve_link(features, link)
+  }
+
+  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(crate::platforms::slack::listener_intake::catch_up_session(features, session_id))
+  }
+
+  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+    listener_platform::is_operator(features, sender)
+  }
+}
+
+/// The Slack thread the session answers in: its origin, or the thread its listener file names when it was attached.
+fn answered_thread(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<SlackOrigin>> {
+  if let Some(origin) = slack_origin(meta)? {
+    return Ok(Some(origin));
+  }
+  listened_origin(&SLACK, &cfg.charliebot_home, &meta.id)?
+    .map(serde_json::from_value::<SlackOrigin>)
+    .transpose()
+    .map_err(Into::into)
+}
+
+fn configured_settings(config: &SlackConfig, credentials: &Credentials) -> bool {
+  crate::platforms::slack::config::credential_value(credentials, BOT_TOKEN_FIELD)
+    .is_some_and(CredentialValue::is_truthy)
+    && crate::platforms::slack::config::credential_value(credentials, crate::platforms::slack::config::APP_TOKEN_FIELD)
+      .is_some_and(CredentialValue::is_truthy)
+    && !config.allowed_user_ids.is_empty()
+}
+
+#[cfg(test)]
+impl crate::driver::OriginFixture for SlackDriver {
+  fn complete_origin() -> serde_json::Value {
+    serde_json::json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"})
+  }
+
+  fn origin_missing_a_field() -> serde_json::Value {
+    serde_json::json!({"team_id": "T1", "channel_id": "C1"})
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_service_takes_its_name_from_the_driver_and_starts_ready() {
+    let service = crate::channel_service::ChannelService::<SlackDriver>::default();
+    assert_eq!(charliebot_registry::wiring::Service::name(&service), service_names::SLACK);
+    assert_eq!(charliebot_registry::wiring::Service::phase(&service), charliebot_registry::wiring::Phase::Ready);
+  }
+
+  #[test]
+  fn the_contract_part_names_the_channel_and_the_thread() {
+    let origin = SlackOrigin { team_id: "T1".into(), channel_id: "C1".into(), thread_ts: "1700000000.000100".into() };
+    let part = thread_contract_part(&origin);
+    assert!(part.contains("C1") && part.contains("1700000000.000100"), "{part}");
+  }
+}
+
+#[cfg(test)]
+mod gate_tests {
+  use charliebot_core::credentials::load_credentials;
+
+  use super::*;
+
+  fn credentials(text: &str) -> (tempfile::TempDir, Credentials) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
+    let credentials = load_credentials(dir.path()).unwrap();
+    (dir, credentials)
+  }
+
+  #[test]
+  fn the_entrypoint_requires_both_tokens_and_at_least_one_allowed_user() {
+    let (_dir, complete_credentials) = credentials("slack:\n  bot_token: bot\n  app_token: app\n");
+    assert!(!configured_settings(&SlackConfig::default(), &complete_credentials));
+    assert!(!configured_settings(
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], colleague_user_ids: Vec::new() },
+      &credentials("slack:\n  bot_token: bot\n").1,
+    ));
+    assert!(configured_settings(
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], colleague_user_ids: Vec::new() },
+      &complete_credentials,
+    ));
+  }
+}

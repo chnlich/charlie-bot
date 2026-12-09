@@ -225,7 +225,10 @@ mod tests {
 
   #[test]
   fn a_workspace_path_drops_the_group_and_src() {
-    assert_eq!(location_text("crates/features/slack/src/slack_listener.rs", 245), "slack/slack_listener.rs:245");
+    assert_eq!(
+      location_text("crates/features/chat_threads/src/platforms/slack/slack_listener.rs", 245),
+      "chat_threads/platforms/slack/slack_listener.rs:245"
+    );
     assert_eq!(location_text("crates/infra/core/src/logging.rs", 50), "core/logging.rs:50");
     assert_eq!(
       location_text("crates/app/cli/src/commands/release_helper.rs", 100),
@@ -244,7 +247,7 @@ mod tests {
   #[test]
   fn any_other_path_is_written_as_the_compiler_gave_it() {
     assert_eq!(location_text("src/main.rs", 3), "src/main.rs:3");
-    assert_eq!(location_text("crates/features/slack/build.rs", 9), "crates/features/slack/build.rs:9");
+    assert_eq!(location_text("crates/features/chat_threads/build.rs", 9), "crates/features/chat_threads/build.rs:9");
   }
 
   #[test]

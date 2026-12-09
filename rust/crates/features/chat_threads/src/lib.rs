@@ -8,9 +8,11 @@ pub mod archive_policy;
 pub mod backfill;
 pub mod channel_service;
 pub mod config;
+pub mod driver;
 mod entry;
 pub mod listener;
 pub mod listener_connection;
+pub mod platforms;
 pub mod reply_event;
 mod sidebar;
 pub mod summon;
@@ -22,6 +24,7 @@ pub mod thread_entry;
 mod thread_event;
 mod thread_message;
 pub mod thread_read;
+pub mod turn_contribution;
 
 pub use entry::register;
 

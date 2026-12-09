@@ -125,9 +125,9 @@ fn run_subcommand(
     "compaction-context" => commands::compaction_context::main(args),
     "config" => commands::config::main(args),
     "delegate" => commands::delegate::main(args),
-    "discord" => charliebot_discord::cli::main(args),
+    "discord" => charliebot_chat_threads::platforms::discord::cli::main(args),
     "disk-sweep" => commands::disk_sweep::main(args, host),
-    "feishu" => charliebot_feishu::cli::main(args),
+    "feishu" => charliebot_chat_threads::platforms::feishu::cli::main(args),
     "files" => commands::files::main(args),
     "foreground-call" => {
       commands::foreground::call_main(args);
@@ -165,7 +165,7 @@ fn run_subcommand(
     "screenshots" => commands::screenshots::main(args),
     "session" => commands::session::main(args),
     "setup" => commands::setup::main(args),
-    "slack" => charliebot_slack::cli::main(args),
+    "slack" => charliebot_chat_threads::platforms::slack::cli::main(args),
     commands::switch_helper::SUBCOMMAND => commands::switch_helper::main(args),
     "taste" => {
       // The plan registry is composed only when `candidates` reads a session's notes.

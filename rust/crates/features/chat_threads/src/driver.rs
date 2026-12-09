@@ -1,0 +1,64 @@
+//! The channel driver: what one chat platform supplies to the shared thread engine. Each platform module implements it
+//! on a zero-sized driver type (`SlackDriver`, `FeishuDriver`, `DiscordDriver`). The shared service lifecycle, turn
+//! contribution and listener hook are generic over it. The platform's intake, routes and commands stay in its module.
+
+use std::sync::Arc;
+
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_registry::FeatureContext;
+use charliebot_registry::listener::ResolvedPlace;
+use charliebot_store::metadata::SessionMetadata;
+use futures_util::future::BoxFuture;
+
+use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+
+/// One chat platform's face to the shared engine.
+pub trait ChannelDriver: Send + Sync + 'static {
+  /// The platform name the credentials section, the task prefixes and the listener directory spell (the descriptor's
+  /// `name`).
+  const NAME: &'static str;
+
+  /// The name the entrypoint service registers under, one of `charliebot_registry::service_names`.
+  const SERVICE_NAME: &'static str;
+
+  /// The platform's facts: its names, its reply and ack event types, its message-id ordering, its listener place
+  /// functions and its contract facts.
+  fn platform() -> &'static ThreadPlatform;
+
+  /// Whether the platform's stored settings and credentials start its entrypoint service.
+  fn configured(features: &FeatureContext) -> anyhow::Result<bool>;
+
+  /// The platform's connection loop. It runs until the service cancels its task.
+  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>>;
+
+  /// The boot backfill over the summons lost across the restart. It returns how many notices it posted.
+  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>>;
+
+  /// The contract part a manager turn of `meta`'s session reads, or None when the session does not answer in this
+  /// platform's thread. A stored origin that does not parse fails.
+  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>>;
+
+  /// The platform's thread adapter over the features, built where a hook needs one.
+  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter>;
+
+  /// Resolves a link into the place it names, read from the platform. None when the link is not this platform's.
+  fn resolve_link<'a>(
+    features: &'a FeatureContext,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
+
+  /// Catches the session's listened places of this platform up after the session was reopened from archive.
+  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+
+  /// Whether `sender`, a platform user id, is the operator's account on this platform.
+  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
+}
+
+/// A platform's synthetic thread origins for the shared tests: a complete origin, and one that misses a field.
+#[cfg(test)]
+pub(crate) trait OriginFixture: ChannelDriver {
+  /// A complete origin in the platform's stored shape.
+  fn complete_origin() -> serde_json::Value;
+  /// An origin that misses one of the platform's origin fields.
+  fn origin_missing_a_field() -> serde_json::Value;
+}

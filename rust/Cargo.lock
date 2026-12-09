@@ -592,10 +592,17 @@ dependencies = [
  "charliebot-triggers",
  "chrono",
  "chrono-tz",
+ "clap",
  "futures-util",
+ "getrandom 0.3.4",
+ "http 1.5.0",
+ "percent-encoding",
+ "prost",
  "regex",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tempfile",
  "time",
  "tokio",
@@ -651,10 +658,8 @@ dependencies = [
  "charliebot-core",
  "charliebot-cron",
  "charliebot-diag",
- "charliebot-discord",
  "charliebot-disk-sweep",
  "charliebot-failure-triage",
- "charliebot-feishu",
  "charliebot-github",
  "charliebot-google",
  "charliebot-host-auth",
@@ -664,7 +669,6 @@ dependencies = [
  "charliebot-registry",
  "charliebot-session-api",
  "charliebot-shell-harness",
- "charliebot-slack",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-taste",
@@ -912,36 +916,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-discord"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "charliebot-chat-threads",
- "charliebot-cli-common",
- "charliebot-compat",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "charliebot-tasks",
- "charliebot-triggers",
- "clap",
- "futures-util",
- "getrandom 0.3.4",
- "http 1.5.0",
- "percent-encoding",
- "regex",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
 name = "charliebot-disk-sweep"
 version = "0.1.0"
 dependencies = [
@@ -1020,35 +994,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "charliebot-feishu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "charliebot-chat-threads",
- "charliebot-cli-common",
- "charliebot-compat",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "charliebot-tasks",
- "charliebot-triggers",
- "clap",
- "futures-util",
- "http 1.5.0",
- "prost",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "time",
- "tokio",
- "tower",
- "tracing",
 ]
 
 [[package]]
@@ -1341,12 +1286,10 @@ dependencies = [
  "charliebot-devin",
  "charliebot-diag",
  "charliebot-diff-view",
- "charliebot-discord",
  "charliebot-disk-sweep",
  "charliebot-drafts",
  "charliebot-explain",
  "charliebot-failure-triage",
- "charliebot-feishu",
  "charliebot-files",
  "charliebot-gemini",
  "charliebot-github",
@@ -1358,7 +1301,6 @@ dependencies = [
  "charliebot-registry",
  "charliebot-run-log-compaction",
  "charliebot-session-api",
- "charliebot-slack",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-taste",
@@ -1536,32 +1478,6 @@ dependencies = [
  "libc",
  "tempfile",
  "wait-timeout",
-]
-
-[[package]]
-name = "charliebot-slack"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "charliebot-chat-threads",
- "charliebot-cli-common",
- "charliebot-compat",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "charliebot-tasks",
- "charliebot-triggers",
- "clap",
- "futures-util",
- "http 1.5.0",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
 ]
 
 [[package]]

@@ -34,10 +34,8 @@ members = [
     "crates/features/diag",
     "crates/features/disk_sweep",
     "crates/features/diff_view",
-    "crates/features/discord",
     "crates/features/drafts",
     "crates/features/explain",
-    "crates/features/feishu",
     "crates/features/failure_triage",
     "crates/features/files",
     "crates/features/github",
@@ -45,7 +43,6 @@ members = [
     "crates/features/host_auth",
     "crates/features/memory",
     "crates/features/run_log_compaction",
-    "crates/features/slack",
     "crates/features/taste",
     "crates/features/terminal",
     "crates/features/trace",
@@ -184,10 +181,8 @@ charliebot-core = { path = "crates/infra/core" }
 charliebot-diag = { path = "crates/features/diag" }
 charliebot-disk-sweep = { path = "crates/features/disk_sweep" }
 charliebot-diff-view = { path = "crates/features/diff_view" }
-charliebot-discord = { path = "crates/features/discord" }
 charliebot-drafts = { path = "crates/features/drafts" }
 charliebot-explain = { path = "crates/features/explain" }
-charliebot-feishu = { path = "crates/features/feishu" }
 charliebot-failure-triage = { path = "crates/features/failure_triage" }
 charliebot-files = { path = "crates/features/files" }
 charliebot-gemini = { path = "crates/backends/gemini" }
@@ -204,7 +199,6 @@ charliebot-html = { path = "crates/infra/html" }
 charliebot-inline-js = { path = "crates/runtime/inline-js" }
 charliebot-registry = { path = "crates/runtime/registry" }
 charliebot-run-log-compaction = { path = "crates/features/run_log_compaction" }
-charliebot-slack = { path = "crates/features/slack" }
 charliebot-store = { path = "crates/runtime/store" }
 charliebot-session-api = { path = "crates/runtime/session-api" }
 charliebot-shell-harness = { path = "crates/infra/shell-harness" }

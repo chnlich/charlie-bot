@@ -202,9 +202,9 @@ pub struct Registry {
   pub(crate) taste_hooks: Ledger<Arc<dyn TasteHooks>>,
   /// The one page-forks reader, which `features/artifacts` registers.
   pub(crate) page_forks: Ledger<Arc<dyn PageForksReader>>,
-  /// The one runner that DMs a user, which `features/slack` registers.
+  /// The one runner that DMs a user, which `features/chat_threads` (the Slack platform) registers.
   pub(crate) user_dm: Ledger<UserDmFn>,
-  /// The one runner that DMs the host owner, which `features/slack` registers.
+  /// The one runner that DMs the host owner, which `features/chat_threads` (the Slack platform) registers.
   pub(crate) owner_dm: Ledger<OwnerDmFn>,
   /// The one worktree remover, which `runtime.tasks` registers.
   pub(crate) worktree_removals: Ledger<WorktreeRemovalFn>,

@@ -22,10 +22,17 @@ charliebot-store.workspace = true
 charliebot-tasks.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+clap.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
+http.workspace = true
+percent-encoding.workspace = true
+prost.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -36,6 +43,9 @@ uuid.workspace = true
 charliebot-tasks = { workspace = true, features = ["test-interleave"] }
 # Turns on this crate's test-support, which gates the refused-notice test in `thread_entry/tests.rs`.
 charliebot-chat-threads = { path = ".", features = ["test-support"] }
+charliebot-cli-common = { workspace = true, features = ["test-support"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
+charliebot-store = { workspace = true, features = ["write-faults"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

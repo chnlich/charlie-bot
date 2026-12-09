@@ -27,9 +27,9 @@ use tower::ServiceExt;
 
 const LISTING: (&str, RegisterFn) = ("runtime.session_api", charliebot_session_api::register);
 const CHAT_THREADS: (&str, RegisterFn) = ("features.chat_threads", charliebot_chat_threads::register);
-const SLACK: (&str, RegisterFn) = ("features.slack", charliebot_slack::register);
-const DISCORD: (&str, RegisterFn) = ("features.discord", charliebot_discord::register);
-const FEISHU: (&str, RegisterFn) = ("features.feishu", charliebot_feishu::register);
+const SLACK: (&str, RegisterFn) = ("features.slack", charliebot_chat_threads::platforms::slack::register);
+const DISCORD: (&str, RegisterFn) = ("features.discord", charliebot_chat_threads::platforms::discord::register);
+const FEISHU: (&str, RegisterFn) = ("features.feishu", charliebot_chat_threads::platforms::feishu::register);
 /// The server's order: the session-api's listing and per-session routes, this package, then the Slack, Discord and
 /// Feishu packages that own the origin slots.
 const SERVER: [(&str, RegisterFn); 5] = [LISTING, CHAT_THREADS, SLACK, DISCORD, FEISHU];

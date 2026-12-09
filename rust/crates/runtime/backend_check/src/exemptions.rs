@@ -19,8 +19,12 @@ pub enum RootKind {
   Home,
 }
 
-/// The directory of the backend crates. Each crate under it is one backend type, and its directory name is its type.
+/// The directory of the backend crates. Each crate under it is one backend type, and its directory name is its type,
+/// except the merged `all` crate, whose drivers lie under `BACKEND_DRIVERS`.
 const BACKEND_CRATES: &str = "rust/crates/backends/";
+
+/// The directory of the merged backend crate's drivers. Each driver under it is one backend type, named by its folder.
+const BACKEND_DRIVERS: &str = "rust/crates/backends/all/src/drivers/";
 
 /// The values that one row exempts in its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +39,8 @@ pub enum Values {
   /// host configuration may name a priced model as an option id, and the spelling is still the price table's.
   AnyModel,
   /// The backend CLI names that a backend crate owns for its own type: its harness binary, its argv and its usage kind.
-  /// Another backend's name in the same crate stays refused.
+  /// A backend crate is a split crate under `backends/`, or a driver directory of the merged crate. Another backend's
+  /// name in the same crate stays refused, and so does a name under the merged crate outside its driver directories.
   OwnHarness,
 }
 
@@ -51,7 +56,7 @@ pub struct Exemption {
 
 /// The repository's reviewed rows. Each row's values are the sites that the match definition finds and that the owner
 /// keeps. A row exempts a file of the repository, and no file under the profile home.
-static REPO_EXEMPTIONS: [Exemption; 7] = [
+static REPO_EXEMPTIONS: [Exemption; 9] = [
   Exemption {
     path: "scripts/sync-skills.sh",
     values: Values::Invocation { command: "claude", marker: "-p" },
@@ -69,6 +74,16 @@ static REPO_EXEMPTIONS: [Exemption; 7] = [
   },
   Exemption {
     path: "rust/crates/runtime/registry/src/usage.rs",
+    values: Values::Words(&["claude"]),
+    owner: "usage reading kinds: CLAUDE_READING_KIND, a read of usage that is no LLM call",
+  },
+  Exemption {
+    path: "rust/crates/runtime/services/src/usage.rs",
+    values: Values::Words(&["claude"]),
+    owner: "usage reading kinds: CLAUDE_READING_KIND, a read of usage that is no LLM call",
+  },
+  Exemption {
+    path: "rust/crates/runtime/agents/src/usage.rs",
     values: Values::Words(&["claude"]),
     owner: "usage reading kinds: CLAUDE_READING_KIND, a read of usage that is no LLM call",
   },
@@ -143,13 +158,21 @@ impl Values {
       }
       Values::AnyModel => matches!(class, Class::ModelId | Class::OptionId),
       Values::OwnHarness => {
-        let Some(dir) = path.strip_prefix(BACKEND_CRATES).and_then(|rest| rest.split('/').next()) else {
+        let Some(dir) = driver_dir(path) else {
           return false;
         };
         class == Class::FixedCommand && owns_command(dir, command_of(value))
       }
     }
   }
+}
+
+/// The driver directory that a backend path lies under: `drivers/<driver>/` of the merged crate, or `<driver>/` of a
+/// split crate. `all` names the merged crate, not a driver, so a path whose directory is `all` has no driver directory.
+fn driver_dir(path: &str) -> Option<&str> {
+  let rest = path.strip_prefix(BACKEND_DRIVERS).or_else(|| path.strip_prefix(BACKEND_CRATES))?;
+  let dir = rest.split('/').next()?;
+  (dir != "all").then_some(dir)
 }
 
 /// Whether a backend crate's directory owns a CLI name: the directory with dashes for its underscores, as
@@ -248,14 +271,14 @@ mod tests {
   }
 
   #[test]
-  fn usage_kind_row_exempts_the_claude_word_only() {
-    assert_row(
-      RootKind::Repo,
+  fn usage_kind_rows_exempt_the_claude_word_only() {
+    for path in [
       "rust/crates/runtime/registry/src/usage.rs",
-      Class::FixedCommand,
-      "claude",
-      &[(Class::FixedCommand, "claude -p")],
-    );
+      "rust/crates/runtime/services/src/usage.rs",
+      "rust/crates/runtime/agents/src/usage.rs",
+    ] {
+      assert_row(RootKind::Repo, path, Class::FixedCommand, "claude", &[(Class::FixedCommand, "claude -p")]);
+    }
   }
 
   /// The price table exempts a model spelling whichever class the host's configuration gives it, since a configured
@@ -297,6 +320,44 @@ mod tests {
     );
   }
 
+  /// The merged crate's driver directories own their harness names as the split crates do: a driver exempts its own
+  /// CLI name in its files, and another driver's name stays a hit.
+  #[test]
+  fn merged_driver_directories_own_their_harness_names() {
+    assert_row(
+      RootKind::Repo,
+      "rust/crates/backends/all/src/drivers/codex/src/foo.rs",
+      Class::FixedCommand,
+      "codex",
+      &[(Class::FixedCommand, "claude"), (Class::FixedCommand, "charlie-code")],
+    );
+    assert_row(
+      RootKind::Repo,
+      "rust/crates/backends/all/src/drivers/charlie_code/mod.rs",
+      Class::FixedCommand,
+      "charlie-code",
+      &[(Class::FixedCommand, "codex")],
+    );
+    assert_row(
+      RootKind::Repo,
+      "rust/crates/backends/codex/src/foo.rs",
+      Class::FixedCommand,
+      "codex",
+      &[(Class::FixedCommand, "claude"), (Class::FixedCommand, "charlie-code")],
+    );
+  }
+
+  /// The merged crate's shared directory names no driver, and `all` names the merged crate itself, so a backend name
+  /// under either stays a hit.
+  #[test]
+  fn merged_crate_shared_code_and_all_name_own_no_harness_name() {
+    for path in ["rust/crates/backends/all/src/shared/accounts.rs", "rust/crates/backends/all/src/drivers/all/mod.rs"] {
+      for value in ["claude", "codex"] {
+        assert!(find(RootKind::Repo, path, Class::FixedCommand, value).is_none(), "{path} must refuse {value}");
+      }
+    }
+  }
+
   #[test]
   fn fpt_k8s_helmfile_row_exempts_its_three_names_only() {
     let path = "k8s/environ/fpt-k8s/helmfile.yaml";
@@ -312,10 +373,10 @@ mod tests {
     }
   }
 
-  /// Every row names an owner, and the reviewed rows are nine: seven repository rows and the host's two rows.
+  /// Every row names an owner, and the reviewed rows are eleven: nine repository rows and the host's two rows.
   #[test]
   fn every_row_names_its_owner() {
-    assert_eq!(REPO_EXEMPTIONS.len(), 7);
+    assert_eq!(REPO_EXEMPTIONS.len(), 9);
     assert_eq!(HOME_EXEMPTIONS.len(), 2);
     assert!(REPO_EXEMPTIONS.iter().chain(&HOME_EXEMPTIONS).all(|row| !row.owner.is_empty()));
   }

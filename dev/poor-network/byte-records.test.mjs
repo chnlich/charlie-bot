@@ -5,9 +5,11 @@
 
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 import {
@@ -25,7 +27,8 @@ import {
 } from './byte-records.mjs';
 import { openDocumentPath } from './foryou.mjs';
 import { hostInterference } from './open.mjs';
-import { openLinkTabs } from './scenarios.mjs';
+import { TASK_TREE_LOAD } from './profile.mjs';
+import { measureWindow, traceInWindow, withBackground } from './scenarios.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs, redactTokenQuery } from './tabs.mjs';
 import {
   LIFECYCLE_EVENTS,
@@ -702,6 +705,7 @@ function recordingBrowser() {
           sent.push({ target: sessionId, method, params });
           return {};
         },
+        evaluate: async (expression) => pageAnswer(expression),
       };
     },
   };
@@ -751,9 +755,10 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 // network change failed and a response with no request entry; and the worker's warm, a POST, and an install transfer
 // that is aborted. The synthetic fixture puts the access key in every URL field that a stored trace keeps, so the
 // redaction is checked on each of them.
-async function captureWindow(enableWorkerTransferRecord) {
+// The fake browser and the tabs of one window's fixture, once the worker's target has attached.
+async function openWindowTabs(TabsClass, enableWorkerTransferRecord) {
   const fake = recordingBrowser();
-  const tabs = new Tabs({
+  const tabs = new TabsClass({
     browser: fake.browser,
     assets: new Map(),
     accessKey: SYNTHETIC_ACCESS_KEY,
@@ -764,8 +769,20 @@ async function captureWindow(enableWorkerTransferRecord) {
   const tab = await tabs.open('visible');
   fake.deliver(serviceWorkerTargetCreated());
   await settle();
-  const onPage = (message) => fake.deliver({ ...message, sessionId: tab.page.sessionId });
-  const onWorker = (message) => fake.deliver({ ...message, sessionId: WORKER_SESSION });
+  return { fake, tabs, tab };
+}
+
+// One window's events as Chrome sends them through the browser, in order. `tick` runs before each event.
+async function deliverWindowEvents({ fake, tab }, tick = () => {}) {
+  const onPage = (message) => {
+    tick();
+    fake.deliver({ ...message, sessionId: tab.page.sessionId });
+  };
+  const onWorker = (message) => {
+    tick();
+    fake.deliver({ ...message, sessionId: WORKER_SESSION });
+  };
+  tick();
   fake.deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
   onPage({ method: 'Page.frameNavigated', params: { frame: { url: PAGE_URL, loaderId: 'L1' } } });
   onPage({
@@ -845,7 +862,12 @@ async function captureWindow(enableWorkerTransferRecord) {
     },
   });
   onWorker({ method: 'Network.loadingFailed', params: { requestId: 'install-abort', errorText: 'net::ERR_ABORTED' } });
-  return { tabs, tab };
+}
+
+async function captureWindow(enableWorkerTransferRecord) {
+  const fixture = await openWindowTabs(Tabs, enableWorkerTransferRecord);
+  await deliverWindowEvents(fixture);
+  return { tabs: fixture.tabs, tab: fixture.tab };
 }
 
 test('a stored trace keeps each URL and writes only its token value as REDACTED, from the browser events', async () => {
@@ -910,34 +932,291 @@ test('the readers of a stored trace read the URLs the new code writes', async ()
   // open.mjs: a request that a network change dropped is named by its path and query, without the token value.
   const cause = hostInterference({ openInHoldMs: null, networkChanged: tab.networkChanged, navigationError: null });
   assert.match(cause, /\/api\/x\?token=REDACTED/);
+  // scenarios.mjs (lines 715 to 905) and restart.mjs match a socket by its session id, and scenarios.mjs:916 parses the
+  // session id from its path: the redaction keeps both.
+  assert.deepEqual(tab.sockets.map(({ url }) => decodeURIComponent(/\/ws\/sessions\/([^/?]+)/.exec(url)[1])), [UUID]);
+  // tabs.mjs requestPathCounts (read by foryou.mjs:71 and scenarios.mjs:480) parses each request URL.
+  assert.deepEqual(tab.requestPathCounts(new RegExp(`/api/sessions/${UUID}/bootstrap`), 0, Infinity), {
+    [`/api/sessions/${UUID}/bootstrap`]: 1,
+  });
+  // scenarios.mjs traceInWindow reads the page trace and the worker's requests by time.
+  const pageWindow = traceInWindow(tab.traceFrom(0), tabs.workerTrace(0), Infinity);
+  assert.ok(pageWindow.requests.some(({ id }) => id === 'api'), 'traceInWindow drops the bootstrap request');
+  // foryou-shots.mjs:30 isBackgroundShotRequest, used by waitIdle at foryou-shots.mjs:85 and :107, matches a path and
+  // the `?` that follows it. The redaction keeps both, so the filter reads each URL as it reads the raw one.
+  const shotIdleFilter = shotIdleFilterOf();
+  const urls = [`${ORIGIN}/api/sessions/status?${KEY_QUERY}`, `${ORIGIN}/favicon.ico?${KEY_QUERY}`,
+    `${ORIGIN}/api/x?${KEY_QUERY}`];
+  for (const url of urls) {
+    assert.equal(
+      shotIdleFilter.test(redactTokenQuery(url)),
+      shotIdleFilter.test(url),
+      `the filter reads ${url} differently once redacted`,
+    );
+  }
+  assert.equal(shotIdleFilter.test(redactTokenQuery(`${ORIGIN}/api/sessions/status?${KEY_QUERY}`)), true);
 });
 
-// The link's three tabs, opened as a scenario opens them, on a fake browser. The warm script and the page binding go to
-// the visible tab only, under the switch, as withBackground passes them. Returns the commands the browser was sent.
-async function openedLinkWith(enableWorkerTransferRecord) {
-  const { sent, browser } = recordingBrowser();
-  const ctx = { assets: new Map(), api: { accessKey: 'k' }, origin: ORIGIN, enableWorkerTransferRecord };
-  const warmInit = enableWorkerTransferRecord ? workerWarmInit(PAGE_REPORT_BINDING) : null;
-  await openLinkTabs(browser, ctx, ['visible', 'hidden-1', 'hidden-2'], warmInit, {
-    reportBinding: enableWorkerTransferRecord,
-  });
-  return sent;
+// foryou-shots.mjs keeps its idle filter unexported, so the check reads that regex literal from the module source.
+function shotIdleFilterOf() {
+  const source = readFileSync(new URL('./foryou-shots.mjs', import.meta.url), 'utf8');
+  const match = /^const SHOT_IDLE_IGNORE_RE = (\/.*\/);$/m.exec(source);
+  assert.ok(match, 'foryou-shots.mjs holds no SHOT_IDLE_IGNORE_RE literal');
+  return vm.runInNewContext(match[1]);
+}
+
+// The fake Chrome that withBackground's link runs on. It answers each command the link and the scenario's background
+// steps send, and records each one as {target, method, params}, where `target` is `browser` or the session the command
+// went to. Its pages are page-1, page-2 and so on, in the order they open.
+// The value a page answers for one DOM expression the bench evaluates: the chat is loaded, the other tabs are hidden, and
+// the sidebar probe has counted some repaints.
+function pageAnswer(expression) {
+  if (expression.includes('readyState')) {
+    return true;
+  }
+  if (expression.includes('visibilityState')) {
+    return 'hidden';
+  }
+  if (expression.includes('__pnSidebarProbe')) {
+    return { repaints: 4, restarts: 1 };
+  }
+  return undefined;
+}
+
+function fakeChrome() {
+  const sent = [];
+  let pages = 0;
+  const browser = {
+    version: 'fake',
+    send: async (method, params) => {
+      sent.push({ target: 'browser', method, params });
+      return method === 'Target.attachToTarget' ? { sessionId: WORKER_SESSION } : {};
+    },
+    sendTo: async (sessionId, method, params) => {
+      sent.push({ target: sessionId, method, params });
+      return {};
+    },
+    onMessage: () => {},
+    newPage: async () => {
+      pages += 1;
+      const sessionId = `page-${pages}`;
+      return {
+        targetId: sessionId,
+        sessionId,
+        send: async (method, params) => {
+          sent.push({ target: sessionId, method, params });
+          return {};
+        },
+        evaluate: async (expression) => pageAnswer(expression),
+      };
+    },
+    activate: async (page) => {
+      sent.push({ target: 'browser', method: 'Target.activateTarget', params: { targetId: page.targetId } });
+    },
+    close: async () => {},
+    shutdown: async () => {},
+  };
+  return { sent, launch: async () => browser };
+}
+
+// The bench API the background steps call. Their churn loops only need each call to answer.
+function fakeApi() {
+  let triggers = 0;
+  return {
+    accessKey: SYNTHETIC_ACCESS_KEY,
+    json: async () => ({}),
+    sendMessage: async () => 1,
+    cancelRuns: async () => {},
+    scheduleTrigger: async () => {
+      triggers += 1;
+      return `trigger-${triggers}`;
+    },
+    cancelTrigger: async () => {},
+  };
+}
+
+// The scenario context withBackground reads: the bench API, the sessions it names, and the switch that Tabs reads.
+function linkContext(runDir, enableWorkerTransferRecord) {
+  return {
+    api: fakeApi(),
+    runDir,
+    frontPort: 1,
+    trustedSpki: null,
+    origin: ORIGIN,
+    assets: new Map(),
+    enableWorkerTransferRecord,
+    sessions: {
+      open: { id: 'open-session' },
+      background: { id: 'background-session' },
+      churn: { id: 'churn-session' },
+    },
+  };
 }
 
 const isWarmScript = ({ method, params }) =>
   method === 'Page.addScriptToEvaluateOnNewDocument' && params.source.includes(OFFLINE_SHELL_WARM_EVENT);
 
-test('with the worker record off, the link sends no ServiceWorker command, binding or warm script', async () => {
-  const sent = await openedLinkWith(false);
+// The commands that scenario 1's background link sends, through withBackground and withLink. The body does nothing:
+// the commands are the subject, and they are all sent before the body runs. `enableWorkerTransferRecord` is the bench
+// flag that scenario 1's rep passes (backgroundRep).
+async function backgroundCommandsWith(t, enableWorkerTransferRecord) {
+  const runDir = mkdtempSync(path.join(os.tmpdir(), 'worker-record-link-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const chrome = fakeChrome();
+  await withBackground(linkContext(runDir, enableWorkerTransferRecord), {
+    label: 'background',
+    filter: null,
+    renamed: null,
+    workerRecord: enableWorkerTransferRecord,
+    launch: chrome.launch,
+  }, async () => {});
+  return chrome.sent;
+}
+
+test('A3: with the worker record off, withBackground sends no ServiceWorker command, binding or warm script', async (t) => {
+  const sent = await backgroundCommandsWith(t, false);
   assert.equal(sent.some(({ method }) => method === 'ServiceWorker.enable'), false);
   assert.equal(sent.some(({ method }) => method === 'Runtime.addBinding'), false);
   assert.equal(sent.some(isWarmScript), false);
 });
 
-test('with the worker record on, each command is sent once, and the warm script only to the visible tab', async () => {
-  const sent = await openedLinkWith(true);
+test('A3: with the worker record on, each command goes once, the warm script only to the visible tab', async (t) => {
+  const sent = await backgroundCommandsWith(t, true);
   const targetsOf = (predicate) => sent.filter(predicate).map(({ target }) => target);
   assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['browser']);
   assert.deepEqual(targetsOf(({ method }) => method === 'Runtime.addBinding'), ['page-1']);
   assert.deepEqual(targetsOf(isWarmScript), ['page-1']);
+});
+
+// origin/main's dev/poor-network, the base that the flag-0 identity compares with. The A1 test reads it from
+// `.origin-main` at the repository root, where `git archive origin/main dev/poor-network | tar -x -C .origin-main`
+// writes it. origin/main keeps measureWindow private, so the copy the test makes exports it: that line is the only
+// change to the copy.
+const ORIGIN_MAIN_TREE = fileURLToPath(new URL('../../.origin-main/dev/poor-network', import.meta.url));
+
+async function originMainBench(t) {
+  if (!existsSync(ORIGIN_MAIN_TREE)) {
+    throw new Error(`A1 needs origin/main's dev/poor-network at ${ORIGIN_MAIN_TREE}; at the repository root run ` +
+      'git archive origin/main dev/poor-network | tar -x -C .origin-main');
+  }
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'worker-record-base-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(ORIGIN_MAIN_TREE, dir, { recursive: true });
+  appendFileSync(path.join(dir, 'scenarios.mjs'), '\nexport { measureWindow };\n');
+  const load = (name) => import(pathToFileURL(path.join(dir, name)).href);
+  return { Tabs: (await load('tabs.mjs')).Tabs, measureWindow: (await load('scenarios.mjs')).measureWindow };
+}
+
+const CLOCK_START = 1000000;
+const TICK_MS = 7;
+const SENT_BYTES = 3000;
+const RECEIVED_BYTES = 60000;
+
+// A proxy whose byte counters the test sets: the window reads them before and after its sleep.
+function countingProxy() {
+  const counters = { sent: 0, received: 0 };
+  return {
+    counters: () => ({ ...counters }),
+    tunnels: () => [],
+    set: (values) => Object.assign(counters, values),
+  };
+}
+
+// One measured window of `mod`, on a mocked clock. measureWindow's sleep is the window: the fixture's events arrive
+// while it runs, TICK_MS apart, and the clock then moves to the window's length, so the rates and every timed number
+// are exact.
+async function measureFixtureWindow(t, mod, enableWorkerTransferRecord, workerRecord) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: CLOCK_START });
+  try {
+    const fixture = await openWindowTabs(mod.Tabs, enableWorkerTransferRecord);
+    const proxy = countingProxy();
+    const start = Date.now();
+    const measuring = mod.measureWindow(proxy, fixture.tab, new Map([[UUID, 'open']]), workerRecord);
+    await settle();
+    await deliverWindowEvents(fixture, () => t.mock.timers.tick(TICK_MS));
+    proxy.set({ sent: SENT_BYTES, received: RECEIVED_BYTES });
+    t.mock.timers.tick(TASK_TREE_LOAD.windowMs - (Date.now() - start));
+    return { fixture, measured: await measuring };
+  } finally {
+    t.mock.timers.reset();
+  }
+}
+
+// The rep one window leaves: the measurement, and the stored traces, failure lists and unmatched responses.
+function repOf({ fixture: { tabs, tab }, measured }) {
+  return {
+    measured,
+    trace: tab.traceFrom(0),
+    workers: tabs.workerTrace(0),
+    failures: tabs.failures(),
+    networkChanged: tab.networkChanged,
+    navigations: tab.navigations,
+    unmatched: [...tab.unmatchedResponses.values()],
+  };
+}
+
+// Every leaf that differs between two values, as {at, base, current}.
+function leafDiffs(base, current, at = 'rep') {
+  if (typeof base !== 'object' || base === null || typeof current !== 'object' || current === null) {
+    return Object.is(base, current) ? [] : [{ at, base, current }];
+  }
+  const keys = [...new Set([...Object.keys(base), ...Object.keys(current)])];
+  return keys.flatMap((key) => leafDiffs(base[key], current[key], `${at}.${key}`));
+}
+
+// Every string leaf of `value` that holds a `token=` value, by path.
+function tokenLeafPaths(value, at = 'rep') {
+  if (typeof value === 'string') {
+    return value.includes('token=') ? [at] : [];
+  }
+  if (typeof value !== 'object' || value === null) {
+    return [];
+  }
+  return Object.entries(value).flatMap(([key, child]) => tokenLeafPaths(child, `${at}.${key}`));
+}
+
+test('A1: at flag 0 the measured window equals origin/main\'s, but each token value reads REDACTED', async (t) => {
+  const base = await originMainBench(t);
+  const baseRep = repOf(await measureFixtureWindow(t, base, false, false));
+  const branchRep = repOf(await measureFixtureWindow(t, { Tabs, measureWindow }, false, false));
+  const diffs = leafDiffs(baseRep, branchRep);
+  assert.ok(diffs.length > 0, 'the fixture changes no token value, so the identity proves nothing');
+  for (const { at, base: before, current: after } of diffs) {
+    assert.equal(typeof before, 'string', `${at} differs and is not a URL`);
+    assert.ok(before.includes(`token=${SYNTHETIC_ACCESS_KEY}`), `${at} differs but holds no token value`);
+    assert.equal(
+      after,
+      before.replaceAll(`token=${SYNTHETIC_ACCESS_KEY}`, 'token=REDACTED'),
+      `${at} differs beyond its token value`,
+    );
+  }
+  assert.deepEqual(diffs.map(({ at }) => at), tokenLeafPaths(baseRep), 'the difference set is not the token values');
+  t.diagnostic(`difference set (${diffs.length}): ${diffs.map(({ at }) => at).join(', ')}`);
+});
+
+test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLifecycle (two), closed tags', async (t) => {
+  const { measured } = await measureFixtureWindow(t, { Tabs, measureWindow }, true, true);
+  assert.deepEqual(
+    Object.keys(measured).filter((key) => key.startsWith('worker')),
+    ['workerTransfers', 'workerLifecycle'],
+  );
+  assert.deepEqual(measured.workerTransfers.map(({ route, path, status, bytes }) => [route, path, status, bytes]), [
+    ['GET /?{param}', 'warm', 200, 160],
+    ['POST /api/client-events', 'no-stack', null, 0],
+    ['GET /{id}/{id}/{id}?{param}', 'install', null, 0],
+  ]);
+  for (const row of measured.workerTransfers) {
+    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
+  }
+  assert.deepEqual(measured.workerLifecycle.map(({ event }) => event), ['install', 'abort']);
+  for (const row of measured.workerLifecycle) {
+    assert.deepEqual(Object.keys(row), ['atMs', 'event']);
+    assert.ok(LIFECYCLE_EVENTS.has(row.event), `${row.event} is not a lifecycle event`);
+  }
+  // A4 on the record: no session id, access key, token, body or stack reaches the serialized worker lists.
+  const recordText = JSON.stringify({ transfers: measured.workerTransfers, lifecycle: measured.workerLifecycle });
+  for (const forbidden of [UUID, SYNTHETIC_ACCESS_KEY, 'token=', 'Bearer', 'postData', 'body', 'callFrames', 'http']) {
+    assert.equal(recordText.includes(forbidden), false, `the worker lists hold ${forbidden}`);
+  }
 });

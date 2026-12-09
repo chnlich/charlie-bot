@@ -111,21 +111,27 @@ export async function openLinkTabs(browser, ctx, tabNames, initScript, { reportB
   return { tabs, opened };
 }
 
+// The Chrome that withLink starts unless its caller passes another launcher through `launch`.
+function launchChrome(options) {
+  return launchBrowser({ binary: chromeBinary(), ...options });
+}
+
 // One repetition's browser, proxy and tabs, torn down on every path. `initScript`, when given, runs in each document of
 // the first tab before the page's own scripts. One fresh browser profile behind one fresh proxy, with the tabs
 // `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. `reportBinding`, when true,
-// adds the page report binding to the first tab, so its init script can report through it. Exported for the For-you
-// scenario's first-open cells, which need a fresh profile that has opened no page yet.
+// adds the page report binding to the first tab, so its init script can report through it. `launch` starts the browser
+// (the tests pass a fake). Exported for the For-you scenario's first-open cells, which need a fresh profile that has
+// opened no page yet.
 export async function withLink(
-  ctx, label, tabNames, body, initScript = null, { netLogPath = null, reportBinding = false } = {},
+  ctx, label, tabNames, body, initScript = null,
+  { netLogPath = null, reportBinding = false, launch = launchChrome } = {},
 ) {
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: ctx.frontPort } });
   const proxyPort = await proxy.start();
   const profile = `${ctx.runDir}/profile-${label}-${randomTag()}`;
   // The proxy's listening socket keeps the process alive, so the proxy stops on every path, a failed launch included.
   return withCleanup(async () => {
-    const browser = await launchBrowser({
-      binary: chromeBinary(),
+    const browser = await launch({
       proxyPort,
       userDataDir: profile,
       logPath: `${ctx.runDir}/chrome.log`,
@@ -365,7 +371,10 @@ async function clickDuringListRefresh(tab, sessionId) {
 // the hidden tabs show the Workspace. `body` runs inside the load, which ends on every path. Exported for the
 // For-you scenario's switch cells, which measure under the same load the diagnostic run they replace used.
 // `workerRecord` adds the warm capture to the visible tab, for scenario 1's worker record. Other callers keep it off.
-export async function withBackground(ctx, { label, filter, renamed, churn, workerRecord = false }, body) {
+// `launch` is withLink's launcher, passed through.
+export async function withBackground(
+  ctx, { label, filter, renamed, churn, workerRecord = false, launch = launchChrome }, body,
+) {
   const { api, sessions } = ctx;
   const warmInit = workerRecord ? workerWarmInit(PAGE_REPORT_BINDING) : null;
   return withLink(ctx, label, ['visible', 'hidden-1', 'hidden-2'], async ({ proxy, tabs, tab, hidden }) => {
@@ -396,7 +405,7 @@ export async function withBackground(ctx, { label, filter, renamed, churn, worke
       await driver.stop();
       await api.cancelRuns(running);
     });
-  }, warmInit, { reportBinding: workerRecord });
+  }, warmInit, { reportBinding: workerRecord, launch });
 }
 
 // The roles the report names a changed row by: the churned row, the session the held turn runs in, and the open chat.
@@ -411,7 +420,7 @@ function churnRoles(sessions, churnId) {
 
 // Scenario 1: bytes per minute at the proxy, each direction, over one task-tree window, with the received bytes split
 // by endpoint and the visible tab's status polls. `workerRecord` adds the worker's two lists, read at the window's end.
-async function measureWindow(proxy, tab, roles, workerRecord) {
+export async function measureWindow(proxy, tab, roles, workerRecord) {
   // The sidebar spinner counters run over the same window as the byte counts: the visible tab's full sidebar
   // repaints and spinner restarts while the turn runs.
   await tab.installSidebarProbe();

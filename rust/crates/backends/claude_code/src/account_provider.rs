@@ -55,8 +55,9 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   Ok(())
 }
 
-/// The provider id of the Claude logins: the `provider` part of their quota bucket keys.
-const PROVIDER_ID: &str = "claude";
+/// The provider id of the Claude logins: the `provider` part of their quota bucket keys. The usage reader names the
+/// same provider in its panel and its logs, so it reads this constant too.
+pub(crate) const PROVIDER_ID: &str = "claude";
 
 /// The scope of a login's account-wide windows.
 const ALL_MODELS: &str = "*";

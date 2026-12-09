@@ -42,7 +42,7 @@ use tokio::process::Command;
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
-use crate::account_provider::account_bucket;
+use crate::account_provider::{PROVIDER_ID, account_bucket};
 use crate::usage_outage::UsageOutage;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_core::accounts::ClaudeAccount;
@@ -62,7 +62,6 @@ const EXT_USAGE_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF_MIN_DELAY: Duration = Duration::from_secs(60);
 const BACKOFF_CAP_SECONDS: f64 = 30.0 * 60.0;
 
-const PROVIDER: &str = "claude";
 const PROVIDER_LABEL: &str = "Claude";
 const NO_DATA: &str = "no data";
 
@@ -411,7 +410,7 @@ impl ClaudeQuotaAccount {
 
 impl QuotaAccount for ClaudeQuotaAccount {
   fn provider(&self) -> &str {
-    PROVIDER
+    PROVIDER_ID
   }
 
   fn provider_label(&self) -> &str {
@@ -468,7 +467,7 @@ fn derive_login_dirs(host: &ClaudeHost, pool: &[(String, String)]) -> anyhow::Re
     if labels.contains(label) {
       tracing::error!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER,
+        provider = PROVIDER_ID,
         dir = %expanded.display(),
         label = label.as_str(),
         "ext_usage_account_label_collision_skip"
@@ -698,7 +697,7 @@ pub fn transform_response(raw: &Value, account: &str, quota: &QuotaState) -> any
   let mut usage = Map::new();
   usage.insert(PANEL_WINDOWS.to_string(), Value::Array(windows.into_iter().map(|window| window.entry).collect()));
   usage.insert(PANEL_FETCHED_AT.to_string(), json!(utc_now_iso()));
-  usage.insert(PANEL_PROVIDER.to_string(), json!(PROVIDER));
+  usage.insert(PANEL_PROVIDER.to_string(), json!(PROVIDER_ID));
   Ok(usage)
 }
 
@@ -809,7 +808,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
     match slot {
       LimitSlot::Name(slot) => tracing::warn!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER,
+        provider = PROVIDER_ID,
         account = account,
         slot = slot,
         reason = reason,
@@ -818,7 +817,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
       ),
       LimitSlot::Index(slot) => tracing::warn!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER,
+        provider = PROVIDER_ID,
         account = account,
         slot = slot,
         reason = reason,

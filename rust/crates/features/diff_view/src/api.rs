@@ -10,8 +10,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::response::Response;
+use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
-use charliebot_compat::{responses, validation};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
 use charliebot_core::hot_reload::HotReload;
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::git::{self, DIFF_TIMEOUT};
 use crate::manifest::{self, Manifest};
 use crate::memo::LockedMemo;
-use crate::params::{self, Params, RangeMode, Side, take};
+use crate::params::{self, Params, RangeMode, Side};
 use crate::refs::{self, FileStamp, Signature};
 use crate::repos;
 
@@ -114,7 +114,7 @@ pub(crate) fn matches(path: &str) -> bool {
 async fn list_branches(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
   let repo = match params::text(&query, "repo") {
     Ok(repo) => repo,
-    Err(error) => return validation::response(&[error]),
+    Err(response) => return *response,
   };
   let mut repo_path = PathBuf::from(paths::expanduser(&repo));
   // This check is wider than `resolve_repo`'s: a path that IS a `.git` directory passes, since git resolves the repo
@@ -165,55 +165,51 @@ async fn list_repos(State(state): State<Arc<GitState>>) -> Response {
 
 /// `diff_files`: the per-file manifest of the range, memoized per resolved range.
 async fn diff_files(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
-  let mut errors = Vec::new();
-  match take_range(&query, &mut errors) {
-    Some(range) => answer(state.manifest_answer(&range).await),
-    None => validation::response(&errors),
+  match take_range(&query) {
+    Ok(range) => answer(state.manifest_answer(&range).await),
+    Err(response) => *response,
   }
 }
 
 /// `diff_file`: the unified diff of one file between the resolved SHAs.
 async fn diff_file(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
-  let mut errors = Vec::new();
-  let range = take_range(&query, &mut errors);
-  let path = take(params::text(&query, "path"), &mut errors);
-  let force = take(params::flag(&query, "force", false), &mut errors);
+  let (range, path, force) = match file_params(&query) {
+    Ok(params) => params,
+    Err(response) => return *response,
+  };
   let old_path = params::optional_text(&query, "old_path");
-  match (range, path, force) {
-    (Some(range), Some(path), Some(force)) => {
-      answer(state.file_answer(&range, &path, old_path.as_deref(), force).await)
-    }
-    _ => validation::response(&errors),
-  }
+  answer(state.file_answer(&range, &path, old_path.as_deref(), force).await)
 }
 
 /// `diff_lines`: the requested line span of one file at the range's base or head revision.
 async fn diff_lines(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
-  let mut errors = Vec::new();
-  let range = take_range(&query, &mut errors);
-  let path = take(params::text(&query, "path"), &mut errors);
-  let side = take(params::one_of(&query, "side", Side::LITERALS), &mut errors).map(Side::of_literal);
-  let start = take(params::uint(&query, "start", 1), &mut errors);
-  let end = take(params::uint(&query, "end", 1), &mut errors);
-  match (range, path, side, start, end) {
-    (Some(range), Some(path), Some(side), Some(start), Some(end)) => {
-      answer(state.lines_answer(&range, &path, side, start, end).await)
-    }
-    _ => validation::response(&errors),
-  }
+  let (range, path, side, start, end) = match lines_params(&query) {
+    Ok(params) => params,
+    Err(response) => return *response,
+  };
+  answer(state.lines_answer(&range, &path, side, start, end).await)
+}
+
+/// The parameters `diff_file` reads, in the order it reads them.
+fn file_params(query: &Params) -> Result<(Range, String, bool), Box<Response>> {
+  Ok((take_range(query)?, params::text(query, "path")?, params::flag(query, "force", false)?))
+}
+
+/// The parameters `diff_lines` reads, in the order it reads them.
+fn lines_params(query: &Params) -> Result<(Range, String, Side, i64, i64), Box<Response>> {
+  let range = take_range(query)?;
+  let path = params::text(query, "path")?;
+  let side = Side::of_literal(params::one_of(query, "side", Side::LITERALS)?);
+  Ok((range, path, side, params::uint(query, "start", 1)?, params::uint(query, "end", 1)?))
 }
 
 /// The four parameters every diff route shares, read in declaration order.
-fn take_range(query: &Params, errors: &mut Vec<validation::FieldError>) -> Option<Range> {
-  let repo = take(params::text(query, "repo"), errors);
-  let base = take(params::text(query, "base"), errors);
-  let head = take(params::text(query, "head"), errors);
-  let mode = take(params::literal(query, "mode", RangeMode::ThreeDot.as_str(), RangeMode::LITERALS), errors)
-    .map(RangeMode::of_literal);
-  match (repo, base, head, mode) {
-    (Some(repo), Some(base), Some(head), Some(mode)) => Some(Range { repo, base, head, mode }),
-    _ => None,
-  }
+fn take_range(query: &Params) -> Result<Range, Box<Response>> {
+  let repo = params::text(query, "repo")?;
+  let base = params::text(query, "base")?;
+  let head = params::text(query, "head")?;
+  let mode = RangeMode::of_literal(params::literal(query, "mode", RangeMode::ThreeDot.as_str(), RangeMode::LITERALS)?);
+  Ok(Range { repo, base, head, mode })
 }
 
 impl GitState {

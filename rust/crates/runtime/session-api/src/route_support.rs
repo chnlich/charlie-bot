@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
-use charliebot_compat::validation;
+use charliebot_compat::extract;
 use charliebot_store::{StoreError, StoreResult};
 
 /// The store error as its route's JSON response. `charliebot_registry::task_errors` owns the mapping.
@@ -50,18 +50,14 @@ impl<'a> Query<'a> {
     le: Option<i64>,
   ) -> Result<i64, Box<Response>> {
     match self.get(name) {
-      Some(value) => validation::parse_int(validation::Source::Query, name, value, ge, le)
-        .map_err(|error| Box::new(validation::response(&[*error]))),
-      None => {
-        default.ok_or_else(|| Box::new(validation::response(&[validation::missing(validation::Source::Query, name)])))
-      }
+      Some(value) => extract::int_text(name, value, ge, le),
+      None => default.ok_or_else(|| extract::missing_query(name)),
     }
   }
 
   pub(crate) fn parse_bool(&self, name: &str, default: bool) -> Result<bool, Box<Response>> {
     match self.get(name) {
-      Some(value) => validation::parse_bool(validation::Source::Query, name, value)
-        .map_err(|error| Box::new(validation::response(&[*error]))),
+      Some(value) => extract::flag_text(name, value),
       None => Ok(default),
     }
   }

@@ -233,7 +233,7 @@ mod tests {
   use serde_json::to_value;
 
   #[test]
-  fn each_start_key_is_the_name_the_wire_module_names() {
+  fn each_start_key_is_the_name_the_route_reads() {
     let request = StartRequest {
       session_id: "s",
       repo_path: "/r",
@@ -251,14 +251,14 @@ mod tests {
       keys,
       [
         wire::SESSION_ID,
-        wire::REPO_PATH_FIELD,
-        wire::BASE_BRANCH_FIELD,
-        wire::BACKEND,
+        charliebot_store::metadata::REPO_PATH_FIELD,
+        charliebot_store::metadata::BASE_BRANCH_FIELD,
+        charliebot_store::metadata::BACKEND_FIELD,
         wire::ITERATIONS,
-        wire::GOAL,
+        "goal",
         wire::WORK_BRANCH,
-        wire::MERGE_BACK,
-        wire::PLAN,
+        "merge_back",
+        "plan",
       ]
     );
   }

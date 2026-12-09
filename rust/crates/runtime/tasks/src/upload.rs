@@ -5,28 +5,24 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use charliebot_compat::form_body::{self, Field, FormModel};
+use axum::response::Response;
+use charliebot_compat::extract;
 use charliebot_compat::responses;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
 use tokio::io::{AsyncWriteExt, BufReader};
 
-const UPLOAD_FIELDS: &[Field] = &[Field::file("file")];
-const UPLOAD_FORM: FormModel = FormModel::new(UPLOAD_FIELDS);
-
 /// The upload request's body, parsed before session lookup, then validated and saved as the required file.
-pub async fn upload_file(State(features): State<Arc<FeatureContext>>, request: axum::extract::Request) -> Response {
-  let (mut parts, stream) = request.into_parts();
-  let form = match form_body::read(&parts.headers, stream).await {
+pub async fn upload_file(
+  State(features): State<Arc<FeatureContext>>,
+  AxumPath(session_id): AxumPath<String>,
+  request: axum::extract::Request,
+) -> Response {
+  let form = match extract::read_form(request).await {
     Ok(form) => form,
     Err(response) => return *response,
-  };
-  let AxumPath(session_id) = match AxumPath::<String>::from_request_parts(&mut parts, &features).await {
-    Ok(session_id) => session_id,
-    Err(response) => return response.into_response(),
   };
   if let Err(error) = features.store.require_session(&session_id).await {
     return task_http_error(error);
@@ -35,11 +31,11 @@ pub async fn upload_file(State(features): State<Arc<FeatureContext>>, request: a
     Ok(config) => config,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  if let Err(response) = form.validate(&UPLOAD_FORM) {
-    return *response;
-  }
-  let file = form.file("file").expect("the required file field validated");
-  let filename = file.filename().expect("a multipart file field has a filename");
+  let file = match form.required_file("file") {
+    Ok(file) => file,
+    Err(response) => return *response,
+  };
+  let filename = file.filename.as_str();
   let filename_for_path = if filename.is_empty() { "upload" } else { filename };
   let basename = Path::new(filename_for_path).file_name().unwrap_or_else(|| OsStr::new(""));
   let uploads_dir = config.sessions_dir().join(&session_id).join("uploads");
@@ -47,7 +43,7 @@ pub async fn upload_file(State(features): State<Arc<FeatureContext>>, request: a
     return responses::internal_error("OSError", error.to_string());
   }
   let destination = uploads_dir.join(basename);
-  let size = match save_file(file.path(), &destination).await {
+  let size = match save_file(file.file.path(), &destination).await {
     Ok(size) => size,
     Err(error) => {
       tracing::warn!(

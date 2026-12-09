@@ -8,13 +8,13 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
-use charliebot_cli_common::fields::{SESSION_ID, TEXT};
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_field};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller;
 use http::StatusCode;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The internal reply path. The `cli` verb builds its request from this name, so a rename here cannot leave the verb
@@ -34,34 +34,29 @@ pub(crate) fn matches(path: &str) -> bool {
 /// The field of the reply body that names the message a reply to a whole channel answers (`--thread`).
 pub(crate) const THREAD: &str = "thread";
 
-/// The reply body: the shared reply fields and the optional `thread` a reply to a whole channel names (`--thread`).
-const SLACK_REPLY_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required(TEXT, FieldType::String),
-  Field::optional(THREAD, FieldType::NullableString),
-];
-const SLACK_REPLY_BODY: BodyModel = BodyModel::required(SLACK_REPLY_FIELDS).forbid_extra();
+/// The reply body. `thread` may be null, as a reply to a whole channel without a thread names none.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyBody {
+  session_id: String,
+  text: String,
+  thread: Option<String>,
+}
 
 async fn reply(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let _config = match features.config.get() {
     Ok(config) => config,
     Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()),
   };
-  let model = match body.validate(&SLACK_REPLY_BODY) {
-    Ok(model) => model,
+  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
+    Ok(body) => body,
     Err(response) => return *response,
   };
-  let Some(Value::Object(fields)) = model else {
-    unreachable!("a required Slack reply body validates to its declared fields")
-  };
-  let session_id = text_field(&fields, SESSION_ID);
-  let text = text_field(&fields, TEXT);
-  let thread = fields.get(THREAD).and_then(Value::as_str).map(str::to_string);
   let identity = match caller::resolve_caller(&parts.headers, &features) {
     Ok(identity) => identity,
     Err(response) => return response,

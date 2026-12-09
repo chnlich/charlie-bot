@@ -16,7 +16,6 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types::{
   BACKEND_LABEL, COLD_READ_CHECK, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
-use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_registry::FeatureContext;
@@ -30,7 +29,6 @@ use serde_json::{Map, Value, json};
 
 use crate::audit;
 use crate::cold_read_record;
-use crate::json_input::replace_unrepresentable_numbers;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
@@ -153,27 +151,11 @@ fn status_failure(error: WebReplyError) -> anyhow::Error {
   }
 }
 
-/// The JSON error's message without the `: line L column C (char P)` suffix the error text adds.
-fn json_message(error_text: &str) -> &str {
-  error_text.rsplit_once(": line ").map_or(error_text, |(msg, _)| msg)
-}
-
 /// The patch that the JSON `text` holds. A refusal is a 422 whose detail an agent reads.
 pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
-  let raw = match json_loads::loads_text(text) {
-    Ok(raw) => raw,
-    Err(LoadError::Value(message)) => {
-      return Err(WebReplyError::refused(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("Status file is not JSON: {}", json_message(&message)),
-      ));
-    }
-    Err(LoadError::Unrepresentable(message)) => {
-      serde_json::from_str(&replace_unrepresentable_numbers(text)).map_err(|_| {
-        WebReplyError::Failed(anyhow::anyhow!("the status file holds a value the port cannot read: {message}"))
-      })?
-    }
-  };
+  let raw: Value = serde_json::from_str(text).map_err(|error| {
+    WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, format!("Status file is not JSON: {error}"))
+  })?;
   let Value::Object(fields) = raw else {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Status file is not a JSON object"));
   };
@@ -1554,8 +1536,8 @@ mod tests {
   #[test]
   fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     let cases = [
-      ("not json", "Status file is not JSON: Expecting value"),
-      (r#"{"now": "a""#, "Status file is not JSON: Expecting ',' delimiter"),
+      ("not json", "Status file is not JSON: expected ident at line 1 column 2"),
+      (r#"{"now": "a""#, "Status file is not JSON: EOF while parsing an object at line 1 column 11"),
       ("[1, 2]", "Status file is not a JSON object"),
       ("{}", "Status file names no item: give goal, now, waiting or remaining"),
       (r#"{"colour": "red"}"#, "Status file is invalid: colour: Extra inputs are not permitted"),

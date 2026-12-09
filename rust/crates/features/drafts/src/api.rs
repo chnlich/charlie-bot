@@ -12,7 +12,7 @@ use axum::extract::{Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use charliebot_cli_common::draft::REGISTER_PATH;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_field};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_compat::session_links::session_page_path;
@@ -24,7 +24,8 @@ use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftSendFailure, 
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use crate::lock;
 use crate::log::{self, Sendability};
@@ -43,37 +44,37 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
     .with_state(Arc::clone(features))
 }
 
-const REGISTER_FIELDS: &[Field] = &[
-  Field::required(log::SESSION_ID, FieldType::String),
-  Field::required(log::PLATFORM, FieldType::String),
-  Field::required(log::TARGET, FieldType::Dictionary),
-  Field::required(log::BODY, FieldType::String),
-  Field::optional(log::REPLACES, FieldType::NullableString),
-];
-const REGISTER_BODY: BodyModel = BodyModel::required(REGISTER_FIELDS).forbid_extra();
+/// The body of the register route. `target` is the platform's target object, and `replaces` names the draft the new one
+/// supersedes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisterBody {
+  session_id: String,
+  platform: String,
+  target: Map<String, Value>,
+  body: String,
+  replaces: Option<String>,
+}
 
 async fn register(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let fields = match body.declared_fields(&REGISTER_BODY) {
-    Ok(fields) => fields,
+  let ValidatedJson(model) = match ValidatedJson::<RegisterBody>::from_json(json) {
+    Ok(model) => model,
     Err(response) => return *response,
   };
-  let session_id = text_field(&fields, log::SESSION_ID);
-  let platform_name = text_field(&fields, log::PLATFORM);
-  let text = text_field(&fields, log::BODY);
-  let replaces = match fields.get(log::REPLACES) {
-    Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
-    _ => None,
-  };
-  let requested_target = fields.get(log::TARGET).cloned().expect("a validated target is an object");
+  let session_id = model.session_id;
+  let platform_name = model.platform;
+  let text = model.body;
+  let replaces = model.replaces.filter(|value| !value.is_empty());
+  let requested_target = Value::Object(model.target);
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL),

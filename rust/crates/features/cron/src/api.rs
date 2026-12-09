@@ -8,7 +8,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, put};
-use charliebot_compat::request_body::{self, RequestBody};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_core::event_types;
@@ -69,19 +69,18 @@ async fn create_task(
   request: Request<Body>,
 ) -> Response {
   let (parts, body) = request.into_parts();
-  let body = match request_body::read(&parts.headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = refuse_colleague_work(&features, &caller).await {
     return refusal;
   }
-  let values = match body.validate(&config::CREATE_MODEL) {
-    Ok(Some(Value::Object(values))) => values,
-    Ok(_) => return internal_error("ValueError", "create body did not validate as an object"),
+  let ValidatedJson(create) = match ValidatedJson::<config::CreateBody>::from_json(json) {
+    Ok(create) => create,
     Err(response) => return *response,
   };
-  let name = values.get("name").and_then(Value::as_str).expect("the model requires a string name").to_string();
+  let name = create.name.clone();
   if let Err(error) = validate_name(&name) {
     return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error);
   }
@@ -89,7 +88,7 @@ async fn create_task(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let requested_session = values.get("session_id").and_then(Value::as_str).filter(|value| !value.is_empty());
+  let requested_session = create.session_id.as_deref().filter(|value| !value.is_empty());
   if let CallerIdentity::Agent { claims } = &caller
     && let Err(response) = agent_binding::authorize_create(&features, &claims.session_id, requested_session).await
   {
@@ -111,7 +110,7 @@ async fn create_task(
   if path.exists() {
     return responses::http_exception_with_detail(StatusCode::CONFLICT, &format!("Task \"{name}\" already exists"));
   }
-  let mut body = create_file_body(&values);
+  let mut body = create_file_body(&create);
   let repo = match features.startup.require::<RepoRoot>() {
     Ok(repo) => repo,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -156,33 +155,17 @@ async fn update_task(
     return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error);
   }
   let (parts, body) = request.into_parts();
-  let (body, null_bool_fields) = match request_body::read(&parts.headers, body).await {
-    Ok(RequestBody::Json(mut value)) => {
-      let mut nulls = Vec::new();
-      if let Some(object) = value.as_object_mut() {
-        for field in ["enabled", "allow_failure"] {
-          if object.get(field) == Some(&Value::Null) {
-            nulls.push(field);
-            object.insert(field.to_string(), Value::Bool(false));
-          }
-        }
-      }
-      (RequestBody::Json(value), nulls)
-    }
-    Ok(body) => (body, Vec::new()),
+  let json = match extract::read_json(&parts.headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = refuse_colleague_work(&features, &caller).await {
     return refusal;
   }
-  let mut values = match body.validate(&config::UPDATE_MODEL) {
-    Ok(Some(Value::Object(values))) => values,
-    Ok(_) => return internal_error("ValueError", "update body did not validate as an object"),
+  let ValidatedJson(update) = match ValidatedJson::<config::UpdateBody>::from_json(json) {
+    Ok(update) => update,
     Err(response) => return *response,
   };
-  for field in null_bool_fields {
-    values.remove(field);
-  }
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -203,15 +186,15 @@ async fn update_task(
     Err(error) => return responses::http_exception_with_detail(StatusCode::CONFLICT, &error),
   };
   let stored = original.get("session_id").and_then(Value::as_str).filter(|value| !value.is_empty());
-  let requested = values.get("session_id").and_then(Value::as_str).filter(|value| !value.is_empty());
+  let requested = update.session_id.as_ref().and_then(|value| value.as_deref()).filter(|value| !value.is_empty());
   if let CallerIdentity::Agent { claims } = &caller
-    && values.contains_key("session_id")
+    && update.session_id.is_some()
     && stored != requested
     && let Err(response) = agent_binding::authorize_rebind(&features, &claims.session_id, stored, requested).await
   {
     return response;
   }
-  let candidate = apply_update(original, &values);
+  let candidate = apply_update(original, &update);
   let candidate_task = match loader::validate_body(
     &name,
     Value::Object(candidate.clone()),
@@ -221,7 +204,7 @@ async fn update_task(
     Ok(task) => task,
     Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
   };
-  if values.get("enabled") == Some(&Value::Bool(true))
+  if update.enabled == Some(true)
     && let Some(session_id) = candidate_task.session_id.as_deref()
   {
     match features.store.task_state(session_id) {
@@ -292,34 +275,41 @@ async fn run_task(
   }
 }
 
-fn create_file_body(values: &Map<String, Value>) -> Map<String, Value> {
-  let mut body = Map::new();
-  for (key, value) in values {
-    if key != "name" && (!value.is_null() || matches!(key.as_str(), "cron" | "enabled")) {
-      body.insert(key.clone(), value.clone());
-    }
-  }
+/// The task file a create writes: the body's keys, with the defaults a create fills in.
+fn create_file_body(create: &config::CreateBody) -> Map<String, Value> {
+  let Value::Object(mut body) = serde_json::to_value(create).expect("a create body serializes") else {
+    unreachable!("a struct serializes to a JSON object")
+  };
+  body.retain(|_, value| !value.is_null());
   body.entry("timezone".to_string()).or_insert_with(|| Value::String(config::DEFAULT_TIMEZONE.to_string()));
   body.entry("enabled".to_string()).or_insert(Value::Bool(true));
   body.entry("allow_failure".to_string()).or_insert(Value::Bool(false));
   body
 }
 
-fn apply_update(mut task: Map<String, Value>, request: &Map<String, Value>) -> Map<String, Value> {
-  for key in ["cron", "prompt_file", "timezone", "enabled", "allow_failure"] {
-    if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
-      task.insert(key.to_string(), value.clone());
+/// The task file with the PATCH body applied. A `repo` of "" clears the repo, and a `session_id` that is null or ""
+/// clears the binding.
+fn apply_update(mut task: Map<String, Value>, request: &config::UpdateBody) -> Map<String, Value> {
+  let sent = [
+    ("cron", request.cron.clone().map(Value::from)),
+    ("prompt_file", request.prompt_file.clone().map(Value::from)),
+    ("timezone", request.timezone.clone().map(Value::from)),
+    ("enabled", request.enabled.map(Value::from)),
+    ("allow_failure", request.allow_failure.map(Value::from)),
+  ];
+  for (key, value) in sent {
+    if let Some(value) = value {
+      task.insert(key.to_string(), value);
     }
   }
-  if let Some(value) = request.get("repo").filter(|value| !value.is_null()) {
-    task.insert("repo".to_string(), if value.as_str() == Some("") { Value::Null } else { value.clone() });
+  if let Some(repo) = &request.repo {
+    task.insert("repo".to_string(), if repo.is_empty() { Value::Null } else { Value::from(repo.as_str()) });
   }
-  if let Some(value) = request.get("session_id") {
-    if value.as_str().is_some_and(|value| !value.is_empty()) {
-      task.insert("session_id".to_string(), value.clone());
-    } else {
-      task.remove("session_id");
-    }
+  if let Some(session_id) = &request.session_id {
+    match session_id.as_deref().filter(|value| !value.is_empty()) {
+      Some(value) => task.insert("session_id".to_string(), Value::from(value)),
+      None => task.remove("session_id"),
+    };
   }
   task
 }
@@ -337,10 +327,6 @@ fn write_yaml(path: &std::path::Path, value: &Value) -> Result<(), String> {
     loader::TaskFileWriteError::Encode(error) => error.to_string(),
     loader::TaskFileWriteError::Write(error) => format!("{}: {error}", path.display()),
   })
-}
-
-fn internal_error(kind: &str, message: &str) -> Response {
-  responses::internal_error(kind, message.to_string())
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts};
 use axum::response::Response;
+use charliebot_compat::extract::flag_text;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::mimetypes_table::APPLICATION_GZIP;
@@ -15,8 +16,7 @@ use charliebot_compat::responses::Failure;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::static_files::StaticDirectory;
 use charliebot_compat::urlquote::encode_pairs;
-use charliebot_compat::validation::Source;
-use charliebot_compat::{responses, static_files, validation};
+use charliebot_compat::{responses, static_files};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
 use serde_json::{Value, json};
@@ -47,12 +47,9 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   let dir = last_value(&query, "dir").map(str::to_string);
   let pattern = last_value(&query, "pattern").unwrap_or(DEFAULT_PATTERN).to_string();
   let title = last_value(&query, "title").map(str::to_string);
-  let slim = match last_value(&query, "slim") {
-    Some(value) => match validation::parse_bool(Source::Query, "slim", value) {
-      Ok(value) => Some(value),
-      Err(error) => return validation::response(&[*error]),
-    },
-    None => None,
+  let slim = match slim_flag(&query) {
+    Ok(slim) => slim,
+    Err(response) => return *response,
   };
 
   let mut inputs: Vec<(String, Option<PathBuf>)> = traces.iter().map(|value| trace_input(value)).collect();
@@ -121,12 +118,10 @@ async fn perfetto_merged(State(features): State<Arc<FeatureContext>>, uri: Uri, 
     query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| PathBuf::from(value)).collect();
   let dir = last_value(&query, "dir").map(str::to_string);
   let pattern = last_value(&query, "pattern").unwrap_or(DEFAULT_PATTERN).to_string();
-  let shape = match last_value(&query, "slim") {
-    Some(value) => match validation::parse_bool(Source::Query, "slim", value) {
-      Ok(value) => ArtifactShape::from(value),
-      Err(error) => return validation::response(&[*error]),
-    },
-    None => ArtifactShape::Full,
+  let shape = match slim_flag(&query) {
+    Ok(Some(slim)) => ArtifactShape::from(slim),
+    Ok(None) => ArtifactShape::Full,
+    Err(response) => return *response,
   };
   if traces.is_empty() && dir.is_none() {
     return json_error(StatusCode::BAD_REQUEST, "Provide at least one trace path with 'trace' or 'dir'.");
@@ -308,6 +303,10 @@ fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
     .collect()
 }
 
+/// The `slim` query flag, when the query carries one. A value that is not a boolean answers 422 at `["query", "slim"]`.
+fn slim_flag(query: &[(String, String)]) -> Result<Option<bool>, Box<Response>> {
+  last_value(query, "slim").map(|value| flag_text("slim", value)).transpose()
+}
 fn last_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
   pairs.iter().rev().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
 }

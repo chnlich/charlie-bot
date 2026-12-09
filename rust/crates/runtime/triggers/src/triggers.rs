@@ -17,7 +17,7 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, TaggedVariant};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
@@ -28,8 +28,8 @@ use charliebot_registry::context::{FeatureContext, StartupStop};
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{
-  self, EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus,
-  WatchTarget, fresh_uuid,
+  self, FIRE_AT_FIELD, LOCAL_PID_KIND, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus, WatchTarget,
+  fresh_uuid,
 };
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError, StoreResult, layout};
 use charliebot_tasks::completion::PendingTriggerCancel;
@@ -59,6 +59,23 @@ pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_del
 
 /// The maximum number of pending triggers for one session.
 pub const MAX_PENDING_TRIGGERS: usize = 5;
+
+/// The session trigger body field that lists the targets a trigger watches. The body model reads it and so does
+/// the `session trigger` command, so neither crate spells the name on its own.
+pub const WATCH_TARGETS_FIELD: &str = "watch_targets";
+
+/// The session trigger body field that holds the wait before the wake fires. The body model reads it and so does
+/// the `session trigger` command, so neither crate spells the name on its own.
+pub const DELAY_SECONDS_FIELD: &str = "delay_seconds";
+
+/// The response field of a registered trigger that holds the new trigger's id. The create route writes it, and the
+/// `session trigger` command reads it into its output and its launch record, so neither crate spells the name on its
+/// own.
+pub const TRIGGER_ID_FIELD: &str = "trigger_id";
+
+/// The longest `message` a scheduled-trigger registration accepts, counted in characters. The `session trigger`
+/// command checks `--message` against the same limit, so neither crate spells it on its own.
+pub const MAX_TRIGGER_MESSAGE_CHARS: usize = 200;
 
 const REMOTE_PROBE_INTERVALS: [u64; 6] = [10, 20, 40, 80, 160, 320];
 const REMOTE_PROBE_PLATEAU_SECONDS: u64 = 600;
@@ -161,60 +178,6 @@ static PROGRAM_SEARCHES: AtomicUsize = AtomicUsize::new(0);
 /// neither crate spells the name on its own.
 pub const JOB_ID_FIELD: &str = "job_id";
 
-const LOCAL_PID_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[LOCAL_PID_KIND])),
-  Field::required("pid", FieldType::Integer),
-  Field::optional(EXIT_FILE_FIELD, FieldType::NullableString),
-  Field::optional("log", FieldType::NullableString),
-];
-const LOCAL_PID: BodyModel = BodyModel::optional(LOCAL_PID_FIELDS);
-const REMOTE_PID_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[REMOTE_PID_KIND])),
-  Field::required("host", FieldType::String),
-  Field::required("pid", FieldType::Integer),
-  Field::optional(EXIT_FILE_FIELD, FieldType::NullableString),
-  Field::optional("log", FieldType::NullableString),
-];
-const REMOTE_PID: BodyModel = BodyModel::optional(REMOTE_PID_FIELDS);
-const SLURM_JOB_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[SLURM_JOB_KIND])),
-  Field::optional("host", FieldType::NullableString),
-  Field::required(JOB_ID_FIELD, FieldType::Integer),
-];
-const SLURM_JOB: BodyModel = BodyModel::optional(SLURM_JOB_FIELDS);
-const WATCH_TARGET_VARIANTS: &[TaggedVariant] = &[
-  TaggedVariant { tag: LOCAL_PID_KIND, model: &LOCAL_PID },
-  TaggedVariant { tag: REMOTE_PID_KIND, model: &REMOTE_PID },
-  TaggedVariant { tag: SLURM_JOB_KIND, model: &SLURM_JOB },
-];
-/// The session trigger body field that lists the targets a trigger watches. The body model reads it and so does
-/// the `session trigger` command, so neither crate spells the name on its own.
-pub const WATCH_TARGETS_FIELD: &str = "watch_targets";
-
-/// The session trigger body field that holds the wait before the wake fires. The body model reads it and so does
-/// the `session trigger` command, so neither crate spells the name on its own.
-pub const DELAY_SECONDS_FIELD: &str = "delay_seconds";
-
-/// The response field of a registered trigger that holds the new trigger's id. The create route writes it, and the
-/// `session trigger` command reads it into its output and its launch record, so neither crate spells the name on its
-/// own.
-pub const TRIGGER_ID_FIELD: &str = "trigger_id";
-
-/// The longest `message` a scheduled-trigger registration accepts, counted in characters. The `session trigger`
-/// command checks `--message` against the same limit, so neither crate spells it on its own.
-pub const MAX_TRIGGER_MESSAGE_CHARS: usize = 200;
-
-const SCHEDULE_TRIGGER_BODY_FIELDS: &[Field] = &[
-  Field::required("session_id", FieldType::String),
-  Field::required(DELAY_SECONDS_FIELD, FieldType::Integer),
-  Field::required("message", FieldType::String).max_length(MAX_TRIGGER_MESSAGE_CHARS),
-  Field::optional(
-    WATCH_TARGETS_FIELD,
-    FieldType::NullableTaggedUnionList { discriminator: "kind", variants: WATCH_TARGET_VARIANTS },
-  ),
-];
-const SCHEDULE_TRIGGER_BODY: BodyModel = BodyModel::required(SCHEDULE_TRIGGER_BODY_FIELDS).forbid_extra();
-
 const SLURM_ACTIVE_STATES: [&str; 7] =
   ["PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED"];
 
@@ -252,6 +215,7 @@ pub struct ScheduleTriggerRequest {
   /// Seconds from registration until the deadline.
   pub delay_seconds: i64,
   /// The short wake label.
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TRIGGER_MESSAGE_CHARS, _>")]
   pub message: String,
   /// Targets that must all finish before the trigger fires.
   #[serde(default)]
@@ -2349,79 +2313,24 @@ fn trigger_store_error(error: anyhow::Error) -> StoreError {
 }
 
 /// The schedule request the body model's validated fields name, in the model's declaration order.
-fn schedule_request(payload: &Value) -> anyhow::Result<ScheduleTriggerRequest> {
-  Ok(ScheduleTriggerRequest {
-    session_id: payload["session_id"].as_str().expect("validated string field").to_string(),
-    delay_seconds: integer_field(payload, DELAY_SECONDS_FIELD)?,
-    message: payload["message"].as_str().expect("validated string field").to_string(),
-    watch_targets: match payload.get(WATCH_TARGETS_FIELD) {
-      None | Some(Value::Null) => None,
-      Some(Value::Array(items)) => Some(items.iter().map(watch_target).collect::<anyhow::Result<_>>()?),
-      other => unreachable!("validated watch targets are null or a list, not {other:?}"),
-    },
-  })
-}
-
-/// One watched target from a validated member of the tagged union.
-fn watch_target(value: &Value) -> anyhow::Result<WatchTarget> {
-  Ok(match value["kind"].as_str().expect("validated tag") {
-    LOCAL_PID_KIND => WatchTarget::LocalPid {
-      pid: integer_field(value, "pid")?,
-      exit_file: optional_string(value, EXIT_FILE_FIELD),
-      log: optional_string(value, "log"),
-    },
-    REMOTE_PID_KIND => WatchTarget::RemotePid {
-      host: value["host"].as_str().expect("validated string field").to_string(),
-      pid: integer_field(value, "pid")?,
-      exit_file: optional_string(value, EXIT_FILE_FIELD),
-      log: optional_string(value, "log"),
-    },
-    SLURM_JOB_KIND => {
-      WatchTarget::SlurmJob { host: optional_string(value, "host"), job_id: integer_field(value, JOB_ID_FIELD)? }
-    }
-    other => unreachable!("validated watch target kind {other}"),
-  })
-}
-
-/// A validated integer field as the 64-bit field it is stored in. The validator reads any integer up to `u64::MAX`.
-/// A value past `i64::MAX` has no stored form.
-fn integer_field(value: &Value, field: &str) -> anyhow::Result<i64> {
-  value[field].as_i64().ok_or_else(|| anyhow!("{field} {} is past the 64-bit integer range", value[field]))
-}
-
-/// An optional validated string field: null and absent are both `None`.
-fn optional_string(value: &Value, field: &str) -> Option<String> {
-  match &value[field] {
-    Value::Null => None,
-    Value::String(text) => Some(text.clone()),
-    other => unreachable!("validated string field {field} is null or a string, not {other:?}"),
-  }
-}
-
 async fn schedule_trigger(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
     return refusal;
   }
-  let payload = match body.validate(&SCHEDULE_TRIGGER_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(request) = match ValidatedJson::<ScheduleTriggerRequest>::from_json(json) {
+    Ok(request) => request,
     Err(response) => return *response,
   };
-  let session_id = payload["session_id"].as_str().expect("validated string field");
-  match features.store.get_session(session_id).await {
+  match features.store.get_session(&request.session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   }
-  let request = match schedule_request(&payload) {
-    Ok(request) => request,
-    Err(error) => return responses::internal_error("OverflowError", error.to_string()),
-  };
   let watched = request.watch_targets.as_ref().is_some_and(|targets| !targets.is_empty());
   if let Some(detail) = wait_limits::delay_refusal(request.delay_seconds, watched) {
     return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({ "detail": detail }));

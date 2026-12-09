@@ -43,6 +43,7 @@ pub mod message_events;
 pub mod message_utils;
 pub mod metadata;
 mod ndjson;
+mod non_finite_constants;
 pub mod projection;
 mod read_memos;
 pub mod reply_order;

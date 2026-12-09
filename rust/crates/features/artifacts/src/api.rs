@@ -9,13 +9,13 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::fields::SESSION_ID;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody, text_field};
+use charliebot_compat::choices;
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_registry::FeatureContext;
-use charliebot_store::metadata::BASE_BRANCH_FIELD;
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::plan_verbs::{self, Amendment, SessionLocks, VerbError};
 use crate::plans::{
@@ -73,11 +73,11 @@ async fn list_plans(State(state): State<PlanRoutes>, AxumPath(session_id): AxumP
 /// `POST /api/internal/plan/present`: the body, then the session check, then the registration.
 async fn plan_present(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match PresentRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<PresentRequest>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -85,197 +85,134 @@ async fn plan_present(State(state): State<PlanRoutes>, request: Request<Body>) -
     return response;
   }
   answer(
-    plan_verbs::present(&state.features, &state.locks, &model.session_id, &model.file, model.title, model.base).await,
+    plan_verbs::present(
+      &state.features,
+      &state.locks,
+      &model.session_id,
+      &model.file,
+      model.title,
+      build_base(model.base_repo, model.base_branch, model.base_sha),
+    )
+    .await,
   )
 }
 
 /// `POST /api/internal/plan/amend`: the body, then the session check, then the amendment.
 async fn plan_amend(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match AmendRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<AmendRequest>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
-  answer(plan_verbs::amend(&state.features, &state.locks, &model.session_id, &model.file, model.amendment).await)
+  let amendment = Amendment {
+    plan_id: model.plan_id.map(Value::from),
+    trigger: model.trigger.unwrap_or_else(|| PLAN_AMEND_TRIGGER_DEFAULT.to_string()),
+    note: model.note,
+    base: build_base(model.base_repo, model.base_branch, model.base_sha),
+  };
+  answer(plan_verbs::amend(&state.features, &state.locks, &model.session_id, &model.file, amendment).await)
 }
 
 /// `POST /api/internal/plan/approve`: the body, then the session check, then the approval.
 async fn plan_approve(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match ApproveRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<ApproveRequest>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
-  answer(plan_verbs::approve(&state.features, &state.locks, &model.session_id, model.plan_id).await)
+  answer(plan_verbs::approve(&state.features, &state.locks, &model.session_id, model.plan_id.map(Value::from)).await)
 }
 
 /// `POST /api/internal/plan/close`: the body, then the session check, then the close.
 async fn plan_close(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match CloseRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<CloseRequest>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
-  answer(plan_verbs::close(&state.features, &state.locks, &model.session_id, model.plan_id, model.close_as).await)
+  let close_as = PlanCloseMode::from_spelling(&model.close_as)
+    .unwrap_or_else(|| unreachable!("the close_as literal admits only the close modes"));
+  answer(
+    plan_verbs::close(&state.features, &state.locks, &model.session_id, Value::from(model.plan_id), close_as).await,
+  )
 }
 
-/// The fields of `PlanPresentRequest`, in the model's order. The base fields default to `None`.
-const PRESENT_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required("file", FieldType::String),
-  Field::required("title", FieldType::String),
-  Field::optional("base_repo", FieldType::NullableString),
-  Field::optional(BASE_BRANCH_FIELD, FieldType::NullableString),
-  Field::optional("base_sha", FieldType::NullableString),
-];
-const PRESENT_BODY: BodyModel = BodyModel::required(PRESENT_FIELDS).forbid_extra();
+choices!(PlanAmendTrigger = &PLAN_AMEND_TRIGGERS);
+choices!(PlanCloseModeText = &PLAN_CLOSE_MODES);
 
-/// The fields of `PlanAmendRequest`, in the model's order. `trigger` takes one of `PLAN_AMEND_TRIGGERS`, and
-/// `PLAN_AMEND_TRIGGER_DEFAULT` when it is absent. `note` is required, and the base fields default to `None`.
-const AMEND_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required("file", FieldType::String),
-  Field::optional("plan_id", FieldType::NullableInteger),
-  Field::optional("trigger", FieldType::Literal(&PLAN_AMEND_TRIGGERS)),
-  Field::required("note", FieldType::String),
-  Field::optional("base_repo", FieldType::NullableString),
-  Field::optional(BASE_BRANCH_FIELD, FieldType::NullableString),
-  Field::optional("base_sha", FieldType::NullableString),
-];
-const AMEND_BODY: BodyModel = BodyModel::required(AMEND_FIELDS).forbid_extra();
-
-/// The validated `PlanPresentRequest`. `base` is `null` when the request names no base field.
+/// The body of `POST /api/internal/plan/present`. The base fields are absent when the request names none.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PresentRequest {
   session_id: String,
   file: String,
   title: String,
-  base: Value,
+  base_repo: Option<String>,
+  base_branch: Option<String>,
+  base_sha: Option<String>,
 }
 
-impl PresentRequest {
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let Some(Value::Object(mut fields)) = body.validate(&PRESENT_BODY)? else {
-      unreachable!("a required model validates a body to its fields")
-    };
-    Ok(Self {
-      session_id: text_field(&fields, SESSION_ID),
-      file: text_field(&fields, "file"),
-      title: text_field(&fields, "title"),
-      base: build_base(&mut fields),
-    })
-  }
-}
-
-/// The validated `PlanAmendRequest`. `trigger` is `feedback` when the body omits it.
+/// The body of `POST /api/internal/plan/amend`. `trigger` takes one of `PLAN_AMEND_TRIGGERS`, and
+/// `PLAN_AMEND_TRIGGER_DEFAULT` when it is absent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AmendRequest {
   session_id: String,
   file: String,
-  amendment: Amendment,
+  plan_id: Option<i64>,
+  #[serde(default, deserialize_with = "PlanAmendTrigger::optional")]
+  trigger: Option<String>,
+  note: String,
+  base_repo: Option<String>,
+  base_branch: Option<String>,
+  base_sha: Option<String>,
 }
 
-impl AmendRequest {
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let Some(Value::Object(mut fields)) = body.validate(&AMEND_BODY)? else {
-      unreachable!("a required model validates a body to its fields")
-    };
-    let session_id = text_field(&fields, SESSION_ID);
-    let file = text_field(&fields, "file");
-    let plan_id = match fields.remove("plan_id") {
-      None | Some(Value::Null) => None,
-      Some(plan_id) => Some(plan_id),
-    };
-    let trigger = match fields.remove("trigger") {
-      None => PLAN_AMEND_TRIGGER_DEFAULT.to_string(),
-      Some(Value::String(trigger)) => trigger,
-      Some(_) => unreachable!("a validated trigger is one of the triggers"),
-    };
-    let amendment = Amendment { plan_id, trigger, note: text_field(&fields, "note"), base: build_base(&mut fields) };
-    Ok(Self { session_id, file, amendment })
-  }
+/// The body of `POST /api/internal/plan/approve`. `plan_id` is `None` when the body omits it or sends null.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveRequest {
+  session_id: String,
+  plan_id: Option<i64>,
+}
+
+/// The body of `POST /api/internal/plan/close`. `close_as` takes one of `PLAN_CLOSE_MODES`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseRequest {
+  session_id: String,
+  plan_id: i64,
+  #[serde(deserialize_with = "PlanCloseModeText::text")]
+  close_as: String,
 }
 
 /// The base a version records, `null` when the request names none of the three base fields.
-fn build_base(fields: &mut Map<String, Value>) -> Value {
-  let repo = fields.remove("base_repo").unwrap_or(Value::Null);
-  let branch = fields.remove(BASE_BRANCH_FIELD).unwrap_or(Value::Null);
-  let sha = fields.remove("base_sha").unwrap_or(Value::Null);
-  if repo.is_null() && branch.is_null() && sha.is_null() {
+fn build_base(repo: Option<String>, branch: Option<String>, sha: Option<String>) -> Value {
+  if repo.is_none() && branch.is_none() && sha.is_none() {
     Value::Null
   } else {
     json!({"repo": repo, "branch": branch, "sha": sha})
-  }
-}
-
-/// The fields of `PlanApproveRequest`, in the model's order. `plan_id` defaults to `None`.
-const APPROVE_FIELDS: &[Field] =
-  &[Field::required(SESSION_ID, FieldType::String), Field::optional("plan_id", FieldType::NullableInteger)];
-const APPROVE_BODY: BodyModel = BodyModel::required(APPROVE_FIELDS).forbid_extra();
-
-/// The fields of `PlanCloseRequest`, in the model's order. `close_as` takes one of `PLAN_CLOSE_MODES`.
-const CLOSE_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required("plan_id", FieldType::Integer),
-  Field::required("close_as", FieldType::Literal(&PLAN_CLOSE_MODES)),
-];
-const CLOSE_BODY: BodyModel = BodyModel::required(CLOSE_FIELDS).forbid_extra();
-
-/// The validated `PlanApproveRequest`. `plan_id` is `None` when the body omits it or sends null.
-struct ApproveRequest {
-  session_id: String,
-  plan_id: Option<Value>,
-}
-
-impl ApproveRequest {
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let Some(Value::Object(mut fields)) = body.validate(&APPROVE_BODY)? else {
-      unreachable!("a required model validates a body to its fields")
-    };
-    let plan_id = match fields.remove("plan_id") {
-      None | Some(Value::Null) => None,
-      Some(plan_id) => Some(plan_id),
-    };
-    Ok(Self { session_id: text_field(&fields, SESSION_ID), plan_id })
-  }
-}
-
-/// The validated `PlanCloseRequest`. `plan_id` is the request's integer, kept as sent.
-struct CloseRequest {
-  session_id: String,
-  plan_id: Value,
-  close_as: PlanCloseMode,
-}
-
-impl CloseRequest {
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let Some(Value::Object(mut fields)) = body.validate(&CLOSE_BODY)? else {
-      unreachable!("a required model validates a body to its fields")
-    };
-    let session_id = text_field(&fields, SESSION_ID);
-    let plan_id = fields.remove("plan_id").unwrap_or_else(|| unreachable!("a validated plan_id is present"));
-    let close_as = PlanCloseMode::from_spelling(&text_field(&fields, "close_as"))
-      .unwrap_or_else(|| unreachable!("the close_as literal admits only the close modes"));
-    Ok(Self { session_id, plan_id, close_as })
   }
 }
 

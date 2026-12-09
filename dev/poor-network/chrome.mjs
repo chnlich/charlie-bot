@@ -6,6 +6,7 @@ import fs from 'node:fs';
 
 import { chromeBinary } from './chrome-binary.mjs';
 import { trackLive } from './live.mjs';
+import { redactNetLog } from './netlog-redact.mjs';
 
 // The Chrome binary the bench drives. The rule is in chrome-binary.mjs; run.sh resolves the same binary before the
 // trial starts, because the trial replaces HOME for its own tree.
@@ -161,6 +162,7 @@ export class Browser {
   #cdp;
   #exited;
   #logFd;
+  #netLogPath = null;
 
   constructor(child, cdp, exited, logFd) {
     // The browser registers itself while it runs, so a step that passes its cap can stop it (live.mjs, step-gate.mjs).
@@ -200,6 +202,11 @@ export class Browser {
   // Sends a command to one of the browser's child sessions, such as a service worker target's.
   sendTo(sessionId, method, params = {}) {
     return this.#cdp.send(method, params, sessionId);
+  }
+
+  // Names the network log that close() redacts. launchBrowser calls it only after the launch succeeded.
+  keepNetLog(netLogPath) {
+    this.#netLogPath = netLogPath;
   }
 
   // Asks Chrome to shut down, so it writes its profile (localStorage and the HTTP cache) to disk, and waits for the exit.
@@ -257,6 +264,12 @@ export class Browser {
     // The dead browser can still answer nothing, so the pipe's pending calls fail and its handles go.
     this.#cdp.close();
     fs.closeSync(this.#logFd);
+    // Chrome completes its network log when it exits. The redaction runs once: a repeated close returns at the guard
+    // above.
+    if (this.#netLogPath !== null) {
+      await this.#exited;
+      redactNetLog(this.#netLogPath);
+    }
   }
 }
 
@@ -268,7 +281,8 @@ export class Browser {
 // --ignore-certificate-errors would leave every revalidating request a full 200. The allowlist needs --user-data-dir.
 //
 // `netLogPath`, when given, makes Chrome write its network log to that file, in the default capture mode, which leaves
-// out cookies and credentials. Null leaves the network log off.
+// out cookies and credentials. Browser.close() then redacts the token values in that log (netlog-redact.mjs). Null
+// leaves the network log off.
 export async function launchBrowser({ binary, proxyPort, userDataDir, logPath, trustedSpki, netLogPath = null }) {
   fs.mkdirSync(userDataDir, { recursive: true });
   const log = fs.openSync(logPath, 'a');
@@ -316,5 +330,7 @@ export async function launchBrowser({ binary, proxyPort, userDataDir, logPath, t
     throw caught;
   }
   browser.version = product;
+  // Set only after the launch succeeded: the close() of a failed launch above must not redact the log.
+  browser.keepNetLog(netLogPath);
   return browser;
 }

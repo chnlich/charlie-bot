@@ -263,6 +263,14 @@ repetition out of the held metric, so the metric counts the timed repetitions on
 Every held repetition writes Chrome's network log to `held-netlog-<side>-<repetition>.json` in the run's evidence
 directory, timed or not. The other scenarios' waits still count a failed request as settled.
 
+The network log of a browser that a run launches with one (the held netlog and the page-load netlog) is redacted when
+that browser closes. Chrome writes each URL in full, and the access key is the `token` query parameter of those URLs, so
+`Browser.close()` replaces each `token` query value in the log with `REDACTED` (`netlog-redact.mjs`). The parameter
+names, the paths and the other query parameters stay. The redacted log is written through a temporary file in the same
+directory, with mode `0600`, which then replaces the log. A failed launch's log is not redacted. A log that Chrome left
+incomplete (`scenarios.mjs` notes that a SIGTERM leaves one) does not parse, so `close()` throws and that file keeps its
+token values. The network logs written before this change keep their token values.
+
 ## Worker transfer record (`--enable-worker-transfer-record 1`)
 
 With `--enable-worker-transfer-record 1`, scenario 1's rep holds two lists beside its other keys. `workerTransfers`

@@ -4,7 +4,7 @@
 //! trial through [`attach_live_run`].
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::{
@@ -24,6 +24,7 @@ use charliebot_store::run_records::{
   OBSERVATION_RESULT_REF, OBSERVATION_WORKTREE_PATH, RAW_LOG_NAME, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
   RUN_METADATA_NAME, RunKind, STARTED_AT_FIELD,
 };
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -360,7 +361,7 @@ fn live_runs(text: &str) -> Result<Vec<LiveRun<'_>>> {
     .collect()
 }
 
-fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> std::path::PathBuf {
+fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> PathBuf {
   layout::runs_dir(&sessions.join(session_id)).join(run_id).join(RUN_METADATA_NAME)
 }
 
@@ -373,7 +374,7 @@ pub fn attach_live_run(sessions: &Path, session_id: &str, run_id: &str, pid: u32
   let mut record: Value = serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
   record["pid"] = json!(pid);
   record[PID_START_FIELD] = json!(process.pid_start);
-  record[STARTED_AT_FIELD] = json!(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+  record[STARTED_AT_FIELD] = json!(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
   session::write_json_with_newline(&path, &record)
 }
 

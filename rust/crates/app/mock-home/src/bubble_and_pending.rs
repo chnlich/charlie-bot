@@ -31,12 +31,13 @@ use charliebot_store::metadata::{ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIEL
 use charliebot_store::{encode_line, layout};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
 use crate::{DataVersion, Shape};
 
 /// The namespace of the fixture session's id: a fixed UUID, the same in every build.
-const FIXTURE_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x14fac4e3_c31f_441e_beb6_76b81d573d99);
+const FIXTURE_NAMESPACE: Uuid = Uuid::from_u128(0x14fac4e3_c31f_441e_beb6_76b81d573d99);
 /// The role of the fixture session, which its id derives from together with the data version.
 const FIXTURE_ROLE: &str = "bubble-and-pending-session";
 /// The id of the open request: `sr_` and twelve lowercase hex digits, the form `sudo_request::is_valid_id` accepts.
@@ -69,9 +70,9 @@ pub(crate) struct FixtureSession {
 
 /// The fixture session's id for a home of `data_version`: a UUID v5 of the data version and `FIXTURE_ROLE`, in
 /// `FIXTURE_NAMESPACE`.
-fn fixture_session_id(data_version: DataVersion) -> uuid::Uuid {
+fn fixture_session_id(data_version: DataVersion) -> Uuid {
   let name = format!("{}/{FIXTURE_ROLE}", data_version.as_str());
-  uuid::Uuid::new_v5(&FIXTURE_NAMESPACE, name.as_bytes())
+  Uuid::new_v5(&FIXTURE_NAMESPACE, name.as_bytes())
 }
 
 /// The fixture session's moment: the time its metadata records and its file times carry. The boot marker's time lies

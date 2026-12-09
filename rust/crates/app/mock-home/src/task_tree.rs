@@ -35,7 +35,9 @@
 //! row's own spinner stays unlit: the sidebar paints it for a live run or a busy turn, and a home file carries neither.
 //! The loader, which the same row paints for that paused child, holds the spinner's place in the row's lead column.
 
+use std::cmp::Reverse;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -535,7 +537,7 @@ impl HomePlan {
           && session.runs.iter().any(|run| run.end == RunEnd::Finished)
       })
       .collect();
-    managers.sort_by_key(|index| (std::cmp::Reverse(sizes[*index]), *index));
+    managers.sort_by_key(|index| (Reverse(sizes[*index]), *index));
     managers.truncate((PARENT_SHARE * count as f64).round() as usize);
     let parents = managers;
     let mut cumulative = Vec::with_capacity(parents.len());
@@ -1396,8 +1398,7 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
       .append(true)
       .open(&path)
       .with_context(|| format!("cannot open {} to append its growth", path.display()))?;
-    std::io::Write::write_all(&mut file, line.as_bytes())
-      .with_context(|| format!("cannot append to {}", path.display()))?;
+    Write::write_all(&mut file, line.as_bytes()).with_context(|| format!("cannot append to {}", path.display()))?;
     written += line.len() as u64;
     sessions += 1;
   }

@@ -3,12 +3,12 @@
 //! The directory is mode 0700 and each file is mode 0600. A write goes to a dot-prefixed temporary file that is renamed
 //! over the record, so a reader sees either the old record or the new one.
 
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::{self, DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use charliebot_core::fsutil;
 
 use crate::sudo_request::SudoRecord;
 
@@ -31,24 +31,13 @@ fn ensure_dir(home: &Path) -> anyhow::Result<PathBuf> {
   Ok(dir)
 }
 
-/// Writes the record atomically: a temporary file at mode 0600 is synced and renamed over the record file.
+/// Writes the record atomically through `fsutil::atomic_write_mode`: an owner-only sibling is synced and renamed over the
+/// record file, and the directory is synced after the rename.
 pub fn write(home: &Path, record: &SudoRecord) -> anyhow::Result<()> {
   let dir = ensure_dir(home)?;
   let target = dir.join(format!("{}.json", record.id));
-  let temporary = dir.join(format!(".{}.json.tmp", record.id));
   let body = serde_json::to_vec_pretty(record).context("serializing a sudo request")?;
-  {
-    let mut file = OpenOptions::new()
-      .write(true)
-      .create(true)
-      .truncate(true)
-      .mode(0o600)
-      .open(&temporary)
-      .with_context(|| format!("creating {}", temporary.display()))?;
-    file.write_all(&body).with_context(|| format!("writing {}", temporary.display()))?;
-    file.sync_all().with_context(|| format!("syncing {}", temporary.display()))?;
-  }
-  fs::rename(&temporary, &target).with_context(|| format!("renaming into {}", target.display()))?;
+  fsutil::atomic_write_mode(&target, &body, 0o600).with_context(|| format!("writing {}", target.display()))?;
   Ok(())
 }
 

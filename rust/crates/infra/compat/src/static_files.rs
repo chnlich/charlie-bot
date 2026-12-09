@@ -34,17 +34,17 @@ const CHUNK_SIZE: usize = 64 * 1024;
 
 /// One file's identity beside the path its bytes were read from.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct FileBodyKey {
+pub struct FileBodyKey {
   path: PathBuf,
   mtime_ns: i128,
   size: u64,
 }
 
-/// How many whole-file bodies the memo holds.
-const FILE_BODY_MEMO_ENTRIES: usize = 64;
+/// How many whole-file bodies a body memo holds.
+pub const FILE_BODY_MEMO_ENTRIES: usize = 64;
 
-/// The largest body the memo holds. A larger file is read and sent without being kept.
-const FILE_BODY_MEMO_MAX_BYTES: usize = 256 * 1024;
+/// The largest body a body memo holds. A larger file is read and sent without being kept.
+pub const FILE_BODY_MEMO_MAX_BYTES: usize = 256 * 1024;
 
 /// The whole-file bodies served recently. A page load asks for the same few static files, and every request read its
 /// file again. The read, its allocation and the body's message list cost more than the metadata read the request
@@ -535,7 +535,7 @@ pub fn random_hex(count: usize) -> std::io::Result<String> {
 }
 
 /// The identity a file's bytes are memoized under: its path, mtime and size.
-fn file_identity(path: &Path, metadata: &std::fs::Metadata) -> FileBodyKey {
+pub fn file_identity(path: &Path, metadata: &std::fs::Metadata) -> FileBodyKey {
   FileBodyKey {
     path: path.to_path_buf(),
     mtime_ns: i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec()),

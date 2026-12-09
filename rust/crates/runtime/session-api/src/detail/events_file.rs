@@ -19,8 +19,8 @@ use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::compression::HandlerNegotiated;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::static_files::{
-  MultipartByteranges, RangeError, content_range, file_identity_etag, parse_http_date, parse_range_header,
-  unsatisfiable_content_range,
+  FILE_BODY_MEMO_ENTRIES, FILE_BODY_MEMO_MAX_BYTES, FileBodyKey, MultipartByteranges, RangeError, content_range,
+  file_identity, file_identity_etag, parse_http_date, parse_range_header, unsatisfiable_content_range,
 };
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
@@ -30,16 +30,6 @@ use super::events_read::{read_fstat, read_range, store_error};
 
 /// The media type of the events file's identity answer.
 const EVENTS_MEDIA_TYPE: &str = "application/x-ndjson";
-const FILE_BODY_MEMO_ENTRIES: usize = 64;
-const FILE_BODY_MEMO_MAX_BYTES: usize = 256 * 1024;
-
-/// The identity a response body is memoized under.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct FileBodyKey {
-  path: PathBuf,
-  mtime_ns: i128,
-  size: u64,
-}
 
 /// The whole-file bodies served recently, bounded by entry count and body size.
 static FILE_BODY_MEMO: LazyLock<Mutex<BodyMemo<FileBodyKey>>> =
@@ -220,7 +210,7 @@ fn is_not_modified(headers: &HeaderMap, tag: &str, last_modified: &str) -> bool 
 
 /// The whole-file body for this file identity, read through the fstat handle on a memo miss.
 fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
-  let key = file_body_key(&source.path, &source.metadata);
+  let key = file_identity(&source.path, &source.metadata);
   if let Some(bytes) = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key) {
     return Ok(bytes);
   }
@@ -234,7 +224,7 @@ fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
 /// at its offset, and those partial reads stay out of the memo.
 fn range_parts(source: &IdentitySource, ranges: &[(u64, u64)]) -> StoreResult<Vec<Bytes>> {
   let size = source.metadata.size();
-  let key = file_body_key(&source.path, &source.metadata);
+  let key = file_identity(&source.path, &source.metadata);
   let memoized = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key);
   let mut parts = Vec::with_capacity(ranges.len());
   for &(start, end) in ranges {
@@ -245,15 +235,6 @@ fn range_parts(source: &IdentitySource, ranges: &[(u64, u64)]) -> StoreResult<Ve
     parts.push(part);
   }
   Ok(parts)
-}
-
-/// The memo key uses the selected path and the same mtime and size that produce the file's tag.
-fn file_body_key(path: &Path, metadata: &Metadata) -> FileBodyKey {
-  FileBodyKey {
-    path: path.to_path_buf(),
-    mtime_ns: i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec()),
-    size: metadata.size(),
-  }
 }
 
 /// The response headers shared by complete and partial representations of this file identity. Each caller sets the

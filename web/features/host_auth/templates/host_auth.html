@@ -413,7 +413,11 @@
         headers: { "content-type": "application/json" },
         body: "{}",
       })
-        .then(() => loadSudo())
+        .then(() => {
+          // A rejected card moves into the history disclosure, which starts closed. Opening it shows the rejection.
+          document.getElementById("sudo-history").open = true;
+          return loadSudo();
+        })
         .catch((failure) => {
           error.textContent = failure.message;
         });

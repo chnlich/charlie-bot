@@ -9,7 +9,7 @@ use std::process::exit;
 
 use anyhow::Result;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::config::{BACKENDS_CALLS_KEY, CONFIG_FILENAME, CallClass};
 use serde_json::Value;
 
 use super::common::{exact, failed, read_config};
@@ -36,8 +36,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 fn probe_backend(config: &Value, config_path: &str) -> std::result::Result<String, String> {
   let backends = config.get("backends");
   let probe = backends
-    .and_then(|backends| backends.get("calls"))
-    .and_then(|calls| calls.get("probe"))
+    .and_then(|backends| backends.get(BACKENDS_CALLS_KEY))
+    .and_then(|calls| calls.get(CallClass::Probe.key()))
     .and_then(Value::as_str)
     .filter(|id| !id.is_empty());
   let Some(probe) = probe else {
@@ -46,7 +46,7 @@ fn probe_backend(config: &Value, config_path: &str) -> std::result::Result<Strin
   let mut ids = BTreeSet::new();
   if let Some(Value::Object(entries)) = backends {
     for (key, value) in entries {
-      if key != "calls" {
+      if key != BACKENDS_CALLS_KEY {
         collect_ids(value, &mut ids);
       }
     }

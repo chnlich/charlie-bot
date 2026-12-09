@@ -52,6 +52,22 @@ fs.writeFileSync(
     mode: 0o755,
   },
 );
+// A serve side runs the trial.sh of its own revision. The kit below is that revision for these cases: its dev/ links to
+// this checkout's dev/, so the side's modules are the real ones, and its scripts/release/trial.sh is a stub. Each kit is
+// made for one stub, so no case rewrites a stub that a running side still reads.
+const CHECKOUT = path.join(ROOT, 'checkout');
+const KIT_DIR = path.join(ROOT, 'kit');
+let kitCount = 0;
+// kitWithTrial <stub>: the trial-side path of a kit whose scripts/release/trial.sh is a copy of <stub>.
+function kitWithTrial(stub) {
+  kitCount += 1;
+  const kit = path.join(ROOT, `kit-${kitCount}`);
+  fs.mkdirSync(path.join(kit, 'scripts', 'release'), { recursive: true });
+  fs.symlinkSync(path.dirname(IMPROVE_DIR), path.join(kit, 'dev'));
+  fs.copyFileSync(stub, path.join(kit, 'scripts', 'release', 'trial.sh'));
+  return path.join(kit, 'dev', 'improve', 'trial-side.sh');
+}
+const STUB_KIT_SIDE = kitWithTrial(STUB_TRIAL);
 // The stub measurement writes its label to one raw file in the side's output, then exits with its status.
 fs.writeFileSync(MEASURE, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$1" >"$IMPROVE_SIDE_OUTPUT/raw.txt"\nexit "$2"\n', {
   mode: 0o755,
@@ -166,7 +182,13 @@ function sha256(file) {
 // The scratch environment of a side: the scratch bench lock and the test direction, with the lock switch unset unless
 // the case sets it.
 function sideEnv(extra) {
-  const env = { ...process.env, IMPROVE_DIRECTION: DIRECTION, BENCH_LOCK_FILE: LOCK };
+  const env = {
+    ...process.env,
+    IMPROVE_DIRECTION: DIRECTION,
+    BENCH_LOCK_FILE: LOCK,
+    CHARLIEBOT_REPO_ROOT: CHECKOUT,
+    IMPROVE_KIT_DIR: KIT_DIR,
+  };
   delete env.IMPROVE_TRIAL_USE_LOCK;
   return { ...env, ...extra };
 }
@@ -175,7 +197,7 @@ function sideEnv(extra) {
 function runSide({ run, binary, label, status, env = {} }) {
   return spawnSync(
     'bash',
-    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, label, String(status)],
+    [STUB_KIT_SIDE, '--serve', COMMIT, binary, '--', MEASURE, label, String(status)],
     { env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run, ...env }), encoding: 'utf8' },
   );
 }
@@ -349,10 +371,9 @@ test('lock-free serve sides stop one trial before the next one starts', async ()
     REAL_FLOCK: realFlock,
     SERVE_SIDE_LOCK: serveLock,
   });
+  const blockingKitSide = kitWithTrial(blockingTrial);
   const sideArgs = (release) => [
-    TRIAL_SIDE,
-    'bash',
-    blockingTrial,
+    blockingKitSide,
     '--serve',
     COMMIT,
     binary,
@@ -431,7 +452,7 @@ test('a side whose trial moved a usage ledger records the week shift before its 
   const writeWeeks = "printf '%s\\n' -3 >\"$CHARLIEBOT_RELEASE_RUN_DIR/usage-ledger-weeks\"";
   const side = spawnSync(
     'bash',
-    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', 'sh', '-c', writeWeeks],
+    [STUB_KIT_SIDE, '--serve', COMMIT, binary, '--', 'sh', '-c', writeWeeks],
     { env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }), encoding: 'utf8' },
   );
   assert.equal(side.status, 0, side.stderr);
@@ -449,7 +470,7 @@ test('a lock-off ux side writes its side record beside its bench-lock record', (
   const binary = binaryOf('server-lockless', 'server build\n');
   const side = spawnSync(
     'bash',
-    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'lockless', '0'],
+    [STUB_KIT_SIDE, '--serve', COMMIT, binary, '--', MEASURE, 'lockless', '0'],
     {
       env: sideEnv({
         IMPROVE_DIRECTION: 'ux',
@@ -476,7 +497,7 @@ test('a lock-off side records a failed binary hash as its exit status', () => {
   recordSource(binary, COMMIT);
   const side = spawnSync(
     'bash',
-    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'missing', '0'],
+    [STUB_KIT_SIDE, '--serve', COMMIT, binary, '--', MEASURE, 'missing', '0'],
     {
       env: sideEnv({
         IMPROVE_DIRECTION: 'ux',
@@ -503,7 +524,7 @@ test('a side that runs first-screen-side.sh refuses the lock-off switch before i
   fs.writeFileSync(driver, '#!/usr/bin/env bash\n: >"$1"\n', { mode: 0o755 });
   const ran = path.join(run, 'ran');
   const evidence = path.join(run, 'evidence');
-  const side = spawnSync('bash', [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', driver, ran], {
+  const side = spawnSync('bash', [STUB_KIT_SIDE, '--serve', COMMIT, binary, '--', driver, ran], {
     env: sideEnv({ IMPROVE_DIRECTION: 'ux', IMPROVE_TRIAL_USE_LOCK: '0', CHARLIEBOT_RELEASE_RUN_DIR: evidence }),
     encoding: 'utf8',
   });
@@ -511,6 +532,52 @@ test('a side that runs first-screen-side.sh refuses the lock-off switch before i
   assert.match(side.stderr, /first-screen-side\.sh holds the bench lock/);
   assert.equal(fs.existsSync(ran), false, 'the first-screen side ran with the bench lock off');
   assert.equal(fs.existsSync(evidence), false, 'the side created its record before the refusal');
+});
+
+test('a serve side runs the trial.sh of its own revision, naming the served checkout and the kit CLI', () => {
+  const run = newRound('serve-form');
+  const binary = binaryOf('server-serve-form', 'server build\n');
+  const argsFile = path.join(ROOT, 'serve-form-args.txt');
+  const recorder = path.join(ROOT, 'serve-form-trial.sh');
+  fs.writeFileSync(
+    recorder,
+    `#!/usr/bin/env bash\nprintf '%s\\n' "$0" "$@" >"${argsFile}"\nwhile [[ $1 != -- ]]; do shift; done\nshift\nexec "$@"\n`,
+    { mode: 0o755 },
+  );
+  const kitSide = kitWithTrial(recorder);
+  const side = spawnSync('bash', [kitSide, '--serve', COMMIT, binary, '--', MEASURE, 'form', '0'], {
+    env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }),
+    encoding: 'utf8',
+  });
+  assert.equal(side.status, 0, side.stderr);
+  const [script, ...trialArgs] = fs.readFileSync(argsFile, 'utf8').trim().split('\n');
+  assert.equal(script, path.join(path.dirname(kitSide), '../../scripts/release/trial.sh'));
+  assert.deepEqual(trialArgs, [
+    '--serve',
+    '--source-repo',
+    CHECKOUT,
+    '--helper-cli',
+    `${KIT_DIR}/../charliebot`,
+    COMMIT,
+    binary,
+    '--',
+    MEASURE,
+    'form',
+    '0',
+  ]);
+  assert.equal(sideRecords(run).length, 1);
+});
+
+test('a serve side that names a trial.sh before --serve exits 2 and writes no side record', () => {
+  const run = newRound('old-form');
+  const binary = binaryOf('server-old-form', 'server build\n');
+  const side = spawnSync('bash', [TRIAL_SIDE, STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'old', '0'], {
+    env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }),
+    encoding: 'utf8',
+  });
+  assert.equal(side.status, 2, side.stderr);
+  assert.match(side.stderr, /--serve must be the first argument/);
+  assert.deepEqual(sideRecords(run), []);
 });
 
 test('a command without --serve writes no side record', () => {
@@ -525,7 +592,7 @@ test('a serve trial with a malformed commit exits 2 before it takes the lock', (
   const binary = binaryOf('server-malformed', 'server build\n');
   const side = spawnSync(
     'bash',
-    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', 'not-a-sha', binary, '--', MEASURE, 'bad', '0'],
+    [STUB_KIT_SIDE, '--serve', 'not-a-sha', binary, '--', MEASURE, 'bad', '0'],
     { env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }), encoding: 'utf8' },
   );
   assert.equal(side.status, 2);

@@ -987,6 +987,13 @@ impl World {
     );
     harness::copy_file(&harness::repo_root().join("dev/leak-patterns.sh"), &repo.join("dev/leak-patterns.sh"));
     harness::copy_file(&harness::repo_root().join("dev/push-text-lists.sh"), &repo.join("dev/push-text-lists.sh"));
+    // The kit carries scripts/release/ beside dev/, and the runner installs that tree from the commit, so the commit
+    // carries every script of the real directory.
+    let release = sandbox.dir("repo/scripts/release");
+    for entry in fs::read_dir(harness::repo_root().join("scripts/release")).expect("the release scripts") {
+      let entry = entry.expect("a release script entry");
+      harness::copy_file(&entry.path(), &release.join(entry.file_name()));
+    }
     let local_home = sandbox.dir("local");
     let remote_home = sandbox.dir("remote");
     // The round's browser is the pinned build's Chrome under the runner's home, which the start check runs once.

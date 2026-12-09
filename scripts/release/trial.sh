@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Serve one caller command against a server binary with its paired CLI in the same directory.
 #
-#   scripts/release/trial.sh --serve [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit> <server binary> -- <command> [args...]
+#   scripts/release/trial.sh --serve [--source-repo <dir>] [--helper-cli <path>] [--tree-root <dir>] [--seed-home <dir>]
+#     [--in-caller-scope] <commit> <server binary> -- <command> [args...]
 #
-# The commit is extracted from this repository into an isolated tree with its own home, private tmux server and a port
-# in 18650-18669, and the server starts on it. The command then runs with CHARLIEBOT_SERVE_URL,
+# The commit is extracted from --source-repo (this checkout by default) into an isolated tree with its own home, private
+# tmux server and a port in 18650-18669, and the server starts on it. The command then runs with CHARLIEBOT_SERVE_URL,
 # CHARLIEBOT_SERVE_AUTH_HEADER (one line `Authorization: Bearer <key>`), CHARLIEBOT_SERVE_PID, and
 # CHARLIEBOT_SERVE_PID_FILE in its environment. A command that restarts the server updates the pid file, which the
 # trial follows until every run ends and it stops the current server.
@@ -76,8 +77,12 @@
 # the evidence directory.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
-# Every read of the release under test goes through the charliebot beside <server binary>: its `charliebot
-# release-helper` verbs parse the responses, the logs and the sessions this script gathers.
+# Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the
+# host, the live profile home or plain text: xattr, endpoint-option, session-weights, credential-key, free-port,
+# redact-stdin, and `config get`. The charliebot beside <server binary> runs the server and each verb that reads or
+# writes a format of the release under test (`--help`, stand-in-options, disable-cron-tasks, serve-on-free-port,
+# created-cgroups, sweep-check, run-page), and it supplies the mock-home (copy-usage-ledger). A kit change to that
+# tree-role interface (a tree verb, a config template key or an HTTP route) raises the floor check in trial-side-cli.sh.
 #
 # Exit: the command's exit code; 1 a foreign cgroup removal, a remaining child process, a cleanup failure, a server
 # that did not become ready on its own port, a server that stopped before the wait for its runs ended, a server that
@@ -89,7 +94,7 @@ set -uo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Each sourced module owns one trial responsibility.
 source "$SCRIPT_DIR/trial-holders.sh"
 source "$SCRIPT_DIR/trial-side-cli.sh"
@@ -140,6 +145,7 @@ IN_CALLER_SCOPE=0
 TREE_ROOT=
 SEED_HOME=
 BINARY=
+HELPER_CLI=
 COMMAND=()
 if [[ ${1:-} == --serve ]]; then
   shift
@@ -159,13 +165,23 @@ if [[ ${1:-} == --serve ]]; then
         IN_CALLER_SCOPE=1
         shift
         ;;
+      --source-repo)
+        (( $# >= 2 )) && [[ -d $2 ]] || preflight_fail '--source-repo takes a git checkout directory'
+        SOURCE_REPO=$2
+        shift 2
+        ;;
+      --helper-cli)
+        (( $# >= 2 )) && [[ -n $2 ]] || preflight_fail '--helper-cli takes the path of a charliebot'
+        HELPER_CLI=$2
+        shift 2
+        ;;
       *)
         break
         ;;
     esac
   done
   if (( $# < 4 )); then
-    preflight_fail 'arguments must be --serve [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit> <server binary> -- <command> [args...]'
+    preflight_fail 'arguments must be --serve [options] <commit> <server binary> -- <command> [args...]'
   fi
   if [[ ! $1 =~ ^[[:xdigit:]]{40}$ ]]; then
     preflight_fail 'the --serve commit must be a full 40-character hexadecimal sha'
@@ -188,7 +204,9 @@ readonly SEED_HOME
 readonly COMMIT
 readonly BINARY
 readonly COMMAND
+readonly SOURCE_REPO
 readonly TRIAL_CLI="$(dirname "$BINARY")/charliebot"
+readonly HELPER_CLI=${HELPER_CLI:-$TRIAL_CLI}
 # The mock-home beside the server binary copies a seed's usage ledger (copy_seed_ledger). Only a seed that holds the
 # ledger needs it. Version 16 first adds the ledger, so older seed manifests need no mock-home binary.
 readonly TRIAL_MOCK_HOME="$(dirname "$BINARY")/mock-home"
@@ -196,13 +214,14 @@ readonly TRIAL_MOCK_HOME="$(dirname "$BINARY")/mock-home"
 if [[ ! -f $BINARY || ! -x $BINARY ]]; then
   preflight_fail "the server binary is an executable file: $BINARY"
 fi
-# The trial checks the release it was given: every helper below is the charliebot of the same CI build.
+# The trial checks the release it was given: the tree's helpers below are the charliebot of the same CI build.
 if [[ ! -x $TRIAL_CLI ]] || ! "$TRIAL_CLI" release-helper --help > /dev/null 2>&1; then
   preflight_fail "the charliebot beside the server binary runs release-helper: $TRIAL_CLI"
 fi
 if ! side_cli_check "$TRIAL_CLI" "$BINARY"; then
   exit 2
 fi
+helper_cli_check "$HELPER_CLI"
 git -C "$SOURCE_REPO" cat-file -e "$COMMIT^{commit}" 2>/dev/null \
   || preflight_fail "the trial sha $COMMIT is not in $SOURCE_REPO; fetch it first"
 
@@ -263,17 +282,17 @@ if ! CLC_PATH=$(command -v charlie-code 2>/dev/null) || [[ -z $CLC_PATH ]]; then
   preflight_fail 'charlie-code resolves on PATH'
 fi
 
-# The trial runs the local work guard with the live config's switch, read through the release's own CLI (`config get`
+# The trial runs the local work guard with the live config's switch, read through the helper CLI (`config get`
 # resolves the key through the same load and defaults the server uses). The runner's host is not read here: the server
 # does not take it at start, and the runner reads it from config.yaml on each run.
-if ! LIVE_GUARD_SWITCH=$(CHARLIEBOT_HOME="$LIVE_HOME" "$TRIAL_CLI" config get server.enable_local_work_guard 2>&1); then
+if ! LIVE_GUARD_SWITCH=$(CHARLIEBOT_HOME="$LIVE_HOME" "$HELPER_CLI" config get server.enable_local_work_guard 2>&1); then
   preflight_fail "the live config reads through the trial CLI: server.enable_local_work_guard: $LIVE_GUARD_SWITCH"
 fi
 readonly LIVE_GUARD_SWITCH
 
 # The trial's model endpoint is the first member of the `backends.calls.probe` target that names an api_base, so the
 # trial runs the operator's own probe model and the repository names no model, host or credential. The answer is
-# `charliebot release-helper endpoint-option <live home> probe`, which walks the target's members in config order and
+# `release-helper endpoint-option <live home> probe` on the helper CLI, which walks the members in config order and
 # takes the first with an api_base. CHARLIEBOT_TRIAL_PROBE_ANSWER names a file that holds that answer: an improve
 # round's launcher resolves it where the server runs and ships it, so a host that runs no server reads it there. Without
 # the variable the live home answers. The member needs an api_base, since the trial's charlie-code option is an endpoint
@@ -286,7 +305,7 @@ if [[ -v CHARLIEBOT_TRIAL_PROBE_ANSWER ]]; then
     || preflight_fail "CHARLIEBOT_TRIAL_PROBE_ANSWER names a file that cannot be read: $PROBE_SOURCE"
 else
   PROBE_SOURCE="the probe target of the live home at $LIVE_HOME"
-  PROBE_ANSWER=$(CHARLIEBOT_HOME="$LIVE_HOME" "$TRIAL_CLI" release-helper endpoint-option "$LIVE_HOME" probe) \
+  PROBE_ANSWER=$(CHARLIEBOT_HOME="$LIVE_HOME" "$HELPER_CLI" release-helper endpoint-option "$LIVE_HOME" probe) \
     || preflight_fail "no probe answer: CHARLIEBOT_TRIAL_PROBE_ANSWER is unset, and the live home names no endpoint member for backends.calls.probe"
 fi
 TRIAL_PROBE_ID=$(jq -er '.option.id' <<<"$PROBE_ANSWER") \
@@ -299,20 +318,20 @@ TRIAL_CREDENTIAL=$(jq -r '.option.credential // empty' <<<"$PROBE_ANSWER")
 
 # The two session-weight switches come from the live config, so the trial's server starts with the switches the live
 # server runs with. An absent switch comes back at its default.
-SESSION_WEIGHTS="$("$TRIAL_CLI" release-helper session-weights "$LIVE_HOME/config.yaml")" \
+SESSION_WEIGHTS="$("$HELPER_CLI" release-helper session-weights "$LIVE_HOME/config.yaml")" \
   || preflight_fail "the live config's session-weight switches read through the trial CLI"
 CPU_WEIGHT_SWITCH="$(sed -n 1p <<<"$SESSION_WEIGHTS")"
 IO_WEIGHT_SWITCH="$(sed -n 2p <<<"$SESSION_WEIGHTS")"
 BACKEND_KEY=
 if [[ -n $TRIAL_CREDENTIAL ]]; then
-  if ! BACKEND_KEY=$("$TRIAL_CLI" release-helper credential-key "$LIVE_HOME/credentials.yaml" "$TRIAL_CREDENTIAL"); then
+  if ! BACKEND_KEY=$("$HELPER_CLI" release-helper credential-key "$LIVE_HOME/credentials.yaml" "$TRIAL_CREDENTIAL"); then
     preflight_fail "the live credentials file holds api_key for $TRIAL_CREDENTIAL"
   fi
 fi
 readonly TRIAL_PROBE_ID TRIAL_MODEL TRIAL_API_BASE TRIAL_CREDENTIAL
 readonly CPU_WEIGHT_SWITCH IO_WEIGHT_SWITCH
 
-if ! CHOSEN_PORT=$("$TRIAL_CLI" release-helper free-port "$PORT_MIN" "$PORT_MAX"); then
+if ! CHOSEN_PORT=$("$HELPER_CLI" release-helper free-port "$PORT_MIN" "$PORT_MAX"); then
   preflight_fail "a free 127.0.0.1 port exists in $PORT_MIN-$PORT_MAX"
 fi
 # Without --tree-root the tree sits in the caller's TMPDIR, and the uid in its name keeps users apart. A round's write
@@ -586,7 +605,7 @@ OWNED_CGROUP_PATHS=()
 sanitize_log_text() {
   TRIAL_REDACT_ACCESS_KEY="$ACCESS_KEY" \
     TRIAL_REDACT_BACKEND_KEY="$BACKEND_KEY" \
-    "$TRIAL_CLI" release-helper redact-stdin
+    "$HELPER_CLI" release-helper redact-stdin
 }
 
 copy_redacted_file() {

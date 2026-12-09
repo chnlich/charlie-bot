@@ -580,11 +580,11 @@ ensure_cli() {
   ln -sfn -- "../improve-sandbox-$commit" "$commit_bin/improve-sandbox"
   ln -sfn -- "../mock-home-$commit" "$commit_bin/mock-home"
   # The round's gh shim and the scanner it runs come from this commit, so a round checks its writes with the code of
-  # the CLI it runs. The kit, the dev/ tree of this commit, is the code the round reads and runs, and the skills, the
-  # skills/ tree of this commit, are the rule text it reads. Both are copied once per commit: a later round cannot
-  # change the copy that a live round runs.
+  # the CLI it runs. The kit, the dev/ and scripts/release/ trees of this commit, is the code the round reads and runs,
+  # and the skills, the skills/ tree of this commit, are the rule text it reads. Both are copied once per commit: a later
+  # round cannot change the copy that a live round runs.
   if [[ ! -f $commit_bin/gh || ! -f $commit_bin/check-skills-host-leak.sh || ! -f $commit_bin/leak-patterns.sh \
-    || ! -d $commit_bin/kit/dev || ! -d $commit_bin/skills ]]; then
+    || ! -d $commit_bin/kit/dev || ! -d $commit_bin/kit/scripts/release || ! -d $commit_bin/skills ]]; then
     ensure_runner_checkout
     git -C "$checkout" fetch --quiet "$(cat -- "$LAUNCH_DIR/origin")" "$commit" \
       || fail 1 "cannot fetch commit $commit from the launcher's origin into $checkout"
@@ -592,6 +592,7 @@ ensure_cli() {
     install_commit_file "$commit" dev/check-skills-host-leak.sh "$commit_bin/check-skills-host-leak.sh" 755
     install_commit_file "$commit" dev/leak-patterns.sh "$commit_bin/leak-patterns.sh" 644
     install_commit_tree "$commit" dev "$commit_bin/kit/dev"
+    install_commit_tree "$commit" scripts/release "$commit_bin/kit/scripts/release"
     install_commit_tree "$commit" skills "$commit_bin/skills"
   fi
   prune_commit_entries "$commit"

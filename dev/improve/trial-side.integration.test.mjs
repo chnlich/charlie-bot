@@ -312,19 +312,36 @@ const TRIAL_STUB = [
 
 let stopCount = 0;
 
+// The kit that a serve side of one case runs, under the case's directory. Its scripts/release/trial.sh is the case's
+// stub, and its dev/ links to this checkout's dev/, so the side's own modules are the real ones. Each call makes a kit of
+// its own, so no side reads a stub that a later call rewrites. The env names the side's checkout and kit, which no stub
+// reads. Returns the trial-side path and that env.
+let kitCount = 0;
+function kitWithTrial(dir, body) {
+  kitCount += 1;
+  const kit = path.join(dir, `kit-${kitCount}`);
+  fs.mkdirSync(path.join(kit, 'scripts', 'release'), { recursive: true });
+  fs.symlinkSync(path.dirname(IMPROVE_DIR), path.join(kit, 'dev'));
+  fs.writeFileSync(path.join(kit, 'scripts', 'release', 'trial.sh'), body, { mode: 0o755 });
+  return {
+    trialSide: path.join(kit, 'dev', 'improve', 'trial-side.sh'),
+    env: { CHARLIEBOT_REPO_ROOT: path.join(dir, 'checkout'), IMPROVE_KIT_DIR: kit },
+  };
+}
+
 // A serve side that runs the stub as its trial, with its stderr collected. Each side names its own direction, so its
 // marker directory in /tmp is its own.
 function startStopSide(home, dir, extraEnv = {}) {
   const binary = path.join(dir, 'server');
   fs.writeFileSync(binary, 'server binary');
   fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
-  const stub = path.join(dir, 'trial.sh');
-  fs.writeFileSync(stub, TRIAL_STUB, { mode: 0o755 });
+  const kit = kitWithTrial(dir, TRIAL_STUB);
   stopCount += 1;
   const direction = `stop${process.pid}x${stopCount}`;
-  const child = spawn('bash', [TRIAL_SIDE, stub, '--serve', STOP_COMMIT, binary, '--', 'driver'], {
+  const child = spawn('bash', [kit.trialSide, '--serve', STOP_COMMIT, binary, '--', 'driver'], {
     env: {
       ...scratchEnv(home),
+      ...kit.env,
       IMPROVE_DIRECTION: direction,
       CHARLIEBOT_RELEASE_RUN_DIR: path.join(dir, 'evidence'),
       TMPDIR: perTestTmp(dir),
@@ -517,14 +534,14 @@ function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
   const binary = path.join(dir, 'server');
   fs.writeFileSync(binary, 'server binary');
   fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
-  const stub = path.join(dir, 'tree-trial.sh');
-  fs.writeFileSync(stub, TREE_STUB, { mode: 0o755 });
+  const kit = kitWithTrial(dir, TREE_STUB);
   const tmpdir = perTestTmp(dir);
   const { tree, tempRoot } = trialPaths(tmpdir, STOP_COMMIT);
   stopCount += 1;
   const direction = useLock === '0' ? 'ux' : `stop${process.pid}x${stopCount}`;
   const env = {
     ...scratchEnv(home),
+    ...kit.env,
     TMPDIR: tmpdir,
     IMPROVE_DIRECTION: direction,
     IMPROVE_TRIAL_USE_LOCK: useLock,
@@ -535,7 +552,7 @@ function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
     STUB_TEMP_ROOT: tempRoot,
     ...extraEnv,
   };
-  return { args: [TRIAL_SIDE, stub, '--serve', STOP_COMMIT, binary, '--', 'driver'], env, direction, tree, tempRoot };
+  return { args: [kit.trialSide, '--serve', STOP_COMMIT, binary, '--', 'driver'], env, direction, tree, tempRoot };
 }
 
 function startTreeSide(home, dir, useLock, evidence, extraEnv = {}) {

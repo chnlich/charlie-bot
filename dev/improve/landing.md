@@ -134,10 +134,11 @@ server reads data outside the shared mock home, and it stops the round before an
 ### The serve trial
 
 Each side is one serve trial, run through `dev/improve/trial-side.sh`. Its arguments take the form
-`--serve --seed-home <the shared mock home> <commit> <server binary> -- <driver command>`, as `scripts/release/trial.sh`
-reads them. Outside a round, `dev/improve/side-outside-round.sh` runs one side with the round's side environment, and
-before it takes the bench lock or starts a trial, it checks the inputs, the round host, the round's tools, the browser
-and the probe answer; a failed check exits 2 and starts nothing.
+`--serve --seed-home <the shared mock home> <commit> <server binary> -- <driver command>`. The side runs the kit's
+`scripts/release/trial.sh` on the served checkout, so no caller names a trial.sh. Outside a round,
+`dev/improve/side-outside-round.sh` runs one side with the round's side environment, and before it takes the bench
+lock or starts a trial, it checks the inputs, the round host, the round's tools, the browser and the probe answer; a
+failed check exits 2 and starts nothing.
 
 The before and after servers use the same release profile on the same host. One release binary built from `origin/main`
 serves both sides only for a web-page change whose diff touches no file that the server binary embeds at build time: the
@@ -168,7 +169,7 @@ The driver writes each screenshot into the round's evidence directory (Step 5). 
 A side can outlast one foreground tool call, which ends at 15 minutes. Start the side through the round-job entry, keep
 its pid, and wait for it in calls that each end before the limit:
 
-    dev/improve/round-job.sh dev/improve/trial-side.sh scripts/release/trial.sh --serve <commit> <server binary> -- <driver command> \
+    dev/improve/round-job.sh dev/improve/trial-side.sh --serve <commit> <server binary> -- <driver command> \
       >"$side_out" 2>&1 &
     echo "$!" >"$side_pid"
 
@@ -359,8 +360,8 @@ A file that a later round needs belongs in the evidence directory, since the rou
 Each review's scratch directory sits under one of those `TMPDIR` directories.
 The kept review record (Step 6) lives in the evidence directory, which this removal never touches.
 
-The kit is the set of `dev/improve/` documents and scripts that this protocol names, and the `dev/` scripts that those scripts source.
-The round reads and runs the kit from `$IMPROVE_KIT_DIR`, which holds the `dev/` tree of the revision that the runner names in `IMPROVE_KIT_REVISION`.
+The kit is the set of `dev/improve/` documents and scripts that this protocol names, the `dev/` scripts that those scripts source, and the `scripts/release/` trial that a serve side runs.
+The round reads and runs the kit from `$IMPROVE_KIT_DIR`, which holds the `dev/` and `scripts/release/` trees of the revision that the runner names in `IMPROVE_KIT_REVISION`.
 That revision is the one that the round's charliebot is built from, and the runner refuses a round whose kit and charliebot differ.
 The clone is not the kit's source: the clone holds the round's own edits, so every `dev/improve/` path that the round reads or runs means its copy under `$IMPROVE_KIT_DIR`.
 Step 9 names the kit revision.

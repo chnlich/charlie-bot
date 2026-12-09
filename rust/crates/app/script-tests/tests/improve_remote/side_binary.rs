@@ -16,8 +16,9 @@ const EMBEDDED_WEB: &str = "web/static/js/sidebar/groups.js";
 const PLAIN_WEB: &str = "web/static/css/site.css";
 /// A file that production Rust code includes with include_str!.
 const EMBEDDED_RUST: &str = "dev/improve/member_kinds.txt";
-const KIT_FILES: [&str; 9] = [
+const KIT_FILES: [&str; 10] = [
   "trial-side.sh",
+  "side-env.sh",
   "side-record.sh",
   "poor-network-run.sh",
   "side-binary.sh",
@@ -103,6 +104,9 @@ fn checkout() -> Checkout {
   }
   let lock = sandbox.dir("repo/dev/poor-network");
   harness::copy_file(&harness::repo_root().join("dev/poor-network/lock.sh"), &lock.join("lock.sh"));
+  // A serve side runs the trial.sh of its kit, which is this synthetic repository's own; the stub records that it ran.
+  let release = sandbox.dir("repo/scripts/release");
+  harness::write_executable(&release.join("trial.sh"), format!("#!/usr/bin/env bash\n{TRIAL}"));
   write(&repo, "rust/crates/runtime/inline-js/src/names.rs", NAMES);
   write(&repo, "rust/crates/features/cron/src/rounds.rs", ROUNDS);
   write(&repo, EMBEDDED_RUST, "member\n");
@@ -128,7 +132,6 @@ fn checkout() -> Checkout {
   fs::create_dir_all(clone.parent().expect("the clone's parent")).expect("the round directory");
   git(&sandbox, sandbox.root(), &["clone", "-q", &repo.display().to_string(), &clone.display().to_string()]);
   sandbox.stub("cargo", CARGO);
-  sandbox.stub("trial", TRIAL);
   Checkout {
     evidence: sandbox.dir("evidence"),
     cargo_log: sandbox.root().join("cargo.log"),
@@ -157,6 +160,10 @@ impl Checkout {
     env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.root().join("bench.lock").display().to_string());
     env.insert("CARGO_LOG".to_string(), self.cargo_log.display().to_string());
     env.insert("TRIAL_LOG".to_string(), self.trial_log.display().to_string());
+    // The served checkout is the round clone. The kit is this synthetic repository, whose kit CLI is a path no stub
+    // reads.
+    env.insert("CHARLIEBOT_REPO_ROOT".to_string(), self.clone.display().to_string());
+    env.insert("IMPROVE_KIT_DIR".to_string(), self.repo.display().to_string());
     env
   }
 
@@ -183,7 +190,6 @@ impl Checkout {
     command
       .current_dir(&self.clone)
       .arg(self.kit("trial-side.sh"))
-      .arg(self.sandbox.bin().join("trial"))
       .args(["--serve", commit])
       .arg(binary)
       .args(["--", "driver"]);

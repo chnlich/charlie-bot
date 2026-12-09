@@ -1200,10 +1200,10 @@ impl ServeWorld {
     harness::run(&mut trial)
   }
 
-  /// One serve trial started through dev/improve/trial-side.sh, as a round starts its sides: the trial script and its
-  /// arguments are the side's command, and `command` runs once the server answers. `seed` is the --seed-home when it is
-  /// given. The side takes the world's scratch bench lock and names a marker root of its own, which the guard removes
-  /// when this call returns.
+  /// One serve trial started through dev/improve/trial-side.sh, as a round starts its sides: `command` runs once the
+  /// server answers. `seed` is the --seed-home when it is given. The side's trial.sh is the repository's own, which
+  /// serves the world's checkout (CHARLIEBOT_REPO_ROOT) with the release's CLI as its kit CLI. The side takes the
+  /// world's scratch bench lock and names a marker root of its own, which the guard removes when this call returns.
   fn trial_side(&self, seed: Option<&Path>, command: &[&str]) -> Run {
     let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let direction = format!("seedhome_{}", std::process::id());
@@ -1211,12 +1211,7 @@ impl ServeWorld {
     // The side's binary check reads this record: the binary is built from the side's own commit.
     fs::write(self.release.join("charliebot-server.source-commit"), format!("{}\n", self.commit))
       .expect("the server's source record");
-    let mut arguments: Vec<OsString> = vec![
-      self.repo.join("scripts/release/trial.sh").into_os_string(),
-      "--serve".into(),
-      "--tree-root".into(),
-      self.tree_root().into(),
-    ];
+    let mut arguments: Vec<OsString> = vec!["--serve".into(), "--tree-root".into(), self.tree_root().into()];
     if let Some(seed) = seed {
       arguments.push("--seed-home".into());
       arguments.push(seed.into());
@@ -1231,6 +1226,12 @@ impl ServeWorld {
     let mut env = self.env.clone();
     env.insert("IMPROVE_DIRECTION".to_string(), direction);
     env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.dir("bench").join("bench.lock").display().to_string());
+    // The served checkout is this world's repository. The kit CLI is the release's charliebot: the kit directory's
+    // parent, which must exist for the `..` of the path to resolve.
+    let kit = self.release.join("kit");
+    fs::create_dir_all(&kit).expect("the kit directory");
+    env.insert("CHARLIEBOT_REPO_ROOT".to_string(), self.repo.display().to_string());
+    env.insert("IMPROVE_KIT_DIR".to_string(), kit.display().to_string());
     let mut side = harness::command(harness::repo_root().join("dev/improve/trial-side.sh"), &env);
     side.args(arguments);
     harness::run(&mut side)
@@ -1324,7 +1325,12 @@ const PREFLIGHT_UID: &str = "999999";
 /// live server, so with PREFLIGHT_SERVER=down it fails as the CLI fails when no server runs.
 const CLI_STUB: &str = r#"#!/usr/bin/env bash
 case "$*" in
-  'release-helper --help') echo '  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]' ;;
+  'release-helper --help')
+    printf '%s\n' '  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]' '  xattr PATH NAME' \
+      '  endpoint-option HOME CALL_CLASS' '  session-weights CONFIG_PATH' '  credential-key CREDENTIALS_PATH SECTION' \
+      '  free-port MIN MAX' '  redact-stdin'
+    ;;
+  'config get --help') exit 0 ;;
   'config get server.enable_local_work_guard') echo false ;;
   'release-helper endpoint-option '*)
     if [[ ${PREFLIGHT_SERVER:-up} == down ]]; then
@@ -1715,6 +1721,31 @@ fn test_trial_serve_side_without_seed_home_exits_1_and_names_improve_mock_home()
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("IMPROVE_MOCK_HOME"), "{}", run.describe());
+}
+
+/// A serve trial whose --helper-cli lacks the xattr verb refuses in its preflight with exit 2, and names xattr, before
+/// any server starts. The stub is the release CLI with that one usage line removed; every other call reaches the real
+/// CLI, so the refusal is the helper check's alone.
+#[test]
+#[ignore = "integration"]
+fn test_trial_helper_cli_without_xattr_refuses_by_name() {
+  let world = PreflightWorld::new();
+  let real = harness::built_binary("charliebot");
+  let helper = world.sandbox.dir("helper").join("charliebot");
+  harness::write_executable(
+    &helper,
+    format!(
+      "#!/usr/bin/env bash\nif [[ $1 == release-helper && $2 == --help ]]; then\n  '{}' release-helper --help | grep -v '^  xattr '\n  exit 0\nfi\nexec '{}' \"$@\"\n",
+      real.display(),
+      real.display(),
+    ),
+  );
+  let tmpdir = world.sandbox.dir("tmp");
+  let run = world.trial_with(&tmpdir, &["--helper-cli", helper.to_str().expect("the helper path is UTF-8")], &[]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("lacks the kit-role verb xattr"), "{}", run.describe());
+  assert!(!run.stdout.contains("FAIL serve Startup"), "the trial reached its server start: {}", run.describe());
 }
 
 /// A serve trial on a seed with no cron fixture (the bench's view shape) binds each seeded default to the seed's first
@@ -3189,7 +3220,7 @@ const OOMD_PREFLIGHT_DRIVER: &str = r#"set -uo pipefail
 source "$1"
 SERVE_MEMORY_MAX=16G
 CGROUP_ROOT=$2
-TRIAL_CLI=$3
+HELPER_CLI=$3
 preflight_fail() {
   printf 'preflight failed: %s\n' "$1" >&2
   exit 2

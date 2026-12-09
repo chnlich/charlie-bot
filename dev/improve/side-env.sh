@@ -102,6 +102,13 @@ side_env_claude_config_dir() {
   printf '%s/.claude-improve\n' "$1"
 }
 
+# side_env_kit_cli: print the charliebot of the kit revision, the --helper-cli that a serve side passes to its trial for
+# the kit-role verbs. The kit and its charliebot sit side by side under one directory in a round (the runner's commit
+# bin) and outside a round (the runner's bin of the live revision), so the path is the kit's parent's charliebot.
+side_env_kit_cli() {
+  printf '%s/../charliebot\n' "$IMPROVE_KIT_DIR"
+}
+
 # side_env_export_launch <key=value...>: export the launch values of a side and put the runner's tools first on PATH.
 #   Required: home (the round profile home), repo_root (the checkout of the served commit), claude_config_dir,
 #   direction, probe_answer (the file CHARLIEBOT_TRIAL_PROBE_ANSWER names) and runner_bin (the runner's bin directory).

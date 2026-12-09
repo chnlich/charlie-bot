@@ -11,7 +11,7 @@
 //     IMPROVE_KIT_REVISION=<kit commit> IMPROVE_MOCK_HOME=~/improve/mock-home/17 \
 //     CHARLIEBOT_HOME=<home with config.yaml> CHARLIEBOT_TRIAL_PROBE_ANSWER=<probe option file> \
 //     POOR_NETWORK_CHROME=<chromium binary> POOR_NETWORK_CHROME_TMPDIR=/tmp CHARLIEBOT_RELEASE_RUN_DIR=<evidence dir> \
-//     dev/improve/trial-side.sh scripts/release/trial.sh --serve --seed-home ~/improve/mock-home/17 \
+//     dev/improve/trial-side.sh --serve --seed-home ~/improve/mock-home/17 \
 //     <tree commit> <server binary> -- bash -c 'mock-home check "$IMPROVE_MOCK_HOME" "$CHARLIEBOT_SERVE_URL" && \
 //     node --test dev/improve/page-load/repeat-visit.test.mjs'
 //

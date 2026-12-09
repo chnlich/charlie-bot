@@ -4,6 +4,12 @@
 # the side.
 #
 #   dev/improve/trial-side.sh <command> [args...]
+#   dev/improve/trial-side.sh --serve [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] \
+#     <commit> <server binary> -- <command> [args...]
+#
+# The serve form runs the trial.sh of this revision, on the checkout that CHARLIEBOT_REPO_ROOT names, with the kit's
+# charliebot (side_env_kit_cli) as its --helper-cli. No caller names a trial.sh: a serve side's trial.sh is never the
+# tree's, so an argument before --serve, a trial.sh included, is refused.
 #
 # A serve trial side leaves one side record in $CHARLIEBOT_RELEASE_RUN_DIR. Each side run gets its own record, which
 # dev/improve/side-record.sh writes, and the record holds these four lines:
@@ -72,6 +78,7 @@ source "$SCRIPT_DIR/../poor-network/lock.sh"
 source "$SCRIPT_DIR/side-record.sh"
 source "$SCRIPT_DIR/side-binary.sh"
 source "$SCRIPT_DIR/trial-serve-units.sh"
+source "$SCRIPT_DIR/side-env.sh"
 # The variables let the lock test shorten the wait and switch the lock; a round leaves them unset.
 readonly IMPROVE_TRIAL_LOCK_WAIT_SECONDS=${IMPROVE_TRIAL_LOCK_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_USE_LOCK=${IMPROVE_TRIAL_USE_LOCK-1}
@@ -82,6 +89,9 @@ readonly IMPROVE_TRIAL_STOP_WAIT_SECONDS=${IMPROVE_TRIAL_STOP_WAIT_SECONDS:-120}
 # its caller names a range of its own.
 readonly BESIDE_BENCH_PORT_MIN=18670
 readonly BESIDE_BENCH_PORT_MAX=18689
+# The trial.sh that a serve side runs: this revision's, under the kit root that the script's directory names. The root
+# is normalized by cd, so the path names the kit's own file when the kit's dev/ tree is a link.
+readonly SIDE_TRIAL_SCRIPT="$(cd "$SCRIPT_DIR/../.." && pwd)/scripts/release/trial.sh"
 # The serve trial's commit, server binary and --tree-root (side_parse_serve) and the side record's paths
 # (side_record_open). Each stays empty for a command that is not a serve trial.
 SIDE_COMMIT=
@@ -142,10 +152,10 @@ side_marker_root() {
   mkdir -p -- "$MARKER_ROOT" || return 1
 }
 
-# side_parse_serve <command args...>: for a serve trial, set SIDE_COMMIT and SIDE_BINARY from the arguments that
-# scripts/release/trial.sh reads after --serve: [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit>
-# <server binary> -- <command>. A command without --serve leaves both empty. Arguments of any other shape exit 2 before
-# the side takes the lock, since trial.sh would refuse them.
+# side_parse_serve <command args...>: for a serve trial, set SIDE_COMMIT and SIDE_BINARY from the arguments after its
+# --serve: [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit> <server binary> -- <command>. A command
+# without --serve leaves both empty. --serve must be the first argument: any argument before it, a trial.sh included,
+# exits 2. Arguments of any other shape exit 2 before the side takes the lock, since trial.sh would refuse them.
 side_parse_serve() {
   local -a args=("$@")
   local i=0 count=${#args[@]} commit binary
@@ -153,6 +163,11 @@ side_parse_serve() {
     i=$((i + 1))
   done
   (( i < count )) || return 0
+  if (( i > 0 )); then
+    printf 'improve trial side: --serve must be the first argument: the side runs the kit'\''s trial.sh,\n' >&2
+    printf 'improve trial side: so no argument may come before it, a trial.sh included\n' >&2
+    exit 2
+  fi
   i=$((i + 1))
   while (( i < count )); do
     case ${args[i]} in
@@ -177,6 +192,12 @@ side_parse_serve() {
   SIDE_BINARY=$binary
 }
 side_parse_serve "$@"
+if [[ -n $SIDE_COMMIT ]]; then
+  # The serve command is the kit's trial.sh with the served checkout and the kit's charliebot named first; the caller's
+  # arguments follow unchanged. An unset CHARLIEBOT_REPO_ROOT or IMPROVE_KIT_DIR stops the side here, by name.
+  side_kit_cli=$(side_env_kit_cli) || exit 1
+  set -- "$SIDE_TRIAL_SCRIPT" --serve --source-repo "$CHARLIEBOT_REPO_ROOT" --helper-cli "$side_kit_cli" "${@:2}"
+fi
 if [[ -n $SIDE_COMMIT && -z ${CHARLIEBOT_RELEASE_RUN_DIR:-} ]]; then
   printf 'improve trial side: a serve trial needs CHARLIEBOT_RELEASE_RUN_DIR for its side record\n' >&2
   exit 2

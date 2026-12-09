@@ -159,6 +159,8 @@ outside_round_enter
 [[ -d $live_kit_dir/dev ]] || refuse "the live revision $live_revision has no kit: $live_kit_dir"
 [[ -f $live_kit_dir/dev/improve/trial-side.sh ]] \
   || refuse "the live revision $live_revision has no trial-side.sh: $live_kit_dir/dev/improve/trial-side.sh"
+[[ -f $live_kit_dir/scripts/release/trial.sh ]] \
+  || refuse "the live revision $live_revision has no trial.sh: $live_kit_dir/scripts/release/trial.sh"
 [[ -d $live_skills_dir ]] || refuse "the live revision $live_revision has no skills: $live_skills_dir"
 
 side_env_resolve_browser "$HOME" || refuse "the pinned browser: $side_env_browser_error"
@@ -266,6 +268,5 @@ trial_command=(bash -c 'printf "%s\n" "$1" >"${IMPROVE_SIDE_OUTPUT:?}/tree-commi
   side-outside-round "$tree_commit" "${side_command[@]}")
 
 printf '%s: side %s on tree %s; run directory %s\n' "${0##*/}" "$side" "$tree_commit" "$run_dir" >&2
-exec bash "$live_kit_dir/dev/improve/trial-side.sh" \
-  "$side_tree/scripts/release/trial.sh" --serve --seed-home "$seed_home" \
+exec bash "$live_kit_dir/dev/improve/trial-side.sh" --serve --seed-home "$seed_home" \
   "$tree_commit" "$side_build_dir/charliebot-server" -- "${trial_command[@]}"

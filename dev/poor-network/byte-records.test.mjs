@@ -729,18 +729,23 @@ test('with the worker record off, the browser gets no ServiceWorker command and 
   assert.deepEqual(tabs.recordContext().lifecycle, []);
 });
 
-test('with the worker record on, the browser enables ServiceWorker and keeps each lifecycle event once', () => {
+test('with the worker record on, the first tab enables ServiceWorker and keeps each lifecycle event once', async () => {
   const { sent, browser, deliver } = recordingBrowser();
   const tabs = new Tabs({
     browser, assets: new Map(), accessKey: 'k', origin: ORIGIN, cdn: 'link', enableWorkerTransferRecord: true,
   });
+  await tabs.open('visible');
   assert.ok(
-    sent.some(({ target, method }) => target === 'browser' && method === 'ServiceWorker.enable'),
-    'ServiceWorker.enable is sent on the browser session',
+    sent.some(({ target, method }) => target === 'page-1' && method === 'ServiceWorker.enable'),
+    'ServiceWorker.enable is sent on the first tab\'s page session',
   );
-  deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
-  deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }, { versionId: '1', status: 'installed' }]));
-  deliver(workerVersionUpdated([{ versionId: '1', status: 'activating' }]));
+  // The lifecycle events arrive on the page session that enabled the domain.
+  const onFirstTab = (message) => ({ ...message, sessionId: 'page-1' });
+  deliver(onFirstTab(workerVersionUpdated([{ versionId: '1', status: 'installing' }])));
+  deliver(onFirstTab(workerVersionUpdated([
+    { versionId: '1', status: 'installing' }, { versionId: '1', status: 'installed' },
+  ])));
+  deliver(onFirstTab(workerVersionUpdated([{ versionId: '1', status: 'activating' }])));
   deliver(serviceWorkerTargetCreated());
   deliver(serviceWorkerTargetCreated());
   assert.deepEqual(
@@ -784,7 +789,10 @@ async function deliverWindowEvents({ fake, tab }, tick = () => {}) {
     fake.deliver({ ...message, sessionId: WORKER_SESSION });
   };
   tick();
-  fake.deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
+  fake.deliver({
+    ...workerVersionUpdated([{ versionId: '1', status: 'installing' }]),
+    sessionId: tab.page.sessionId,
+  });
   onPage({ method: 'Page.frameNavigated', params: { frame: { url: PAGE_URL, loaderId: 'L1' } } });
   onPage({
     method: 'Network.requestWillBeSent',
@@ -1095,7 +1103,7 @@ test('A3: with the worker record off, withBackground sends no ServiceWorker, bin
 test('A3: with the worker record on, each command goes once, the warm script only to the visible tab', async (t) => {
   const sent = await backgroundCommandsWith(t, true);
   const targetsOf = (predicate) => sent.filter(predicate).map(({ target }) => target);
-  assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['browser']);
+  assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['page-1']);
   assert.deepEqual(targetsOf(({ method }) => method === 'Runtime.addBinding'), ['page-1']);
   assert.deepEqual(targetsOf(isWarmScript), ['page-1']);
 });

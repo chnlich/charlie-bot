@@ -682,9 +682,12 @@ export class Tabs {
   #origin;
   #cdn;
   #tabs = [];
-  // ENABLE_WORKER_TRANSFER_RECORD: whether the worker lifecycle is kept. Off, the browser sends no
-  // ServiceWorker command and keeps no lifecycle entry.
+  // ENABLE_WORKER_TRANSFER_RECORD: whether the worker lifecycle is kept. Off, no ServiceWorker command is sent and no
+  // lifecycle entry is kept.
   #recordWorkers;
+  // The page session of the first tab, which enables ServiceWorker. The browser session refuses that domain, so the
+  // lifecycle events arrive on this session.
+  #lifecycleSession = null;
   // The worker lifecycle entries since attach, {at, event}, oldest first; and the versions whose first status is seen.
   #lifecycle = [];
   #seenVersionEvents = new Set();
@@ -722,16 +725,6 @@ export class Tabs {
       }
       throw error;
     });
-    if (enableWorkerTransferRecord) {
-      // The worker's install and activate events are sent once this domain is enabled on the browser session.
-      browser.send('ServiceWorker.enable').catch((error) => {
-        if (error instanceof BrowserTeardownError) {
-          console.warn('ServiceWorker.enable closed during the bench teardown');
-          return;
-        }
-        throw error;
-      });
-    }
     browser.onMessage((message) => {
       if (message.method === 'Target.targetCreated' && message.params.targetInfo.type === 'service_worker' &&
           message.params.targetInfo.url.startsWith(this.#origin)) {
@@ -762,10 +755,10 @@ export class Tabs {
         return;
       }
       if (!message.sessionId) {
-        if (this.#recordWorkers) {
-          this.#noteLifecycle(message);
-        }
         return;
+      }
+      if (message.sessionId === this.#lifecycleSession) {
+        this.#noteLifecycle(message);
       }
       const tab = this.#tabs.find((candidate) => candidate.page.sessionId === message.sessionId);
       if (tab) {
@@ -804,7 +797,7 @@ export class Tabs {
     }
   }
 
-  // Keeps the first event of each worker version's install and activate, from a browser-session message.
+  // Keeps the first event of each worker version's install and activate, from a message of the lifecycle session.
   #noteLifecycle(message) {
     const at = Date.now();
     for (const { versionId, event } of lifecycleOf(message)) {
@@ -836,6 +829,19 @@ export class Tabs {
     const page = await this.#browser.newPage({ background });
     const tab = new Tab(name, page, () => this.recordContext());
     this.#tabs.push(tab);
+    if (this.#recordWorkers && this.#lifecycleSession === null) {
+      // The first tab is a link's visible tab, which navigates first and so registers the worker. The call goes out
+      // here, before that navigation, so the install and activate events reach this session. A failure other than a
+      // teardown is re-raised, so it stays unhandled and fails the run.
+      this.#lifecycleSession = page.sessionId;
+      page.send('ServiceWorker.enable').catch((error) => {
+        if (error instanceof BrowserTeardownError) {
+          console.warn('ServiceWorker.enable closed during the bench teardown');
+          return;
+        }
+        throw error;
+      });
+    }
     if (this.#cdn === 'local') {
       await page.send('Fetch.enable', {
         patterns: INTERCEPT_PATTERNS.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })),

@@ -10,6 +10,7 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::http;
 use charliebot_core::credentials;
 use clap::{Args, Parser, Subcommand};
+use tokio::runtime::Builder;
 
 #[derive(Parser)]
 #[command(name = "voice", subcommand_required = true, arg_required_else_help = true)]
@@ -43,10 +44,8 @@ fn transcribe(file: &Path, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let credentials = credentials::load_credentials(&home).map_err(|error| CliExit::error(error.to_string()))?;
   http::ensure_crypto_provider();
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(error.to_string()))?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(error.to_string()))?;
   let transcript =
     runtime.block_on(charliebot_voice::transcribe_file(file, &host.cfg, &credentials)).map_err(CliExit::error)?;
   println!("{transcript}");

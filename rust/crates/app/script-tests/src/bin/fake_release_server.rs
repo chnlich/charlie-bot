@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -43,6 +44,7 @@ use charliebot_store::run_records::{
 };
 use charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT;
 use charliebot_tasks::routes as task_routes;
+use http::StatusCode;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -229,7 +231,7 @@ fn serve() -> io::Result<()> {
 
 /// The first capture group of `pattern` in `text`.
 /// Connects to the handoff socket that the fixture named: `@name` is an abstract-namespace socket, any other value a path.
-fn connect_handoff(name: &std::ffi::OsStr) -> io::Result<UnixStream> {
+fn connect_handoff(name: &OsStr) -> io::Result<UnixStream> {
   match name.to_str().and_then(|text| text.strip_prefix('@')) {
     Some(abstract_name) => UnixStream::connect_addr(&SocketAddr::from_abstract_name(abstract_name)?),
     None => UnixStream::connect(name),
@@ -674,7 +676,7 @@ fn string_field<'a>(request: &'a Value, name: &str) -> io::Result<&'a str> {
 
 fn write_response(stream: &mut TcpStream, status: u16, body: &Value) -> io::Result<()> {
   let data = serde_json::to_vec(body).map_err(io::Error::other)?;
-  let reason = http::StatusCode::from_u16(status).map_err(io::Error::other)?.canonical_reason().unwrap_or("Unknown");
+  let reason = StatusCode::from_u16(status).map_err(io::Error::other)?.canonical_reason().unwrap_or("Unknown");
   write!(
     stream,
     "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

@@ -26,7 +26,7 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
    - When the base is the default branch and declares a `pull_request` workflow, the base moves only when its CI gate passes on the landed commit. Otherwise the landing reports `landed-no-ci`.
    - `landed` and `landed-no-ci` exit 0. `waiting` (exit 8) means the queued command owns the rest of the landing and wakes the session with its result. Every other state leaves the change unlanded and names what holds it.
    - A task whose spec declares `## Delivery` with `- branch` does not land: the command pushes the reviewed task branch, reports `approved-not-landed` (exit 0), and writes nothing to the base.
-   - A diff that changes a web page carries the demo, `View:` and screenshot lines that the Web UI Screenshots section of `prompts/task_base.md` names. Each `View:` line is written into the landed commit as a trailer, which the release switch reads back.
+   - A diff that changes a web page carries the demo, `View:` and screenshot lines that the Web UI Screenshots section of `prompts/task_base.md` names. Each View line (`View:`, or `View (not-found):` for a session the live server does not know) is written into the landed commit as a trailer, which the release switch reads back.
    - The command works in a scratch worktree of its own. Only a later `land` call with a new head replaces it.
 5. On landing, the master agent gets the summary.
 

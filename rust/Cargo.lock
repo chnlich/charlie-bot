@@ -710,6 +710,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "clap",
+ "percent-encoding",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

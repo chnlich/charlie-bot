@@ -42,9 +42,10 @@
 //! directory check exempts each file that a `Demo:` line names from the window-size rule (`demo_names`). Such a file
 //! must still be a PNG at the top level, and it counts toward no window size.
 //!
-//! A view resolves on the live server when `check_view_resolves` passes it: a `/?session=<id>` view when the server
-//! knows the session, any other view on a 2xx answer. The landing refuses a session view the server does not know.
-//! The switch refuses each view that does not resolve, before it captures that view.
+//! A view resolves on the live server when `check_view_resolves` passes it (`views`): a `/?session=<id>` view when the
+//! server knows the session, or, with the `View (not-found):` marker, when it does not; any other view on a 2xx answer.
+//! The landing refuses a session view that does not resolve so. The switch refuses each view that does not resolve,
+//! before it captures that view.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -53,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
-use charliebot_cli_common::{client, route};
+use charliebot_cli_common::client;
 use charliebot_core::event_types::{
   IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
 };
@@ -62,8 +63,11 @@ use serde_json::Value;
 
 mod change_gate;
 mod rust_pages;
+mod views;
 
 pub use change_gate::{WebPagePath, range_changes_web_page, web_page_paths};
+use views::PATH_WRAPPERS;
+pub use views::{StatusOf, ViewLine, check_view_in_record, check_view_resolves, view_lines_of_message};
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
 /// for takes touch input (`touch`), which an input profile sets for each capture at that size.
@@ -109,12 +113,6 @@ const PNG_HEADER_LEN: usize = 24;
 /// The line prefix that names the approved demo in a PR body.
 const DEMO_PREFIX: &str = "Demo:";
 
-/// The line prefix for a `View: <URL>` line naming the full URL, path and query, that opens the changed state.
-const VIEW_PREFIX: &str = "View:";
-
-/// The punctuation that wraps a path in prose or a Markdown list, which a named path sheds (`PATH_WRAPPERS`).
-const PATH_WRAPPERS: &[char] = &['`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
-
 /// Whether a changed path alters a CharlieBot web page by its path alone: a file the server serves or renders
 /// (`is_served_path`), a page template directly under `prompts/`, or an HTML page source that builds a served page or
 /// fragment (`rust_pages::PAGE_SOURCES`). A listed Rust source is not decided by its path: `change_gate` decides it by
@@ -130,29 +128,32 @@ pub fn window_sizes_text() -> String {
   window_sizes().iter().map(WindowSize::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// What a web page change's PR body promises: the approved demos' files, and the view paths to capture after
-/// the release switch (`check_pr_body`). Each demo's path is in the evidence directory.
+/// What a web page change's PR body promises: the approved demos' files, and the View lines to capture after the
+/// release switch (`check_pr_body`). Each demo's path is in the evidence directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyContract {
   pub demos: Vec<PathBuf>,
-  pub views: Vec<String>,
+  pub views: Vec<ViewLine>,
 }
 
 /// What a web page change's PR body must name, as `charliebot land --help` and each refusal state it: the demo's
-/// file, a View line, and a screenshot at each window size, each named by its file name (`body_requirement`).
+/// file, a View line, and a screenshot at each window size, each named by its file name (`body_requirement`). The View
+/// line is `View: <URL>`, or `View (not-found): <URL>` when only a session the live server does not know opens the
+/// changed state.
 pub fn body_requirement() -> String {
   format!(
     "name the approved demo's file on a `Demo: <file name>` line, a `View: <URL>` line naming the full URL, path and \
-     query, that opens the changed state, and a screenshot at each CSS window size ({}) at device pixel ratio 1, each \
-     named by its file name in the `--evidence-dir` directory",
+     query, that opens the changed state (or `View (not-found): <URL>` when the changed state opens only for a session \
+     the live server does not know), and a screenshot at each CSS window size ({}) at device pixel ratio 1, each named \
+     by its file name in the `--evidence-dir` directory",
     window_sizes_text()
   )
 }
 
-/// Refuses a web page change's PR body unless it names its demo's file, a `View: <URL>` line, and a screenshot at
-/// each window size, each by file name in `evidence_dir`, and unless each `/?session=<id>` view it names is a session
-/// the live server knows. The caller decides that the change alters a web page. A named file that the directory
-/// lacks, cannot be read or is not a PNG also refuses (`check_pr_body`).
+/// Refuses a web page change's PR body unless it names its demo's file, a View line, and a screenshot at each window
+/// size, each by file name in `evidence_dir`, and unless each session view it names resolves on the live server as its
+/// marker says (`views::check_view_sessions`). The caller decides that the change alters a web page. A named file that
+/// the directory lacks, cannot be read or is not a PNG also refuses (`check_pr_body`).
 pub fn check_pr_body(pr_body: Option<&str>, evidence_dir: Option<&Path>) -> anyhow::Result<BodyContract> {
   // The live lookups block on a runtime of their own, which cannot start on the thread that drives `land`, so they
   // run on a thread of their own.
@@ -179,13 +180,13 @@ fn check_pr_body_with(
     .into_iter()
     .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; the body's Demo line")))
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
-  let views = line_values(body, VIEW_PREFIX);
-  if views.is_empty() {
+  let view_lines = views::body_view_lines(body);
+  if view_lines.is_empty() {
     bail!("{required}; the body has no View line");
   }
-  for view in &views {
-    if !view.starts_with('/') {
-      bail!("{required}; the body's View line names {view}, which is not a URL path starting with `/`");
+  for view in &view_lines {
+    if !view.url.starts_with('/') {
+      bail!("{required}; the body's View line names {}, which is not a URL path starting with `/`", view.url);
     }
   }
   let named = landing_screenshot_tokens(body)
@@ -193,8 +194,8 @@ fn check_pr_body_with(
     .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names")))
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
   check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
-  check_session_views(&views, status_of)?;
-  Ok(BodyContract { demos, views })
+  views::check_landing_sessions(&view_lines, status_of)?;
+  Ok(BodyContract { demos, views: view_lines })
 }
 
 /// The path in the evidence directory `dir` of a file that a PR body names by its file name (`evidence_file`). A name
@@ -211,75 +212,16 @@ fn evidence_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
   Ok(path)
 }
 
-/// The HTTP status the server answers for one GET of a path.
-pub type StatusOf = dyn Fn(&str) -> anyhow::Result<u16> + Sync;
-
 /// The live server's status for one GET of `path`, through the CLI's server client and its credential.
 pub fn live_status(path: &str) -> anyhow::Result<u16> {
   client::get_status(path).map_err(|error| anyhow::anyhow!("cannot reach the live server: {}", error.body))
 }
 
-/// The session id a `/?session=<id>` view names: the `session` query of the index page, which opens that session.
-pub fn session_of_view(view: &str) -> Option<&str> {
-  view.strip_prefix("/?")?.split('&').find_map(|pair| pair.strip_prefix("session="))
-}
-
-/// Whether `session` has the shape of a session id: letters, digits, `-` and `_`. The id becomes a path segment.
-fn is_session_id(session: &str) -> bool {
-  !session.is_empty() && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
-/// Refuses a view that the live server does not resolve, with the server's answers read from `status_of`.
-///
-/// A `/?session=<id>` view resolves when the server knows the session, which its session route answers with a 2xx.
-/// The index page answers 200 for any id, so the page's own status proves nothing. Any other view resolves on a 2xx
-/// answer to its path.
-pub fn check_view_resolves(view: &str, status_of: &StatusOf) -> anyhow::Result<()> {
-  let (path, session) = match session_of_view(view) {
-    Some(session) if is_session_id(session) => (route::fill(route::SESSION_PATH, &[session]), Some(session)),
-    Some(session) => {
-      bail!("the View line `{view}` must name a view on the live server, but `{session}` is not a session id")
-    }
-    None => (view.to_string(), None),
-  };
-  let status = status_of(&path)?;
-  if (200..300).contains(&status) {
-    return Ok(());
-  }
-  let reason = match session {
-    Some(session) if status == 404 => format!("the live server does not know session {session}"),
-    _ => format!("GET {path} answered {status}, not 2xx"),
-  };
-  bail!("the View line `{view}` must name a view on the live server, but {reason}")
-}
-
-/// Refuses each `/?session=<id>` view the live server does not resolve. A path the PR adds cannot resolve before the
-/// switch, so the landing checks session ids only (`check_pr_body`).
-fn check_session_views(views: &[String], status_of: &StatusOf) -> anyhow::Result<()> {
-  let session_views = views.iter().filter(|view| session_of_view(view).is_some());
-  for view in session_views {
-    check_view_resolves(view, status_of)?;
-  }
-  Ok(())
-}
-
-/// The `View:` values of a commit message: each value after the `View:` prefix, trimmed, with blank values left out.
-/// The capture stage reads the same lines from each commit (`scripts/live-capture.sh`), so a landing checks the views
-/// the switch will capture.
-pub fn view_lines_of_message(message: &str) -> Vec<String> {
-  message
-    .lines()
-    .filter_map(|line| line.strip_prefix(VIEW_PREFIX))
-    .map(|rest| rest.trim().to_string())
-    .filter(|value| !value.is_empty())
-    .collect()
-}
-
-/// Refuses each `/?session=<id>` View line that the live server does not resolve, for the View lines of the commits a
-/// landing pushes. The release switch captures each of those lines after the release, so a line that the server cannot
-/// resolve fails its capture then. The lookups run on a thread of their own, as `check_pr_body` runs them.
-pub fn check_landing_views(views: &[String]) -> anyhow::Result<()> {
-  std::thread::scope(|scope| scope.spawn(|| check_session_views(views, &live_status)).join())
+/// Refuses each View line that the live server does not judge as the line says: a session view that the server's answer
+/// contradicts, and a marker on a view that names no session (`check_view_sessions`). The lookups run on a thread of
+/// their own, as `check_pr_body` runs them.
+pub fn check_landing_views(views: &[ViewLine]) -> anyhow::Result<()> {
+  std::thread::scope(|scope| scope.spawn(|| views::check_landing_sessions(views, &live_status)).join())
     .map_err(|_| anyhow::anyhow!("the live server check of the landing's View lines panicked"))?
 }
 
@@ -432,16 +374,6 @@ fn demo_names(body: &str) -> Vec<&str> {
     .collect()
 }
 
-/// Every `View:`-style line's value in a PR body, in the order the body names them (`line_values`).
-fn line_values(body: &str, prefix: &str) -> Vec<String> {
-  body
-    .lines()
-    .filter_map(|line| line.trim().strip_prefix(prefix))
-    .map(|rest| rest.trim().trim_matches(PATH_WRAPPERS).to_string())
-    .filter(|value| !value.is_empty())
-    .collect()
-}
-
 /// The tokens of `text` that end in `.png`, as the text writes them (`png_tokens`).
 fn png_tokens(text: &str) -> impl Iterator<Item = &str> {
   text
@@ -561,6 +493,11 @@ mod tests {
     move |_| Ok(status)
   }
 
+  /// The View line that `text` is, which the test writes.
+  fn line(text: &str) -> ViewLine {
+    ViewLine::parse(text).expect("the test writes a View line")
+  }
+
   /// The live server's answers for a session it does not know: the index page answers 200 for every id, and the
   /// session route answers 404.
   fn unknown_session_server(path: &str) -> anyhow::Result<u16> {
@@ -581,7 +518,7 @@ mod tests {
     let body = body_with_views(dir.path(), "View: /?session=abc");
     let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).expect("each window size is named");
     assert_eq!(contract.demos, vec![dir.path().join("demo.png")]);
-    assert_eq!(contract.views, vec!["/?session=abc".to_string()]);
+    assert_eq!(contract.views, vec![line("View: /?session=abc")]);
     assert!(check_pr_body(None, None).is_err());
   }
 
@@ -640,8 +577,34 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /?session=5f1c0d2e-7a3b");
     let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &unknown_session_server).unwrap_err().to_string();
-    assert!(refusal.contains("must name a view on the live server"), "{refusal}");
-    assert!(refusal.contains("does not know session 5f1c0d2e-7a3b"), "{refusal}");
+    assert!(refusal.contains("must name a session that the live server knows"), "{refusal}");
+    assert!(refusal.contains("session 5f1c0d2e-7a3b is not one"), "{refusal}");
+  }
+
+  #[test]
+  fn a_marked_view_naming_an_unknown_session_passes() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let body = body_with_views(dir.path(), "View (not-found): /?session=5f1c0d2e-7a3b");
+    check_pr_body_with(Some(&body), Some(dir.path()), &unknown_session_server)
+      .expect("a marked view names a session the server does not know");
+  }
+
+  #[test]
+  fn a_marked_view_naming_a_known_session_is_refused_with_the_marker() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let body = body_with_views(dir.path(), "View (not-found): /?session=abc");
+    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
+    assert!(refusal.contains("View (not-found)"), "{refusal}");
+  }
+
+  #[test]
+  fn a_view_whose_first_session_is_known_and_last_is_not_is_refused() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let body = body_with_views(dir.path(), "View: /?session=abc&session=5f1c0d2e-7a3b");
+    let known_first_only =
+      |path: &str| -> anyhow::Result<u16> { Ok(if path == "/api/sessions/abc" { 200 } else { 404 }) };
+    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &known_first_only).unwrap_err().to_string();
+    assert!(refusal.contains("names 2 sessions"), "{refusal}");
   }
 
   #[test]
@@ -654,8 +617,9 @@ mod tests {
 
   #[test]
   fn a_session_view_the_server_does_not_know_is_refused_whatever_the_index_page_answers() {
-    let refusal = check_view_resolves("/?session=5f1c0d2e", &unknown_session_server).unwrap_err().to_string();
-    assert!(refusal.contains("does not know session 5f1c0d2e"), "{refusal}");
+    let refusal =
+      check_view_resolves(&line("View: /?session=5f1c0d2e"), &unknown_session_server).unwrap_err().to_string();
+    assert!(refusal.contains("session 5f1c0d2e is not one"), "{refusal}");
   }
 
   #[test]
@@ -664,14 +628,14 @@ mod tests {
       assert_eq!(path, "/api/sessions/abc");
       Ok(200)
     };
-    check_view_resolves("/?session=abc", &known_route).expect("a known session resolves");
+    check_view_resolves(&line("View: /?session=abc"), &known_route).expect("a known session resolves");
   }
 
   #[test]
   fn a_view_that_names_no_session_is_refused_without_a_probe() {
     let probe_refused = |path: &str| -> anyhow::Result<u16> { bail!("the view was probed at {path}") };
-    for view in ["/?session=", "/?session=a/../b"] {
-      let refusal = check_view_resolves(view, &probe_refused).unwrap_err().to_string();
+    for view in ["View: /?session=", "View: /?session=a/../b"] {
+      let refusal = check_view_resolves(&line(view), &probe_refused).unwrap_err().to_string();
       assert!(refusal.contains("is not a session id"), "{refusal}");
     }
   }
@@ -679,35 +643,73 @@ mod tests {
   #[test]
   fn a_commit_message_view_with_an_empty_session_id_is_refused_at_landing() {
     let views = view_lines_of_message("Keep the session tab bar off the running badge\n\nView: /?session=\n");
-    let refusal = check_session_views(&views, &unknown_session_server).unwrap_err().to_string();
+    let refusal = check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
     assert!(refusal.contains("is not a session id"), "{refusal}");
   }
 
   #[test]
   fn a_commit_message_view_naming_an_unknown_session_is_refused_at_landing() {
     let views = view_lines_of_message("Open the missing session\n\nView: /?session=5f1c0d2e-7a3b\n");
-    let refusal = check_session_views(&views, &unknown_session_server).unwrap_err().to_string();
-    assert!(refusal.contains("does not know session 5f1c0d2e-7a3b"), "{refusal}");
+    let refusal = check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
+    assert!(refusal.contains("session 5f1c0d2e-7a3b is not one"), "{refusal}");
   }
 
   #[test]
   fn a_commit_message_view_naming_a_known_session_and_a_page_pass_at_landing() {
     let views = view_lines_of_message("Show the plans\n\nView: /?session=abc\nView: /plans\n");
-    check_session_views(&views, &answers(200)).expect("a known session and a served page pass");
+    check_landing_views_with(&views, &answers(200)).expect("a known session and a served page pass");
   }
 
   #[test]
   fn the_view_lines_of_a_commit_message_are_its_trimmed_values_without_blank_ones() {
     let message =
       "Show the plans\n\nView: /plans\nView:   \nnot a View: /x\n  View: /indented\nView: /?session=abc  \n";
-    assert_eq!(view_lines_of_message(message), vec!["/plans".to_string(), "/?session=abc".to_string()]);
+    let urls: Vec<String> = view_lines_of_message(message).into_iter().map(|view| view.url).collect();
+    assert_eq!(urls, vec!["/plans".to_string(), "/?session=abc".to_string()]);
+  }
+
+  #[test]
+  fn a_commit_message_view_keeps_the_punctuation_its_url_carries_as_the_capture_stage_reads_it() {
+    // The capture stage shoots the URL as the commit writes it, so the landing judges that same URL.
+    let views = view_lines_of_message("Show the plans\n\nView: /plans.\nView: `/plans`\n");
+    let raw = |url: &str| ViewLine { url: url.to_string(), not_found: false };
+    assert_eq!(views, vec![raw("/plans."), raw("`/plans`")]);
+  }
+
+  #[test]
+  fn a_body_view_sheds_the_punctuation_that_wraps_its_url() {
+    let views = views::body_view_lines("Demo: demo.png\nView: `/plans`\nView (not-found): /?session=abc.\n");
+    assert_eq!(views, vec![line("View: /plans"), ViewLine { url: "/?session=abc".to_string(), not_found: true }]);
   }
 
   #[test]
   fn a_path_view_resolves_on_a_2xx_answer_only() {
-    check_view_resolves("/plans", &answers(200)).expect("a served page resolves");
-    let refusal = check_view_resolves("/plans", &answers(404)).unwrap_err().to_string();
+    check_view_resolves(&line("View: /plans"), &answers(200)).expect("a served page resolves");
+    let refusal = check_view_resolves(&line("View: /plans"), &answers(404)).unwrap_err().to_string();
     assert!(refusal.contains("GET /plans answered 404"), "{refusal}");
+  }
+
+  /// `views::check_landing_sessions` over `views`, with the server's answers read from `status_of`: the commit-message
+  /// checks use it as the landing does.
+  fn check_landing_views_with(views: &[ViewLine], status_of: &StatusOf) -> anyhow::Result<()> {
+    views::check_landing_sessions(views, status_of)
+  }
+
+  #[test]
+  fn a_round_record_judges_each_view_by_the_sessions_it_lists() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let record = dir.path().join("live-sessions.tsv");
+    std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n").expect("the record is written");
+    let judged = |text: &str| check_view_in_record(&line(text), &record).map_err(|error| error.to_string());
+    judged("View: /?session=abc").expect("a listed session passes an unmarked view");
+    judged("View: /plans").expect("a view that names no session passes");
+    judged("View (not-found): /?session=zzz").expect("an unlisted session passes the marked view");
+    let refusal = judged("View: /?session=zzz").unwrap_err();
+    assert!(refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"), "{refusal}");
+    let refusal = judged("View (not-found): /?session=abc").unwrap_err();
+    assert!(refusal.contains("View (not-found)") && refusal.contains("session abc is one"), "{refusal}");
+    let refusal = judged("View (not-found): /plans").unwrap_err();
+    assert!(refusal.contains("names a `/?session=<id>` view"), "{refusal}");
   }
 
   #[test]

@@ -26,15 +26,15 @@ source "$script_dir/leak-patterns.sh"
 
 built_in_regex='[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|/data/(checkpoints|datasets|home)/|/home/[^/[:space:]]+/|\.ts\.net\b|[a-z][a-z0-9-]{2,}\.slack\.com'
 
-# The built-in rule refuses every UUID except one: the session value of a View line, `View: /<path>?session=<id>`,
-# or the same path with other query parameters before or after it. The landing rule requires that line for a
-# session-page change (prompts/task_base.md), and both readers take it as written: github-post.sh pr-merge reads the
-# lines that start with `View:`, and land.rs reads the query's `session=` pair. session_view_mask replaces that one
-# value with a placeholder before the rule runs, so the same UUID on the line's other parameters, on a View line in
-# a diff's added text, or on any other line, still matches.
-session_view_mask='s/^(View:[[:space:]]*\/[^[:space:]?]*\?([^[:space:]]*&)?session=)'
+# The built-in rule refuses every UUID except one: the session value of a View line, `View: /<path>?session=<id>` or
+# `View (not-found): /<path>?session=<id>`, or the same path with other query parameters before or after it. The
+# landing rule requires that line for a session-page change (prompts/task_base.md), and both readers take it as written:
+# github-post.sh pr-merge reads the lines that start with `View:` or `View (not-found):`, and land.rs reads the query's
+# `session=` pair. session_view_mask replaces that one value with a placeholder before the rule runs, so the same UUID
+# on the line's other parameters, on a View line in a diff's added text, or on any other line, still matches.
+session_view_mask='s/^(View( \(not-found\))?:[[:space:]]*\/[^[:space:]?]*\?([^[:space:]]*&)?session=)'
 session_view_mask+='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
-session_view_mask+='([&[:space:]]|$)/\1admitted-session-id\3/'
+session_view_mask+='([&[:space:]]|$)/\1admitted-session-id\4/'
 
 # A credential value shorter than this is left out of the check. The shortest credential this profile home holds is 25
 # characters; values of 11 characters and fewer are region names, booleans, ports and short user names, which ordinary

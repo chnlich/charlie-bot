@@ -1211,6 +1211,17 @@ mod tests {
     }
   }
 
+  /// The View check reads a page's session with `route::session_params`, which the page server's `session_query` must
+  /// keep answering the same way: the last `session` value, decoded.
+  #[test]
+  fn the_page_opens_the_session_that_the_view_check_reads() {
+    for query in ["session=a&session=b", "%73ession=a+b&tab=1", "tab=1&session=a", "session=", "tab=1"] {
+      let request = Request::builder().uri(format!("/?{query}")).body(()).expect("the test request builds");
+      let (parts, ()) = request.into_parts();
+      assert_eq!(session_query(&parts), route::session_params(query).pop(), "{query}");
+    }
+  }
+
   #[test]
   fn a_pool_session_stays_active_while_a_run_records_its_member() {
     let cfg = label_config();

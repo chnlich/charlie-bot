@@ -806,10 +806,10 @@ async fn land_in(
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
-  let commit_views: Vec<String> =
+  let commit_views: Vec<web_screenshots::ViewLine> =
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
-  let mut views: Vec<String> = Vec::new();
+  let mut views: Vec<web_screenshots::ViewLine> = Vec::new();
   if web_screenshots::range_changes_web_page(&ctx.worktree, &base_ref).await? {
     let body = report_body(&ctx.worktree, published, options).await?;
     views = web_screenshots::check_pr_body(body.as_deref(), options.evidence_dir.as_deref())?.views;
@@ -1370,7 +1370,7 @@ async fn report_body(worktree: &Path, published_base: &str, options: &LandOption
 
 /// Appends each View line to the head commit's trailer block, before the push, so a later release
 /// switch reads the `View:` trailers back from the commits it moved across.
-async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Result<()> {
+async fn carry_view_trailers(worktree: &Path, views: &[web_screenshots::ViewLine]) -> anyhow::Result<()> {
   if views.is_empty() {
     return Ok(());
   }
@@ -1378,15 +1378,15 @@ async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Resul
   if !ok {
     anyhow::bail!("reading the head commit message failed in {}: {err}", worktree.display());
   }
-  let missing: Vec<&String> =
-    views.iter().filter(|view| !message.lines().any(|line| line.trim() == format!("View: {view}"))).collect();
+  let missing: Vec<&web_screenshots::ViewLine> =
+    views.iter().filter(|view| !message.lines().any(|line| line.trim() == view.to_string())).collect();
   if missing.is_empty() {
     return Ok(());
   }
   let mut amended = message.trim_end().to_string();
   amended.push_str("\n\n");
   for view in missing {
-    amended.push_str(&format!("View: {view}\n"));
+    amended.push_str(&format!("{view}\n"));
   }
   let args = ["commit", "--amend", "-q", "-m", amended.as_str()];
   let (ok, _, err) = git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;

@@ -1546,7 +1546,7 @@ case "$1 $2" in
     esac ;;
   "screenshots sizes") cat "$(dirname "$0")/screenshot-sizes.txt" ;;
   "screenshots resolve")
-    if grep -Fqx -- "$3" "$(dirname "$0")/known-views.txt"; then exit 0; fi
+    if grep -Fqx -- "${3#*: }" "$(dirname "$0")/known-views.txt"; then exit 0; fi
     echo "the View line \"$3\" must name a view on the live server" >&2
     exit 1 ;;
   "backend run")

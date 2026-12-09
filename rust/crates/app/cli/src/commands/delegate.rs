@@ -25,8 +25,6 @@ use serde_json::{Map, Value, json};
 mod delegate_origin_check;
 #[path = "delegate_requester_quotes.rs"]
 mod delegate_requester_quotes;
-#[path = "delegate_requirement_scope.rs"]
-mod delegate_requirement_scope;
 #[path = "delegate_sources.rs"]
 mod delegate_sources;
 #[path = "task_spec_headings.rs"]
@@ -97,12 +95,6 @@ Requester Words:
   every user reply from those sessions, and only those.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
-Requirement scope:
-
-  An implement spec with --repo that quotes the user in ## Requester Words carries one line:
-  `{scope_prefix} instance` (this CharlieBot only) or `{scope_prefix} product` (every CharlieBot).
-  charliebot delegate refuses the spec without exactly one such line.
-
 Backend selection (--backend):
 
   Pass --backend only when the user or the line's goal names a backend. Omitted, the router that
@@ -118,8 +110,7 @@ Backend selection (--backend):
   A work Run that uses the last login of its single-model backend fails.
   Its failure report names the model and its recovery time.
 "#,
-    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
-    scope_prefix = delegate_requirement_scope::SCOPE_PREFIX
+    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS
   )
 }
 
@@ -261,7 +252,6 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
-  delegate_requirement_scope::validate(&task_spec, task_type, cli.repo.as_deref())?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }
@@ -565,7 +555,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 6500, "help is {char_count} characters");
+    assert!(char_count <= 6250, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

@@ -37,7 +37,10 @@ When a spec item contradicts a Coding Principle in these instructions, report th
 principle named, and leave the branch unlanded.";
 
 const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT requested in the task — extra flags, altered defaults,\n   \
-new parameters, behavioral changes. Workers must only do what was asked.";
+new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, reject any diff that \
+hardcodes as default behavior for every CharlieBot a natural-language restriction or preference on user replies, \
+reports, or external tools (the repo's own English code and docs excepted), or a personal name, account, company \
+workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting.";
 
 const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider what could go wrong.\n   \
 - Do changed values make sense? Cross-check against existing defaults and conventions.\n   \

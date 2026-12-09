@@ -365,19 +365,25 @@ internal infrastructure names, and session-derived material that identifies a re
 - When something goes wrong, append a new entry to `$CHARLIEBOT_HOME/LESSONS.md` in the file's existing format.
   LESSONS.md stays the incident log.
 - When the user states a requirement a second time, start an implement task that day.
-  Before you start that task, decide which scope the requirement has:
-  - instance scope: a requirement about the user's own work, accounts, colleagues, hosts or taste. Its home is the
-    profile home (`$CHARLIEBOT_HOME`):
+  Before you start that task, classify the requirement's scope with the swap-the-user test: enforcing the
+  requirement as a default either breaks normal use for another CharlieBot user, or imposes a personal or
+  organization habit on that user in another language, company, or host.
+  - instance scope (fails the swap-the-user test): a natural-language restriction or preference for user replies,
+    reports, or external tools (the repo's own English code and CLI docs stay outside this category), or a binding to
+    a person, account, colleague, company process, timezone, host, or cluster. When the repo needs code support, it
+    adds only a generic opt-in setting with a neutral default. Its home is the profile home (`$CHARLIEBOT_HOME`):
     - the host config;
     - host memory entries;
     - host skills;
     - subtree rules.
-  - product scope: a requirement about how CharlieBot behaves for any user. Its home is the CharlieBot repo.
-  When the user's words leave the scope open, put the scope to the user as a divergence on the understanding page.
-  Start the task only after the user answers.
+  - product scope (passes the swap-the-user test): bug fixes, reliability, safety boundaries, generic capabilities,
+    or neutral-default opt-in settings that hold for any user regardless of language, company, or host. Its home is
+    the CharlieBot repo.
+  - gray zone (not tied to language, company, or host, yet another team might choose a different default): put the
+    question to the user as a divergence on the understanding page, asking whether it belongs to this instance or to
+    every CharlieBot. Start the task only after the user answers, and carry the answer in the task spec.
   The task writes the requirement into the rule that the stage it governs reads, with a harness check.
   The spec quotes the user's words in `## Requester Words`.
-  The spec declares the scope on the line that `charliebot delegate --help` names.
   Name that rule in the same-day reply and where it landed in the delivery.
 
 ## Memory

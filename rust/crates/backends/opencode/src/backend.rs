@@ -2,13 +2,17 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
+use std::fmt::{Display, Formatter};
 use std::fs;
+use std::future::Future;
 use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::home;
 use charliebot_core::proc_status;
@@ -24,9 +28,11 @@ use charliebot_registry::usage::{
 };
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
+use reqwest::{Method, StatusCode};
 use serde_json::{Map, Value, json};
+use tempfile::{Builder, TempDir};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
-use tokio::sync::watch;
+use tokio::sync::watch::{self, Receiver};
 use uuid::Uuid;
 
 use super::options::{OpenCodeOption, model_overrides_config};
@@ -124,7 +130,7 @@ impl AgentBackend for OpenCodeBackend {
     Some((AGENTS_INSTRUCTIONS_FILE_NAME, "opencode_wrote_agents_md"))
   }
 
-  fn prepare_transport(&mut self, _log_dir: &std::path::Path) -> anyhow::Result<()> {
+  fn prepare_transport(&mut self, _log_dir: &Path) -> anyhow::Result<()> {
     Ok(())
   }
 
@@ -188,8 +194,8 @@ impl BackendFactory for OpenCodeFactory {
 
   fn build(
     &self,
-    option: Option<&charliebot_core::config::BackendOption>,
-    cfg: &charliebot_core::config::CharlieBotConfig,
+    option: Option<&BackendOption>,
+    cfg: &CharlieBotConfig,
     launch: LaunchArgs,
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let option = option.context("the opencode backend type needs its backends.options entry")?;
@@ -276,7 +282,7 @@ impl ServeTurn for OpenCodeTurn {
   fn identity_process(&self, command: &[String], run_directory: &Path) -> anyhow::Result<Option<ServeProcessSpec>> {
     match fs::remove_file(run_directory.join(relay::TURN_RECORD_NAME)) {
       Ok(()) => {}
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => return Err(error.into()),
     }
     let program = command.first().context("OpenCode relay command has no executable")?;
@@ -511,8 +517,8 @@ enum RunError {
   Event(anyhow::Error),
 }
 
-impl std::fmt::Display for RunError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for RunError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::TurnExited => formatter.write_str("OpenCode turn process exited"),
       Self::Backend(error) | Self::Event(error) => write!(formatter, "{error}"),
@@ -539,8 +545,8 @@ async fn emit(on_event: &EventFn, event: Value) -> Result<(), RunError> {
 }
 
 async fn await_or_exit<T>(
-  future: impl std::future::Future<Output = T>,
-  exit: &mut watch::Receiver<Option<Result<i32, String>>>,
+  future: impl Future<Output = T>,
+  exit: &mut Receiver<Option<Result<i32, String>>>,
 ) -> Result<T, ()> {
   tokio::select! {
     result = future => Ok(result),
@@ -548,7 +554,7 @@ async fn await_or_exit<T>(
   }
 }
 
-async fn wait_turn_process(exit: &mut watch::Receiver<Option<Result<i32, String>>>) {
+async fn wait_turn_process(exit: &mut Receiver<Option<Result<i32, String>>>) {
   loop {
     if exit.borrow().is_some() {
       return;
@@ -559,7 +565,7 @@ async fn wait_turn_process(exit: &mut watch::Receiver<Option<Result<i32, String>
   }
 }
 
-fn process_exit_code(exit: &watch::Receiver<Option<Result<i32, String>>>) -> Option<i32> {
+fn process_exit_code(exit: &Receiver<Option<Result<i32, String>>>) -> Option<i32> {
   match exit.borrow().as_ref() {
     Some(Ok(code)) => Some(*code),
     Some(Err(_)) => Some(-1),
@@ -569,8 +575,8 @@ fn process_exit_code(exit: &watch::Receiver<Option<Result<i32, String>>>) -> Opt
 
 async fn open_session(plan: &OpenCodeRunPlan, server: &OpenCodeServer, cwd: &Path) -> anyhow::Result<String> {
   if let Some(session_id) = &plan.resume_session_id {
-    let response = server.client_request(reqwest::Method::GET, &format!("/api/session/{session_id}"))?.send().await?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
+    let response = server.client_request(Method::GET, &format!("/api/session/{session_id}"))?.send().await?;
+    if response.status() == StatusCode::NOT_FOUND {
       bail!(
         "OpenCode session {session_id} is not in the opencode store at {}; the turn does not create a replacement session",
         plan.host.data_dir().display()
@@ -584,7 +590,7 @@ async fn open_session(plan: &OpenCodeRunPlan, server: &OpenCodeServer, cwd: &Pat
     "location": {"directory": cwd.to_string_lossy()},
     "model": {"id": model_id, "providerID": provider_id}
   });
-  let response = server.client_request(reqwest::Method::POST, "/api/session")?.json(&body).send().await?;
+  let response = server.client_request(Method::POST, "/api/session")?.json(&body).send().await?;
   let body = response.error_for_status()?.json::<Value>().await?;
   body
     .pointer("/data/id")
@@ -600,7 +606,7 @@ async fn fetch_model_limit(
 ) -> anyhow::Result<Option<Map<String, Value>>> {
   let (provider_id, model_id) = split_model(&plan.model)?;
   let response = server
-    .client_request(reqwest::Method::GET, "/api/model")?
+    .client_request(Method::GET, "/api/model")?
     .query(&[("location[directory]", cwd.to_string_lossy().as_ref())])
     .send()
     .await?;
@@ -646,7 +652,7 @@ async fn put_environment(
     variables.insert("CHARLIEBOT_SESSION_OOM_SCORE_ADJ".to_string(), SESSION_CGROUP_OOM_SCORE_ADJ.to_string());
   }
   let response = server
-    .client_request(reqwest::Method::PUT, &format!("/api/session/{session_id}/environment"))?
+    .client_request(Method::PUT, &format!("/api/session/{session_id}/environment"))?
     .json(&json!({"variables": variables}))
     .send()
     .await?;
@@ -655,7 +661,7 @@ async fn put_environment(
 }
 
 async fn reload_locations(server: &OpenCodeServer) -> anyhow::Result<()> {
-  server.client_request(reqwest::Method::POST, "/api/location/reload")?.send().await?.error_for_status()?;
+  server.client_request(Method::POST, "/api/location/reload")?.send().await?.error_for_status()?;
   Ok(())
 }
 
@@ -1029,8 +1035,8 @@ struct OpenCodeOneShotRequest {
 
 /// The one-shot XDG root, a temporary directory named `charliebot-opencode-oneshot-*`. Removing it is the Drop of the
 /// returned TempDir.
-fn oneshot_root() -> anyhow::Result<tempfile::TempDir> {
-  Ok(tempfile::Builder::new().prefix("charliebot-opencode-oneshot-").tempdir()?)
+fn oneshot_root() -> anyhow::Result<TempDir> {
+  Ok(Builder::new().prefix("charliebot-opencode-oneshot-").tempdir()?)
 }
 
 async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Result<String> {
@@ -1182,7 +1188,7 @@ pub(super) async fn collect_one_shot(stdout: impl AsyncRead + Unpin) -> anyhow::
   Ok(str_methods::strip(&parts.concat()).to_string())
 }
 
-async fn wait_child_exit(exit: &mut watch::Receiver<Option<Result<i32, String>>>) -> anyhow::Result<i32> {
+async fn wait_child_exit(exit: &mut Receiver<Option<Result<i32, String>>>) -> anyhow::Result<i32> {
   loop {
     if let Some(code) = exit.borrow().clone() {
       return code.map_err(anyhow::Error::msg);

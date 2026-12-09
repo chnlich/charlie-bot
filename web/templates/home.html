@@ -40,9 +40,10 @@
     border-radius:12px; padding:14px 16px; color:var(--tx); text-decoration:none }
   .card:hover { border-color:var(--acc); text-decoration:none }
   .card .head { display:flex; align-items:center; justify-content:space-between; gap:8px }
-  /* On a section-1 card the route is a suffix of the name, not a right-aligned neighbour. min-width:0 lets
-     the suffix shrink under the card's edge, where its own ellipsis takes over. */
-  .page-cards .head { justify-content:flex-start }
+  /* On a section-1 card the route is a suffix of the name, not a right-aligned neighbour. When the name and the
+     route do not fit one line, the route wraps under the name, so the whole route reads. min-width:0 lets a route
+     longer than the card shrink under its edge, where its own ellipsis takes over. */
+  .page-cards .head { justify-content:flex-start; flex-wrap:wrap }
   .page-cards .tgt { min-width:0 }
   .card .nm { font-size:14px; font-weight:600 }
   .card .desc { font-size:12.5px; color:var(--mut) }

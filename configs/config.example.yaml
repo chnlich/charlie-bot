@@ -58,6 +58,12 @@ remote_run:
   # The runner's state directory on the build host, relative to its home.
   # remote_base: scripts/remote-run
 
+# Linear: the language of the Linear text this instance writes. `en` makes `charliebot linear request` refuse a title,
+# description or comment body with CJK characters, unless a subtree's `Linear-Language` directive overrides it. Absent,
+# the CLI applies no language check. Uncomment to set it; `en` is the only value.
+# linear:
+#   write_language: en
+
 # Delegate: command texts that read the worker's task branch from origin, such as a queue submission entry. A repo
 # task whose spec mentions one of these entries and also forbids the worker push is refused before dispatch. Empty =
 # the check is off.

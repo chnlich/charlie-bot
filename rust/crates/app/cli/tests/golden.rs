@@ -1117,6 +1117,7 @@ mod authenticated_commands {
     Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .env_clear()
       .env("CHARLIEBOT_HOME", home.path())
+      .env("HOME", home.path().join("user-home"))
       .env("HTTPS_PROXY", &proxy)
       .env("HTTP_PROXY", &proxy)
       .args(["linear", "request", "--file"])

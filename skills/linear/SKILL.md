@@ -202,7 +202,7 @@ query($teamId: String!) {
 ## Rules
 
 - **Subtree rules:** When subtree rules define a project's Linear language, record format, or authenticated CLI wrapper, follow those subtree rules inside that project.
-- **English by default:** `charliebot linear request` refuses writes containing CJK characters unless an ancestor (or self) subtree rule declares `Linear-Language: zh`.
+- **Write language:** When the instance's host config sets the Linear write language, the Linear text you write follows it. `charliebot linear request` enforces that setting, and a subtree rule's `Linear-Language` directive overrides it inside that subtree.
 - **Default assignee:** Use the host-configured default assignee if one is set (host-specific skill / MEMORY); otherwise leave unassigned and ask the user.
 - **Issue writes:** In a sub session (any session with a parent task, at any depth), issue creation, updates, and
   comment posts proceed directly and are reported with the issue identifier and link; issue and comment deletion

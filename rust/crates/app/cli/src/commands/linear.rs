@@ -108,9 +108,12 @@ fn execute_graphql_with_window(
   dedup_window: Duration,
 ) -> Result<Vec<u8>, CliExit> {
   let request_value = validate_request_body(body)?;
-  match subtree_language::resolve_linear_language(home, session_id)? {
-    LinearLanguage::En => english_text::refuse_cjk_in_write(&request_value)?,
-    LinearLanguage::Zh => {}
+  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let host_language =
+    registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?.linear.write_language;
+  match subtree_language::resolve_linear_language(home, session_id, host_language)? {
+    Some((LinearLanguage::En, source)) => english_text::refuse_cjk_in_write(&request_value, source)?,
+    Some((LinearLanguage::Zh, _)) | None => {}
   }
   let api_key = read_api_key(home)?;
   let comment_guard = PendingCommentGuard::acquire(&request_value, home, dedup_window)?;
@@ -192,6 +195,13 @@ mod tests {
     if let Some(key) = key {
       std::fs::write(home.path().join(config::CREDENTIALS_FILENAME), format!("linear:\n  api_key: {key}\n")).unwrap();
     }
+    home
+  }
+
+  /// A home whose host config sets `linear.write_language: en`, with the credentials that `key` names.
+  fn english_host_home(key: Option<&str>) -> tempfile::TempDir {
+    let home = credentials_home(key);
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: en\n").unwrap();
     home
   }
 
@@ -500,7 +510,7 @@ mod tests {
 
   #[test]
   fn writes_carrying_cjk_text_are_refused_before_the_request() {
-    let home = credentials_home(Some(API_KEY));
+    let home = english_host_home(Some(API_KEY));
     let server = LoopbackServer::start(vec![]);
     let endpoint = format!("{}/graphql", server.base());
     // A comment body and a title in variables, a description in a literal, and a comment body in a literal whose
@@ -514,13 +524,14 @@ mod tests {
     for body in refused {
       let error = execute_graphql(body.as_bytes(), &endpoint, home.path(), None).unwrap_err();
       assert_eq!(error.code, 2);
+      assert!(error_text(&error).contains("linear.write_language"), "the refusal names the host setting");
     }
     assert!(server.no_request(), "a refused write must not reach Linear");
   }
 
   #[test]
-  fn cjk_writes_without_a_declaring_ancestor_fail_before_credentials_or_http() {
-    let home = credentials_home(None);
+  fn cjk_writes_under_host_english_fail_before_credentials_or_http() {
+    let home = english_host_home(None);
     write_session_metadata(home.path(), "root", None, None);
     write_session_metadata(home.path(), "child", Some("root"), None);
     let request = r#"{"query":"mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }","variables":{"input":{"teamId":"team-1","title":"中文标题"}}}"#;
@@ -547,8 +558,26 @@ mod tests {
   }
 
   #[test]
-  fn zh_subtree_rule_allows_cjk_titles_descriptions_and_comments_to_reach_graphql() {
-    let home = credentials_home(Some(API_KEY));
+  fn a_subtree_english_declaration_refusal_names_the_subtree_rule() {
+    let home = credentials_home(None);
+    write_session_metadata(home.path(), "root", None, Some("root-rule"));
+    write_session_metadata(home.path(), "child", Some("root"), None);
+    let prompt_dir = home.path().join(home::PROMPT_BODIES_DIR_NAME);
+    std::fs::create_dir_all(&prompt_dir).unwrap();
+    std::fs::write(prompt_dir.join("root-rule.md"), "Linear-Language: en\n").unwrap();
+    let server = LoopbackServer::start(vec![]);
+    let endpoint = format!("{}/graphql", server.base());
+    let request = r#"{"query":"mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }","variables":{"input":{"teamId":"team-1","title":"中文标题"}}}"#;
+
+    let error = execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
+    assert_eq!(error.code, 2);
+    assert!(error_text(&error).contains("a subtree rule declares Linear-Language: en"), "{}", error_text(&error));
+    assert!(server.no_request(), "a refused write must not reach Linear");
+  }
+
+  #[test]
+  fn zh_subtree_rule_allows_cjk_titles_descriptions_and_comments_under_host_english() {
+    let home = english_host_home(Some(API_KEY));
     install_zh_subtree_rule(home.path());
     let responses = vec![
       (200, br#"{"data":{"issueCreate":{"success":true}}}"#.to_vec()),
@@ -588,7 +617,7 @@ mod tests {
 
   #[test]
   fn english_writes_and_cjk_reads_pass_the_english_check() {
-    let home = credentials_home(Some(API_KEY));
+    let home = english_host_home(Some(API_KEY));
     let comment_ok = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
     let search_ok = br#"{"data":{"searchIssues":{"nodes":[]}}}"#.to_vec();
     let server = LoopbackServer::start(vec![(200, comment_ok.clone()), (200, search_ok.clone())]);
@@ -600,6 +629,32 @@ mod tests {
     assert_eq!(execute_graphql(cjk_read.as_bytes(), &endpoint, home.path(), None).unwrap(), search_ok);
     let _ = server.next_request();
     let _ = server.next_request();
+    assert!(server.no_request());
+  }
+
+  #[test]
+  fn cjk_writes_pass_when_the_host_sets_no_language() {
+    let home = credentials_home(Some(API_KEY));
+    let comment_ok = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
+    let server = LoopbackServer::start(vec![(200, comment_ok.clone())]);
+    let endpoint = format!("{}/graphql", server.base());
+    let cjk_comment = r#"{"query":"mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }","variables":{"input":{"issueId":"issue-1","body":"中文评论"}}}"#;
+
+    assert_eq!(execute_graphql(cjk_comment.as_bytes(), &endpoint, home.path(), None).unwrap(), comment_ok);
+    assert_authorized(server.next_request().as_bytes());
+    assert!(server.no_request());
+  }
+
+  #[test]
+  fn an_unknown_host_language_fails_the_request_before_credentials_or_http() {
+    let home = credentials_home(Some(API_KEY));
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: fr\n").unwrap();
+    let server = LoopbackServer::start(vec![]);
+    let endpoint = format!("{}/graphql", server.base());
+
+    let error = execute_graphql(REQUEST_BODY, &endpoint, home.path(), None).unwrap_err();
+    assert_eq!(error.code, 1);
+    assert!(error_text(&error).contains("linear.write_language"));
     assert!(server.no_request());
   }
 }

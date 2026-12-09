@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
+use crate::linear_config::{LINEAR_KEY, LinearConfig};
 use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use crate::{paths, text_repr};
 
@@ -115,6 +116,7 @@ pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
   REMOTE_RUN_KEY,
   GITHUB_KEY,
   ACCOUNTS_SECTION_KEY,
+  LINEAR_KEY,
 ];
 
 /// `CORE_LEGACY_KEYS`: the retired top-level keys the core config names, each with its new location.
@@ -1026,6 +1028,8 @@ pub struct CharlieBotConfig {
   pub telegram: TelegramConfig,
   pub remote_run: RemoteRunConfig,
   pub github: GithubConfig,
+  /// The Linear write language the host sets: the `linear:` section.
+  pub linear: LinearConfig,
   /// The personal-subscription logins the backends run under: `accounts.claude` and its pools and compaction.
   pub accounts: AccountsConfig,
   /// Every registered package section, parsed by its package's parser. An omitted section holds the
@@ -1231,6 +1235,7 @@ pub fn load_config_file(
       chat_id: None,
     })?,
     remote_run: typed_section(&config_path_text, REMOTE_RUN_KEY, section(REMOTE_RUN_KEY), RemoteRunConfig::default)?,
+    linear: typed_section(&config_path_text, LINEAR_KEY, section(LINEAR_KEY), LinearConfig::default)?,
     github,
     accounts,
     sections: Sections(sections),

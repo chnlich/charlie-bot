@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use charliebot_core::backend_types;
 use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, UsageSource};
+use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
 use crate::account_provider::CodexAccounts;
@@ -14,7 +14,7 @@ use crate::host::{CodexHost, codex_home};
 use crate::options;
 use crate::resolver;
 use crate::rollout;
-use crate::usage_logs::{self, USAGE_SOURCE};
+use crate::usage_logs::{CodexLogs, USAGE_SOURCE};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.codex";
@@ -55,10 +55,10 @@ pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(
     name: USAGE_SOURCE,
     id_prefixes: &["codex-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(usage_logs::CodexLogs::new(codex_home(host)))),
+    implementation: Some(Arc::new(CodexLogs::new(codex_home(host)))),
   })?;
   registry.attribute_backend_type(backend_types::CODEX, USAGE_SOURCE)?;
   Ok(())

@@ -3,6 +3,7 @@
 //! A rollout's file name embeds the Codex thread id, which is the backend session id CharlieBot metadata references.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -56,12 +57,7 @@ pub fn sweep(codex_home: &Path, scope: &SweepScope) -> anyhow::Result<SourceSwee
 /// Applies the sweep rule to one rollout. A scoped run deletes only the named session's own record, and only when it is
 /// cold and no live session references it. A whole-host run deletes an unreferenced rollout once its own mtime is past
 /// the idle window, and a referenced one once every referencing session is cold.
-fn sweep_rollout(
-  path: &Path,
-  scope: &SweepScope,
-  scoped_backends: &std::collections::HashSet<String>,
-  counter: &mut SweepCounter,
-) {
+fn sweep_rollout(path: &Path, scope: &SweepScope, scoped_backends: &HashSet<String>, counter: &mut SweepCounter) {
   let Some(backend_session) = rollout_session_id(path) else {
     return;
   };

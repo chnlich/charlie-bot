@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::value_str;
 use charliebot_registry::usage::{
   QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, file_signature,
@@ -60,7 +61,7 @@ impl UsageSourceImpl for CodexLogs {
     UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true, sweep: true }
   }
 
-  fn logs(&self, _cfg: &charliebot_core::config::CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
+  fn logs(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
     Ok(self.log_paths()?.into_iter().map(|path| (path, ACCOUNT.to_string())).collect())
   }
 
@@ -72,10 +73,7 @@ impl UsageSourceImpl for CodexLogs {
     self.log_paths()?.iter().map(|path| session_id(path, &self.codex_home)).collect()
   }
 
-  fn quota_accounts(
-    &self,
-    _cfg: &charliebot_core::config::CharlieBotConfig,
-  ) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
+  fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     Ok(vec![Arc::clone(&self.quota)])
   }
 

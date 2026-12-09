@@ -23,7 +23,10 @@ use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
 use serde::Serialize;
 use serde_json::Value;
+use tempfile::Builder;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use toml::ser::ValueSerializer;
+use uuid::Uuid;
 
 use super::options::CodexOptions;
 use super::text::is_truthy;
@@ -113,7 +116,7 @@ impl CodexBackend {
       .instructions_file
       .as_ref()
       .and(launch.instructions_content.as_ref())
-      .map(|_| format!("charliebot-{}", uuid::Uuid::new_v4().simple()));
+      .map(|_| format!("charliebot-{}", Uuid::new_v4().simple()));
     Ok(Self {
       model: model.to_string(),
       codex_bin,
@@ -240,7 +243,7 @@ impl CodexBackend {
     let instructions = self.instructions_content.as_deref().context("Codex instructions profile has no text")?;
     let contents = format!("developer_instructions = {}\n", toml_string_value(instructions));
     fs::create_dir_all(&home).with_context(|| format!("creating the Codex home directory {}", home.display()))?;
-    let mut temporary = tempfile::Builder::new()
+    let mut temporary = Builder::new()
       .prefix(".charliebot-codex-profile-")
       .tempfile_in(&home)
       .with_context(|| format!("creating a temporary Codex instructions profile under {}", home.display()))?;
@@ -380,7 +383,7 @@ impl AgentBackend for CodexBackend {
 /// so the text it reads is the decoded string, whatever quoting the serializer chose.
 pub fn toml_string_value(text: &str) -> String {
   let mut value = String::new();
-  text.serialize(toml::ser::ValueSerializer::new(&mut value)).expect("a string serializes as a TOML value");
+  text.serialize(ValueSerializer::new(&mut value)).expect("a string serializes as a TOML value");
   value
 }
 

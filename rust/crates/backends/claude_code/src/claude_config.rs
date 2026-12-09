@@ -1,9 +1,10 @@
 //! Typed configuration for the Claude Code backend's own switches. The `accounts:` section, the Claude logins and their
 //! compaction thresholds, is owned by `charliebot_core::accounts`.
 
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{CharlieBotConfig, SectionValue};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
+use std::sync::Arc;
 
 /// The `claude_code:` config section: the switch that gives manager turns, work runs and improve iterations Claude
 /// Code's own subagents (the `Agent` tool).
@@ -16,13 +17,13 @@ pub struct ClaudeCodeConfig {
   pub enable_subagents: bool,
 }
 
-pub fn parse_claude_code(value: &Value) -> Result<charliebot_core::config::SectionValue, String> {
+pub fn parse_claude_code(value: &Value) -> Result<SectionValue, String> {
   let parsed: ClaudeCodeConfig = serde_yaml::from_value(value.clone()).map_err(|error| error.to_string())?;
-  Ok(std::sync::Arc::new(parsed))
+  Ok(Arc::new(parsed))
 }
 
 /// Render the section as its model dumps it (`charliebot config get claude_code`).
-pub fn dump_claude_code(value: &charliebot_core::config::SectionValue) -> Result<serde_json::Value, String> {
+pub fn dump_claude_code(value: &SectionValue) -> Result<serde_json::Value, String> {
   let settings = value.downcast_ref::<ClaudeCodeConfig>().ok_or("the claude_code section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }

@@ -7,6 +7,9 @@
 //! The stream-json launch arguments are returned to the runtime by the lifecycle (`midturn_launch_kwargs`).
 
 use std::collections::HashSet;
+use std::fmt::Formatter;
+use std::fs::File;
+use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -18,13 +21,14 @@ use charliebot_store::run_records::{RAW_LOG_NAME, RunKind};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 /// The stream-json field that marks a replayed user message: the CLI's echo of a line it accepted.
 pub const IS_REPLAY_FIELD: &str = "isReplay";
 
 /// The uuid v5 namespace of a relayed process's first-line uuid. Namespaced derivation keeps every relay's uuid out of
 /// the random-uuid space that the copied transcript and the pending web inputs draw from.
-const FIRST_LINE_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x5eed_1f0b_4a7d_5c6e_9a2b_3c1d_0e4f_2674);
+const FIRST_LINE_NAMESPACE: Uuid = Uuid::from_u128(0x5eed_1f0b_4a7d_5c6e_9a2b_3c1d_0e4f_2674);
 
 /// The stream-json uuid of the first line one process of the Run receives. The first process writes the Run id, and
 /// every relay derives one from the Run id and its process number. Claude Code 2.1.312 and later skip a stdin line
@@ -32,7 +36,7 @@ const FIRST_LINE_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x5eed_1f0b_4a7d_
 pub fn initial_line_uuid(run_id: &str, process: usize) -> String {
   match process {
     0 => run_id.to_string(),
-    _ => uuid::Uuid::new_v5(&FIRST_LINE_NAMESPACE, format!("{run_id}:{process}").as_bytes()).to_string(),
+    _ => Uuid::new_v5(&FIRST_LINE_NAMESPACE, format!("{run_id}:{process}").as_bytes()).to_string(),
   }
 }
 
@@ -138,7 +142,7 @@ impl<'de> Deserialize<'de> for ReplayLine {
     impl<'de> Visitor<'de> for ReplayLineVisitor {
       type Value = ReplayLine;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a JSON object")
       }
 
@@ -176,7 +180,7 @@ pub fn replayed_user_uuids(transport_dir: &Path) -> anyhow::Result<HashSet<Strin
 
   let entries = match std::fs::read_dir(transport_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashSet::new()),
     Err(error) => {
       return Err(error).with_context(|| format!("reading the run transport {}", transport_dir.display()));
     }
@@ -195,9 +199,8 @@ pub fn replayed_user_uuids(transport_dir: &Path) -> anyhow::Result<HashSet<Strin
   let mut replayed = HashSet::new();
   let mut line = Vec::new();
   for raw_path in raw_paths {
-    let raw_file =
-      std::fs::File::open(&raw_path).with_context(|| format!("reading the raw log {}", raw_path.display()))?;
-    let mut raw_lines = std::io::BufReader::new(raw_file);
+    let raw_file = File::open(&raw_path).with_context(|| format!("reading the raw log {}", raw_path.display()))?;
+    let mut raw_lines = BufReader::new(raw_file);
     loop {
       line.clear();
       raw_lines.read_until(b'\n', &mut line).with_context(|| format!("reading the raw log {}", raw_path.display()))?;

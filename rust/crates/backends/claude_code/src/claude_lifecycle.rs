@@ -3,11 +3,13 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_reservation::ReservationHandle;
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_registry::StartupState;
@@ -20,7 +22,10 @@ use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
+use super::claude_accounts::ClaudeAccountState;
+use super::claude_idle_compaction::IdleCompaction;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
+use super::claude_relay::RelayWatch;
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_idle_compaction, claude_metadata,
   claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
@@ -134,17 +139,17 @@ impl BackendLifecycle for ClaudeCliLifecycle {
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {
-    claude_idle_compaction::IdleCompaction::shared().disarm(session_id);
+    IdleCompaction::shared().disarm(session_id);
   }
 
   fn settle_idle_compaction<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { claude_idle_compaction::IdleCompaction::shared().settle_for_turn(session_id).await })
+    Box::pin(async move { IdleCompaction::shared().settle_for_turn(session_id).await })
   }
 }
 
 /// The login a run is placed on, with the relays it has made and the logins it has launched on.
 struct PooledLaunch {
-  account: charliebot_core::accounts::ClaudeAccount,
+  account: ClaudeAccount,
   relays: usize,
   /// The logins this run has launched on, `account` among them. A relay never picks one of them again.
   used: HashSet<String>,
@@ -159,16 +164,16 @@ struct PooledLaunch {
 /// server-owned account observation state is shared by every run.
 pub struct ClaudeCodeLifecycle {
   no_pool: ClaudeCliLifecycle,
-  state: Arc<claude_accounts::ClaudeAccountState>,
+  state: Arc<ClaudeAccountState>,
   pool: BoundPool,
 }
 
 impl ClaudeCodeLifecycle {
   pub fn new() -> Self {
-    Self::with_state(Arc::new(claude_accounts::ClaudeAccountState::new()))
+    Self::with_state(Arc::new(ClaudeAccountState::new()))
   }
 
-  pub fn with_state(state: Arc<claude_accounts::ClaudeAccountState>) -> Self {
+  pub fn with_state(state: Arc<ClaudeAccountState>) -> Self {
     Self { no_pool: ClaudeCliLifecycle, state, pool: BoundPool::default() }
   }
 
@@ -331,7 +336,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     Box::pin(async move {
       if ctx.kind == LaunchKind::Turn {
         let session_id = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone();
-        claude_idle_compaction::IdleCompaction::shared()
+        IdleCompaction::shared()
           .settle_for_turn(&session_id)
           .await
           .map_err(|error| refused(error, MemberFailure::Other, None))?;
@@ -388,11 +393,11 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {
-    claude_idle_compaction::IdleCompaction::shared().disarm(session_id);
+    IdleCompaction::shared().disarm(session_id);
   }
 
   fn settle_idle_compaction<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { claude_idle_compaction::IdleCompaction::shared().settle_for_turn(session_id).await })
+    Box::pin(async move { IdleCompaction::shared().settle_for_turn(session_id).await })
   }
 
   /// The hold the login that a recovered run's process already uses takes for that run, read from the process's
@@ -417,7 +422,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   fn watch(&self, ctx: &LaunchContext, launch: &Launch) -> Option<Box<dyn LaunchWatch>> {
     let pooled = Self::pooled_state(launch)?;
     let pool = claude_pool::bound(&self.pool).expect("a pooled launch exists only after the pool is bound");
-    Some(Box::new(claude_relay::RelayWatch::new(
+    Some(Box::new(RelayWatch::new(
       pooled.account.label.clone(),
       ctx.option.clone(),
       Arc::clone(&ctx.cfg),
@@ -558,11 +563,7 @@ fn keyed_round(ctx: &LaunchContext) -> bool {
   meta.improve_host().is_some()
 }
 
-fn refused(
-  error: impl std::fmt::Display,
-  failure: MemberFailure,
-  resets_at: Option<charliebot_store::metadata::UtcDateTime>,
-) -> LaunchRefused {
+fn refused(error: impl Display, failure: MemberFailure, resets_at: Option<UtcDateTime>) -> LaunchRefused {
   LaunchRefused { message: error.to_string(), failure, resets_at }
 }
 

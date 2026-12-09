@@ -48,6 +48,7 @@ mod tests {
       text: text.to_string(),
       context: context.map(str::to_string),
       link: None,
+      kind: None,
       since: None,
       since_exact: None,
     }

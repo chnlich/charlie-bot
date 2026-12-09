@@ -110,10 +110,18 @@ async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_chang
     "text": "Pick a layout",
     "context": "The user has not reviewed the revised layout yet.",
     "link": null,
+    "kind": "takeoff",
   });
-  record_item_check(&home.features, &sid, cold_read::ASK, &changed, "synthetic-haiku", "The revised layout is ready.")
-    .await
-    .expect("the changed item cold read records");
+  record_item_check(
+    &home.features,
+    &sid,
+    cold_read::ASK,
+    &changed,
+    "synthetic-haiku",
+    "The revised layout is ready.\nKIND: takeoff",
+  )
+  .await
+  .expect("the changed item cold read records");
   set_status(&home.features, &sid, &json!({"waiting": [changed]}).to_string()).await.expect("the context edit stores");
   let after_edit = read_status(&home.features, &sid).await.expect("the status reads after the edit");
   let changed_id = after_edit["web_status"]["waiting"][0]["item_id"].as_str().unwrap().to_string();
@@ -223,8 +231,9 @@ async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
     "text": "Approve the deploy now",
     "context": "The decision is active now. Options are deploy or wait; deploy is recommended.",
     "link": null,
+    "kind": "takeoff",
   });
-  record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.")
+  record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.\nKIND: takeoff")
     .await
     .expect("the rewritten item cold read records");
   check_kept_item(&home, &sid, "Pick a layout").await;

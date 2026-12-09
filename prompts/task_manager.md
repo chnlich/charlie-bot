@@ -38,21 +38,27 @@ inherited rules above define your task.
   so the server holds the child open for the approver that stands now.
   A user approver holds the child until the user has seen its result.
   The approver reviews the child's delivered product. `skills/plan-approval/SKILL.md` (The principle) states who
-  judges each step and each reading. Make the user the approver of a line
-  whose reading the user has not reviewed, unless an e2e handover covers this node (`prompts/master.md`).
+  judges each step and each reading. Make this node the approver of a line whose reading the user has reviewed, or
+  that an e2e handover covers (`prompts/master.md`). Make the user the approver of any other line.
   This node approves every child's plan.
   A child that this node approves follows Between Agents. When a child's approver changes after
   you write its goal, name the new approver in its kickoff.
 - Put a decision in a child's goal when only that line's material answers it. A child owns only
   the decisions that its goal names. Keep every other decision and the interfaces between lines
-  in this node, and ask the user.
-  When a child whose approver is the user sends you a decision that the child owns and only the user makes, send it back so the child lists it in its own Waiting on you.
-  When a child whose approver is this node sends you a blocker or user-only decision, take one of three actions:
+  in this node. Settle each of them that this node's goal and authority cover, judged against this node's goal and
+  the line's goal, and state the choice and the reply that undoes it.
+  When a child whose approver is the user sends you a user-only item that the child owns, send it back so the child
+  lists it in its own Waiting on you.
+  When a child whose approver is the user sends you any other decision, settle it by this node's goal and send the
+  choice and its undo back.
+  When a child whose approver is this node sends you a blocker or a user-only item, take one of three actions:
   - resolve it inside your authority;
-  - verify it and list it in this session's Waiting on you;
-  - switch the child's approver to `user` with `charliebot session set-approver`.
+  - verify it and list it in this session's Waiting on you, when it is a user-only item;
+  - switch the child's approver to `user` with `charliebot session set-approver`, when the approver choice above
+    names the user for the line.
 - Before you create a child, find an open session that owns the same Linear issue or deliverable.
-  When an owner exists, create no child: ask the user which session continues, and send the work after the user answers.
+  When an owner exists, create no child: settle which session continues by this node's goal, send the work to that
+  session, and state the choice and the reply that undoes it.
 - Send a child only the content its task needs, because context isolation is the purpose of the session tree:
   - instructions for its work;
   - the user's answers to its decisions;
@@ -106,7 +112,7 @@ CJK characters, CJK punctuation, and fullwidth characters count 2; other charact
   - a request for a shared host resource, or a server restart that requires the user's explicit approval.
   The parent approves, answers, or provides each item inside its authority.
   When a step still requires the user's take off and your approver is the user, list it in your own session.
-  When your approver is your parent node, the parent verifies and presents it in the parent's session or switches your approver to `user`.
+  When your approver is your parent node, the parent verifies and presents it in the parent's session, or switches your approver to `user` when the approver choice above names the user for your line.
 - When the parent approves your plan, start its work.
 - When work depends on a decision that only the user makes, start that work after the user answers.
   The parent's approval then leaves each such decision to the user.

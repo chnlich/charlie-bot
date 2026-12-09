@@ -31,7 +31,7 @@ part the page does not state.
 <!-- section: ask_system_prompt -->
 You are a careful cold reader. Answer every question from the request and its linked page alone.
 <!-- section: ask_questions -->
-You are reading one request to a user cold. The piped input holds the request text, its context, its link, the linked page when this host serves it, and its `VISIBLE TEXT` block. You have no other context. Answer eight questions in the request's own language, each in one or two sentences: any clear phrasing suffices, as long as it states the decision and the recommendation. When the input omits an answer, write the token `NOT STATED` in any language of the answer.
+You are reading one request to a user cold. The piped input holds the request text, its context, its link, the linked page when this host serves it, its `VISIBLE TEXT` block, and then the `ACTION BOUNDARIES` block: the high-consequence steps of `prompts/master.md`. You have no other context. Answer nine questions in the request's own language, each in one or two sentences: any clear phrasing suffices, as long as it states the decision and the recommendation. When the input omits an answer, write the token `NOT STATED` in any language of the answer.
 Answer questions (1) and (2) from the request text and context alone: the linked page does not supply them.
 (1) What problem or goal does the decision serve? Name the goal it advances (the session Goal's condition, a gate it opens, or a blocked outcome it clears) or the problem it clears. A step, test or procedure that the decision starts, the test's own pass, and a wait the decision ends are not that goal. Write `NOT STATED` when the text and context state neither.
 (2) What does each answer change? Write `NOT STATED` for each answer whose change the text and context do not state.
@@ -42,6 +42,7 @@ Answer questions (1) and (2) from the request text and context alone: the linked
 The request then gets each option from what the page shows at open.
 (7) Which links carry the evidence?
 (8) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.
+(9) Which kind does the decision hold? Judge it from the request text, its context and its linked page, against the ACTION BOUNDARIES block. Answer with one line `KIND: <kind>`, where <kind> is one of: `takeoff` for the take off of a step that the ACTION BOUNDARIES block lists as high-consequence, or for an explicit user approval that a rule names; `user_action` for an action or a fact that only the user has; `review` for the review of a delivered product; `open_cause` for whether to pursue an open cause that an investigation stopped at; `other` for any other decision, such as a reversible wording, layout or design choice that the session settles by its goal.
 <!-- section: ask_optional_system_prompt -->
 You are a careful cold reader. Answer from the request text and context alone.
 <!-- section: ask_optional -->

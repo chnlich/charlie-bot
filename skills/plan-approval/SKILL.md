@@ -21,7 +21,7 @@ user-invocable: false
   It keeps Waiting on you empty, and the parent handles each escalated item in one of three ways:
   - resolve it inside the parent's authority;
   - present a remaining user-only item in the parent's session;
-  - switch the child's approver to `user`.
+  - switch the child's approver to `user` when the approver choice in `prompts/task_manager.md` names the user for that line.
 
 ## The principle
 
@@ -32,7 +32,7 @@ The agent tree carries out each reversible step and design choice directly, and 
 it in the session reply or report.
 The line's approver answers the reading on each understanding page that waits (Understanding section)
 before work builds on it.
-The approver is the user, or the parent node for a child under an e2e handover (`prompts/master.md`, `prompts/task_manager.md`).
+The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover covers (`prompts/master.md`, `prompts/task_manager.md`).
 The user also gives each explicit user approval that a rule requires, and reviews the delivered product.
 
 **approval object = sections 1 and 3 + 4.1 Schema + resolved Trade-offs + entries
@@ -121,7 +121,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 ## Plan
 
 - Research the codebase first; present the plan as a decision surface following the
-  template block kit, with numbered Trade-offs for the choices the user must judge.
+  template block kit, with numbered Trade-offs for the choices its approver must judge.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task
   specs) is drafted to the standing-reality form before `charliebot plan present`, and each
   block passes the three prompt-admission checks in `prompts/master.md` ("Text a model reads").
@@ -243,6 +243,7 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
   session reply or report.
 - When another node's message asks you to put a choice to the user, check the choice against established practice first.
   When the practice answers the choice, reply to that node with the practice.
+  When the choice is not a user-only item, settle it by your goal and reply to that node with the choice and its undo.
 - When a high-consequence step waits for a take off, list it as one Waiting on you item, and continue independent
   work in the same turn.
 - Carry out reversible steps and design choices directly, and state how to undo each external or repository change

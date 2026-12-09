@@ -26,15 +26,22 @@ fn context_of(text: &str) -> String {
 
 /// The Waiting on you item JSON that a status set names.
 fn item(text: &str, link: &str) -> Value {
-  json!({"text": text, "context": context_of(text), "link": link})
+  json!({"text": text, "context": context_of(text), "link": link, "kind": "user_action"})
 }
 
 /// Records the ask cold read of one item, as a status set requires before it stores the item.
 async fn read_item(home: &Home, session_id: &str, text: &str, link: &str) {
   let raw = item(text, link);
-  record_item_check(&home.features, session_id, cold_read::ASK, &raw, "synthetic-haiku", "The login waits.")
-    .await
-    .expect("the item's cold read records");
+  record_item_check(
+    &home.features,
+    session_id,
+    cold_read::ASK,
+    &raw,
+    "synthetic-haiku",
+    "The login waits.\nKIND: user_action",
+  )
+  .await
+  .expect("the item's cold read records");
 }
 
 /// Records the settle read of a kept item, so a second status set may keep it.

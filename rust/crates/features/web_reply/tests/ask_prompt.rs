@@ -12,9 +12,9 @@ fn the_ask_prompt_asks_each_question_once_in_the_order_the_status_set_prints_it(
     .prompt_pair(&repo)
     .expect("the ask prompt loads");
   assert!(system.contains("Answer every question from the request"), "{system}");
-  assert!(questions.contains("Answer eight questions"), "{questions}");
+  assert!(questions.contains("Answer nine questions"), "{questions}");
   let lines = questions.lines().map(str::trim_start).collect::<Vec<_>>();
-  for number in 1..=8 {
+  for number in 1..=9 {
     let marker = format!("({number}) ");
     assert_eq!(lines.iter().filter(|line| line.starts_with(&marker)).count(), 1, "({number}): {questions}");
   }

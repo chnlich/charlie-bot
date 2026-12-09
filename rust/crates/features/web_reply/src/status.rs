@@ -22,7 +22,6 @@ use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_registry::FeatureContext;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{Store, session_channel};
@@ -45,6 +44,7 @@ use crate::status_record::{
   GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
 };
 use crate::waiting_id;
+use crate::waiting_kind;
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -211,6 +211,7 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   }
   if let Some(items) = &patch.waiting {
     waiting_id::refuse_duplicate_items(items)?;
+    waiting_kind::refuse_non_user_only(items)?;
   }
   Ok(patch)
 }
@@ -381,24 +382,14 @@ fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
   Ok(charliebot_core::text_repr::sha256_bytes_hex(&bytes))
 }
 
-/// The item digests that records of the cold-read check `name` wrote, each one a read the set may store the item
-/// after.
-async fn read_item_digests(
+/// The item digests that an `ask` cold read judged, each with the kind it judged. A digest that a read left without a
+/// kind is absent, so the item still needs a read.
+async fn read_item_kinds(
   features: &FeatureContext,
   session_id: &str,
-  name: &str,
-) -> Result<HashSet<String>, WebReplyError> {
+) -> Result<HashMap<String, &'static str>, WebReplyError> {
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
-  let mut digests = HashSet::new();
-  for event in events.iter() {
-    let event: &charliebot_store::ChatEvent = event;
-    if cold_read_record::cold_read_record_name(event) == Some(name)
-      && let Some(digest) = event.get(ITEM_SHA256).and_then(CompactValue::as_str)
-    {
-      digests.insert(digest.to_string());
-    }
-  }
-  Ok(digests)
+  Ok(waiting_kind::judged_kinds(&events, ITEM_SHA256))
 }
 
 /// The item digests that a `settle` record in `turn` wrote after `since`: the turn's last input, or, for a turn with
@@ -534,11 +525,14 @@ fn refusal_lines(refusals: &[String]) -> String {
 }
 
 /// The items whose current digest is absent from the read set.
-fn unread_items(items: &[WaitingItem], read_digests: &HashSet<String>) -> Result<Vec<WaitingItem>, WebReplyError> {
+fn unread_items(
+  items: &[WaitingItem],
+  read_kinds: &HashMap<String, &'static str>,
+) -> Result<Vec<WaitingItem>, WebReplyError> {
   items
     .iter()
     .filter_map(|item| match item_sha256(item) {
-      Ok(digest) if read_digests.contains(&digest) => None,
+      Ok(digest) if read_kinds.contains_key(&digest) => None,
       Ok(_) => Some(Ok(item.clone())),
       Err(error) => Some(Err(error)),
     })
@@ -560,6 +554,9 @@ pub async fn record_item_check(
   let digest = item_sha256(&item)?;
   if answer.trim().is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "the cold-read answer is blank".to_string()));
+  }
+  if name == cold_read::ASK {
+    waiting_kind::require_judged_kind(answer)?;
   }
   cold_read_record::record(
     features,
@@ -631,8 +628,8 @@ pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, page_link_refusal_detail(&page_refusals)));
   }
   require_current_plan_links(features, &prospective, &scan_context)?;
-  let read_digests = read_item_digests(features, session_id, cold_read::ASK).await?;
-  let unread = unread_items(items, &read_digests)?;
+  let read_kinds = read_item_kinds(features, session_id).await?;
+  let unread = unread_items(items, &read_kinds)?;
   let turn = session_turn::current_turn(features, session_id)?;
   let settle = settle_items(items, &stored_waiting, &turn);
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
@@ -702,8 +699,8 @@ fn remaining_items(value: &Value, problems: &mut Vec<Problem>) -> Vec<String> {
     .collect()
 }
 
-/// One `WaitingItem`: its required non-blank `text`, optional non-blank `context`, optional `link`, the server-written
-/// start-time fields, then extra keys.
+/// One `WaitingItem`: its required non-blank `text`, optional non-blank `context`, optional `link` and `kind`, the
+/// server-written start-time fields, then extra keys. The kind's user-only value is checked by the status set.
 fn waiting_item(item: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<WaitingItem> {
   let Value::Object(fields) = item else {
     problems.push(Problem { loc: loc.to_string(), msg: NOT_A_WAITING_ITEM });
@@ -725,6 +722,14 @@ fn waiting_item(item: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<
     Some(Value::String(link)) => Some(link.clone()),
     Some(_) => {
       problems.push(Problem { loc: nested_loc(loc, "link"), msg: NOT_A_STRING });
+      None
+    }
+  };
+  let kind = match fields.get("kind") {
+    None | Some(Value::Null) => None,
+    Some(Value::String(kind)) => Some(kind.clone()),
+    Some(_) => {
+      problems.push(Problem { loc: nested_loc(loc, "kind"), msg: NOT_A_STRING });
       None
     }
   };
@@ -751,11 +756,11 @@ fn waiting_item(item: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<
     }
   };
   let extra_keys =
-    fields.keys().filter(|key| !matches!(key.as_str(), "text" | "context" | "link" | "since" | "since_exact"));
+    fields.keys().filter(|key| !matches!(key.as_str(), "text" | "context" | "link" | "kind" | "since" | "since_exact"));
   for key in extra_keys {
     problems.push(Problem { loc: nested_loc(loc, key), msg: EXTRA_FORBIDDEN });
   }
-  text.map(|text| WaitingItem { text, context, link, since, since_exact })
+  text.map(|text| WaitingItem { text, context, link, kind, since, since_exact })
 }
 
 /// A nested validation location, including the root's empty location.
@@ -836,7 +841,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   if let Some(items) = patch.waiting.as_deref()
     && !items.is_empty()
   {
-    let read_digests = read_item_digests(features, session_id, cold_read::ASK).await?;
+    let read_kinds = read_item_kinds(features, session_id).await?;
     let numbered_items = items.iter().enumerate();
     for (index, item) in numbered_items {
       let digest = match item_sha256(item) {
@@ -844,8 +849,12 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
         Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => continue,
         Err(error) => return Err(error),
       };
-      if !read_digests.contains(&digest) {
+      if !read_kinds.contains_key(&digest) {
         refusal_details.push(format!("Waiting on you item {:?} needs a cold read", item.text));
+        refused = true;
+      }
+      if let Some(detail) = waiting_kind::judged_mismatch(index, item, read_kinds.get(&digest).copied()) {
+        refusal_details.push(detail);
         refused = true;
       }
     }
@@ -1238,23 +1247,22 @@ mod tests {
     }
   }
 
-  /// A waiting item whose current state can pass the status set's cold-read gate.
+  /// A waiting item whose current state can pass the status set's cold-read gate and its kind check.
   fn waiting_item(text: &str) -> Value {
-    json!({"text": text, "context": "The decision is active now. Options are continue or stop; continue is recommended."})
+    json!({"text": text, "kind": "takeoff",
+      "context": "The decision is active now. Options are continue or stop; continue is recommended."})
+  }
+
+  /// Records the ask cold read of `item`, whose `answer` ends with the `KIND:` line that names the judged kind.
+  async fn record_ask(home: &Home, session_id: &str, item: &Value, answer: &str) {
+    record_item_check(&home.features, session_id, cold_read::ASK, item, "synthetic-haiku", answer)
+      .await
+      .expect("the item cold read records");
   }
 
   /// Records a cold read for the waiting item used by a status set.
   async fn check_waiting_item(home: &Home, session_id: &str, text: &str) {
-    record_item_check(
-      &home.features,
-      session_id,
-      cold_read::ASK,
-      &waiting_item(text),
-      "synthetic-haiku",
-      "The options are continue or stop.",
-    )
-    .await
-    .expect("the waiting item cold read records");
+    record_ask(home, session_id, &waiting_item(text), "The options are continue or stop.\nKIND: takeoff").await;
   }
 
   /// Records the settle cold read of the kept waiting item a second status set names.
@@ -1352,7 +1360,7 @@ mod tests {
       json!([{
         "text": "Pick a layout",
         "context": "The decision is active now. Options are continue or stop; continue is recommended.",
-        "link": null
+        "link": null, "kind": "takeoff"
       }])
     );
     assert_eq!(second["waiting"][0]["since_exact"], json!(true), "a new item starts at the set's time");
@@ -1667,6 +1675,7 @@ mod tests {
             "The decision is active now. Options are continue or stop; continue is recommended.".to_string(),
           ),
           link: None,
+          kind: None,
           since: None,
           since_exact: None,
         }],
@@ -1707,6 +1716,7 @@ mod tests {
 
   mod item_ids;
   mod login_waits;
+  mod waiting_kind;
 
   #[tokio::test]
   async fn the_status_read_omits_empty_waiting_closed_and_archived_descendants() {
@@ -1980,7 +1990,7 @@ mod tests {
     let item = json!({
       "text": "Review the directory",
       "context": "The directory lists the generated pages. Options are browse or wait; browse is recommended.",
-      "link": file_link(&directory),
+      "link": file_link(&directory), "kind": "takeoff",
     });
     let (status, _) = home
       .send(
@@ -1991,7 +2001,7 @@ mod tests {
           "name": "ask",
           "item": item.clone(),
           "backend": "synthetic-haiku",
-          "answer": "(1) Browse. (2) Wait.",
+          "answer": "(1) Browse. (2) Wait.\nKIND: takeoff",
         })),
       )
       .await;
@@ -2027,7 +2037,7 @@ mod tests {
         let mut item = json!({
           "text": "Decide",
           "context": "The choice is ready. Options are keep or change; keep is recommended.",
-          "link": null,
+          "link": null, "kind": "takeoff",
         });
         let (patch, expected_detail) = match field {
           "goal" => (json!({"goal": format!("Review {local_link}")}), Some(local_detail)),
@@ -2073,7 +2083,7 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     let item = json!({"text": "Pick a layout", "context": "The panel folds context.", "link": null});
-    let answer = "(1) Pick a layout.\n(2) NOT STATED.";
+    let answer = "(1) Pick a layout.\n(2) NOT STATED.\nKIND: takeoff";
 
     let response = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", answer)
       .await
@@ -2181,11 +2191,9 @@ mod tests {
     let bad_link = json!({
       "text": "Open the markdown source",
       "context": "The source is available now.",
-      "link": file_link(&markdown),
+      "link": file_link(&markdown), "kind": "takeoff",
     });
-    record_item_check(&home.features, &sid, cold_read::ASK, &bad_link, "synthetic-haiku", "The page is available.")
-      .await
-      .expect("the item cold read records");
+    record_ask(&home, &sid, &bad_link, "The page is available.\nKIND: takeoff").await;
     let before = stored(&home, &sid).await;
     let status_event_count = status_events(&home, &sid).len();
 
@@ -2216,9 +2224,7 @@ mod tests {
     let a = waiting_item("Keep the first action");
     let b = waiting_item("Repair the page link");
     for item in [&a, &b] {
-      record_item_check(&home.features, &sid, cold_read::ASK, item, "synthetic-haiku", "The step is approved.")
-        .await
-        .expect("the original grade records");
+      record_ask(&home, &sid, item, "The step is approved.\nKIND: takeoff").await;
     }
     set_status(&home.features, &sid, &json!({"now": "Running", "waiting": [&a, &b]}).to_string())
       .await
@@ -2228,7 +2234,7 @@ mod tests {
     let bad_b = json!({
       "text": b["text"],
       "context": b["context"],
-      "link": "relative/missing.html",
+      "link": "relative/missing.html", "kind": "takeoff",
     });
 
     let error = set_status(&home.features, &sid, &json!({"waiting": [&a, bad_b]}).to_string())
@@ -2244,11 +2250,9 @@ mod tests {
     let fixed_b = json!({
       "text": b["text"],
       "context": b["context"],
-      "link": "https://example.invalid/page",
+      "link": "https://example.invalid/page", "kind": "takeoff",
     });
-    record_item_check(&home.features, &sid, cold_read::ASK, &fixed_b, "synthetic-haiku", "The step is approved.")
-      .await
-      .expect("the corrected link gets a current cold read");
+    record_ask(&home, &sid, &fixed_b, "The step is approved.\nKIND: takeoff").await;
     check_kept_item(&home, &sid, "Keep the first action").await;
     let updated = set_status(&home.features, &sid, &json!({"waiting": [&a, &fixed_b]}).to_string())
       .await
@@ -2270,7 +2274,7 @@ mod tests {
     let item = json!({
       "text": "Review the patch",
       "context": "The patch is ready.",
-      "link": file_link(&source),
+      "link": file_link(&source), "kind": "takeoff",
     });
     let request = json!({"session_id": sid, "text": json!({"waiting": [item]}).to_string()});
     let before = stored(&home, &sid).await;
@@ -2301,7 +2305,7 @@ mod tests {
     let item = json!({
       "text": "Decide the sample size",
       "context": "The sweep costs $5 an hour. Options: 1k or 10k; 1k is recommended.",
-      "link": file_link(&page),
+      "link": file_link(&page), "kind": "takeoff",
     });
     let text = json!({"waiting": [item]}).to_string();
 
@@ -2311,9 +2315,10 @@ mod tests {
     assert_eq!(without_waiting, json!({"unread": []}));
     let before = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
     assert_eq!(before, json!({"unread": [item]}));
-    let digest = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "1k is recommended.")
-      .await
-      .expect("the ask check records");
+    let digest =
+      record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "1k is recommended.\nKIND: takeoff")
+        .await
+        .expect("the ask check records");
     assert_eq!(digest["item_sha256"], item_sha256(&parse_item(&item).unwrap()).unwrap());
     assert_eq!(
       unread_waiting(&home.features, &sid, &text).await.expect("the read item is not unread"),
@@ -2335,7 +2340,7 @@ mod tests {
     let sid = home.manager("session", None).await;
     let before = home.events(&sid);
 
-    let error = unread_waiting(&home.features, &sid, r#"{"waiting": [{"text": "Decide"}]}"#)
+    let error = unread_waiting(&home.features, &sid, r#"{"waiting": [{"text": "Decide", "kind": "takeoff"}]}"#)
       .await
       .expect_err("an item without context is refused");
 
@@ -2346,9 +2351,9 @@ mod tests {
   #[tokio::test]
   async fn a_status_set_requires_nonblank_context_and_a_matching_current_digest() {
     let without_context = [
-      json!({"text": "Approve the deploy"}),
-      json!({"text": "Approve the deploy", "context": null}),
-      json!({"text": "Approve the deploy", "context": " "}),
+      json!({"text": "Approve the deploy", "kind": "takeoff"}),
+      json!({"text": "Approve the deploy", "context": null, "kind": "takeoff"}),
+      json!({"text": "Approve the deploy", "context": " ", "kind": "takeoff"}),
     ];
     for raw in without_context {
       let home = Home::new();
@@ -2367,14 +2372,14 @@ mod tests {
     let item = json!({
       "text": "Approve the deploy",
       "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
-      "link": null,
+      "link": null, "kind": "takeoff",
     });
     let text = json!({"waiting": [item]}).to_string();
     let error = set_status(&home.features, &sid, &text).await.expect_err("an unread item is refused");
     assert!(matches!(error, WebReplyError::Refused { status: StatusCode::CONFLICT, .. }));
     assert!(status_events(&home, &sid).is_empty());
 
-    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended")
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended\nKIND: takeoff")
       .await
       .expect("the cold read records");
     let response = set_status(&home.features, &sid, &text).await.expect("the read item stores");
@@ -2383,7 +2388,7 @@ mod tests {
       json!([{
         "text": "Approve the deploy",
         "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
-        "link": null,
+        "link": null, "kind": "takeoff",
       }])
     );
     assert_eq!(stored(&home, &sid).await, without_echoes(&response));
@@ -2400,9 +2405,9 @@ mod tests {
     let item = json!({
       "text": "Approve the deploy",
       "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
-      "link": file_link(&page),
+      "link": file_link(&page), "kind": "takeoff",
     });
-    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended")
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended\nKIND: takeoff")
       .await
       .expect("the cold read records");
     fs::write(&page, "changed page").expect("the status page changes");
@@ -2537,7 +2542,7 @@ mod tests {
     json!({"waiting": [{
       "text": text,
       "context": "The line is active now. Options are continue or stop; continue is recommended.",
-      "link": link,
+      "link": link, "kind": "takeoff",
     }]})
     .to_string()
   }
@@ -2564,7 +2569,7 @@ mod tests {
         let mut item = json!({
           "text": "Decide plan 1",
           "context": "The plan waits. Options are approve or revise; approve is recommended.",
-          "link": null,
+          "link": null, "kind": "takeoff",
         });
         let plan_link = if field == "link" { file_link(&v9) } else { host_link(&v9) };
         item[field] = json!(plan_link);
@@ -2726,16 +2731,14 @@ mod tests {
     json!({
       "text": text,
       "context": "The line is active now. Options are continue or stop; continue is recommended.",
-      "link": link,
+      "link": link, "kind": "takeoff",
     })
   }
 
   /// Records a cold read of `item`, then stores the one-item status file that names it.
   /// Answers the stored status.
   async fn set_after_reads(home: &Home, session_id: &str, item: Value) -> Value {
-    record_item_check(&home.features, session_id, cold_read::ASK, &item, "synthetic-haiku", "continue is recommended.")
-      .await
-      .expect("the item cold read records");
+    record_ask(home, session_id, &item, "continue is recommended.\nKIND: takeoff").await;
     record_item_check(
       &home.features,
       session_id,
@@ -2974,7 +2977,7 @@ mod tests {
     let unread_patch = json!({"waiting": [waiting_item("Approve merge")]}).to_string();
     let dead_link_patch = json!({
       "now": "Waiting",
-      "waiting": [{"text": "Review [missing](artifacts/missing.html)", "context": "Ready now."}],
+      "waiting": [{"text": "Review [missing](artifacts/missing.html)", "context": "Ready now.", "kind": "takeoff"}],
     })
     .to_string();
 
@@ -3049,9 +3052,7 @@ mod tests {
         unread_waiting(&home.features, sid, &payload).await.expect("unread checks"),
         json!({"unread": [item]})
       );
-      record_item_check(&home.features, sid, cold_read::ASK, &item, "synthetic-haiku", "continue is recommended.")
-        .await
-        .expect("the waiting item cold read records");
+      record_ask(&home, sid, &item, "continue is recommended.\nKIND: takeoff").await;
       let saved = set_status(&home.features, sid, &payload).await.expect("waiting stores");
 
       assert_eq!(without_item_times(&saved["waiting"]), json!([item]));
@@ -3084,9 +3085,7 @@ mod tests {
 
   /// Stores the one waiting item under test with its ask record, then answers the status the session stores.
   async fn store_one_item(home: &Home, session_id: &str, item: &Value) {
-    record_item_check(&home.features, session_id, cold_read::ASK, item, "synthetic-haiku", "The item is ready.")
-      .await
-      .expect("the item cold read records");
+    record_ask(home, session_id, item, "The item is ready.\nKIND: takeoff").await;
     set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string()).await.expect("the item stores");
   }
 
@@ -3462,9 +3461,7 @@ mod tests {
     )
     .await;
     let item = waiting_item("Decide the layout");
-    record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", "The item is ready.")
-      .await
-      .expect("the item cold read records");
+    record_ask(&home, &sid, &item, "The item is ready.\nKIND: takeoff").await;
     set_status(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string()).await.expect("the item stores");
     home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");
     home

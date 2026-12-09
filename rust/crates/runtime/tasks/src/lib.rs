@@ -9,6 +9,7 @@ mod boot_marker;
 pub mod branch_delivery;
 pub mod cold_read;
 pub mod cold_read_answer;
+pub mod cold_read_boundaries;
 mod cold_read_format;
 pub mod cold_read_opening;
 pub mod cold_read_optional;

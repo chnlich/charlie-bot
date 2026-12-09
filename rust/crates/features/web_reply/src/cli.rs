@@ -26,7 +26,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_optional};
+use charliebot_tasks::{cold_read, cold_read_answer, cold_read_boundaries, cold_read_optional};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
@@ -293,13 +293,15 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       .expect("the ask row is registered")
       .prompt_pair(&host.repo_root)
       .map_err(anyhow_exit)?;
+    let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
     for item in unread {
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
         None => None,
         Some(path) => Some(files::read_text_mode(&path)?),
       };
-      let probe_prompt = cold_read::ask_probe_input(item, linked_page.as_deref(), &questions).map_err(anyhow_exit)?;
+      let probe_prompt =
+        cold_read::ask_probe_input(item, linked_page.as_deref(), &boundaries, &questions).map_err(anyhow_exit)?;
       let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
@@ -667,7 +669,7 @@ fn remaining_lines(remaining: &Value) -> Result<Vec<String>, CliExit> {
   Ok(lines)
 }
 
-/// The item line, its `since` and `since_exact` lines, and its context when one is stored, indented below.
+/// The item line, its `since` and `since_exact` lines, its kind and its context when one is stored, indented below.
 fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
   let mut lines = vec![
     item_line(item)?,
@@ -675,8 +677,15 @@ fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
     format!("  since: {}", text_repr::value_str(field(item, "since")?)),
     format!("  since_exact: {}", text_repr::json_dumps(field(item, "since_exact")?, &text_repr::DEFAULT_JSON)),
   ];
+  lines.extend(kind_line(item));
   lines.extend(context_lines(item));
   Ok(lines)
+}
+
+/// The item's kind, indented below it. A stored legacy item holds none and prints no line.
+fn kind_line(item: &Value) -> Option<String> {
+  let kind = item.get("kind").filter(|kind| !kind.is_null())?;
+  Some(format!("  kind: {}", text_repr::value_str(kind)))
 }
 
 /// A derived item's lines: its text, its start time and its context. The server gives a derived item no `since_exact`.

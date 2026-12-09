@@ -77,13 +77,16 @@ fn normalize_web_status(value: &mut Value) -> bool {
   let Some(items) = waiting.as_array_mut() else { return false };
   for item in items {
     let Some(item) = item.as_object_mut() else { return false };
-    if item.keys().any(|name| !["text", "context", "link", "since", "since_exact"].contains(&name.as_str())) {
+    if item.keys().any(|name| !["text", "context", "link", "kind", "since", "since_exact"].contains(&name.as_str())) {
       return false;
     }
     if !item.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) {
       return false;
     }
     if item.get("link").is_some_and(|link| !link.is_null() && !link.is_string()) {
+      return false;
+    }
+    if item.get("kind").is_some_and(|kind| !kind.is_null() && !kind.is_string()) {
       return false;
     }
     match item.get("context") {

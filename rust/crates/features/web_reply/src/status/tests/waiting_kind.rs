@@ -1,0 +1,172 @@
+//! The Waiting on you kind tests: a status set refuses an item whose declared kind is not user-only or is missing, and
+//! an item whose cold read judges another kind than the declared one or a kind that is not user-only. It stores each
+//! user-only item that its cold read judges the same. The helpers they share are in the status tests module.
+
+use std::time::Duration;
+
+use super::*;
+use crate::test_support::{StubCheck, set_login_rows, set_stub_check};
+use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
+
+const RANCHER_LINK: &str = "/host-auth#login:rancher";
+
+#[tokio::test]
+async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_the_user_only_kinds() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let wording = json!({
+    "text": "Pick the heading wording",
+    "context": "Both headings read the same. Options: 'Ship panel' or 'Release panel'; 'Ship panel' is recommended.",
+    "link": null,
+    "kind": "wording_choice",
+  });
+  let text = json!({"waiting": [waiting_item("Deploy the release"), wording]}).to_string();
+
+  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+
+  assert!(refusal.contains("waiting.1") && refusal.contains("\"wording_choice\""), "{refusal}");
+  assert!(!refusal.contains("waiting.0"), "{refusal}");
+  for kind in ["takeoff", "user_action", "review", "open_cause"] {
+    assert!(refusal.contains(kind), "{refusal}");
+  }
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_status_set_refuses_an_item_with_no_kind_and_says_it_has_none() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let no_kind = json!({
+    "text": "Pick the heading wording",
+    "context": "Both headings read the same. 'Ship panel' is recommended.",
+    "link": null,
+  });
+
+  let refusal =
+    detail(set_status(&home.features, &sid, &json!({"waiting": [no_kind]}).to_string()).await.expect_err("refused"));
+
+  assert!(refusal.contains("waiting.0") && refusal.contains("has no kind"), "{refusal}");
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_takeoff_item_whose_cold_read_judges_a_reversible_wording_choice_is_refused() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let wording = json!({
+    "text": "Pick the heading wording",
+    "context": "Both headings read the same. Options: 'Ship panel' or 'Release panel'; 'Ship panel' is recommended.",
+    "link": null,
+    "kind": "takeoff",
+  });
+  let answer = "Both headings read the same, so the choice is a wording choice.\nKIND: other";
+  record_item_check(&home.features, &sid, cold_read::ASK, &wording, "synthetic-haiku", answer)
+    .await
+    .expect("the item's cold read records");
+
+  let text = json!({"waiting": [wording]}).to_string();
+  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+
+  assert!(
+    refusal.contains("waiting.0") && refusal.contains("\"takeoff\"") && refusal.contains("\"other\""),
+    "{refusal}"
+  );
+  for kind in ["takeoff", "user_action", "review", "open_cause"] {
+    assert!(refusal.contains(kind), "{refusal}");
+  }
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_review_item_whose_cold_read_judges_another_user_only_kind_is_refused_and_names_both() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let review = json!({
+    "text": "Review the panel",
+    "context": "The panel demo is ready. Options are accept or change; accept is recommended.",
+    "link": null,
+    "kind": "review",
+  });
+  let answer = "The panel is ready for the user to check.\nKIND: user_action";
+  record_item_check(&home.features, &sid, cold_read::ASK, &review, "synthetic-haiku", answer)
+    .await
+    .expect("the item's cold read records");
+
+  let text = json!({"waiting": [review]}).to_string();
+  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+
+  assert!(refusal.contains("\"review\"") && refusal.contains("\"user_action\""), "{refusal}");
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_cold_read_that_names_no_single_kind_is_refused_and_records_nothing() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let before = home.events(&sid);
+  let item = waiting_item("Deploy the release");
+
+  for answer in ["Deploy is recommended.", "KIND: takeoff\nKIND: review", "KIND: wording_choice"] {
+    let error = record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
+      .await
+      .expect_err("the answer names no single kind");
+
+    assert!(detail(error).contains("KIND:"), "{answer:?}");
+  }
+  assert_eq!(home.events(&sid), before);
+}
+
+#[tokio::test]
+async fn a_status_set_stores_a_host_login_item_a_take_off_item_and_a_review_item_with_their_kinds() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let row = HostLoginRow {
+    name: "rancher".to_string(),
+    alias: Some("rancher".to_string()),
+    state: RowState::NeedsUser,
+    detail: "Synthetic check output".to_string(),
+    approved_at: None,
+  };
+  set_login_rows(&home.root(), vec![row]);
+  let answer = Some((RowState::NeedsUser, Finding::Check { exit: Some(1) }));
+  let check = StubCheck { answer, delay: Duration::ZERO };
+  set_stub_check(&home.root(), "rancher", check);
+  let login = json!({
+    "text": "Approve the rancher login",
+    "context": "The rancher login waits for the user's approval. Approve it to continue.",
+    "link": RANCHER_LINK,
+    "kind": "user_action",
+  });
+  let takeoff = json!({
+    "text": "Deploy the release",
+    "context": "The deploy is a high-consequence step. Options are deploy now or wait; wait is recommended.",
+    "link": null,
+    "kind": "takeoff",
+  });
+  let review = json!({
+    "text": "Review the panel",
+    "context": "The panel demo is ready. Options are accept or change; accept is recommended.",
+    "link": null,
+    "kind": "review",
+  });
+  for (item, kind) in [(&login, "user_action"), (&takeoff, "takeoff"), (&review, "review")] {
+    let answer = format!("The item waits for the user.\nKIND: {kind}");
+    record_item_check(&home.features, &sid, cold_read::ASK, item, "synthetic-haiku", &answer)
+      .await
+      .expect("the item's cold read records");
+  }
+
+  set_status(&home.features, &sid, &json!({"waiting": [login, takeoff, review]}).to_string())
+    .await
+    .expect("the user-only items store");
+
+  let kinds: Vec<Value> = stored(&home, &sid).await["waiting"]
+    .as_array()
+    .expect("a stored waiting list")
+    .iter()
+    .map(|item| item["kind"].clone())
+    .collect();
+  assert_eq!(kinds, [json!("user_action"), json!("takeoff"), json!("review")]);
+}

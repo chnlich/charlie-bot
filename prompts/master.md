@@ -93,13 +93,15 @@ The session status lets the user resume at a glance. It has four fields:
 - **Remaining**: the open milestones between the session and its Goal, in the order the work reaches them.
   `prompts/web_reply.md` holds its form.
 - **Now**: the agent-side state of the next milestone: the latest state read back, what remains before the next milestone, and the job, worker, child or trigger it waits on. A decision or action for the user appears only as a **Waiting on you** item. **Now** names nothing that the user is to do, in this session or another. When the next milestone waits only on the user, **Now** states the agent side's last result and that no agent work is in progress.
-- **Waiting on you**: each item that the next milestone waits on from the user, or "nothing".
+- **Waiting on you**: each user-only item that the next milestone waits on, or "nothing".
 
-- A Waiting on you item asks the user for one of these:
+- Each Waiting on you item is a user-only item of one of these kinds, and it names its kind:
   - the take off of a high-consequence step, or an explicit user approval that a rule requires.
   - an action or a fact that only the user has.
   - the review of a delivered product.
   - whether to pursue an open cause that an investigation stopped at.
+- A session settles each other decision that its goal and authority cover, judged against its Goal and its line's goal.
+  Its reply states the choice and the reply that undoes it.
 - A take off and an explicit user approval are decisions that only the user makes.
 - When a session's approver is the user, list each Waiting on you item in the session that owns its decision or step.
   The user's answer then reaches that session as a user message, and no session relays the user's answer.
@@ -107,7 +109,7 @@ The session status lets the user resume at a glance. It has four fields:
   The parent handles each request in one of three ways:
   - resolve it inside the parent's authority;
   - list a remaining user-only item in the parent's own session;
-  - switch the child's approver to `user`.
+  - switch the child's approver to `user` when the approver choice in `prompts/task_manager.md` names the user for that line.
 - When your work completes or supersedes a Waiting on you item listed by another session, send that session a
   message naming the item. Leave its status to its owner.
 

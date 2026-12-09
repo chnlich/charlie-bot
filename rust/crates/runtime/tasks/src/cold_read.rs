@@ -301,14 +301,21 @@ pub fn probe_input(page_text: &str, questions: &str, trigger: &str) -> anyhow::R
 }
 
 /// The ask probe's whole input: the item JSON, the host-served page text as `sanitize_page_source` prepares it and its
-/// VISIBLE TEXT block when there is a page, then the questions (`ask_probe_input`), joined by blank lines.
-pub fn ask_probe_input(item: &Value, linked_page: Option<&str>, questions: &str) -> anyhow::Result<String> {
+/// VISIBLE TEXT block when there is a page, the ACTION BOUNDARIES block (`cold_read_boundaries`), then the questions
+/// (`ask_probe_input`), joined by blank lines.
+pub fn ask_probe_input(
+  item: &Value,
+  linked_page: Option<&str>,
+  boundaries: &str,
+  questions: &str,
+) -> anyhow::Result<String> {
   let mut pieces = vec![text_repr::json_dumps(item, &ITEM_JSON)];
   if let Some(page) = linked_page {
     let source = sanitize_page_source(page);
     pieces.push(source.to_string());
     pieces.push(format!("{VISIBLE_TEXT_HEADER}\n{}", visible_text(&source)?));
   }
+  pieces.push(boundaries.to_string());
   pieces.push(questions.to_string());
   Ok(pieces.join("\n\n"))
 }
@@ -702,7 +709,7 @@ mod tests {
   #[test]
   fn ask_probe_input_strips_the_linked_pages_style_and_svg_geometry() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(STYLED_PAGE), "questions").unwrap();
+    let input = ask_probe_input(&item, Some(STYLED_PAGE), "boundaries", "questions").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
     assert!(!source.contains("color:red") && !source.contains("<rect"), "{source}");
@@ -713,11 +720,11 @@ mod tests {
   #[test]
   fn ask_probe_input_carries_the_linked_pages_visible_text_block_and_the_questions() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(FOLDED_PAGE), "questions").unwrap();
+    let input = ask_probe_input(&item, Some(FOLDED_PAGE), "boundaries", "questions").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("Folded body."), "{source}");
     assert!(!rest.contains("Folded body."), "{rest}");
-    let without_page = ask_probe_input(&item, None, "questions").unwrap();
+    let without_page = ask_probe_input(&item, None, "boundaries", "questions").unwrap();
     assert!(!without_page.contains(VISIBLE_TEXT_HEADER), "{without_page}");
     assert!(without_page.ends_with("\n\nquestions"), "{without_page}");
   }
@@ -751,7 +758,7 @@ mod tests {
   fn ask_probe_input_omits_an_inline_image_in_the_linked_page() {
     let page = page_with_inline_png(64 * 1024);
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(&page), "questions").unwrap();
+    let input = ask_probe_input(&item, Some(&page), "boundaries", "questions").unwrap();
     assert!(input.len() < 50 * 1024, "the ask probe input is {} bytes", input.len());
     assert!(input.contains("The monitor line chart"), "{input}");
     assert!(input.contains(INLINE_PNG_PLACEHOLDER), "{input}");

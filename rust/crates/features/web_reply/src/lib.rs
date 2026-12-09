@@ -29,6 +29,7 @@ mod status_record;
 mod taste_delivery;
 mod turn_contribution;
 mod waiting_id;
+mod waiting_kind;
 
 pub use entry::register;
 pub use reply::visible_reply_chars;
@@ -113,6 +114,7 @@ mod tests {
       "text": "Approve the deploy",
       "context": "The release is ready. Options are deploy or wait; deploy is recommended.",
       "link": null,
+      "kind": "takeoff",
     });
     let status_text = json!({"waiting": [item.clone()]}).to_string();
     let unread_body = json!({"session_id": sid, "text": status_text});
@@ -129,7 +131,7 @@ mod tests {
           "name": "ask",
           "item": item.clone(),
           "backend": "haiku",
-          "answer": "Deploy.",
+          "answer": "Deploy.\nKIND: takeoff",
         })),
       )
       .await;
@@ -167,7 +169,7 @@ mod tests {
     assert_eq!(ask_checks.len(), 1);
     assert_eq!(ask_checks[0]["name"], "ask");
     assert_eq!(ask_checks[0]["backend"], "haiku");
-    assert_eq!(ask_checks[0]["answer"], "Deploy.");
+    assert_eq!(ask_checks[0]["answer"], "Deploy.\nKIND: takeoff");
   }
 
   #[tokio::test]
@@ -335,6 +337,7 @@ mod tests {
       "text": "Approve the deploy",
       "context": "The release is ready. Options are deploy or wait; deploy is recommended.",
       "link": null,
+      "kind": "takeoff",
     });
     let status_text = json!({"waiting": [item.clone()]}).to_string();
 
@@ -350,7 +353,13 @@ mod tests {
       .send(
         Method::POST,
         "/api/internal/web/cold-read-check",
-        Some(json!({"session_id": sid, "name": "ask", "item": item.clone(), "backend": "haiku", "answer": "Deploy."})),
+        Some(json!({
+          "session_id": sid,
+          "name": "ask",
+          "item": item.clone(),
+          "backend": "haiku",
+          "answer": "Deploy.\nKIND: takeoff",
+        })),
       )
       .await;
     assert_eq!(status, StatusCode::OK);

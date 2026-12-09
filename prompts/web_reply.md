@@ -72,6 +72,7 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - Keep each web reply under 500 characters. A markdown link counts as its label.
 - Write an optional review, and a default that proceeds without a reply, into the web reply.
 - `charliebot web status set` refuses each Waiting on you item whose `text` or `context` cold-reads as optional or as proceeding by default without a reply.
+- `charliebot web status set` refuses each Waiting on you item whose `kind` is missing or is not a user-only kind, and each item whose cold read judges another kind.
 - When a Waiting on you item asks the user to complete a host login, set its link to `/host-auth#login:<name>` for that configured login row. `charliebot web status set` refuses:
   - a bare `/host-auth` link;
   - an unknown login name;
@@ -84,9 +85,9 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - Write your messages without the status block. The Status view is the one home of the session status.
 - Put the decisions and actions that one user reply settles into one Waiting on you item.
 - The high-consequence steps that one take off settles form one Waiting on you item.
-- When a plan trade-off is a reversible design choice, take its recommendation and keep only high-consequence steps
-  in Waiting on you; when an active row settles a reversible question under Action Boundaries in `prompts/master.md`,
-  apply that rule directly.
+- When a plan trade-off is a reversible design choice, take its recommendation and keep it out of Waiting on you;
+  when an active row settles a reversible question under Action Boundaries in `prompts/master.md`, apply that rule
+  directly.
 - Name that default or chosen option, the matching `T<id>` when a precedent applies, and the reply that undoes the
   choice in the web reply.
 - When a decision needs a separate reply, give it its own Waiting on you item.
@@ -149,13 +150,17 @@ Remaining lists the open milestones between the session and its Goal, so the use
   Each field that the file leaves out keeps its stored value.
 - The JSON object takes any of the keys `goal`, `now`, `waiting` and `remaining`.
 - `remaining` is a list of strings, one per open milestone.
-- `waiting` is a list of objects with the keys `text`, `context` and `link`.
+- `waiting` is a list of objects with the keys `text`, `context`, `link` and `kind`.
+- `kind` is one user-only kind of the Status Block in `prompts/master.md`: `takeoff`, `user_action`, `review` or
+  `open_cause`.
 - When the file holds `waiting` or `remaining`, run `charliebot web status show` right before you write the file, and write the
   whole list from it: each item that stays, and each new or changed item. Each set replaces the whole list.
 - Then run `charliebot web status set --file <path>`.
 - The command refuses a link to an older version of a plan, or to a closed plan, and names the newest file.
 - The command refuses a non-empty `waiting` list when the session's approver is its parent node (HTTP 409) and stores nothing;
   clearing legacy items with `"waiting": []` remains allowed.
+- The command refuses a `waiting` list that holds an item whose `kind` is missing or is not a user-only kind, or whose
+  cold read judges another kind; it names the kind it found and stores nothing.
 - The command cold-reads each remaining Waiting on you item and its linked page, and prints each restatement
   without storing.
 - When the file changes **Now**, the command cold-reads the new **Now** text alone and prints each part that names

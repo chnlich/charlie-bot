@@ -4,8 +4,11 @@
 //! name of the quarantine directory beside the worktrees, the name of a checkout's git metadata entry, and the name of
 //! the remote that a clone fetches from and pushes to, with the spellings built from it.
 
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+#[cfg(feature = "test-hooks")]
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -52,7 +55,7 @@ const GIT_PROGRAM: &str = "git";
 // Test hook (`test-hooks` feature, dev-dependency only): the git program override routes every spawn of this module
 // through a test's `/bin/sh` script. Production builds spawn plain `git`.
 #[cfg(feature = "test-hooks")]
-static GIT_PROGRAM_OVERRIDE: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
+static GIT_PROGRAM_OVERRIDE: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
 
 /// The git program this module spawns, with the arguments prepended before its own.
 #[cfg(feature = "test-hooks")]
@@ -109,7 +112,7 @@ pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String>
     return None;
   }
   let mut stdout = String::new();
-  std::io::Read::read_to_string(&mut child.stdout.take()?, &mut stdout).ok()?;
+  Read::read_to_string(&mut child.stdout.take()?, &mut stdout).ok()?;
   let trimmed = stdout.trim();
   if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
@@ -117,7 +120,7 @@ pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String>
 /// The exit status and both captured streams of `git <args>` run in `repo_root`, with `env` set and no timeout. A spawn
 /// failure is the error. A nonzero exit is not: the caller reads the status and words its own failure. The directory
 /// goes in with `-C`, so a missing directory reaches the caller as a failed status that git reports.
-pub fn output(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
+pub fn output(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<Output> {
   let (program, prefix_args) = git_program();
   Command::new(program).args(prefix_args).arg("-C").arg(repo_root).args(args).envs(env.iter().copied()).output()
 }
@@ -156,7 +159,7 @@ pub async fn output_within(
     let mut child_stdin = child_stdin.expect("git stdin is piped when input is present");
     match child_stdin.write_all(&bytes).await {
       Ok(()) => Ok(()),
-      Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+      Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
       Err(error) => Err(error),
     }
   };

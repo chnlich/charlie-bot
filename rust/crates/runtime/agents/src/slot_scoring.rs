@@ -5,13 +5,8 @@
 
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::account_usage::{AccountUsageReading, QuotaWindowReading};
+use charliebot_registry::usage::{FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
 use time::Duration;
-
-/// The window length of a five-hour quota, in minutes. The herd reservation falls on this window.
-pub const FIVE_HOUR_WINDOW_MINUTES: u32 = 300;
-
-/// The window length of a weekly quota, in minutes. A login's score weighs this window.
-pub const WEEKLY_WINDOW_MINUTES: u32 = 10_080;
 
 /// The remaining share at or below which a login is near full: the 90% warning line.
 pub const NEAR_FULL_REMAINING: f64 = 0.10;
@@ -81,7 +76,8 @@ pub fn headroom(reading: Option<&AccountUsageReading>, reserved: f64) -> Headroo
   for window in windows {
     let remaining = 1.0 - window.utilization;
     raw = raw.min(remaining);
-    let held = if window.window_minutes == Some(FIVE_HOUR_WINDOW_MINUTES) { reserved } else { 0.0 };
+    // The herd reservation falls on the five-hour window.
+    let held = if window.window_minutes.map(u64::from) == Some(FIVE_HOUR_WINDOW_MINUTES) { reserved } else { 0.0 };
     let after = remaining - held;
     if after < effective {
       effective = after;
@@ -104,7 +100,7 @@ pub fn measured(reading: Option<&AccountUsageReading>) -> bool {
 
 /// The login's weekly window: the account-wide one when the reading has it, else any weekly one.
 fn weekly_window(reading: &AccountUsageReading) -> Option<&QuotaWindowReading> {
-  let weekly = |window: &&QuotaWindowReading| window.window_minutes == Some(WEEKLY_WINDOW_MINUTES);
+  let weekly = |window: &&QuotaWindowReading| window.window_minutes.map(i64::from) == Some(WEEKLY_WINDOW_MINUTES);
   reading
     .windows
     .iter()

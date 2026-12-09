@@ -14,6 +14,8 @@ import {
   beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
   matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
+import { USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
+import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
 // The read event that carries the encoded body bytes when a content coding applies.
@@ -38,7 +40,8 @@ function constantOf(netlog, group, name) {
 }
 
 // Every URL request of the netlog, with its source id, its href, its span in milliseconds, its request type, its
-// method, its HTTP status, its media type and its body bytes. The request type and the method are undefined when the
+// method, its HTTP status, its media type, its body bytes and the lowercase names of the request headers it sent
+// (sendHeaderNames, from its send-headers events). The request type and the method are undefined when the
 // netlog has no start event for the request. The status and the media type are null when the answer has no response
 // headers. The body bytes are the encoded bytes the network delivered: the netlog logs them as
 // URL_REQUEST_JOB_BYTES_READ when a content coding applies, and as URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the
@@ -53,6 +56,8 @@ export function requestsOf(netlog) {
   const headers = eventType('HTTP_TRANSACTION_READ_RESPONSE_HEADERS');
   const codedRead = eventType(CODED_READ_EVENT);
   const filteredRead = eventType('URL_REQUEST_JOB_FILTERED_BYTES_READ');
+  // The send-headers types are looked up only when part 1 is on, so a netlog without them reads as before with it off.
+  const sendHeaders = USE_PRELOAD_LEG_EXCLUSION ? sendHeaderTypesOf(netlog) : new Set();
   const bySource = new Map();
   for (const event of netlog.events) {
     if (event.source.type !== sourceType) {
@@ -62,7 +67,7 @@ export function requestsOf(netlog) {
     if (request === undefined) {
       request = {
         sourceId: event.source.id, href: null, begin: null, end: null, requestType: undefined, method: undefined,
-        status: null, mediaType: null, codedBytes: 0, hasCoded: false, filteredBytes: 0,
+        status: null, mediaType: null, codedBytes: 0, hasCoded: false, filteredBytes: 0, sendHeaderNames: new Set(),
       };
       bySource.set(event.source.id, request);
     }
@@ -86,6 +91,8 @@ export function requestsOf(netlog) {
       request.codedBytes += event.params.byte_count;
     } else if (event.type === filteredRead) {
       request.filteredBytes += event.params.byte_count;
+    } else if (sendHeaders.has(event.type)) {
+      for (const line of event.params.headers) request.sendHeaderNames.add(headerNameOf(line));
     }
   }
   return [...bySource.values()].filter((request) => request.href !== null);

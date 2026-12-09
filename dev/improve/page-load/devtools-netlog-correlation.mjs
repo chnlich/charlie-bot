@@ -7,14 +7,17 @@
 // A DevTools request pairs with a NetLog request through its candidates: the NetLog requests with its URL and its
 // method whose first event starts no earlier than the DevTools start minus the pairing tolerance, and no later than the
 // DevTools end plus the pairing tolerance, with DevTools times corrected by the navigation's clock offset. A candidate
-// also starts before the next navigation starts, when there is a next navigation. A DevTools request of its
-// navigation's own loader with no end event refuses the load; a request of another loader is excluded and never pairs
-// (isOwnLoader). One candidate pairs whatever its corrected difference. Two or more candidates pair when exactly one of
-// them has a corrected difference below the pairing tolerance. When none or several are below it, the navigation's
-// DevTools requests with the same URL and method pair with their NetLog candidates in start order, if the counts are
-// equal and every ordered pair is below the pairing tolerance; any other case refuses the load.
+// also starts before the next navigation starts, when there is a next navigation. A navigation-preload leg is never a
+// candidate, and a zero-candidate document that the service worker answered is accepted as a cached answer
+// (pairing-rule.mjs). A DevTools request of its navigation's own loader with no end event refuses the load; a request
+// of another loader is excluded and never pairs (isOwnLoader). One candidate pairs whatever its corrected difference.
+// Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
+// none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
+// candidates in start order, if the counts are equal and every ordered pair is below the pairing tolerance; any other
+// case refuses the load.
 
 import { median } from './statistics.mjs';
+import { isPreloadLeg, isServiceWorkerDocumentAnswer } from './pairing-rule.mjs';
 
 export const STATUS_PATH = '/api/sessions/status';
 // The clock tolerance: the largest navigation clock offset that the clock check accepts, in ms. Host3 calibration
@@ -188,22 +191,28 @@ function netlogEndOf(devtoolsRequest, clock) {
 
 // The candidates of a DevTools request: the NetLog requests with its URL and its method whose first event starts no
 // earlier than its DevTools start minus the pairing tolerance, starts before the next navigation starts, and starts no
-// later than its DevTools end plus the pairing tolerance. `clock` is the DevTools request's navigation clock.
+// later than its DevTools end plus the pairing tolerance. A navigation-preload leg is never a candidate
+// (pairing-rule.mjs). `clock` is the DevTools request's navigation clock.
 export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
   const latestBegin = netlogEndOf(devtoolsRequest, clock) + PAIRING_TOLERANCE_MS;
   return netlogRequests.filter((request) => request.href === devtoolsRequest.href
     && request.method === devtoolsRequest.method
+    && !isPreloadLeg(request)
     && beginsBeforeNextNavigation(request, clock)
     && request.begin <= latestBegin
     && startDifferenceOf(request, devtoolsRequest, clock).correctedMs >= -PAIRING_TOLERANCE_MS);
 }
 
 // The pairing of a DevTools request: the NetLog request it pairs with, or null when it has no candidate, and the number
-// of its candidates. `trace` is the DevTools trace of the request's navigation, which gives the start-order pairing its
-// group when the close rule cannot decide the request.
+// of its candidates. A zero-candidate request that the service worker answered is accepted as a cached answer: it has
+// `cachedAnswer: true` and no NetLog request (pairing-rule.mjs). `trace` is the DevTools trace of the request's
+// navigation, which gives the start-order pairing its group when the close rule cannot decide the request.
 export function pairingOf(devtoolsRequest, netlogRequests, clock, trace) {
   const candidates = candidatesOf(devtoolsRequest, netlogRequests, clock);
   if (candidates.length === 0) {
+    if (isServiceWorkerDocumentAnswer(devtoolsRequest, trace)) {
+      return { netlogRequest: null, candidateCount: 0, cachedAnswer: true };
+    }
     return { netlogRequest: null, candidateCount: 0 };
   }
   if (candidates.length === 1) {

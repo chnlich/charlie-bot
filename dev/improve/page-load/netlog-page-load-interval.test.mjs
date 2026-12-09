@@ -24,7 +24,8 @@ import { readPageSamples } from './pageloads.mjs';
 const ORIGIN = 'https://localhost:8443';
 const FIXTURE = fileURLToPath(new URL('./fixtures/netlog/cold-load.netlog.json.gz', import.meta.url));
 
-// The constants table that the netlog carries, with the names the module looks up and small numbers for them.
+// The constants table that the netlog carries, with the names the module looks up and small numbers for them. The two
+// send-headers names carry the values that Chrome's own table gives them (fixtures/netlog/cold-load.netlog.json.gz).
 const CONSTANTS = {
   logEventTypes: {
     REQUEST_ALIVE: 1,
@@ -32,6 +33,8 @@ const CONSTANTS = {
     URL_REQUEST_JOB_BYTES_READ: 3,
     URL_REQUEST_JOB_FILTERED_BYTES_READ: 4,
     URL_REQUEST_START_JOB: 6,
+    HTTP_TRANSACTION_SEND_REQUEST_HEADERS: 240,
+    HTTP_TRANSACTION_HTTP2_SEND_REQUEST_HEADERS: 242,
   },
   logSourceType: { URL_REQUEST: 5 },
   logEventPhase: { PHASE_NONE: 0, PHASE_BEGIN: 1, PHASE_END: 2 },
@@ -766,7 +769,7 @@ const aloneIn = (devtoolsRequest) => ({ requests: [devtoolsRequest] });
 // 2.143 ms.
 test('a 2.684 ms raw start difference pairs at 2.143 ms once its 0.541 ms navigation offset is removed', () => {
   const clock = { offsetMs: 0.541, nextNetlogStartMs: null };
-  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 5314841056 };
+  const netlogRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 5314841056 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 5314841053.316, endMs: 5314841100 };
   const difference = startDifferenceOf(netlogRequest, devtoolsRequest, clock);
   assert.equal(roundedMs(difference.rawMs), 2.684);
@@ -784,8 +787,8 @@ const CRON_URL = 'https://localhost/api/cron/tasks';
 test('a unique candidate at 7.694 ms corrected pairs with its NetLog source (fixture a)', () => {
   const clock = { offsetMs: 0.011, nextNetlogStartMs: null };
   const devtoolsRequest = { href: CRON_URL, method: GET, startMs: 5322078390.295, endMs: 5322078715.539 };
-  const earlier = { sourceId: 136, href: CRON_URL, method: GET, begin: 5322066447 };
-  const candidate = { sourceId: 225, href: CRON_URL, method: GET, begin: 5322078398 };
+  const earlier = { sendHeaderNames: new Set(), sourceId: 136, href: CRON_URL, method: GET, begin: 5322066447 };
+  const candidate = { sendHeaderNames: new Set(), sourceId: 225, href: CRON_URL, method: GET, begin: 5322078398 };
   const pairing = pairingOf(devtoolsRequest, [earlier, candidate], clock, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 1);
   assert.equal(pairing.netlogRequest, candidate);
@@ -797,8 +800,8 @@ test('a unique candidate at 7.694 ms corrected pairs with its NetLog source (fix
 test('a unique candidate at 9.819 ms corrected pairs (fixture b)', () => {
   const clock = { offsetMs: 0.335, nextNetlogStartMs: null };
   const devtoolsRequest = { href: LATE_URL, method: GET, startMs: 5306177863.846, endMs: 5306178190 };
-  const earlier = { sourceId: 1, href: LATE_URL, method: GET, begin: 5306165920 };
-  const candidate = { sourceId: 2, href: LATE_URL, method: GET, begin: 5306177874 };
+  const earlier = { sendHeaderNames: new Set(), sourceId: 1, href: LATE_URL, method: GET, begin: 5306165920 };
+  const candidate = { sendHeaderNames: new Set(), sourceId: 2, href: LATE_URL, method: GET, begin: 5306177874 };
   const pairing = pairingOf(devtoolsRequest, [earlier, candidate], clock, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 1);
   assert.equal(pairing.netlogRequest, candidate);
@@ -809,8 +812,8 @@ test('a unique candidate at 9.819 ms corrected pairs (fixture b)', () => {
 // about 8 ms.
 test('a corrected start difference of 2.999 ms is close and pairs (boundary fixture C)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.501, endMs: 1100 };
-  const close = { href: MATCHED_URL, method: GET, begin: 1005 };
-  const far = { href: MATCHED_URL, method: GET, begin: 1010 };
+  const close = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1005 };
+  const far = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1010 };
   assert.equal(roundedMs(startDifferenceOf(close, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
   assert.equal(pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK, aloneIn(devtoolsRequest)).netlogRequest, close);
 });
@@ -820,7 +823,7 @@ test('a corrected start difference of 2.999 ms is close and pairs (boundary fixt
 test('a candidate that starts exactly 3.000 ms before the DevTools start is a candidate (boundary fixture D)', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
-  const edge = { href: MATCHED_URL, method: GET, begin: 1007 };
+  const edge = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1007 };
   assert.equal(startDifferenceOf(edge, devtoolsRequest, clock).correctedMs, -3);
   assert.equal(pairingOf(devtoolsRequest, [edge], clock, aloneIn(devtoolsRequest)).netlogRequest, edge);
 });
@@ -829,12 +832,12 @@ test('a candidate that starts exactly 3.000 ms before the DevTools start is a ca
 test('a request that begins at the next navigation start is not a candidate', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: 1020 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
-  const next = { href: MATCHED_URL, method: GET, begin: 1020 };
+  const next = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1020 };
   assert.equal(pairingOf(devtoolsRequest, [next], clock, aloneIn(devtoolsRequest)).candidateCount, 0);
 });
 
 test('the NetLog side lists a DevTools request at exactly 3.000 ms with its candidate count', () => {
-  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1005 };
+  const netlogRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1005 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const correlation = {
     netlogRequests: [netlogRequest],
@@ -846,7 +849,7 @@ test('the NetLog side lists a DevTools request at exactly 3.000 ms with its cand
 });
 
 test('each DevTools request pairs with the clock of its own navigation', () => {
-  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1005 };
+  const netlogRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1005 };
   // Both navigations observe a DevTools start of 1001.6. Navigation 0 has a 0.5 ms offset, so its corrected difference
   // is 2.9 ms. Navigation 1 has no offset, so its corrected difference is 3.4 ms. Each DevTools request keeps its own.
   const observed = { href: MATCHED_URL, method: GET, startMs: 1001.6, endMs: 1100 };
@@ -862,8 +865,8 @@ test('each DevTools request pairs with the clock of its own navigation', () => {
 // Fixture (c): two candidates of one URL and method, at 1 ms and 8 ms corrected. Only the one at 1 ms is close.
 test('of two candidates, the one at 1 ms corrected pairs and the one at 8 ms does not (fixture c)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
-  const close = { href: MATCHED_URL, method: GET, begin: 1003 };
-  const far = { href: MATCHED_URL, method: GET, begin: 1010 };
+  const close = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1003 };
+  const far = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1010 };
   const pairing = pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 2);
   assert.equal(pairing.netlogRequest, close);
@@ -872,7 +875,9 @@ test('of two candidates, the one at 1 ms corrected pairs and the one at 8 ms doe
 // Fixture (d): two candidates at 3.000 ms and 8 ms corrected. Neither is close, so the load is refused.
 test('two candidates both at 3 ms or more corrected refuse the load (fixture d)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
-  const netlogRequests = [1005, 1010].map((begin) => ({ href: MATCHED_URL, method: GET, begin }));
+  const netlogRequests = [1005, 1010].map((begin) => ({
+    sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
   assert.throws(
     () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest)),
     (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
@@ -884,7 +889,7 @@ test('two candidates both at 3 ms or more corrected refuse the load (fixture d)'
 test('a candidate that starts more than 3 ms before the DevTools start is not a candidate (fixture e)', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
-  const early = { href: MATCHED_URL, method: GET, begin: 1006 };
+  const early = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1006 };
   const pairing = pairingOf(devtoolsRequest, [early], clock, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 0);
   assert.equal(pairing.netlogRequest, null);
@@ -892,8 +897,8 @@ test('a candidate that starts more than 3 ms before the DevTools start is not a 
 
 test('a NetLog request with the same URL and another method is not a candidate', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: 'POST', startMs: 1001.5, endMs: 1100 };
-  const getRequest = { href: MATCHED_URL, method: GET, begin: 1003 };
-  const postRequest = { href: MATCHED_URL, method: 'POST', begin: 1004 };
+  const getRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1003 };
+  const postRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: 'POST', begin: 1004 };
   // The GET request is one millisecond close, so a candidate of any method would make two close candidates.
   const pairing = pairingOf(devtoolsRequest, [getRequest, postRequest], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 1);
@@ -902,7 +907,7 @@ test('a NetLog request with the same URL and another method is not a candidate',
 
 // Fixture E, absent: no NetLog request has the DevTools request's URL, so the report is the word "absent" alone.
 test('a DevTools request whose URL no NetLog request has reports absent', () => {
-  const netlogRequest = { href: OTHER_URL, method: GET, begin: 1005 };
+  const netlogRequest = { sendHeaderNames: new Set(), href: OTHER_URL, method: GET, begin: 1005 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const pairing = pairingOf(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
   assert.equal(pairing.netlogRequest, null);
@@ -913,8 +918,8 @@ test('a DevTools request whose URL no NetLog request has reports absent', () => 
 // the DevTools request has no candidate. The nearer one has a raw difference of -6.5 ms and a corrected -7 ms.
 test('a DevTools request with no candidate names its nearest same-URL NetLog request', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
-  const farther = { href: MATCHED_URL, method: GET, begin: 990 };
-  const nearer = { href: MATCHED_URL, method: GET, begin: 995 };
+  const farther = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 990 };
+  const nearer = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 995 };
   const pairing = pairingOf(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
   assert.equal(pairing.netlogRequest, null);
   const report = missReportOf(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK);
@@ -925,7 +930,9 @@ test('a DevTools request with no candidate names its nearest same-URL NetLog req
 
 test('two candidates that are both close are refused as a match gate', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
-  const netlogRequests = [1003, 1004].map((begin) => ({ href: MATCHED_URL, method: GET, begin }));
+  const netlogRequests = [1003, 1004].map((begin) => ({
+    sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
   assert.throws(
     () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest)),
     (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
@@ -947,8 +954,8 @@ test('two fetches of cron.js 3.550 ms apart pair with their NetLog sources in st
     requestId: '220787.74', loaderId: CRON_LOADER, href: CRON_HREF, method: GET, startMs: 5598050123.146,
     endMs: 5598050124.842,
   };
-  const source226 = { sourceId: 226, href: CRON_HREF, method: GET, begin: 5598050121 };
-  const source227 = { sourceId: 227, href: CRON_HREF, method: GET, begin: 5598050124 };
+  const source226 = { sendHeaderNames: new Set(), sourceId: 226, href: CRON_HREF, method: GET, begin: 5598050121 };
+  const source227 = { sendHeaderNames: new Set(), sourceId: 227, href: CRON_HREF, method: GET, begin: 5598050124 };
   const trace = { loaderId: CRON_LOADER, requests: [first, second] };
   const netlogRequests = [source226, source227];
   assert.equal(pairingOf(second, netlogRequests, clock, trace).candidateCount, 2);
@@ -968,7 +975,7 @@ test('a start-order group whose counts differ refuses, and names the URL, both c
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1002, endMs: 1100 };
   const netlogRequests = [1003, 1004, 1005].map((begin, index) => ({
-    sourceId: index + 1, href: MATCHED_URL, method: GET, begin,
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
   assert.throws(
     () => pairingOf(first, netlogRequests, clock, { requests: [first, second] }),
@@ -987,7 +994,7 @@ test('a start-order pair outside the pairing tolerance refuses, and names the co
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1100 };
   const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
   const netlogRequests = [1001, 1002].map((begin, index) => ({
-    sourceId: index + 1, href: MATCHED_URL, method: GET, begin,
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
   assert.throws(
     () => pairingOf(first, netlogRequests, clock, { requests: [first, second] }),
@@ -1004,8 +1011,8 @@ test('a start-order pair outside the pairing tolerance refuses, and names the co
 test('a same-URL request after the DevTools end plus 3 ms is not a candidate in the last navigation (f)', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 1 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1010 };
-  const inLoad = { href: MATCHED_URL, method: GET, begin: 1007 };
-  const later = { href: MATCHED_URL, method: GET, begin: 1014 };
+  const inLoad = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1007 };
+  const later = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1014 };
   const pairing = pairingOf(devtoolsRequest, [later, inLoad], clock, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 1);
   assert.equal(pairing.netlogRequest, inLoad);
@@ -1016,7 +1023,7 @@ test('a same-URL request after the DevTools end plus 3 ms is not a candidate in 
 test('a DevTools request with no end event refuses the load and names the request', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 2 };
   const devtoolsRequest = { requestId: '7.1', href: MATCHED_URL, method: GET, startMs: 1010, endMs: null };
-  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1011 };
+  const netlogRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1011 };
   assert.throws(
     () => pairingOf(devtoolsRequest, [netlogRequest], clock, aloneIn(devtoolsRequest)),
     (error) => error.gate?.kind === 'match' && error.message.includes('7.1')

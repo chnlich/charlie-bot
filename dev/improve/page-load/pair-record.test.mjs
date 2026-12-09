@@ -25,7 +25,13 @@ const WILL_BE_SENT = 'Network.requestWillBeSent';
 const LOADING_FINISHED = 'Network.loadingFinished';
 const TOLERANCE = 0.001;
 
-const fixtureOf = (name) => JSON.parse(fs.readFileSync(`${FIXTURES}${name}.json`, 'utf8'));
+// The fixtures keep no request headers, so their NetLog requests carry no send-header names, and part 1 cannot see a
+// navigation-preload leg in them.
+const fixtureOf = (name) => {
+  const fixture = JSON.parse(fs.readFileSync(`${FIXTURES}${name}.json`, 'utf8'));
+  for (const request of fixture.netlog.requests) request.sendHeaderNames = new Set();
+  return fixture;
+};
 
 // The navigation's DevTools trace, built from its kept events as the page-load watch builds it. The events carry no
 // response flags or failure, so those fields are null, as the fixture's provenance states.

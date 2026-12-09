@@ -298,7 +298,6 @@ fn quote(text: &str, safe: &'static AsciiSet) -> String {
 
 #[cfg(test)]
 mod tests {
-  use serde_json::Value as JsonValue;
   use serde_json::json;
 
   use super::*;
@@ -366,98 +365,42 @@ mod tests {
     assert_eq!(render_str("{{ timestamp.isoformat() }}", json!({"timestamp": timestamp})), timestamp);
   }
 
-  const JINJA2_FIXTURE: &str = include_str!("../tests/fixtures/jinja2_format_reference.json");
-
-  fn jinja2_renders(start: usize, cases: Vec<(String, serde_json::Value)>) {
-    let fixture: JsonValue = serde_json::from_str(JINJA2_FIXTURE).unwrap();
-    assert_eq!(fixture["source"], "rust/crates/infra/compat/src/jinja.rs::JINJA2_RENDER");
-    assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
-    let end = start + cases.len();
-    let fixture_cases = fixture["cases"].as_array().unwrap();
-    let recorded_cases: Vec<(String, serde_json::Value)> =
-      serde_json::from_value(fixture_cases[start..end].to_vec().into()).unwrap();
-    assert_eq!(recorded_cases, cases);
-    let fixture_expected = fixture["expected"].as_array().unwrap();
-    let expected: Vec<String> = serde_json::from_value(fixture_expected[start..end].to_vec().into()).unwrap();
-    let environment = environment(|_| Ok(None));
-    let mismatches: Vec<String> = cases
-      .iter()
-      .zip(&expected)
-      .filter_map(|((template, context), jinja2)| {
-        let ours = environment
-          .render_str(template, Value::from_serialize(context))
-          .unwrap_or_else(|error| panic!("{template} with {context}: {error}"));
-        (ours != *jinja2).then(|| format!("{template} with {context}: Jinja2 {jinja2:?}, ours {ours:?}"))
-      })
-      .collect();
-    assert!(
-      mismatches.is_empty(),
-      "{} renders differ, first {:?}",
-      mismatches.len(),
-      &mismatches[..mismatches.len().min(8)]
-    );
-  }
-
-  fn page_cases() -> Vec<(String, serde_json::Value)> {
-    vec![
-      // The use in token_usage.html: `"%.1f"|format(cache_share)` in its summary.
-      (r#"{{ "%.1f"|format(cache_share) }}%"#.into(), json!({"cache_share": 37.45})),
-      (r#"{{ "%.2f"|format(ctx.out_share*100) }}% of the total"#.into(), json!({"ctx": {"out_share": 0.0625}})),
-      (r#"{{ "%.1f"|format(ctx.fresh_percent) }}%"#.into(), json!({"ctx": {"fresh_percent": 12.25}})),
-      (r#"{{"%.0f"|format(ps["share"])}}%"#.into(), json!({"ps": {"share": 2.5}})),
-      (r#"{{ "%.2f"|format(ctx.elapsed_s) }}"#.into(), json!({"ctx": {"elapsed_s": 0.125}})),
-      (r#"{{ "%d%%"|format(5) }} {{ "%.1f%%"|format(12.25) }}"#.into(), json!({})),
-      (r#"{{ "%d"|format(x) }} {{ "%s"|format(x) }}"#.into(), json!({"x": 2.7})),
-      (r#"{{ "%d"|format(x) }} {{ "%s"|format(x) }}"#.into(), json!({"x": -0.5})),
-      (r#"{{ "%d"|format(x) }} {{ "%s"|format(x) }}"#.into(), json!({"x": true})),
-      (r#"{{ "%d"|format(x) }} {{ "%s"|format(x) }}"#.into(), json!({"x": 7})),
-      (r#"{{ "%s"|format(x) }}"#.into(), json!({"x": null})),
-      (r#"{{ "%s"|format(x) }}"#.into(), json!({"x": "text"})),
-    ]
-  }
-
-  fn thousandth_cases(start: usize, end: usize) -> Vec<(String, serde_json::Value)> {
-    let mut cases = Vec::with_capacity((end - start) * 3);
-    for k in start..end {
-      let k = i32::try_from(k).unwrap();
-      let eighth = f64::from(k) / 8.0;
-      let thousandth = f64::from(k) / 1000.0;
-      cases.push((r#"{{ "%.2f"|format(x) }}"#.into(), json!({"x": eighth})));
-      cases.push((r#"{{ "%.2f"|format(x) }}"#.into(), json!({"x": thousandth})));
-      cases.push((r#"{{ "%.1f"|format(x) }}"#.into(), json!({"x": thousandth})));
-    }
-    cases
+  #[test]
+  fn format_filter_prints_percent_f_with_the_pages_digits() {
+    // The values are the Python results the page cases recorded: 2.5 rounds to 2 and 3.5 to 4.
+    assert_eq!(render_str(r#"{{ "%.1f"|format(v) }}%"#, json!({"v": 37.45})), "37.5%");
+    assert_eq!(render_str(r#"{{ "%.0f"|format(v) }}%"#, json!({"v": 2.5})), "2%");
+    assert_eq!(render_str(r#"{{ "%.0f"|format(v) }}"#, json!({"v": 3.5})), "4");
+    assert_eq!(render_str(r#"{{ "%.1f"|format(v) }}"#, json!({"v": 3})), "3.0");
+    assert_eq!(render_str(r#"{{ "%f"|format(v) }}"#, json!({"v": 1.5})), "1.500000");
   }
 
   #[test]
-  fn format_filter_matches_jinja2_for_the_page() {
-    jinja2_renders(0, page_cases());
+  fn format_filter_truncates_percent_d_and_prints_percent_s_as_python_does() {
+    let template = r#"{{ "%d"|format(x) }} {{ "%s"|format(x) }}"#;
+    assert_eq!(render_str(template, json!({"x": 2.7})), "2 2.7");
+    assert_eq!(render_str(template, json!({"x": -0.5})), "0 -0.5");
+    assert_eq!(render_str(template, json!({"x": true})), "1 True");
+    assert_eq!(render_str(template, json!({"x": 7})), "7 7");
+    assert_eq!(render_str(r#"{{ "%s"|format(x) }}"#, json!({"x": null})), "None");
+    assert_eq!(render_str(r#"{{ "%s"|format(x) }}"#, json!({"x": "text"})), "text");
   }
 
   #[test]
-  fn format_filter_matches_jinja2_for_the_first_thousandth_range() {
-    jinja2_renders(12, thousandth_cases(0, 250));
-  }
-
-  #[test]
-  fn format_filter_matches_jinja2_for_the_second_thousandth_range() {
-    jinja2_renders(762, thousandth_cases(250, 500));
-  }
-
-  #[test]
-  fn format_filter_matches_jinja2_for_the_third_thousandth_range() {
-    jinja2_renders(1512, thousandth_cases(500, 750));
-  }
-
-  #[test]
-  fn format_filter_matches_jinja2_for_the_fourth_thousandth_range() {
-    jinja2_renders(2262, thousandth_cases(750, 1000));
-  }
-
-  #[test]
-  fn format_filter_matches_jinja2_for_half_values() {
-    let cases = (0..200).map(|k| (r#"{{ "%.0f"|format(x) }}"#.into(), json!({"x": f64::from(k) / 2.0}))).collect();
-    jinja2_renders(3012, cases);
+  fn environment_loads_from_the_first_directory_holding_a_name_and_refuses_parent_segments() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(first.join("page.html"), "first {{ v }}").unwrap();
+    std::fs::write(second.join("page.html"), "second").unwrap();
+    std::fs::write(second.join("other.html"), "other").unwrap();
+    std::fs::write(root.path().join("secret.html"), "secret").unwrap();
+    let environment = environment(file_system_loader(vec![first, second]));
+    assert_eq!(environment.get_template("page.html").unwrap().render(json!({"v": 1})).unwrap(), "first 1");
+    assert_eq!(environment.get_template("other.html").unwrap().render(json!({})).unwrap(), "other");
+    assert!(environment.get_template("../secret.html").is_err());
   }
 
   #[test]

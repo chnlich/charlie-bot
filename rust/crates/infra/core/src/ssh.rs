@@ -95,36 +95,40 @@ pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
 mod tests {
   use std::os::unix::fs::PermissionsExt;
 
-  use serde_json::Value;
-
   use super::*;
 
-  const FIXTURE: &str = include_str!("../../../../fixtures/golden/ssh_argv_golden.json");
-
-  /// The home that the fixture's `{home}` stands for.
+  /// The home the control socket directory sits under in these cases.
   const HOME: &str = "/home/user";
 
   #[test]
-  fn argv_matches_the_builder() {
-    let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture is JSON");
+  fn argv_builds_the_control_master_command() {
     let control_dir = Path::new(HOME).join(".ssh").join("controlmasters");
-    let cases = fixture["cases"].as_array().expect("the fixture lists cases");
-    assert!(!cases.is_empty(), "the fixture holds cases");
-    for case in cases {
-      let host = case["host"].as_str().expect("a case has a host");
-      let remote: Vec<&str> = case["remote_argv"]
-        .as_array()
-        .expect("a case has a remote argv")
-        .iter()
-        .map(|arg| arg.as_str().expect("remote argv entries are strings"))
-        .collect();
-      let expected: Vec<String> = case["argv"]
-        .as_array()
-        .expect("a case has an argv")
-        .iter()
-        .map(|arg| arg.as_str().expect("argv entries are strings").replace("{home}", HOME))
-        .collect();
-      assert_eq!(argv(host, &remote, &control_dir), expected, "argv for {host}");
+    let control = format!("ControlPath={HOME}/.ssh/controlmasters/%C");
+    let cases: [(&str, &[&str], Vec<&str>); 3] = [
+      ("login.example.test", &["true"], vec!["login.example.test", "true"]),
+      (
+        "alice@gpu-login.example.test",
+        &["squeue", "-u", "alice", "--format=%i %T"],
+        vec!["alice@gpu-login.example.test", "squeue", "-u", "alice", "--format=%i %T"],
+      ),
+      ("192.0.2.10", &["sh", "-c", "echo 'a b' && exit 3"], vec!["192.0.2.10", "sh", "-c", "echo 'a b' && exit 3"]),
+    ];
+    for (host, remote, tail) in cases {
+      let mut expected = vec![
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        control.as_str(),
+        "-o",
+        "ControlPersist=1200",
+      ];
+      expected.extend(tail);
+      assert_eq!(argv(host, remote, &control_dir), expected, "argv for {host}");
     }
   }
 

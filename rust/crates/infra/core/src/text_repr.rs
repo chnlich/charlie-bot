@@ -6,7 +6,6 @@
 //! pinned algorithm it names rather than serde_json's own formatting.
 
 use crate::json_loads::{INFINITY, NAN, NEGATIVE_INFINITY};
-use crate::printable_table::NON_PRINTABLE;
 use serde::Serialize;
 use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
@@ -211,11 +210,18 @@ pub fn str_repr(text: &str) -> String {
   out
 }
 
-/// Whether one character is printable: false exactly for the code points of `NON_PRINTABLE`.
+/// Whether one character is printable, as Python's `str.isprintable` counts it: a space or a visible ASCII character,
+/// or a non-ASCII character that Rust's escape set leaves as it is. That set is the Unicode categories Python also
+/// rejects (control, format, surrogate, private use, unassigned, and every separator but the space).
+///
+/// `str::escape_debug` escapes a grapheme extension only at the start of the text, so the leading `a` keeps a
+/// combining mark unescaped, as Python prints it.
 fn is_printable(c: char) -> bool {
-  let code = c as u32;
-  let index = NON_PRINTABLE.partition_point(|&(_, high)| high < code);
-  !NON_PRINTABLE.get(index).is_some_and(|&(low, _)| low <= code)
+  if c.is_ascii() {
+    return (' '..='~').contains(&c);
+  }
+  let probe = format!("a{c}");
+  probe.escape_debug().eq(probe.chars())
 }
 
 /// The escape for one non-printable character: `\xNN` up to U+00FF, `\uNNNN` up to U+FFFF, else `\UNNNNNNNN`.
@@ -856,7 +862,7 @@ mod tests {
   #[test]
   fn starlette_style_matches_ensure_ascii_false() {
     // The bytes with `ensure_ascii` off: the control set escaped, DEL and
-    // the non-ASCII characters raw (the shapes the fixture `json_renders_golden.json` pins at large).
+    // the non-ASCII characters raw (the shapes `compat/tests/json_renders.rs` pins).
     assert_eq!(
       json_dumps(&json!("raw \u{e9} \u{2014} \u{1f600} \u{1} \u{b} del\u{7f}"), &STARLETTE_JSON),
       "\"raw \u{e9} \u{2014} \u{1f600} \\u0001 \\u000b del\u{7f}\""
@@ -887,5 +893,14 @@ mod tests {
     assert_eq!(str_repr("server startup"), "'server startup'");
     assert_eq!(str_repr("it's"), "\"it's\"");
     assert_eq!(str_repr("a'b\"c"), "'a\\'b\"c'");
+  }
+
+  #[test]
+  fn str_repr_escapes_what_python_does_not_print() {
+    assert_eq!(str_repr("\u{7f}\u{0}"), "'\\x7f\\x00'");
+    assert_eq!(str_repr("a\u{a0}b"), "'a\\xa0b'");
+    assert_eq!(str_repr("zero\u{200b}width"), "'zero\\u200bwidth'");
+    assert_eq!(str_repr("\u{2028}"), "'\\u2028'");
+    assert_eq!(str_repr("e\u{301} 日本 \u{1d11e}"), "'e\u{301} 日本 \u{1d11e}'");
   }
 }

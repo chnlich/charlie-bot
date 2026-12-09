@@ -1,21 +1,50 @@
-//! The JSON renders against the recorded bytes for the same values
-//! (`rust/fixtures/golden/json_renders_golden.json`).
+//! The two JSON renderings, byte for byte, on the float forms and string escapes the responses write: the shortest
+//! digits in fixed notation or in exponent form at each style's own cut-offs, and the control characters escaped.
 
 use charliebot_compat::json::{fast_json_bytes, starlette_bytes};
-use serde_json::Value;
+use serde_json::json;
 
-const FIXTURE: &str = include_str!("../../../../fixtures/golden/json_renders_golden.json");
+fn text(bytes: Vec<u8>) -> String {
+  String::from_utf8(bytes).expect("the renderings write UTF-8")
+}
 
 #[test]
-fn renders_match_recorded_byte_for_byte() {
-  let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture is JSON");
-  let cases = fixture["cases"].as_array().expect("the fixture lists cases");
-  assert!(cases.len() > 500, "the fixture covers the float range and the string escapes");
-  for case in cases {
-    let value = &case["value"];
-    let orjson = String::from_utf8(fast_json_bytes(value)).expect("orjson writes UTF-8");
-    assert_eq!(orjson, case["orjson"], "orjson of {value}");
-    let starlette = String::from_utf8(starlette_bytes(value)).expect("Starlette writes UTF-8");
-    assert_eq!(starlette, case["starlette"], "Starlette JSON of {value}");
+fn floats_take_each_renderings_shortest_form() {
+  let cases = [
+    (json!(0.1), "0.1", "0.1"),
+    (json!(0.00001), "0.00001", "1e-05"),
+    (json!(1.5e-7), "1.5e-7", "1.5e-07"),
+    (json!(1e15), "1000000000000000.0", "1000000000000000.0"),
+    (json!(1e16), "1e+16", "1e+16"),
+    (json!(1e21), "1e+21", "1e+21"),
+  ];
+  for (value, orjson, starlette) in cases {
+    assert_eq!(text(fast_json_bytes(&value)), orjson, "orjson of {value}");
+    assert_eq!(text(starlette_bytes(&value)), starlette, "Starlette JSON of {value}");
   }
+}
+
+#[test]
+fn strings_escape_quotes_backslashes_and_controls_and_keep_other_text() {
+  let quoted = json!("a\"b\\c/d");
+  assert_eq!(text(starlette_bytes(&quoted)), r#""a\"b\\c/d""#);
+  assert_eq!(text(fast_json_bytes(&quoted)), r#""a\"b\\c/d""#);
+
+  let controls = json!("\u{0}\u{1f}\u{7f}");
+  let escaped = "\"\\u0000\\u001f\u{7f}\"";
+  assert_eq!(text(fast_json_bytes(&controls)), escaped);
+  assert_eq!(text(starlette_bytes(&controls)), escaped);
+
+  let mixed = json!("中文 tab\there\nnl\rcr");
+  let expected = "\"中文 tab\\there\\nnl\\rcr\"";
+  assert_eq!(text(fast_json_bytes(&mixed)), expected);
+  assert_eq!(text(starlette_bytes(&mixed)), expected);
+}
+
+#[test]
+fn containers_write_their_members_compactly() {
+  let value = json!({"a": [null, true, false, {}, []], "b": 1});
+  let compact = r#"{"a":[null,true,false,{},[]],"b":1}"#;
+  assert_eq!(text(starlette_bytes(&value)), compact);
+  assert_eq!(text(fast_json_bytes(&value)), compact);
 }

@@ -36,7 +36,6 @@ pub mod paging;
 pub mod parallel_walk;
 pub mod paths;
 pub mod posix_path;
-mod printable_table;
 pub mod proc_identity;
 pub mod proc_status;
 pub mod providers;

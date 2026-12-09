@@ -76,9 +76,8 @@ adds `error`.
 - When the runner exits 86 or 87, end the run and report the blocker with the link it prints.
 
 The Rust tests compare the YAML writer, JSON reader, boot marker, body and form handling, and html tokenizer
-with recorded outputs. The compatibility and SSH outputs under `rust/fixtures/golden/` are recorded data; other
-recorded expectations live beside the tests that read them. The recorded tables name their generator in the table
-headers, and the WAV fixtures name theirs in the fixture README.
+with recorded outputs. The recorded expectations live beside the tests that read them. The recorded tables name
+their generator in the table headers, and the WAV fixtures name theirs in the fixture README.
 
 ### Shell-script tests
 
@@ -170,7 +169,6 @@ One line per crate; a crate with a README links to it, and the README carries th
 ```
 rust/
   Cargo.toml                      workspace: every crate under `crates/`
-  fixtures/golden/                the expected outputs the compat and ssh tests compare with
   crates/
 ```
 

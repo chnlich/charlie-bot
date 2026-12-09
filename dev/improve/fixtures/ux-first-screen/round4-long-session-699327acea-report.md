@@ -4,10 +4,12 @@ The long session `0c7b490e-a5da-4707-81be-0a8fe683be20`, viewed through `/?sessi
 was re-recorded at the six first-screen sizes on the page and server of commit `699327acea475191ec43c3dcc948c87eb59ec3bd`.
 The recording ran on 2026-12-06 (UTC) on host3 under the bench lock, through `trial-side.sh`. Its side exited 0.
 
-The recording is `round4-long-session-699327acea.json` (SHA-256
-`147895e76c26288b1490745f58d5011da579025373dc2224903b730bec1d8c27`). Each size names the message ids of the inserted
-nodes and the bound set `catch_up_ids`, which is the set of message ids the server held for the session once the relay's
-runs had ended and right before the warm open.
+The full recording as captured has SHA-256 `147895e76c26288b1490745f58d5011da579025373dc2224903b730bec1d8c27`. The
+fixture `round4-long-session-699327acea.json` is that recording compacted for the test: each size keeps its 13 events
+unchanged, and its `catch_up_ids` keeps only the bound-set ids those events name (22 to 26 per size, where the table's
+"Bound set" column gives the captured set's 5,681 to 5,707). The judge reads `catch_up_ids` only as a set of message ids,
+so no verdict changes. Each size names the message ids of the inserted nodes and the bound set `catch_up_ids`, which is
+the set of message ids the server held for the session once the relay's runs had ended and right before the warm open.
 
 ## Result
 

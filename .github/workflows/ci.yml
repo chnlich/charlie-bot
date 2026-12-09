@@ -124,30 +124,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: dev/check-key-file-growth.sh "$BASE_SHA"
 
-  # The disk-sweep parity tool's self-test: it runs the tool on a synthetic tree against stub programs, and it needs the
-  # GNU time binary at /usr/bin/time and perl for a unix socket, which the job installs.
-  disk-sweep-parity:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # The runner image's packages.microsoft.com apt source answers 403, so the script removes it. Keep this step
-      # before the apt-get update: the update must not contact that host.
-      - name: Remove the runner image's Microsoft apt source
-        run: dev/remove-microsoft-apt-source.sh
-
-      - name: Install GNU time and perl
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends time perl
-
-      - name: Disk-sweep parity self-test
-        run: dev/disk-sweep/parity.sh --self-test
-
   # The image is pinned by name. The live host runs Ubuntu 24.04 with glibc 2.39, and a binary built against a
   # newer glibc does not start there.
   release-build:

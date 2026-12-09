@@ -62,12 +62,14 @@ dev/release-lab/run.sh --teardown
 
 `--from` is the release the stand-in serves, `--to` the release the flow ships and `--flow-ref` the commit whose
 `release.sh` and stage scripts run. The lab runs either shape of the flow, and the line's `model_stages` says which one
-ran. A `--flow-ref` whose `release.sh` runs the trial and the rehearsal runs that ref's own copies of them, staged beside
-the flow's scripts as `trial-lab.sh` and `rehearsal-lab.sh` with the override patch in `dev/release-lab/overrides/`
-applied when the ref predates the lab's marker and the stage still has the behavior the patch overrides. A needed patch
-must apply, or the run stops, so a copy differs from its flow-ref by the override alone. A trial without a live-version
-probe needs no live-server URL override. A `--flow-ref` whose `release.sh` runs neither stage gets neither copy, and the run
-removes a stale one an earlier leg left behind: untracked files survive the checkout's `git reset --hard`.
+ran. A `--flow-ref` whose `release.sh` runs the trial runs that ref's own copy of it, staged beside the flow's scripts as
+`trial-lab.sh` with the override patch in `dev/release-lab/overrides/` applied when the ref predates the lab's marker and
+the stage still has the behavior the patch overrides. A needed patch must apply, or the run stops, so a copy differs from
+its flow-ref by the override alone. A trial without a live-version probe needs no live-server URL override. The lab stages
+no rehearsal copy, so a `--flow-ref` whose `release.sh` runs a rehearsal runs that ref's own rehearsal script, which
+takes the lab's port range when it reads `CHARLIEBOT_REHEARSAL_PORT_MIN` and `_MAX`. A `--flow-ref` whose `release.sh`
+runs no trial gets no copy, and the run removes a stale one an earlier leg left behind: untracked files survive the
+checkout's `git reset --hard`.
 
 The switch is timed from mark lines that `switch-server.sh` logs only when `CHARLIEBOT_SWITCH_LAB_MARKS` is 1. A
 `--flow-ref` whose own file carries them runs that file; an older one runs the lab's copy in `scripts/lab-switch/`, with

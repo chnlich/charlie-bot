@@ -16,10 +16,10 @@
 # scripts run against it through environment overrides: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR,
 # CHARLIEBOT_RELEASE_LOG_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_TMUX_SOCKET name the lab's own paths.
 #
-# The lab runs either shape of the flow. A --flow-ref whose release.sh runs a trial and a rehearsal gets those two stage
-# scripts from it, with the lab's override applied, and CHARLIEBOT_TRIAL_LIVE_URL pointing the trial's live-server probe
-# at the stand-in; a --flow-ref whose release.sh runs neither gets neither stage script. The JSON line's model_stages
-# says which shape ran, and its probe_s and delegation_s time the two checks that need a model.
+# The lab runs either shape of the flow. A --flow-ref whose release.sh runs a trial gets the trial stage script from it,
+# with the lab's override applied, and CHARLIEBOT_TRIAL_LIVE_URL pointing the trial's live-server probe at the stand-in;
+# a --flow-ref whose release.sh runs no trial gets no stage script. The JSON line's model_stages says which shape ran,
+# and its probe_s and delegation_s time the two checks that need a model.
 #
 # The JSON line's stages: download, units, install, then the switch's preflight_s, gate_s, stop_s, start_s, and
 # after server_ready the probe_s and delegation_s. downtime_s is the port's unserved span, from stopping the old server
@@ -375,11 +375,10 @@ lab_stage_copy() {
 }
 
 # reset_flow_checkout: the flow checkout at --flow-ref, clean in its tracked files. A flow ref whose release.sh runs the
-# trial and the rehearsal gets the lab's two stage-script copies beside the flow's own, each the flow-ref's stage script
-# with the lab's override applied; a flow ref without them gets no copies, and a stale one from an earlier run is
-# removed. The copies are untracked, so the switch's clean-clone check still passes. FLOW_MODEL_STAGES says which shape
-# this flow has. SWITCH_SCRIPT is the switch the run times: the flow-ref's own file when it carries the lab's mark
-# lines, otherwise the lab checkout's copy of it.
+# trial gets the lab's trial stage-script copy beside the flow's own, the flow-ref's stage script with the lab's override
+# applied; a flow ref without it gets no copy, and a stale one from an earlier run is removed. The copy is untracked, so
+# the switch's clean-clone check still passes. FLOW_MODEL_STAGES says which shape this flow has. SWITCH_SCRIPT is the
+# switch the run times: the flow-ref's own file when it carries the lab's mark lines, otherwise the lab checkout's copy.
 reset_flow_checkout() {
   git -C "$FLOW" fetch --quiet origin || fail "the flow checkout fetches $ORIGIN"
   git -C "$FLOW" reset --hard --quiet "$FLOW_REF" || fail "the flow checkout moves to $FLOW_REF"
@@ -388,10 +387,8 @@ reset_flow_checkout() {
     FLOW_MODEL_STAGES=1
     lab_stage_copy scripts/release/trial.sh scripts/release/trial-lab.sh CHARLIEBOT_TRIAL_LIVE_URL \
       "$REPO_TREE/dev/release-lab/overrides/trial.patch"
-    lab_stage_copy scripts/release/switch-rehearsal.sh scripts/release/rehearsal-lab.sh CHARLIEBOT_REHEARSAL_PORT_MIN \
-      "$REPO_TREE/dev/release-lab/overrides/switch-rehearsal.patch"
   else
-    rm -f "$FLOW/scripts/release/trial-lab.sh" "$FLOW/scripts/release/rehearsal-lab.sh"
+    rm -f "$FLOW/scripts/release/trial-lab.sh"
   fi
   SWITCH_SCRIPT="$FLOW/scripts/switch-server.sh"
   if ! grep -q 'lab_mark gate_start' "$SWITCH_SCRIPT"; then
@@ -594,8 +591,8 @@ stop_readers() {
 # ---- one flow run ----------------------------------------------------------------------------------------------------
 
 # flow_vars: the environment the flow's scripts read. Every path is the lab's; the live-server probe points at the
-# stand-in; a flow with the trial and rehearsal stages runs the lab's copies of them, which differ from the flow's only
-# in overrides whose defaults keep production behavior.
+# stand-in; a flow with the trial stage runs the lab's copy of it, which differs from the flow's only in an override
+# whose default keeps production behavior.
 flow_vars() {
   # The flow uses the lab's synthetic home and server, not the manager or worker that launched the lab.
   unset CHARLIEBOT_RUN_TOKEN
@@ -609,12 +606,12 @@ flow_vars() {
   export CHARLIEBOT_TRIAL_LIVE_URL="http://127.0.0.1:$PORT"
   if [ "$FLOW_MODEL_STAGES" = 1 ]; then
     export CHARLIEBOT_RELEASE_TRIAL="$FLOW/scripts/release/trial-lab.sh"
-    export CHARLIEBOT_RELEASE_REHEARSAL="$FLOW/scripts/release/rehearsal-lab.sh"
   else
-    unset CHARLIEBOT_RELEASE_TRIAL CHARLIEBOT_RELEASE_REHEARSAL
+    unset CHARLIEBOT_RELEASE_TRIAL
   fi
   export TRIAL_PORT_MIN=${RELEASE_LAB_TRIAL_PORT_MIN:-18820}
   export TRIAL_PORT_MAX=${RELEASE_LAB_TRIAL_PORT_MAX:-18839}
+  # A flow ref whose switch-rehearsal script reads these two picks its rehearsal port from the lab's range.
   export CHARLIEBOT_REHEARSAL_PORT_MIN=${RELEASE_LAB_REHEARSAL_PORT_MIN:-18840}
   export CHARLIEBOT_REHEARSAL_PORT_MAX=${RELEASE_LAB_REHEARSAL_PORT_MAX:-18880}
   export RELEASE_LAB_ARTIFACT_DIR="$TOOLS/release"

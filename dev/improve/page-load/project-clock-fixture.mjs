@@ -1,10 +1,11 @@
 // Projects a clock fixture from one recorded run of the page-load driver: the NetLog capture of the run and the gate
 // dumps of the navigations that the fixture keeps. The fixture holds the NetLog URL requests in those navigations'
-// windows, which are the requests the clock pairs, and the DevTools Network events of each navigation's own loader.
-// The projection redacts each session id to a numbered placeholder and each DevTools id to a loader or request
-// placeholder, and it moves each localhost port to 8443. It refuses an origin other than localhost and the CDN the
-// page loads, and it keeps no header, cookie, body or DNS value: only the NetLog begin, end, URL, method and request
-// type, and the DevTools events of the clock.
+// windows, which are the requests the clock pairs, and each navigation's own-loader requests, with each request's
+// requestWillBeSent event. The projection redacts each session id to a numbered placeholder and each DevTools id to a
+// loader or request placeholder, and it moves each localhost port to 8443. It refuses an origin other than localhost
+// and the CDN the page loads, and it keeps no header, cookie, body or DNS value: only the NetLog begin, end, URL,
+// method and request type, and the DevTools requests and their requestWillBeSent events. The file holds one record per
+// line, and each NetLog request's events on one line.
 //
 //   node dev/improve/page-load/project-clock-fixture.mjs --netlog <capture> --out <fixture> \
 //     --dump <gate dump> [--dump <gate dump> ...] [--shift-begin-ms <ms> --shift-navigation <n>]
@@ -163,7 +164,7 @@ function navigationOf(dump, redact) {
       endMs: finished === undefined ? null : finished.timestamp * 1000,
     };
   });
-  const events = own.map((event) => ({
+  const events = own.filter((event) => event.method === 'Network.requestWillBeSent').map((event) => ({
     method: event.method,
     request_id: redact.request(event.request_id),
     loader_id: redact.loader(event.loader_id),
@@ -171,6 +172,39 @@ function navigationOf(dump, redact) {
     timestamp: event.timestamp,
   }));
   return { loaderId: redact.loader(loaderId), requests, events };
+}
+
+// The fixture's text: a record per line, and each NetLog request's events (consecutive events of one source) on one
+// line. An object without an array or object value is written on one line.
+function fixtureTextOf(fixture) {
+  const layoutOf = (value, indent) => {
+    const inner = `${indent}  `;
+    const holdsContainer = (item) => item !== null && typeof item === 'object' && Object.values(item).some(
+      (member) => member !== null && typeof member === 'object',
+    );
+    if (Array.isArray(value)) {
+      if (value.length === 0) return '[]';
+      const items = value.map((item) => (holdsContainer(item)
+        ? `${inner}${layoutOf(item, inner)}`
+        : `${inner}${JSON.stringify(item)}`));
+      return `[\n${items.join(',\n')}\n${indent}]`;
+    }
+    if (!holdsContainer(value)) return JSON.stringify(value);
+    const members = Object.entries(value).map(([key, member]) => `${inner}${JSON.stringify(key)}: ${
+      member !== null && typeof member === 'object' ? layoutOf(member, inner) : JSON.stringify(member)}`);
+    return `{\n${members.join(',\n')}\n${indent}}`;
+  };
+  const sources = [];
+  for (const event of fixture.netlog.events) {
+    const last = sources.at(-1);
+    if (last !== undefined && last[0].source.id === event.source.id) last.push(event);
+    else sources.push([event]);
+  }
+  const netlog = `{\n    "constants": ${layoutOf(fixture.netlog.constants, '    ')},\n    "events": [\n${
+    sources.map((group) => `      ${group.map((event) => JSON.stringify(event)).join(', ')}`).join(',\n')}\n    ]\n  }`;
+  const members = Object.entries(fixture).map(([key, value]) => `  ${JSON.stringify(key)}: ${
+    key === 'netlog' ? netlog : layoutOf(value, '  ')}`);
+  return `{\n${members.join(',\n')}\n}\n`;
 }
 
 function main(argv) {
@@ -195,7 +229,7 @@ function main(argv) {
     netlog: netlogOf(kept, constants, redact),
     navigations: dumps.map((dump) => navigationOf(dump, redact)),
   };
-  fs.writeFileSync(options.out, `${JSON.stringify(fixture, null, 2)}\n`);
+  fs.writeFileSync(options.out, fixtureTextOf(fixture));
   const clocks = clockOffsetsOf(requestsOf(fixture.netlog), {
     origin: fixture.origin, documentPath: fixture.documentPath, devtoolsNavigations: fixture.navigations,
   });

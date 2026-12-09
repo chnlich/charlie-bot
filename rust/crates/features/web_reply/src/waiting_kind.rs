@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_tasks::cold_read;
+use charliebot_tasks::cold_read_answer;
 
 use crate::cold_read_record;
 use crate::metadata::WaitingItem;
@@ -33,6 +34,8 @@ const USER_ONLY_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE];
 const JUDGED_KINDS: [&str; 5] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE, OTHER];
 /// The label of the answer line that names the kind a cold read judged.
 const KIND_LABEL: &str = "KIND:";
+/// The number of the question that asks for the kind: question (9) of the ask section in `prompts/cold_read.md`.
+const KIND_QUESTION: usize = 9;
 /// The record field that holds a cold read's answer.
 const ANSWER_FIELD: &str = "answer";
 
@@ -64,26 +67,35 @@ pub(crate) fn refuse_non_user_only(items: &[WaitingItem]) -> Result<(), WebReply
   ))
 }
 
-/// The kind that a cold read's answer judges: the token of its one `KIND:` line when that token is a judged kind.
-/// `None` for an answer with no such line, with two, or with a token outside the judged kinds.
+/// The kind that a cold read's answer judges: the one token its `KIND:` lines name, when that token is a judged kind.
+/// Lines that repeat the same kind judge it. `None` for an answer with no such line, with a token outside the judged
+/// kinds, or with lines that name different kinds.
 fn judged_kind(answer: &str) -> Option<&'static str> {
-  let mut tokens =
-    answer.lines().filter_map(|line| line.trim().strip_prefix(KIND_LABEL)).map(|token| token.trim().trim_matches('`'));
+  let mut tokens = answer.lines().filter_map(kind_token);
   let token = tokens.next()?;
-  if tokens.next().is_some() {
+  if tokens.any(|other| other != token) {
     return None;
   }
   JUDGED_KINDS.into_iter().find(|kind| *kind == token)
 }
 
-/// Refuse a cold-read answer that names no single judged kind, so that no record is stored without a judgement.
+/// The token that a line names after the `KIND:` label, for a line that starts with the label. The label may follow the
+/// number of question (9), as in the captured answers `9. KIND: takeoff` and `**(9)** KIND: takeoff`.
+fn kind_token(line: &str) -> Option<&str> {
+  let rest = cold_read_answer::strip_question_label(line, KIND_QUESTION).unwrap_or(line.trim());
+  Some(rest.strip_prefix(KIND_LABEL)?.trim().trim_matches('`'))
+}
+
+/// Refuse a cold-read answer that names no single judged kind, so that no record is stored without a judgement. The
+/// refusal carries the rejected answer, so each refusal shows the form it came in.
 pub(crate) fn require_judged_kind(answer: &str) -> Result<(), WebReplyError> {
   match judged_kind(answer) {
     Some(_) => Ok(()),
     None => Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
       format!(
-        "the cold-read answer names no single kind: it needs one line `{KIND_LABEL} <kind>`, with <kind> one of {}",
+        "the cold-read answer names no single kind: it needs one line `{KIND_LABEL} <kind>`, with <kind> one of {}; \
+         the rejected answer:\n{answer}",
         JUDGED_KINDS.join(", ")
       ),
     )),
@@ -132,12 +144,39 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_judged_kind_is_the_one_kind_line_and_nothing_else() {
+  fn a_judged_kind_is_the_kind_that_the_kind_lines_name() {
     assert_eq!(judged_kind("Options are deploy or wait.\nKIND: takeoff"), Some(TAKEOFF));
     assert_eq!(judged_kind("KIND: `other`"), Some(OTHER));
+    assert_eq!(judged_kind("KIND: takeoff\n**(9)** KIND: takeoff"), Some(TAKEOFF), "a repeated line of the same kind");
     assert_eq!(judged_kind("The page is clear. No kind line here."), None, "an answer with no kind line");
-    assert_eq!(judged_kind("KIND: takeoff\nKIND: review"), None, "an answer with two kind lines");
+    assert_eq!(judged_kind("KIND: takeoff\nKIND: review"), None, "an answer whose kind lines name two kinds");
     assert_eq!(judged_kind("KIND: wording_choice"), None, "a token outside the judged kinds");
+  }
+
+  #[test]
+  fn each_captured_form_of_the_kind_line_judges_its_kind() {
+    // The kind line of each captured cold read of a Chinese takeoff item: the plain line, and the line under a number
+    // label, as `9.` and `(9)` put it, and under a bold number label, as `**(9)**` puts it.
+    for line in ["KIND: takeoff", "9. KIND: takeoff", "(9) KIND: takeoff", "**(9)** KIND: takeoff"] {
+      let answer = format!("8. NOT STATED: 回滚方案。\n{line}");
+
+      assert_eq!(judged_kind(&answer), Some(TAKEOFF), "{line:?}");
+    }
+  }
+
+  #[test]
+  fn a_refusal_names_no_kind_or_two_kinds_and_carries_the_rejected_answer() {
+    for answer in [
+      "8. NOT STATED: 回滚方案。\n9. 决定是上线。",
+      "9. KIND: takeoff\n9. KIND: review",
+      "KIND: takeoff\n**(9)** KIND: user_action",
+    ] {
+      let Err(WebReplyError::Refused { detail, .. }) = require_judged_kind(answer) else {
+        panic!("the answer {answer:?} is accepted");
+      };
+
+      assert!(detail.contains(answer), "{detail}");
+    }
   }
 
   #[test]

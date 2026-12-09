@@ -170,3 +170,23 @@ async fn a_status_set_stores_a_host_login_item_a_take_off_item_and_a_review_item
     .collect();
   assert_eq!(kinds, [json!("user_action"), json!("takeoff"), json!("review")]);
 }
+
+#[tokio::test]
+async fn a_chinese_takeoff_item_whose_cold_read_numbers_its_kind_line_stores_with_its_kind() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let item = json!({
+    "text": "批准把当前版本上线到生产服务器",
+    "context": "上线会替换正在运行的服务进程，服务中断约两分钟。选项：立即上线，或等待周六维护窗口；推荐立即上线。",
+    "link": null,
+    "kind": "takeoff",
+  });
+  let answer = "8. NOT STATED: 回滚方案未写明。\n9. KIND: takeoff";
+  record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
+    .await
+    .expect("the item's cold read records");
+
+  set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string()).await.expect("the takeoff item stores");
+
+  assert_eq!(stored(&home, &sid).await["waiting"][0]["kind"], json!("takeoff"));
+}

@@ -12,7 +12,9 @@ use std::process::exit;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_agents::foreground::call::GUARD_SUBCOMMAND;
+use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
+use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
@@ -111,11 +113,7 @@ fn main() {
   }
 }
 
-fn run_subcommand(
-  subcommand: &str,
-  args: &[OsString],
-  host: &LazyHost,
-) -> Result<(), charliebot_cli_common::exit::CliExit> {
+fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   match subcommand {
     "artifact" => charliebot_artifacts::cli::artifact::main(args, host),
     "backend" => commands::backend::main(args, host),
@@ -167,7 +165,7 @@ fn run_subcommand(
     commands::switch_helper::SUBCOMMAND => commands::switch_helper::main(args),
     "taste" => {
       // The plan registry is composed only when `candidates` reads a session's notes.
-      let read_plans = |session_dir: &Path| -> anyhow::Result<Option<Vec<serde_json::Value>>> {
+      let read_plans = |session_dir: &Path| -> anyhow::Result<Option<Vec<Value>>> {
         host.get()?.registry.plan_registry_reader()?(session_dir)
       };
       charliebot_taste::cli::main(args, read_plans)
@@ -177,7 +175,7 @@ fn run_subcommand(
     "voice" => commands::voice::main(args, host),
     "wait-guard" => commands::wait_guard::main(args),
     "web" => charliebot_web_reply::cli::main(args, host),
-    name => Err(charliebot_cli_common::exit::CliExit::error(format!("{name} is not ported to the Rust CLI yet"))),
+    name => Err(CliExit::error(format!("{name} is not ported to the Rust CLI yet"))),
   }
 }
 

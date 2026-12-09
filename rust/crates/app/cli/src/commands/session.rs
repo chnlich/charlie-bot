@@ -10,10 +10,12 @@
 //! exit 2. `dialog` prints one session's chat messages as plain text, oldest first, for piping
 //! into `rg`.
 
+use std::cmp::Reverse;
 use std::ffi::OsString;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-use crate::commands::session_pending_triggers;
+use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_requests::{
   AcknowledgeRequest, CancelRequest, CreateRequest, GroupRequest, ReparentRequest, RetryRequest, SendRequest,
@@ -37,10 +39,11 @@ use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::{ARCHIVE_OFFSET, TaskProfile, UtcDateTime};
-use charliebot_store::{control_events, layout};
+use charliebot_store::{control_events, layout, run_records::RunRecord};
 use charliebot_tasks::completion::STOPPED_RUNS_FIELD;
 use charliebot_tasks::routes as task_routes;
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::builder::PossibleValuesParser;
+use clap::{ArgGroup, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
 /// Exit code when the server refuses the send (over-limit message): the usage-error exit code,
@@ -94,7 +97,7 @@ enum SessionCommand {
   /// Print a child session's conclusion text
   Conclusion(ConclusionArgs),
   /// Print one session's pending triggers as JSON, earliest deadline first: what a child waits on, and until when
-  PendingTriggers(session_pending_triggers::PendingTriggersArgs),
+  PendingTriggers(PendingTriggersArgs),
 }
 
 #[derive(Args)]
@@ -112,7 +115,7 @@ struct CreateArgs {
   #[arg(long)]
   parent: Option<String>,
   /// Task profile (v2 task create)
-  #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(TaskProfile::NAMES))]
+  #[arg(long, value_parser = PossibleValuesParser::new(TaskProfile::NAMES))]
   profile: Option<String>,
   /// Path to the task object JSON (v2 task create)
   #[arg(long)]
@@ -291,10 +294,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 /// The `send` source group: `--message` or `--file`, exactly one.
-fn send_source_group(command: clap::Command) -> clap::Command {
+fn send_source_group(command: Command) -> Command {
   let mut command = command;
   if let Some(send) = command.find_subcommand_mut("send") {
-    let group = clap::ArgGroup::new("source").required(true).multiple(false).args(["message", "file"]);
+    let group = ArgGroup::new("source").required(true).multiple(false).args(["message", "file"]);
     *send = send.clone().group(group);
   }
   command
@@ -729,13 +732,13 @@ fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliE
 
   let entries = match std::fs::read_dir(&runs_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Err(CliExit::usage(format!("no runs found in session {}", args.session)));
     }
     Err(error) => return Err(CliExit::error(format!("reading {}: {error}", runs_dir.display()))),
   };
 
-  let mut ended_runs: Vec<(charliebot_store::run_records::RunRecord, std::path::PathBuf)> = Vec::new();
+  let mut ended_runs: Vec<(RunRecord, PathBuf)> = Vec::new();
   for entry in entries {
     let entry = entry.map_err(|error| CliExit::error(format!("reading {}: {error}", runs_dir.display())))?;
     let path = entry.path();
@@ -751,7 +754,7 @@ fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliE
   }
 
   // The store's canonical run order, newest first.
-  ended_runs.sort_by_key(|(record, _)| std::cmp::Reverse(charliebot_store::run_records::run_sort_key(record)));
+  ended_runs.sort_by_key(|(record, _)| Reverse(charliebot_store::run_records::run_sort_key(record)));
 
   for (_record, run_dir) in ended_runs {
     if let Some(text) = extract_run_conclusion(&run_dir)? {

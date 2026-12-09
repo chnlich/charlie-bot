@@ -15,18 +15,18 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use charliebot_compat::mimetypes_table::TEXT_PLAIN;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
-use http::{HeaderMap, StatusCode, header};
+use charliebot_registry::WebSocketRequest;
+use http::{HeaderMap, HeaderName, StatusCode, header};
 
-use crate::auth;
+use crate::auth::{self, NonAsciiCredential};
 use crate::request_path;
 use crate::state::AppState;
 
 /// The upgrade test: the last `Upgrade` value, lowercased, when the last `Connection` header's
 /// comma-separated tokens include `upgrade`.
 pub fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
-  let last_text = |name: header::HeaderName| {
-    headers.get_all(name).iter().next_back().map(|value| value.as_bytes().to_ascii_lowercase())
-  };
+  let last_text =
+    |name: HeaderName| headers.get_all(name).iter().next_back().map(|value| value.as_bytes().to_ascii_lowercase());
   let connection_upgrade = last_text(header::CONNECTION)
     .is_some_and(|value| value.split(|byte| *byte == b',').any(|token| token.trim_ascii() == b"upgrade"));
   connection_upgrade && last_text(header::UPGRADE).is_some_and(|value| value == b"websocket")
@@ -51,7 +51,7 @@ pub async fn gate(State(state): State<Arc<AppState>>, request: Request, next: Ne
   match auth::websocket_authorized(request.uri().query(), key.as_deref()) {
     Ok(true) => {}
     Ok(false) => return forbidden(),
-    Err(auth::NonAsciiCredential) => {
+    Err(NonAsciiCredential) => {
       tracing::error!(error = "TypeError", "{}", REQUEST_EXCEPTION_EVENT);
       return forbidden();
     }
@@ -63,11 +63,7 @@ pub async fn gate(State(state): State<Arc<AppState>>, request: Request, next: Ne
   };
   let handler = registered.handler;
   let query = parts.uri.query().unwrap_or_default().to_string();
-  handler(
-    Arc::clone(&state.features),
-    charliebot_registry::WebSocketRequest { path, segments: registered.segments, query, upgrade },
-  )
-  .await
+  handler(Arc::clone(&state.features), WebSocketRequest { path, segments: registered.segments, query, upgrade }).await
 }
 
 /// The `websockets` protocol's answer to a close before accept.

@@ -7,12 +7,10 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use charliebot_compat::request_body::{BodyModel, Field, FieldType, TaggedVariant};
+use charliebot_compat::extract;
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::trigger_files::{
-  EXIT_FILE_FIELD, LOCAL_PID_KIND, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, WatchTarget,
-};
+use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use serde::{Deserialize, Serialize};
 
 use super::renewal_record::RenewalState;
@@ -119,42 +117,16 @@ pub(super) struct SshRun {
 
 #[cfg(test)]
 pub(super) static PROGRAM_SEARCHES: AtomicUsize = AtomicUsize::new(0);
-/// The SLURM watch target's job-number field. The body model reads it and so does the `session trigger` command, so
-/// neither crate spells the name on its own.
+/// The SLURM watch target's job-number field name. The `session trigger` command reads and writes it through this
+/// constant, and the SLURM target's serde field must carry the same name.
 pub const JOB_ID_FIELD: &str = "job_id";
 
-pub(super) const LOCAL_PID_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[LOCAL_PID_KIND])),
-  Field::required("pid", FieldType::Integer),
-  Field::optional(EXIT_FILE_FIELD, FieldType::NullableString),
-  Field::optional("log", FieldType::NullableString),
-];
-pub(super) const LOCAL_PID: BodyModel = BodyModel::optional(LOCAL_PID_FIELDS);
-pub(super) const REMOTE_PID_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[REMOTE_PID_KIND])),
-  Field::required("host", FieldType::String),
-  Field::required("pid", FieldType::Integer),
-  Field::optional(EXIT_FILE_FIELD, FieldType::NullableString),
-  Field::optional("log", FieldType::NullableString),
-];
-pub(super) const REMOTE_PID: BodyModel = BodyModel::optional(REMOTE_PID_FIELDS);
-pub(super) const SLURM_JOB_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[SLURM_JOB_KIND])),
-  Field::optional("host", FieldType::NullableString),
-  Field::required(JOB_ID_FIELD, FieldType::Integer),
-];
-pub(super) const SLURM_JOB: BodyModel = BodyModel::optional(SLURM_JOB_FIELDS);
-pub(super) const WATCH_TARGET_VARIANTS: &[TaggedVariant] = &[
-  TaggedVariant { tag: LOCAL_PID_KIND, model: &LOCAL_PID },
-  TaggedVariant { tag: REMOTE_PID_KIND, model: &REMOTE_PID },
-  TaggedVariant { tag: SLURM_JOB_KIND, model: &SLURM_JOB },
-];
-/// The session trigger body field that lists the targets a trigger watches. The body model reads it and so does
-/// the `session trigger` command, so neither crate spells the name on its own.
+/// The session trigger body field that lists the targets a trigger watches. The `session trigger` command writes it
+/// through this constant, and the schedule request's serde field must carry the same name.
 pub const WATCH_TARGETS_FIELD: &str = "watch_targets";
 
-/// The session trigger body field that holds the wait before the wake fires. The body model reads it and so does
-/// the `session trigger` command, so neither crate spells the name on its own.
+/// The session trigger body field that holds the wait before the wake fires. The `session trigger` command writes it
+/// through this constant, and the schedule request's serde field must carry the same name.
 pub const DELAY_SECONDS_FIELD: &str = "delay_seconds";
 
 /// The response field of a registered trigger that holds the new trigger's id. The create route writes it, and the
@@ -165,17 +137,6 @@ pub const TRIGGER_ID_FIELD: &str = "trigger_id";
 /// The longest `message` a scheduled-trigger registration accepts, counted in characters. The `session trigger`
 /// command checks `--message` against the same limit, so neither crate spells it on its own.
 pub const MAX_TRIGGER_MESSAGE_CHARS: usize = 200;
-
-pub(super) const SCHEDULE_TRIGGER_BODY_FIELDS: &[Field] = &[
-  Field::required("session_id", FieldType::String),
-  Field::required(DELAY_SECONDS_FIELD, FieldType::Integer),
-  Field::required("message", FieldType::String).max_length(MAX_TRIGGER_MESSAGE_CHARS),
-  Field::optional(
-    WATCH_TARGETS_FIELD,
-    FieldType::NullableTaggedUnionList { discriminator: "kind", variants: WATCH_TARGET_VARIANTS },
-  ),
-];
-pub(super) const SCHEDULE_TRIGGER_BODY: BodyModel = BodyModel::required(SCHEDULE_TRIGGER_BODY_FIELDS).forbid_extra();
 
 pub(super) const SLURM_ACTIVE_STATES: [&str; 7] =
   ["PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED"];
@@ -214,6 +175,7 @@ pub struct ScheduleTriggerRequest {
   /// Seconds from registration until the deadline.
   pub delay_seconds: i64,
   /// The short wake label.
+  #[serde(deserialize_with = "extract::max_chars::<MAX_TRIGGER_MESSAGE_CHARS, _>")]
   pub message: String,
   /// Targets that must all finish before the trigger fires.
   #[serde(default)]

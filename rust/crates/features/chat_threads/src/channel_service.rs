@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::channel_verb::{REPLY_BODY, THREAD};
-use charliebot_cli_common::fields::{SESSION_ID, TEXT};
-use charliebot_compat::request_body::{self, BodyModel, text_field};
+use charliebot_cli_common::channel_verb::ReplyBody;
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
 use charliebot_registry::{FeatureContext, caller};
 use futures_util::future::BoxFuture;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -115,7 +115,7 @@ pub fn reply_response(result: Result<Value, ThreadReplyError>) -> Response {
   }
 }
 
-/// The answer of a channel's reply route: reads and validates the body against [`REPLY_BODY`], resolves the caller's
+/// The answer of a channel's reply route: reads and validates the body as [`ReplyBody`], resolves the caller's
 /// reply context under `verb`, calls `post` with `(session_id, text, request_id, run_started_at)`, and answers through
 /// [`reply_response`]. The Discord and Feishu reply routes share this request flow and answer shape, so the handler
 /// body lives here.
@@ -130,17 +130,14 @@ where
   Fut: Future<Output = Result<Value, ThreadReplyError>>,
 {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
+    Err(response) => return *response,
+  };
+  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
     Ok(body) => body,
     Err(response) => return *response,
   };
-  let fields = match body.declared_fields(&REPLY_BODY) {
-    Ok(fields) => fields,
-    Err(response) => return *response,
-  };
-  let session_id = text_field(&fields, SESSION_ID);
-  let text = text_field(&fields, TEXT);
-  let thread = fields.get(THREAD).and_then(Value::as_str).map(str::to_string);
   let identity = match caller::resolve_caller(&parts.headers, features) {
     Ok(identity) => identity,
     Err(response) => return response,
@@ -153,7 +150,9 @@ where
 }
 
 /// The check route's request model: the request carries no fields.
-pub const CHECK_BODY: BodyModel = BodyModel::required(&[]).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckBody {}
 
 /// The answer of a channel's check route: the request's body must carry no fields, then `check`'s result answers
 /// through [`reply_response`]. The Discord and Feishu routes mount the same check over their own bot, so the body model
@@ -163,11 +162,11 @@ pub async fn check_response(
   check: impl Future<Output = Result<Value, ThreadReplyError>>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Err(response) = body.declared_fields(&CHECK_BODY) {
+  if let Err(response) = ValidatedJson::<CheckBody>::from_json(json) {
     return *response;
   }
   reply_response(check.await)

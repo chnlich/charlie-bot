@@ -759,7 +759,7 @@ async fn corrupt_new_snapshot_is_an_error() {
   assert_eq!(error.status, 500);
   assert_eq!(
     error.detail,
-    format!("stored prompt snapshot unreadable at {}: Expecting value: line 1 column 1 (char 0)", path.display())
+    format!("stored prompt snapshot unreadable at {}: expected ident at line 1 column 2", path.display())
   );
 }
 

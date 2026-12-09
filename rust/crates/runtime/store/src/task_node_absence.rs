@@ -10,7 +10,6 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use charliebot_core::event_types;
-use charliebot_core::json_loads::hex4;
 use memchr::memmem;
 
 use crate::layout;
@@ -200,6 +199,11 @@ fn type_value(rest: &[u8], value: &mut [u8; MAX_EVENT_TYPE_LEN]) -> Option<usize
     index += 1;
   }
   None
+}
+
+/// The code unit of a `\uXXXX` escape: its four hex digits.
+fn hex4(digits: &[u8]) -> Option<u32> {
+  digits.iter().try_fold(0u32, |code, digit| Some(code * 16 + char::from(*digit).to_digit(16)?))
 }
 
 /// The bytes before the first byte that is not JSON structural whitespace.

@@ -14,7 +14,6 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::fsutil;
-use charliebot_core::json_loads;
 use charliebot_core::str_methods;
 pub(crate) use charliebot_core::text_repr::type_name;
 use charliebot_core::text_repr::{self, JsonStyle};
@@ -122,21 +121,6 @@ pub struct EscapedError {
 impl fmt::Display for EscapedError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "{}: {}", self.kind, self.detail)
-  }
-}
-
-/// Why `plans.json` did not load. The read reports a `Caught` failure as the file's error entry.
-pub(crate) enum LoadFailure {
-  Caught(String),
-  Escaped(EscapedError),
-}
-
-impl fmt::Display for LoadFailure {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      LoadFailure::Caught(error) => f.write_str(error),
-      LoadFailure::Escaped(error) => fmt::Display::fmt(error, f),
-    }
   }
 }
 
@@ -248,11 +232,10 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
   }
   let data = match load_registry(plans_path) {
     Ok(data) => data,
-    Err(LoadFailure::Caught(error)) => {
+    Err(error) => {
       read.errors.push(file_error(session_id, error));
       return Ok(read);
     }
-    Err(LoadFailure::Escaped(error)) => return Err(error),
   };
   let data = match data {
     Value::Object(data) => data,
@@ -278,23 +261,17 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
 }
 
 /// The registry document, read as UTF-8 text and parsed as JSON, or the failure that decides the read's answer.
-pub(crate) fn load_registry(plans_path: &Path) -> Result<Value, LoadFailure> {
-  let bytes = fs::read(plans_path).map_err(|error| LoadFailure::Caught(os_error_text(&error, plans_path)))?;
+pub(crate) fn load_registry(plans_path: &Path) -> Result<Value, String> {
+  let bytes = fs::read(plans_path).map_err(|error| os_error_text(&error, plans_path))?;
   decode_registry(&bytes)
 }
 
-/// The registry document decoded from the file's bytes, or the decode failure.
-pub(crate) fn decode_registry(bytes: &[u8]) -> Result<Value, LoadFailure> {
-  let text =
-    std::str::from_utf8(bytes).map_err(|error| LoadFailure::Caught(json_loads::utf8_error_text(bytes, &error)))?;
+/// The registry document decoded from the file's bytes, or the decode failure's text.
+pub(crate) fn decode_registry(bytes: &[u8]) -> Result<Value, String> {
+  let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
   // The text-mode read translates every line ending to "\n", and the JSON error positions count that text.
   let text = str_methods::universal_newlines(text);
-  json_loads::loads_text(&text).map_err(|error| match error {
-    json_loads::LoadError::Value(text) => LoadFailure::Caught(text),
-    json_loads::LoadError::Unrepresentable(what) => {
-      LoadFailure::Escaped(EscapedError { kind: "ValueError", detail: what })
-    }
-  })
+  serde_json::from_str(&text).map_err(|error| error.to_string())
 }
 
 /// The registry a save writes. Each plan is projected to the persisted fields, and the top
@@ -415,10 +392,7 @@ mod tests {
   #[test]
   fn corrupt_registries_yield_the_error_entries() {
     let cases: [(&str, Vec<ReadError>); 9] = [
-      (
-        "{not valid json",
-        vec![file_entry("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")],
-      ),
+      ("{not valid json", vec![file_entry("key must be a string at line 1 column 2")]),
       ("[1, 2]", vec![file_entry("registry top level is list, expected dict")]),
       (
         r#"{"plans": {"a": 1, "b": 2}}"#,
@@ -482,20 +456,11 @@ mod tests {
   #[test]
   fn undecodable_bytes_name_the_position() {
     let start = read_bytes(b"\xff{}").expect("a decode failure is an error entry");
-    assert_eq!(
-      start.errors,
-      vec![file_entry("'utf-8' codec can't decode byte 0xff in position 0: invalid start byte")]
-    );
+    assert_eq!(start.errors, vec![file_entry("invalid utf-8 sequence of 1 bytes from index 0")]);
     let continuation = read_bytes(b"{\"plans\": \"\xe4\x41\"}").expect("a decode failure is an error entry");
-    assert_eq!(
-      continuation.errors,
-      vec![file_entry("'utf-8' codec can't decode byte 0xe4 in position 11: invalid continuation byte")]
-    );
+    assert_eq!(continuation.errors, vec![file_entry("invalid utf-8 sequence of 1 bytes from index 11")]);
     let truncated = read_bytes(b"{\"plans\": \"\xe4\xb8").expect("a decode failure is an error entry");
-    assert_eq!(
-      truncated.errors,
-      vec![file_entry("'utf-8' codec can't decode bytes in position 11-12: unexpected end of data")]
-    );
+    assert_eq!(truncated.errors, vec![file_entry("incomplete utf-8 byte sequence from index 11")]);
   }
 
   #[test]

@@ -5,7 +5,6 @@
 //! fence identity record, the static-file ETag, and every record id derived from a digest. Each one follows the
 //! pinned algorithm it names rather than serde_json's own formatting.
 
-use crate::json_loads::{INFINITY, NAN, NEGATIVE_INFINITY};
 use serde::Serialize;
 use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
@@ -26,6 +25,11 @@ pub struct JsonStyle {
   /// `indent`: spaces per nesting level, or `None` for a single line.
   pub indent: Option<usize>,
 }
+
+/// The Python spellings of the non-finite floats that a Python-style JSON document writes.
+pub const NAN: &str = "NaN";
+pub const INFINITY: &str = "Infinity";
+pub const NEGATIVE_INFINITY: &str = "-Infinity";
 
 /// The `tojson` filter's style: `ensure_ascii`, sorted keys, and the default separators.
 pub const JINJA_TOJSON: JsonStyle =

@@ -4,7 +4,6 @@ use std::fmt;
 use std::path::Path;
 
 use charliebot_core::event_types;
-use charliebot_core::json_loads;
 use charliebot_store::Store;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
@@ -89,7 +88,7 @@ fn stored_snapshot(path: &Path, reference: &str) -> Result<Value, ContextReadErr
   let text = read_text(path).map_err(|error| {
     ContextReadError::internal(format!("stored prompt snapshot unreadable at {reference}: {}", error.error_text(path)))
   })?;
-  let stored = json_loads::loads_text(&text).map_err(|error| {
+  let stored = serde_json::from_str::<Value>(&text).map_err(|error| {
     ContextReadError::internal(format!("stored prompt snapshot unreadable at {reference}: {error}"))
   })?;
   let snapshot =

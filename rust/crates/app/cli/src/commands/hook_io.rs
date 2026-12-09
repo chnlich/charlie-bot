@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use charliebot_claude_code::claude_launch;
 use charliebot_core::event_types;
 use charliebot_core::hooks::{HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// Reads the whole of `input` as one hook event.
 pub fn read_event(mut input: impl Read) -> Result<Value, String> {
@@ -30,7 +30,7 @@ pub fn bash_command(event: &Value) -> Result<Option<&str>, String> {
 
 /// The `hookSpecificOutput` answer for `event_name`, with `fields` after its event name.
 pub fn hook_output(event_name: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-  let mut output = serde_json::Map::new();
+  let mut output = Map::new();
   output.insert(HOOK_EVENT_NAME_FIELD.to_string(), json!(event_name));
   output.extend(fields.into_iter().map(|(key, value)| (key.to_string(), value)));
   json!({ (HOOK_SPECIFIC_OUTPUT_FIELD): output })

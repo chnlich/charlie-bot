@@ -245,7 +245,7 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   }
   let cwd =
     std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
-  let events_path = cwd.join("events.ndjson");
+  let events_path = cwd.join(backend_run::RAW_EVENTS_FILE_NAME);
   let start = match handle {
     Some(handle) => {
       RunStart::Resume { session_id: handle.session.to_string(), run_id: uuid::Uuid::new_v4().to_string() }

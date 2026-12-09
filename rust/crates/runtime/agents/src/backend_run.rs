@@ -22,6 +22,10 @@ use crate::launch_loop::ChildEnvPolicy;
 use crate::one_shot::FinalResult;
 use crate::runner::{AgentRunner, RunRequest};
 
+/// The file that `charliebot backend run` leaves in its working directory: the run's raw event stream. A review record
+/// is a copy of it. The CLI and the script-tests fake backend name it through this const.
+pub const RAW_EVENTS_FILE_NAME: &str = "events.ndjson";
+
 /// What one run reports.
 #[derive(Debug)]
 pub struct RunReport {

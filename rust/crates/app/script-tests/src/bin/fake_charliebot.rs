@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::exit;
 
+use charliebot_agents::backend_run;
 use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_charlie_code::TASK_FILE_NAME;
 use charliebot_cli_common::client;
@@ -137,7 +138,8 @@ fn backend(args: &[OsString]) -> ! {
     fs::write(record_dir.join("cwd_entries.txt"), entries.join("\n")).expect("cwd_entries.txt");
   }
 
-  fs::write(cwd.join("events.ndjson"), "{\"type\":\"result\",\"result\":\"recorded\"}\n").expect("events.ndjson");
+  fs::write(cwd.join(backend_run::RAW_EVENTS_FILE_NAME), "{\"type\":\"result\",\"result\":\"recorded\"}\n")
+    .expect("write the raw event stream");
 
   if let Ok(stderr) = std::env::var("FAKE_JUDGE_STDERR") {
     eprintln!("{stderr}");

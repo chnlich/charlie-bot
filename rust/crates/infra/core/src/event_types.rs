@@ -42,6 +42,9 @@ pub const EDIT_TOOL: &str = "Edit";
 pub const MULTI_EDIT_TOOL: &str = "MultiEdit";
 /// The Claude Code tool that edits a notebook. Its output echoes the written content, like `WRITE_TOOL`.
 pub const NOTEBOOK_EDIT_TOOL: &str = "NotebookEdit";
+/// The Codex tool that applies a patch. Its hook input carries the patch text in `command`, and the guards read each
+/// file header in that text.
+pub const APPLY_PATCH_TOOL: &str = "apply_patch";
 /// The Claude Code tool that lists files matching a pattern.
 pub const GLOB_TOOL: &str = "Glob";
 /// The Claude Code tool that searches file contents for a pattern.

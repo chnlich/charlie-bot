@@ -26,7 +26,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
   let field = match tool {
     event_types::SHELL_TOOL => "command",
-    "apply_patch" => "command",
+    event_types::APPLY_PATCH_TOOL => "command",
     event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
       event_types::TOOL_INPUT_FILE_PATH
     }
@@ -44,7 +44,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   };
   match tool {
     event_types::SHELL_TOOL => bash(input, cwd, &roots),
-    "apply_patch" => patch(input, cwd, &roots),
+    event_types::APPLY_PATCH_TOOL => patch(input, cwd, &roots),
     _ => file(input, cwd, &roots),
   }
 }

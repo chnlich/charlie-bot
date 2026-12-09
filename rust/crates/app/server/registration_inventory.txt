@@ -221,6 +221,7 @@ bound next fire reader	features.cron	bound_next_fire
 fork assertions	features.artifacts	fork_assertions
 taste hooks	features.taste	taste_hooks
 page forks reader	features.artifacts	page_forks
+page genre reader	features.artifacts	page_genre
 user dm	features.slack	user_dm
 owner dm	features.slack	owner_dm
 worktree removal	runtime.tasks	worktree_removal

@@ -68,16 +68,22 @@ fn confirmed_check() -> StubCheck {
 }
 
 #[tokio::test]
-async fn a_bare_or_unknown_login_link_is_refused_with_400_and_stores_nothing() {
+async fn a_bare_host_auth_link_is_not_a_decision_page_and_an_unknown_login_row_is_refused_with_400() {
   let home = Home::new();
   let sid = home.manager("login-owner", None).await;
   set_login_rows(&home.root(), vec![login_row("rancher", RowState::NeedsUser, None)]);
-  for link in ["/host-auth", "https://host.example.internal:18498/host-auth", "/host-auth#login:okta"] {
+  for link in ["/host-auth", "https://host.example.internal:18498/host-auth"] {
     read_item(&home, &sid, "Approve the login", link).await;
     let (status, detail) =
       refused_with(set_items(&home, &sid, json!([item("Approve the login", link)])).await.unwrap_err());
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{link}: {detail}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{link}: {detail}");
+    assert!(detail.contains("is not a decision page"), "{link}: {detail}");
   }
+  let unknown = "/host-auth#login:okta";
+  read_item(&home, &sid, "Approve the login", unknown).await;
+  let (status, detail) =
+    refused_with(set_items(&home, &sid, json!([item("Approve the login", unknown)])).await.unwrap_err());
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{detail}");
   let read = read_status(&home.features, &sid).await.expect("the status reads");
   assert!(read["web_status"].is_null(), "nothing was stored: {read}");
 }
@@ -173,11 +179,15 @@ async fn an_unchanged_stored_login_item_is_not_probed_again_by_a_later_set() {
   read_item(&home, &sid, "Approve the login", RANCHER_LINK).await;
   set_items(&home, &sid, json!([item("Approve the login", RANCHER_LINK)])).await.expect("the login stores");
 
-  read_item(&home, &sid, "Review the plan", "/?session=abc").await;
+  read_item(&home, &sid, "Review the plan", &home.decision_link()).await;
   settle_item(&home, &sid, "Approve the login", RANCHER_LINK).await;
-  set_items(&home, &sid, json!([item("Approve the login", RANCHER_LINK), item("Review the plan", "/?session=abc")]))
-    .await
-    .expect("the set keeps the login item and adds a plain one");
+  set_items(
+    &home,
+    &sid,
+    json!([item("Approve the login", RANCHER_LINK), item("Review the plan", &home.decision_link())]),
+  )
+  .await
+  .expect("the set keeps the login item and adds a plain one");
   let probes = check_runs(&home.root()).into_iter().filter(|(name, ..)| name == "rancher").count();
   assert_eq!(probes, 1, "only the first write probed the unchanged login item");
 }
@@ -242,7 +252,7 @@ async fn one_login_across_the_tree_is_one_row_that_names_every_source_and_plain_
       "waiting": [
         {"text": "Approve the login", "context": context_of("Approve the login"), "link": RANCHER_LINK,
          "since": "2026-12-04T09:10:00Z", "since_exact": true},
-        {"text": "Review the plan", "context": "The plan is ready.", "link": null,
+        {"text": "Review the plan", "context": "The plan is ready.", "link": home.decision_link(),
          "since": "2026-12-04T09:00:00Z", "since_exact": true},
       ],
       "updated_at": "2026-12-04T09:00:00Z",
@@ -302,10 +312,14 @@ async fn a_login_item_does_not_light_the_sidebar_and_a_plain_item_does() {
   set_items(&home, &sid, json!([item("Approve the login", RANCHER_LINK)])).await.expect("the login stores");
   assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)), "a login item keeps the sidebar dark");
 
-  read_item(&home, &sid, "Review the plan", "/?session=abc").await;
+  read_item(&home, &sid, "Review the plan", &home.decision_link()).await;
   settle_item(&home, &sid, "Approve the login", RANCHER_LINK).await;
-  set_items(&home, &sid, json!([item("Approve the login", RANCHER_LINK), item("Review the plan", "/?session=abc")]))
-    .await
-    .expect("the plain item stores beside the login item");
+  set_items(
+    &home,
+    &sid,
+    json!([item("Approve the login", RANCHER_LINK), item("Review the plan", &home.decision_link())]),
+  )
+  .await
+  .expect("the plain item stores beside the login item");
   assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "a plain item lights the sidebar");
 }

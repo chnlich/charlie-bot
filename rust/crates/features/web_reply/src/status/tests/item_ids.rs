@@ -19,14 +19,14 @@ async fn status_read_adds_item_ids_and_answers_for_own_and_descendant_items() {
         {
           "text": "Decide the layout",
           "context": "The decision is active now.",
-          "link": null,
+          "link": home.decision_link(),
           "since": "2026-11-06T16:50:57.752710Z",
           "since_exact": true,
         },
         {
           "text": "Confirm the layout",
           "context": "The decision is active now.",
-          "link": null,
+          "link": home.decision_link(),
           "since": "2026-11-06T16:51:57.752710Z",
           "since_exact": true,
         },
@@ -44,7 +44,7 @@ async fn status_read_adds_item_ids_and_answers_for_own_and_descendant_items() {
       "waiting": [{
         "text": "Review the child result",
         "context": "The result is ready.",
-        "link": null,
+        "link": home.decision_link(),
         "since": "2026-11-06T16:52:57.752710Z",
         "since_exact": true,
       }],
@@ -85,7 +85,7 @@ async fn status_read_adds_item_ids_and_answers_for_own_and_descendant_items() {
 async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_changes() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  let original = waiting_item("Pick a layout");
+  let original = waiting_item(&home, "Pick a layout");
   check_waiting_item(&home, &sid, "Pick a layout").await;
   set_status(&home.features, &sid, &json!({"waiting": [original]}).to_string()).await.expect("the first set stores");
   let initial = read_status(&home.features, &sid).await.expect("the status reads");
@@ -109,7 +109,7 @@ async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_chang
   let changed = json!({
     "text": "Pick a layout",
     "context": "The user has not reviewed the revised layout yet.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "takeoff",
   });
   record_item_check(
@@ -156,7 +156,7 @@ async fn parent_status_reads_archived_descendant_state_and_clicks_without_archiv
       "waiting": [{
         "text": "Pick a layout",
         "context": "The choice is active now.",
-        "link": null,
+        "link": home.decision_link(),
         "since": "2026-11-06T16:50:57.752710Z",
         "since_exact": true,
       }],
@@ -200,7 +200,7 @@ async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
   set_status(
     &home.features,
     &sid,
-    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout")]}).to_string(),
+    &json!({"waiting": [waiting_item(&home, "Approve the deploy"), waiting_item(&home, "Pick a layout")]}).to_string(),
   )
   .await
   .expect("the set stores");
@@ -230,14 +230,14 @@ async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
   let rewritten = json!({
     "text": "Approve the deploy now",
     "context": "The decision is active now. Options are deploy or wait; deploy is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "takeoff",
   });
   record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.\nKIND: takeoff")
     .await
     .expect("the rewritten item cold read records");
   check_kept_item(&home, &sid, "Pick a layout").await;
-  set_status(&home.features, &sid, &json!({"waiting": [rewritten, waiting_item("Pick a layout")]}).to_string())
+  set_status(&home.features, &sid, &json!({"waiting": [rewritten, waiting_item(&home, "Pick a layout")]}).to_string())
     .await
     .expect("the rewritten list stores");
   let after = read_status(&home.features, &sid).await.expect("the status reads after the rewrite");
@@ -250,7 +250,7 @@ async fn a_clicked_item_keeps_its_mark_through_sibling_edits_and_starts_unchecke
   let home = Home::new();
   let sid = home.manager("session", None).await;
   check_waiting_item(&home, &sid, "Approve the deploy").await;
-  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Approve the deploy")]}).to_string())
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Approve the deploy")]}).to_string())
     .await
     .expect("the first item stores");
   let first = read_status(&home.features, &sid).await.expect("the status reads");
@@ -263,7 +263,7 @@ async fn a_clicked_item_keeps_its_mark_through_sibling_edits_and_starts_unchecke
   set_status(
     &home.features,
     &sid,
-    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout")]}).to_string(),
+    &json!({"waiting": [waiting_item(&home, "Approve the deploy"), waiting_item(&home, "Pick a layout")]}).to_string(),
   )
   .await
   .expect("the sibling is added");
@@ -275,7 +275,8 @@ async fn a_clicked_item_keeps_its_mark_through_sibling_edits_and_starts_unchecke
   set_status(
     &home.features,
     &sid,
-    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout soon")]}).to_string(),
+    &json!({"waiting": [waiting_item(&home, "Approve the deploy"), waiting_item(&home, "Pick a layout soon")]})
+      .to_string(),
   )
   .await
   .expect("the sibling is edited");
@@ -283,10 +284,10 @@ async fn a_clicked_item_keeps_its_mark_through_sibling_edits_and_starts_unchecke
   assert_eq!(edited["web_status"]["waiting"][0]["answered"], json!(true), "editing a sibling keeps the mark");
 
   check_kept_item(&home, &sid, "Pick a layout soon").await;
-  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Pick a layout soon")]}).to_string())
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Pick a layout soon")]}).to_string())
     .await
     .expect("the item is removed");
-  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Approve the deploy")]}).to_string())
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Approve the deploy")]}).to_string())
     .await
     .expect("the item is re-added with the same content");
   let readded = read_status(&home.features, &sid).await.expect("the status reads after the re-add");
@@ -299,7 +300,8 @@ async fn a_set_that_repeats_an_item_is_refused_with_400_and_stores_nothing() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   check_waiting_item(&home, &sid, "Approve the deploy").await;
-  let repeated = json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Approve the deploy")]});
+  let repeated =
+    json!({"waiting": [waiting_item(&home, "Approve the deploy"), waiting_item(&home, "Approve the deploy")]});
 
   let error =
     set_status(&home.features, &sid, &repeated.to_string()).await.expect_err("an item repeated in one list is refused");
@@ -325,7 +327,7 @@ async fn a_legacy_item_keeps_its_answer_when_now_stores_its_effective_since() {
       "waiting": [{
         "text": "Review the old item",
         "context": "The item predates per-item start times.",
-        "link": null,
+        "link": home.decision_link(),
       }],
       "updated_at": "2026-11-01T12:00:00Z",
     }),

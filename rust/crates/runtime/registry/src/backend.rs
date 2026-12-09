@@ -98,6 +98,7 @@ impl Registry {
       fork_assertions: crate::registry::Ledger::new("fork assertions"),
       taste_hooks: crate::registry::Ledger::new("taste hooks"),
       page_forks: crate::registry::Ledger::new("page forks reader"),
+      page_genre: crate::registry::Ledger::new("page genre reader"),
       user_dm: crate::registry::Ledger::new("user dm"),
       owner_dm: crate::registry::Ledger::new("owner dm"),
       worktree_removals: crate::registry::Ledger::new("worktree removal"),

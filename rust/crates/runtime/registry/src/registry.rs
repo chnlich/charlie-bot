@@ -202,6 +202,8 @@ pub struct Registry {
   pub(crate) taste_hooks: Ledger<Arc<dyn TasteHooks>>,
   /// The one page-forks reader, which `features/artifacts` registers.
   pub(crate) page_forks: Ledger<Arc<dyn PageForksReader>>,
+  /// The one page-genre reader, which `features/artifacts` registers.
+  pub(crate) page_genre: Ledger<PageGenreFn>,
   /// The one runner that DMs a user, which `features/chat_threads` (the Slack platform) registers.
   pub(crate) user_dm: Ledger<UserDmFn>,
   /// The one runner that DMs the host owner, which `features/chat_threads` (the Slack platform) registers.
@@ -266,6 +268,7 @@ impl Registry {
       fork_assertions,
       taste_hooks,
       page_forks,
+      page_genre,
       user_dm,
       owner_dm,
       worktree_removals,
@@ -335,6 +338,7 @@ impl Registry {
     append_ledger_inventory(&mut inventory, fork_assertions);
     append_ledger_inventory(&mut inventory, taste_hooks);
     append_ledger_inventory(&mut inventory, page_forks);
+    append_ledger_inventory(&mut inventory, page_genre);
     append_ledger_inventory(&mut inventory, user_dm);
     append_ledger_inventory(&mut inventory, owner_dm);
     append_ledger_inventory(&mut inventory, worktree_removals);
@@ -577,6 +581,9 @@ pub type ChildEnvFn = fn(&mut Env);
 /// The reader of one session directory's plan registry: the `plans` list of its `plans.json`, or `None` when it
 /// has none.
 pub type PlanRegistryFn = fn(&Path) -> anyhow::Result<Option<Vec<Value>>>;
+
+/// The genre name of a page, from its file name's `<genre>_` prefix, or `None` when the name carries no genre.
+pub type PageGenreFn = fn(page: &Path) -> Option<&'static str>;
 
 /// One derived Waiting on you item of an open session, as `features/cron` reports it and `features/web_reply` lists
 /// it beside the stored items. The registry carries the row between the two features.

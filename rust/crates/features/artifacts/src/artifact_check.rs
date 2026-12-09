@@ -284,6 +284,12 @@ pub fn genre_from_file_name(file_name: &str) -> Option<Genre> {
   Genre::ALL.into_iter().find(|genre| file_name.starts_with(&format!("{genre}_")))
 }
 
+/// The name of the genre whose prefix starts the page's file name, or `None`. `web_reply` reads it through
+/// `Registry::page_genre_reader` to check the links of Waiting on you items.
+pub fn page_genre_name(page: &Path) -> Option<&'static str> {
+  page.file_name().and_then(|name| name.to_str()).and_then(genre_from_file_name).map(Genre::as_str)
+}
+
 /// The fork assertions a genre's set holds, in set order: the web status set gate runs exactly these.
 pub fn fork_assertions(genre: Genre) -> Vec<&'static str> {
   const FORK: [&str; 4] = [FORK_OPEN_SHAPE, FORK_OPTIONS, FORK_DEMOS, FORK_EXPLAINER];
@@ -2780,6 +2786,10 @@ mod tests {
     assert_eq!(genre_from_file_name("waiting_release.html"), Some(Genre::Waiting));
     assert_eq!(genre_from_file_name("linked-page.html"), None);
     assert_eq!(genre_from_file_name("planning.html"), None);
+    assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/sitrep_wave_v1.html")), Some("sitrep"));
+    assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/explain_topic_v1.html")), Some("explain"));
+    assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/linked-page.html")), None);
+    assert_eq!(page_genre_name(Path::new("/")), None, "a path with no file name carries no genre");
   }
 
   #[test]

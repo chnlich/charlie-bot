@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 
 use crate::audit;
 use crate::cold_read_record;
+use crate::decision_link;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
@@ -590,6 +591,7 @@ pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &
   refuse_parent_approved_waiting(&meta, &patch)?;
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
+  decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   let items = patch.waiting.as_deref().unwrap_or_default();
   require_waiting_context(items)?;
   let stored = stored_status(&meta)?;
@@ -782,6 +784,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let patch = parse_patch(text)?;
   refuse_parent_approved_waiting(&meta, &patch)?;
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
+  decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
   let stored = stored_status(&meta)?;
   let base = stored.clone().unwrap_or(WebStatus {
@@ -1202,9 +1205,10 @@ mod tests {
     }
   }
 
-  /// A waiting item whose current state can pass the status set's cold-read gate and its kind check.
-  fn waiting_item(text: &str) -> Value {
-    json!({"text": text, "kind": "takeoff",
+  /// A waiting item whose current state can pass the status set's cold-read gate, its kind check and its link check.
+  /// It links the home's decision page.
+  fn waiting_item(home: &Home, text: &str) -> Value {
+    json!({"text": text, "kind": "takeoff", "link": home.decision_link(),
       "context": "The decision is active now. Options are continue or stop; continue is recommended."})
   }
 
@@ -1217,7 +1221,7 @@ mod tests {
 
   /// Records a cold read for the waiting item used by a status set.
   async fn check_waiting_item(home: &Home, session_id: &str, text: &str) {
-    record_ask(home, session_id, &waiting_item(text), "The options are continue or stop.\nKIND: takeoff").await;
+    record_ask(home, session_id, &waiting_item(home, text), "The options are continue or stop.\nKIND: takeoff").await;
   }
 
   /// Records the settle cold read of the kept waiting item a second status set names.
@@ -1226,7 +1230,7 @@ mod tests {
       &home.features,
       session_id,
       cold_read::SETTLE,
-      &waiting_item(text),
+      &waiting_item(home, text),
       "synthetic-haiku",
       "The record leaves the item open.",
     )
@@ -1302,7 +1306,7 @@ mod tests {
     let first = set_status(
       &home.features,
       &sid,
-      &json!({"goal": "Ship the panel", "waiting": [waiting_item("Pick a layout")]}).to_string(),
+      &json!({"goal": "Ship the panel", "waiting": [waiting_item(&home, "Pick a layout")]}).to_string(),
     )
     .await
     .expect("the first set stores");
@@ -1315,7 +1319,7 @@ mod tests {
       json!([{
         "text": "Pick a layout",
         "context": "The decision is active now. Options are continue or stop; continue is recommended.",
-        "link": null, "kind": "takeoff"
+        "link": home.decision_link(), "kind": "takeoff"
       }])
     );
     assert_eq!(second["waiting"][0]["since_exact"], json!(true), "a new item starts at the set's time");
@@ -1485,7 +1489,7 @@ mod tests {
       "goal": "Ship",
       "remaining": ["Build"],
       "now": "Running",
-      "waiting": [waiting_item("Pick a layout")],
+      "waiting": [waiting_item(&home, "Pick a layout")],
     })
     .to_string();
 
@@ -1629,7 +1633,7 @@ mod tests {
           context: Some(
             "The decision is active now. Options are continue or stop; continue is recommended.".to_string(),
           ),
-          link: None,
+          link: Some(home.decision_link()),
           kind: None,
           since: None,
           since_exact: None,
@@ -1657,18 +1661,27 @@ mod tests {
     let ids: Vec<&str> =
       body["descendants"].as_array().expect("a list").iter().map(|row| row["session_id"].as_str().unwrap()).collect();
     assert_eq!(ids, [deep, new, old]);
+    let decision = WaitingItem {
+      text: "decision".to_string(),
+      context: Some("The decision is active now. Options are continue or stop; continue is recommended.".to_string()),
+      link: Some(home.decision_link()),
+      kind: None,
+      since: None,
+      since_exact: None,
+    };
     assert_eq!(
       without_item_times(&body["descendants"][0]["waiting"]),
       json!([{
         "text": "decision",
         "context": "The decision is active now. Options are continue or stop; continue is recommended.",
-        "link": null,
-        "item_id": "d1e3a337b3fc357a",
+        "link": home.decision_link(),
+        "item_id": waiting_id::item_id(&decision),
         "answered": false
       }])
     );
   }
 
+  mod decision_links;
   mod item_ids;
   mod login_waits;
   mod waiting_kind;
@@ -1692,7 +1705,7 @@ mod tests {
       "waiting": [{
         "text": "hidden decision",
         "context": "The decision is active now. Options are continue or stop; continue is recommended.",
-        "link": null,
+        "link": home.decision_link(),
       }],
       "updated_at": UtcDateTime::now().to_str(),
     });
@@ -1797,7 +1810,7 @@ mod tests {
       json!({
         "goal": null,
         "now": "Child step",
-        "waiting": [{"text": "Pick a layout", "context": "The layout is open now.", "link": null}],
+        "waiting": [{"text": "Pick a layout", "context": "The layout is open now.", "link": home.decision_link()}],
         "updated_at": UtcDateTime::now().to_str(),
       }),
     )
@@ -1842,7 +1855,7 @@ mod tests {
   #[test]
   fn an_item_digest_names_its_fields_and_linked_file_bytes() {
     let directory = tempfile::tempdir().expect("the digest directory exists");
-    let page = directory.path().join("page.html");
+    let page = directory.path().join("waiting_page.html");
     fs::write(&page, "first").expect("the linked page writes");
     let item = parse_item(&json!({
       "text": "Pick a layout",
@@ -1902,7 +1915,7 @@ mod tests {
   #[test]
   fn an_item_digest_reads_bare_files_and_ignores_remote_links() {
     let directory = tempfile::tempdir().expect("the digest directory exists");
-    let page = directory.path().join("page.html");
+    let page = directory.path().join("waiting_page.html");
     fs::write(&page, "page bytes").expect("the linked page writes");
     let bare = parse_item(&json!({"text": "Pick a layout", "link": page.to_string_lossy()})).unwrap();
     let served = parse_item(&json!({"text": "Pick a layout", "link": file_link(&page)})).unwrap();
@@ -1940,7 +1953,7 @@ mod tests {
   async fn a_waiting_link_to_a_directory_can_be_cold_read_and_stored() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let directory = home.root().join("linked-directory");
+    let directory = home.root().join("waiting_linked-directory");
     fs::create_dir(&directory).unwrap();
     let item = json!({
       "text": "Review the directory",
@@ -1980,7 +1993,7 @@ mod tests {
         let sid = home.manager("session", None).await;
         let port = home.features.config.get().expect("the config loads").server.port;
         let session_dir = home.features.store.session_dir(&sid);
-        let missing = home.root().join("missing-status-page.html");
+        let missing = home.root().join("waiting_missing-status-page.html");
         let canonical = format!("http://localhost:{port}{}{}", file_urls::FILE_SERVER_MOUNT, missing.display());
         let local_target = "artifacts/missing-status-page.html";
         let local_link = format!("[the page]({local_target})");
@@ -1992,7 +2005,7 @@ mod tests {
         let mut item = json!({
           "text": "Decide",
           "context": "The choice is ready. Options are keep or change; keep is recommended.",
-          "link": null, "kind": "takeoff",
+          "link": home.decision_link(), "kind": "takeoff",
         });
         let (patch, expected_detail) = match field {
           "goal" => (json!({"goal": format!("Review {local_link}")}), Some(local_detail)),
@@ -2037,7 +2050,7 @@ mod tests {
   async fn an_ask_check_records_the_item_digest_and_stays_out_of_the_for_you_layer() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let item = json!({"text": "Pick a layout", "context": "The panel folds context.", "link": null});
+    let item = json!({"text": "Pick a layout", "context": "The panel folds context.", "link": home.decision_link()});
     let answer = "(1) Pick a layout.\n(2) NOT STATED.\nKIND: takeoff";
 
     let response = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", answer)
@@ -2116,9 +2129,10 @@ mod tests {
       let sid = home.manager("session", None).await;
       let before = home.events(&sid);
 
-      let error = record_item_check(&home.features, &sid, cold_read::ASK, &waiting_item("Decide"), "haiku", answer)
-        .await
-        .expect_err("the blank answer is refused");
+      let error =
+        record_item_check(&home.features, &sid, cold_read::ASK, &waiting_item(&home, "Decide"), "haiku", answer)
+          .await
+          .expect_err("the blank answer is refused");
 
       assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }), "{answer:?}");
       assert_eq!(home.events(&sid), before, "{answer:?}");
@@ -2139,9 +2153,9 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     set_status(&home.features, &sid, r#"{"now": "Running"}"#).await.expect("the baseline status stores");
-    let uncold_read = waiting_item("Run the covered release");
+    let uncold_read = waiting_item(&home, "Run the covered release");
     let directory = tempfile::tempdir().expect("the page directory exists");
-    let markdown = directory.path().join("source.md");
+    let markdown = directory.path().join("waiting_source.md");
     fs::write(&markdown, "source text").expect("the mapped source writes");
     let bad_link = json!({
       "text": "Open the markdown source",
@@ -2176,8 +2190,8 @@ mod tests {
   async fn set_status_full_list_keeps_s3() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let a = waiting_item("Keep the first action");
-    let b = waiting_item("Repair the page link");
+    let a = waiting_item(&home, "Keep the first action");
+    let b = waiting_item(&home, "Repair the page link");
     for item in [&a, &b] {
       record_ask(&home, &sid, item, "The step is approved.\nKIND: takeoff").await;
     }
@@ -2198,17 +2212,18 @@ mod tests {
 
     assert!(matches!(&error, WebReplyError::Refused { status, .. } if *status == StatusCode::UNPROCESSABLE_ENTITY));
     let detail = detail(error);
-    assert!(detail.contains("Repair the page link") && detail.contains("absolute URL"), "{detail}");
+    assert!(detail.contains("Repair the page link") && detail.contains("not a decision page"), "{detail}");
     assert_eq!(stored(&home, &sid).await, original);
     assert_eq!(status_events(&home, &sid).len(), status_event_count);
 
     let fixed_b = json!({
       "text": b["text"],
       "context": b["context"],
-      "link": "https://example.invalid/page", "kind": "takeoff",
+      "link": home.decision_link(), "kind": "takeoff",
     });
     record_ask(&home, &sid, &fixed_b, "The step is approved.\nKIND: takeoff").await;
     check_kept_item(&home, &sid, "Keep the first action").await;
+    check_kept_item(&home, &sid, "Repair the page link").await;
     let updated = set_status(&home.features, &sid, &json!({"waiting": [&a, &fixed_b]}).to_string())
       .await
       .expect("the corrected complete list stores");
@@ -2224,7 +2239,7 @@ mod tests {
     let sid = home.manager("session", None).await;
     set_status(&home.features, &sid, r#"{"now": "Running"}"#).await.expect("the baseline status stores");
     let directory = tempfile::tempdir().expect("the source directory exists");
-    let source = directory.path().join("changes.diff");
+    let source = directory.path().join("waiting_changes.diff");
     fs::write(&source, "diff --git a/a b/a").expect("the source writes");
     let item = json!({
       "text": "Review the patch",
@@ -2255,7 +2270,7 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     let directory = tempfile::tempdir().expect("the status page directory exists");
-    let page = directory.path().join("page.html");
+    let page = directory.path().join("waiting_page.html");
     fs::write(&page, "first").expect("the status page writes");
     let item = json!({
       "text": "Decide the sample size",
@@ -2327,7 +2342,7 @@ mod tests {
     let item = json!({
       "text": "Approve the deploy",
       "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
-      "link": null, "kind": "takeoff",
+      "link": home.decision_link(), "kind": "takeoff",
     });
     let text = json!({"waiting": [item]}).to_string();
     let error = set_status(&home.features, &sid, &text).await.expect_err("an unread item is refused");
@@ -2343,7 +2358,7 @@ mod tests {
       json!([{
         "text": "Approve the deploy",
         "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
-        "link": null, "kind": "takeoff",
+        "link": home.decision_link(), "kind": "takeoff",
       }])
     );
     assert_eq!(stored(&home, &sid).await, without_echoes(&response));
@@ -2355,7 +2370,7 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     let directory = tempfile::tempdir().expect("the status page directory exists");
-    let page = directory.path().join("page.html");
+    let page = directory.path().join("waiting_page.html");
     fs::write(&page, "first page").expect("the status page writes");
     let item = json!({
       "text": "Approve the deploy",
@@ -2524,7 +2539,7 @@ mod tests {
         let mut item = json!({
           "text": "Decide plan 1",
           "context": "The plan waits. Options are approve or revise; approve is recommended.",
-          "link": null, "kind": "takeoff",
+          "link": home.decision_link(), "kind": "takeoff",
         });
         let plan_link = if field == "link" { file_link(&v9) } else { host_link(&v9) };
         item[field] = json!(plan_link);
@@ -2712,11 +2727,11 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
 
-    let first = set_after_reads(&home, &sid, planned_item("Decide A", Value::Null)).await;
+    let first = set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
     let since = first["waiting"][0]["since"].as_str().expect("a start time").to_string();
     assert_eq!(first["waiting"][0]["since_exact"], json!(true));
-    let second = set_after_reads(&home, &sid, planned_item("Decide A", Value::Null)).await;
-    let third = set_after_reads(&home, &sid, planned_item("Decide B", Value::Null)).await;
+    let second = set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
+    let third = set_after_reads(&home, &sid, planned_item("Decide B", json!(home.decision_link()))).await;
 
     assert_eq!(second["waiting"][0]["since"], json!(since), "the same text keeps its start time");
     assert_eq!(third["waiting"][0]["since"], json!(since), "a reworded item keeps its start time");
@@ -2727,7 +2742,7 @@ mod tests {
   async fn since_keeps_the_start_time_of_a_reworded_item_with_the_same_link() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let page = home.root().join("linked-page.html");
+    let page = home.root().join("waiting_linked-page.html");
     fs::write(&page, "page").expect("the linked page writes");
     let link = file_link(&page);
 
@@ -2787,7 +2802,7 @@ mod tests {
     assert_eq!(read["web_status"]["waiting"][0]["since"], json!(stored_at));
     assert_eq!(read["web_status"]["waiting"][0]["since_exact"], json!(false));
 
-    let written = set_after_reads(&home, &sid, planned_item("Legacy decision", Value::Null)).await;
+    let written = set_after_reads(&home, &sid, planned_item("Legacy decision", json!(home.decision_link()))).await;
 
     assert_eq!(written["waiting"][0]["since"], json!(stored_at));
     assert_eq!(written["waiting"][0]["since_exact"], json!(false));
@@ -2833,7 +2848,7 @@ mod tests {
         "waiting": [{
           "text": "Answer the pending question",
           "context": "The question is open.",
-          "link": null,
+          "link": home.decision_link(),
           "since": "2026-11-01T12:00:00Z",
           "since_exact": true,
         }],
@@ -2929,7 +2944,7 @@ mod tests {
       "Waiting on you items. Send blockers or approval requests to your parent via `charliebot session send`, ",
       "or pass `\"waiting\": []` to clear legacy items."
     );
-    let unread_patch = json!({"waiting": [waiting_item("Approve merge")]}).to_string();
+    let unread_patch = json!({"waiting": [waiting_item(&home, "Approve merge")]}).to_string();
     let dead_link_patch = json!({
       "now": "Waiting",
       "waiting": [{"text": "Review [missing](artifacts/missing.html)", "context": "Ready now.", "kind": "takeoff"}],
@@ -2958,7 +2973,7 @@ mod tests {
       &child,
       json!({
         "now": "Legacy",
-        "waiting": [waiting_item("Legacy item")],
+        "waiting": [waiting_item(&home, "Legacy item")],
         "updated_at": "2026-11-01T00:00:00Z",
       }),
     )
@@ -3000,7 +3015,7 @@ mod tests {
     let user_child = child_with_approver(&home, &root, "user-child", TaskApprover::User).await;
 
     for sid in [&root, &default_child, &user_child] {
-      let item = planned_item("Approve deploy", Value::Null);
+      let item = planned_item("Approve deploy", json!(home.decision_link()));
       let payload = json!({"waiting": [item.clone()]}).to_string();
 
       assert_eq!(
@@ -3048,7 +3063,7 @@ mod tests {
   async fn the_unread_query_names_each_kept_item_and_carries_the_bounded_turn_record() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     store_one_item(&home, &sid, &item).await;
     home
       .append(
@@ -3076,7 +3091,7 @@ mod tests {
   async fn a_settle_record_after_the_last_input_clears_the_kept_item() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     store_one_item(&home, &sid, &item).await;
     append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
 
@@ -3091,7 +3106,7 @@ mod tests {
   async fn a_settle_record_before_the_turns_last_input_leaves_the_item_kept() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     store_one_item(&home, &sid, &item).await;
     home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");
     home
@@ -3115,7 +3130,7 @@ mod tests {
   async fn a_set_that_names_a_kept_item_refuses_until_its_settle_record_exists() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     store_one_item(&home, &sid, &item).await;
     let events = status_events(&home, &sid).len();
 
@@ -3150,7 +3165,7 @@ mod tests {
     // The status poll's body memo is process-global, so this test's session name must differ from every other
     // test's: a shared deterministic session id would let one home's answer serve the other's request.
     let sid = home.manager("cold-read-isolation", None).await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     store_one_item(&home, &sid, &item).await;
     let secret = "the-unstated-settling-fact";
     home
@@ -3415,7 +3430,7 @@ mod tests {
       }),
     )
     .await;
-    let item = waiting_item("Decide the layout");
+    let item = waiting_item(&home, "Decide the layout");
     record_ask(&home, &sid, &item, "The item is ready.\nKIND: takeoff").await;
     set_status(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string()).await.expect("the item stores");
     home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");

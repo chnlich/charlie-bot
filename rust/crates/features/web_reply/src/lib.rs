@@ -8,6 +8,7 @@ pub mod audit;
 pub mod cli;
 mod cli_requests;
 mod cold_read_record;
+mod decision_link;
 mod entry;
 mod history_relevance;
 mod login_wait;
@@ -113,7 +114,7 @@ mod tests {
     let item = json!({
       "text": "Approve the deploy",
       "context": "The release is ready. Options are deploy or wait; deploy is recommended.",
-      "link": null,
+      "link": home.decision_link(),
       "kind": "takeoff",
     });
     let status_text = json!({"waiting": [item.clone()]}).to_string();
@@ -336,7 +337,7 @@ mod tests {
     let item = json!({
       "text": "Approve the deploy",
       "context": "The release is ready. Options are deploy or wait; deploy is recommended.",
-      "link": null,
+      "link": home.decision_link(),
       "kind": "takeoff",
     });
     let status_text = json!({"waiting": [item.clone()]}).to_string();

@@ -418,6 +418,7 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_the_cli_status_set_fails_when_the_pending_triggers_read_fails_without_posting_status",
   "test_the_cli_status_set_reports_now_findings_with_unread_items",
   "test_the_cli_status_set_does_not_start_a_cold_read_after_a_link_rejection",
+  "test_the_cli_status_set_refuses_a_pull_request_link_and_posts_no_status",
   "test_the_cli_status_set_stops_on_missing_context_before_calling_a_light_backend",
   "test_the_cli_status_set_reads_and_records_each_unread_item_then_exits_three_before_storing",
   "test_the_cli_status_set_refuses_an_optional_waiting_item_with_exit_three_and_stores_nothing",

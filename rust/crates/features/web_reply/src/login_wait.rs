@@ -33,9 +33,14 @@ const SESSION_SOURCE: &str = "session";
 /// The `source` kind of a login item that a scheduled task derives.
 const CRON_SOURCE: &str = "cron";
 
+/// The link resolved against the placeholder origin. `None` when the link is not a URL reference.
+pub(crate) fn resolve_link(link: &str) -> Option<Url> {
+  Url::parse(PLACEHOLDER_ORIGIN).ok()?.join(link).ok()
+}
+
 /// The path and the fragment of a link. `None` when the link is not a URL reference.
 fn link_parts(link: &str) -> Option<(String, Option<String>)> {
-  let resolved = Url::parse(PLACEHOLDER_ORIGIN).ok()?.join(link).ok()?;
+  let resolved = resolve_link(link)?;
   Some((resolved.path().to_string(), resolved.fragment().map(str::to_string)))
 }
 
@@ -86,17 +91,14 @@ pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[String]) -> b
 }
 
 /// The login row that a write's link names, checked against the configured rows. A link on the host-auth page must name
-/// a configured row with `#login:<name>`; a bare page link or an unknown name is refused (HTTP 400). A link to any
-/// other path names no login.
+/// a configured row with `#login:<name>`; an unknown name is refused (HTTP 400). A bare page link names no row, and the
+/// decision-link gate refuses it before a write reaches this check. A link to any other path names no login.
 pub(crate) fn parse_login_target(link: Option<&str>, rows: &[HostLoginRow]) -> Result<Option<String>, WebReplyError> {
   let Some(link) = link.filter(|link| on_login_page(link) && sudo_target_id(Some(link)).is_none()) else {
     return Ok(None);
   };
   let Some(name) = login_target_name(Some(link)) else {
-    return Err(refuse(
-      StatusCode::BAD_REQUEST,
-      format!("waiting link {link:?} names the host-auth page without a login row; link /host-auth#login:<name>"),
-    ));
+    return Ok(None);
   };
   if !rows.iter().any(|row| row.name == name) {
     return Err(refuse(
@@ -420,14 +422,11 @@ mod tests {
   }
 
   #[test]
-  fn the_write_refuses_a_bare_page_link_and_an_unknown_name_and_accepts_a_configured_row() {
+  fn the_write_refuses_an_unknown_name_and_accepts_a_configured_row() {
     let rows = [row("rancher", RowState::NeedsUser, None)];
     assert_eq!(parse_login_target(Some("/host-auth#login:rancher"), &rows).unwrap().as_deref(), Some("rancher"));
     assert_eq!(parse_login_target(Some("/?session=abc"), &rows).unwrap(), None);
-    for link in ["/host-auth", "https://h.example/host-auth#tab", "/host-auth#login:"] {
-      let error = parse_login_target(Some(link), &rows).expect_err("a bare page link is refused");
-      assert!(matches!(error, WebReplyError::Refused { status: StatusCode::BAD_REQUEST, .. }), "{link}");
-    }
+    assert_eq!(parse_login_target(Some("/host-auth"), &rows).unwrap(), None, "a bare page link names no row");
     let error = parse_login_target(Some("/host-auth#login:okta"), &rows).expect_err("an unknown row is refused");
     assert!(matches!(error, WebReplyError::Refused { status: StatusCode::BAD_REQUEST, .. }));
   }

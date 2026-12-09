@@ -1,0 +1,62 @@
+{
+  "argv": [
+    "web",
+    "status",
+    "set",
+    "--file",
+    "{root}/status.json",
+    "--session",
+    "abc"
+  ],
+  "cwd": "{root}",
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n",
+    "status.json": "{\"waiting\": [{\"text\": \"Set the View line rule\", \"context\": \"The PR is open. Options are merge or wait; merge is recommended.\", \"link\": \"https://github.com/example/project/pull/1\", \"kind\": \"takeoff\"}]}"
+  },
+  "responses": [
+    {
+      "status": 422,
+      "body": {
+        "detail": "Waiting on you items must link their own decision page; nothing was stored:\n- waiting.0 \"Set the View line rule\" links \"https://github.com/example/project/pull/1\", which is not a decision page\nLink each item to its own decision page: a waiting page (`artifacts/waiting_<slug>.html`, written with `charliebot artifact wrap --genre waiting`), or the plan, understanding, debug or sitrep page that holds the decision. A review item links its delivery sitrep page, which links the diff or PR. The host login row `/host-auth#login:<name>`, the sudo request `/host-auth#sudo:<id>` and the draft card `/?session=<id>#draft-<id>` stay as they are."
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "detail": "Not Found"
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "",
+    "stderr": "{\"error\": \"Waiting on you items must link their own decision page; nothing was stored:\\n- waiting.0 \\\"Set the View line rule\\\" links \\\"https://github.com/example/project/pull/1\\\", which is not a decision page\\nLink each item to its own decision page: a waiting page (`artifacts/waiting_<slug>.html`, written with `charliebot artifact wrap --genre waiting`), or the plan, understanding, debug or sitrep page that holds the decision. A review item links its delivery sitrep page, which links the diff or PR. The host login row `/host-auth#login:<name>`, the sudo request `/host-auth#sudo:<id>` and the draft card `/?session=<id>#draft-<id>` stay as they are.\", \"code\": \"server_error\", \"effect\": \"none\"}\n",
+    "exit": 1,
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/internal/web/status/unread",
+        "query": "",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "session_id": "abc",
+          "text": "{\"waiting\": [{\"text\": \"Set the View line rule\", \"context\": \"The PR is open. Options are merge or wait; merge is recommended.\", \"link\": \"https://github.com/example/project/pull/1\", \"kind\": \"takeoff\"}]}"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/internal/version",
+        "query": "",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": null
+        },
+        "body": null
+      }
+    ]
+  }
+}

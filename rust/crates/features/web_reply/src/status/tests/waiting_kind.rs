@@ -17,10 +17,10 @@ async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_
   let wording = json!({
     "text": "Pick the heading wording",
     "context": "Both headings read the same. Options: 'Ship panel' or 'Release panel'; 'Ship panel' is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "wording_choice",
   });
-  let text = json!({"waiting": [waiting_item("Deploy the release"), wording]}).to_string();
+  let text = json!({"waiting": [waiting_item(&home, "Deploy the release"), wording]}).to_string();
 
   let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
 
@@ -40,7 +40,7 @@ async fn a_status_set_refuses_an_item_with_no_kind_and_says_it_has_none() {
   let no_kind = json!({
     "text": "Pick the heading wording",
     "context": "Both headings read the same. 'Ship panel' is recommended.",
-    "link": null,
+    "link": home.decision_link(),
   });
 
   let refusal =
@@ -57,7 +57,7 @@ async fn a_takeoff_item_whose_cold_read_judges_a_reversible_wording_choice_is_re
   let wording = json!({
     "text": "Pick the heading wording",
     "context": "Both headings read the same. Options: 'Ship panel' or 'Release panel'; 'Ship panel' is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "takeoff",
   });
   let answer = "Both headings read the same, so the choice is a wording choice.\nKIND: other";
@@ -86,7 +86,7 @@ async fn a_review_item_whose_cold_read_judges_another_user_only_kind_is_refused_
   let review = json!({
     "text": "Review the panel",
     "context": "The panel demo is ready. Options are accept or change; accept is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "review",
   });
   let answer = "The panel is ready for the user to check.\nKIND: user_action";
@@ -106,7 +106,7 @@ async fn a_cold_read_that_names_no_single_kind_is_refused_and_records_nothing() 
   let home = Home::new();
   let sid = home.manager("session", None).await;
   let before = home.events(&sid);
-  let item = waiting_item("Deploy the release");
+  let item = waiting_item(&home, "Deploy the release");
 
   for answer in ["Deploy is recommended.", "KIND: takeoff\nKIND: review", "KIND: wording_choice"] {
     let error = record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
@@ -142,13 +142,13 @@ async fn a_status_set_stores_a_host_login_item_a_take_off_item_and_a_review_item
   let takeoff = json!({
     "text": "Deploy the release",
     "context": "The deploy is a high-consequence step. Options are deploy now or wait; wait is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "takeoff",
   });
   let review = json!({
     "text": "Review the panel",
     "context": "The panel demo is ready. Options are accept or change; accept is recommended.",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "review",
   });
   for (item, kind) in [(&login, "user_action"), (&takeoff, "takeoff"), (&review, "review")] {
@@ -178,7 +178,7 @@ async fn a_chinese_takeoff_item_whose_cold_read_numbers_its_kind_line_stores_wit
   let item = json!({
     "text": "批准把当前版本上线到生产服务器",
     "context": "上线会替换正在运行的服务进程，服务中断约两分钟。选项：立即上线，或等待周六维护窗口；推荐立即上线。",
-    "link": null,
+    "link": home.decision_link(),
     "kind": "takeoff",
   });
   let answer = "8. NOT STATED: 回滚方案未写明。\n9. KIND: takeoff";

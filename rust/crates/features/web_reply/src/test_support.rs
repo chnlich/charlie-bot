@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
+use charliebot_compat::file_urls;
 use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -77,6 +78,21 @@ impl TasteHooks for StubTasteHooks {
 
 fn register_taste_hooks(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
+}
+
+/// The page of each home that its waiting items link: a waiting page in the artifacts directory.
+const DECISION_PAGE: &str = "artifacts/waiting_decision.html";
+
+/// The page-genre reader the server's artifacts package registers; these tests judge a file name the same way.
+fn read_page_genre_fixture(page: &Path) -> Option<&'static str> {
+  let name = page.file_name()?.to_str()?;
+  ["waiting", "plan", "understanding", "debug", "sitrep", "explain"]
+    .into_iter()
+    .find(|genre| name.starts_with(&format!("{genre}_")))
+}
+
+fn register_page_genre(registry: &mut Registry) -> Result<(), RegistryError> {
+  registry.page_genre(read_page_genre_fixture)
 }
 
 /// The plan-registry reader the server's artifacts package registers; these tests read the same file the same way.
@@ -278,6 +294,7 @@ impl Home {
     }
     registry.register_package("features.web_reply", crate::register).expect("the web reply package registers");
     registry.register_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
+    registry.register_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
     if matches!(packages, PackageSet::Full) {
       registry.register_package("tests.origins", register_origins).expect("the origin slots register");
       registry.register_package("tests.plans", register_plans).expect("the plan registry reader registers");
@@ -346,7 +363,15 @@ impl Home {
     ));
     let startup = StartupState::default();
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
+    let decision = dir.path().join(DECISION_PAGE);
+    fs::create_dir_all(decision.parent().expect("the decision page has a directory")).expect("the artifacts directory");
+    fs::write(&decision, "<html></html>").expect("the synthetic decision page writes");
     Self { _dir: dir, features }
+  }
+
+  /// The link of this home's decision page, which the tests' waiting items name: a waiting page that exists.
+  pub fn decision_link(&self) -> String {
+    format!("https://synthetic.invalid{}{}", file_urls::FILE_SERVER_MOUNT, self.root().join(DECISION_PAGE).display())
   }
 
   /// The temporary home the store writes under: the CharlieBot home, which the config names.

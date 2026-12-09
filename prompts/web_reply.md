@@ -100,7 +100,11 @@ Remaining lists the open milestones between the session and its Goal.
 - Words follow the Vocabulary rule in `prompts/master.md`.
 - When a decision needs a page, write its options by the fork grammar in `prompts/plan_template.html` (BLOCK KIT, section
   5), and write your recommendation and the evidence links on it.
-- Set the item's `link` to a page the browser renders. The set refuses a link it cannot render as a page.
+- Set each Waiting on you item's `link` to its own decision page: a waiting page, or the plan, understanding, debug or
+  sitrep page that holds the decision. A review item links its delivery sitrep page, which links the diff or PR. The set
+  refuses any other link and an item with no link, and names the page to add. Three action links stay as they are: the
+  host login row `/host-auth#login:<name>`, the sudo request `/host-auth#sudo:<id>`, and the draft card
+  `/?session=<id>#draft-<id>`, whose click sends the draft.
   Comments on a page shown inside the app reach the session that the app shows, or the session named in the page's
   address when the app cannot report its session; comments on a page opened on its own reach the session named in its
   address.
@@ -111,11 +115,11 @@ Remaining lists the open milestones between the session and its Goal.
   - why the question did not need the user;
   - the reply that undoes the choice, as `plan-approval SKILL.md` (Don't guess) says.
   A worker-written page reaches its parent session, as its comments do.
-- When the item decides on a plan page or an understanding page, use that page.
+- When the item decides on a plan, understanding, debug or sitrep page, use that page.
   That page already holds the options, the recommendation and the evidence.
-- For an item whose options compare in the item text alone, name each option in `text` and `context`, and set `link` to
-  the page that carries the work. The user then decides without a waiting page of its own.
-- For any other item, write the page body to a fragment file, then run
+- An item whose options compare in its `text` and `context` alone still links a decision page: the page carries the
+  decision's context as the request rule above states it.
+- For an item that has no such page, write the page body to a fragment file, then run
   `charliebot artifact wrap --genre waiting --output artifacts/waiting_<slug>.html <fragment>`. The command adds the head
   and style of the decision-page template. On that page, show the options as one `div.fork` block whose option lines sit
   outside every folded block.
@@ -164,7 +168,7 @@ Remaining lists the open milestones between the session and its Goal.
   names a milestone change the list misses, update **Remaining** and run the set again.
 - When an item's linked page fails a fork assertion of its genre, fix the page, then run the set again. The command takes
   the genre from the page's file-name prefix: plan, understanding, sitrep, debug, explain or waiting. A linked page whose
-  name has no such prefix is not checked.
+  name has no such prefix is refused as a Waiting on you link, as the decision-page rule above states.
 - Compare each restatement with your intent. When a part reads `NOT STATED`, reads `FOLDED`, reads `NO DEMO`, or differs
   from your intent, revise the item. When an item asks about a reversible step that Action Boundaries in
   `prompts/master.md` allow directly, remove the item, carry out the step, and state how to undo it in the web reply.

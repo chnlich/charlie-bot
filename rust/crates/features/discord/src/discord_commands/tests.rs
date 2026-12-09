@@ -34,9 +34,9 @@ fn origin() -> Value {
   json!({"guild_id": GUILD, "parent_channel_id": PARENT, "thread_id": THREAD})
 }
 
-/// A Discord-backed session like a summon leaves it, with an optional read watermark.
-async fn make_session(home: &Home, watermark: Option<String>) -> String {
-  home.thread_session(&summon_session_id(GUILD, THREAD), origin(), watermark.as_deref()).await
+/// A Discord-backed session like a summon leaves it, with an optional read point.
+async fn make_session(home: &Home, read_point: Option<String>) -> String {
+  home.thread_session(&summon_session_id(GUILD, THREAD), origin(), read_point.as_deref()).await
 }
 
 /// The messages the fake serves for the thread, set oldest first.
@@ -137,18 +137,18 @@ async fn read_marks_only_returned_unread_and_reports_more_unread() {
   assert_eq!(ids(&result), [2, 3, 4].map(snowflake));
   assert_eq!(fields(&result, "unread"), [true, false, true].map(Value::Bool));
   assert_eq!(messages(&result)[0]["attachments"], json!(["https://cdn.discordapp.com/attachments/shot.png"]));
-  assert_eq!(result["watermark_id"], snowflake(4));
+  assert_eq!(result["read_point_id"], snowflake(4));
   assert_eq!(result["more_unread"], 1);
   assert_eq!(home.read_point(&session_id).await, Some(snowflake(4)));
   let acked = acks(&home, &session_id);
   assert_eq!(acked.len(), 1);
   assert_eq!(
     acked[0]["discord_ack"],
-    json!({"message_ids": [snowflake(2), snowflake(4)], "watermark_id": snowflake(4)})
+    json!({"message_ids": [snowflake(2), snowflake(4)], "read_point_id": snowflake(4)})
   );
 }
 
-/// A read after an earlier window resumes after that window's watermark.
+/// A read after an earlier window resumes after that window's read point.
 #[tokio::test]
 async fn read_continues_after_the_previous_window() {
   let home = Home::new_without_thread_runtime(true).await;
@@ -162,7 +162,7 @@ async fn read_continues_after_the_previous_window() {
 
   assert_eq!(ids(&result), [8, 9, 10].map(snowflake));
   assert_eq!(fields(&result, "unread"), [true, true, true].map(Value::Bool));
-  assert_eq!(result["watermark_id"], snowflake(10));
+  assert_eq!(result["read_point_id"], snowflake(10));
   assert_eq!(result["more_unread"], 0);
 }
 
@@ -177,7 +177,7 @@ async fn read_without_unread_returns_the_newest_limit() {
 
   assert_eq!(ids(&result), [6, 7, 8].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false, false].map(Value::Bool));
-  assert_eq!(result["watermark_id"], snowflake(8));
+  assert_eq!(result["read_point_id"], snowflake(8));
   assert_eq!(result["more_unread"], 0);
   assert!(acks(&home, &session_id).is_empty());
 }
@@ -195,7 +195,7 @@ async fn read_succeeds_when_a_message_lands_after_the_full_read() {
 
   assert_eq!(ids(&result), [1, 2].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false].map(Value::Bool));
-  assert_eq!(result["watermark_id"], snowflake(2));
+  assert_eq!(result["read_point_id"], snowflake(2));
   assert_eq!(result["more_unread"], 0);
   assert!(acks(&home, &session_id).is_empty());
 }
@@ -218,9 +218,9 @@ async fn read_flags_the_pending_summon_and_starts_the_window_at_it() {
   // The ack keeps its meaning: the unread message inside the window is the only one it advances through.
   assert_eq!(
     acks(&home, &session_id)[0]["discord_ack"],
-    json!({"message_ids": [snowflake(2)], "watermark_id": snowflake(2)})
+    json!({"message_ids": [snowflake(2)], "read_point_id": snowflake(2)})
   );
-  assert_eq!(result["watermark_id"], snowflake(2));
+  assert_eq!(result["read_point_id"], snowflake(2));
   assert_eq!(result["more_unread"], 0);
 }
 
@@ -322,7 +322,7 @@ async fn read_does_not_flag_a_summon_whose_manager_turn_failed_before_launch() {
   assert_eq!(fields(&result, "unread"), [json!(true)]);
 }
 
-/// Consecutive reads keep moving the watermark while a pending summon sits behind the unread backlog.
+/// Consecutive reads keep moving the read point while a pending summon sits behind the unread backlog.
 #[tokio::test]
 async fn read_pages_past_a_pending_summon_until_no_unread_remains() {
   let home = Home::new_without_thread_runtime(true).await;
@@ -496,9 +496,9 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
   assert_eq!(ids(&result), [3, 4, 5].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false, false].map(Value::Bool));
   assert_eq!(messages(&result)[0]["person"], Value::Null);
-  assert_eq!(result["watermark_id"], Value::Null);
+  assert_eq!(result["read_point_id"], Value::Null);
   assert_eq!(result["more_unread"], 0);
-  // Nothing was marked: the session's watermark is untouched and no ack landed.
+  // Nothing was marked: the session's read point is untouched and no ack landed.
   assert_eq!(home.read_point(&session_id).await, None);
   assert!(acks(&home, &session_id).is_empty());
   // Only the linked channel was read, newest-three shape (no `after`).
@@ -506,7 +506,7 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
 }
 
 /// `before` pages the thread's earlier history: the page is the messages before the cursor, oldest first. It marks
-/// nothing read and leaves the watermark where it stands.
+/// nothing read and leaves the read point where it stands.
 #[tokio::test]
 async fn read_before_pages_earlier_history_and_marks_nothing() {
   let home = Home::new_without_thread_runtime(true).await;
@@ -524,7 +524,7 @@ async fn read_before_pages_earlier_history_and_marks_nothing() {
   assert_eq!(ids(&result), [2, 3].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false].map(Value::Bool));
   assert_eq!(result["more_older"], 1);
-  assert_eq!(result["watermark_id"], snowflake(5));
+  assert_eq!(result["read_point_id"], snowflake(5));
   assert!(acks(&home, &session_id).is_empty());
   assert_eq!(home.read_point(&session_id).await, Some(snowflake(5)));
 }

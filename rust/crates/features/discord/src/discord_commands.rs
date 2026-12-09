@@ -3,7 +3,7 @@
 //! thread's starter when it lives in the parent channel. It acks the unread messages it returns:
 //! Discord has no separate ack verb, so the read is the ack. It flags the pending summon's mention
 //! with `summon: true`. A linked channel is read without any mark. `before` pages earlier history of the session's
-//! thread: it marks nothing read and leaves the watermark where it stands.
+//! thread: it marks nothing read and leaves the read point where it stands.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -70,7 +70,7 @@ impl Bot {
   async fn read_own_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
     let session = thread_entry::require_thread_session(&DISCORD, &self.features, session_id).await?;
     let origin: DiscordOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let watermark = arrival::read_point(&self.features, &DISCORD, &session.origin)?;
+    let read_point = arrival::read_point(&self.features, &DISCORD, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
@@ -87,7 +87,7 @@ impl Bot {
       &thread_messages,
       |message| eligible_message(message, allowed_users),
       |message| message.id.as_str(),
-      watermark.as_deref(),
+      read_point.as_deref(),
       IdOrdering::Snowflake,
     )
     .into_iter()
@@ -102,7 +102,7 @@ impl Bot {
         messages: &thread_messages,
         unread_ids: &unread_ids,
         pending: &pending,
-        watermark: watermark.as_deref(),
+        read_point: read_point.as_deref(),
         limit,
       },
       |message| message.id.as_str(),
@@ -117,13 +117,13 @@ impl Bot {
     }));
     Ok(json!({
       (thread_read::MESSAGES): messages,
-      (DISCORD.watermark_key()): window.watermark,
+      (DISCORD.read_point_key()): window.read_point,
       (thread_read::MORE_UNREAD): window.more_unread,
     }))
   }
 
   /// The readback of the `limit` thread messages posted before `before`, oldest first, from the thread's full history.
-  /// Nothing is marked read and the watermark is reported as it stands. `more_older` counts the older messages the page
+  /// Nothing is marked read and the read point is reported as it stands. `more_older` counts the older messages the page
   /// leaves out. A `before` that is not a message id refuses with 422.
   async fn read_older(&self, session_id: &str, before: &str, limit: usize) -> Result<Value, ThreadReplyError> {
     before
@@ -146,7 +146,7 @@ impl Bot {
       .collect();
     Ok(json!({
       (thread_read::MESSAGES): messages,
-      (DISCORD.watermark_key()): arrival::read_point(&self.features, &DISCORD, &session.origin)?,
+      (DISCORD.read_point_key()): arrival::read_point(&self.features, &DISCORD, &session.origin)?,
       (thread_read::MORE_OLDER): page_start,
     }))
   }
@@ -168,7 +168,7 @@ impl Bot {
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let messages: Vec<Value> =
       newest.iter().map(|message| message_view(message, false, false, allowed_users)).collect();
-    Ok(json!({(thread_read::MESSAGES): messages, (DISCORD.watermark_key()): null, (thread_read::MORE_UNREAD): 0}))
+    Ok(json!({(thread_read::MESSAGES): messages, (DISCORD.read_point_key()): null, (thread_read::MORE_UNREAD): 0}))
   }
 
   /// The readback of `charliebot discord read`: the session's own thread (`url` None and `before` None), the earlier

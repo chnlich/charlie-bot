@@ -24,13 +24,13 @@
             "unread": false
           }
         ],
-        "watermark_id": "m1",
+        "read_point_id": "m1",
         "more_unread": false
       }
     }
   ],
   "expect": {
-    "stdout": "{\"messages\": [{\"id\": \"m1\", \"author_id\": \"u1\", \"author\": \"someone\", \"timestamp\": \"2026-01-01T00:00:00+00:00\", \"content\": \"hello\", \"attachments\": [], \"unread\": false}], \"watermark_id\": \"m1\", \"more_unread\": false}\n",
+    "stdout": "{\"messages\": [{\"id\": \"m1\", \"author_id\": \"u1\", \"author\": \"someone\", \"timestamp\": \"2026-01-01T00:00:00+00:00\", \"content\": \"hello\", \"attachments\": [], \"unread\": false}], \"read_point_id\": \"m1\", \"more_unread\": false}\n",
     "stderr": "",
     "exit": 0,
     "requests": [

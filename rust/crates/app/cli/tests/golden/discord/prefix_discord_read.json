@@ -16,13 +16,13 @@
       "status": 200,
       "body": {
         "messages": [],
-        "watermark_id": null,
+        "read_point_id": null,
         "more_unread": false
       }
     }
   ],
   "expect": {
-    "stdout": "{\"messages\": [], \"watermark_id\": null, \"more_unread\": false}\n",
+    "stdout": "{\"messages\": [], \"read_point_id\": null, \"more_unread\": false}\n",
     "stderr": "",
     "exit": 0,
     "requests": [

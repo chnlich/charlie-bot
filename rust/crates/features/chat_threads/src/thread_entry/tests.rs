@@ -24,7 +24,7 @@ use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState}
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::Receipt;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
-use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
+use charliebot_store::trigger_files::PendingTrigger;
 use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, StoreResult, Subscription, TaskCaller};
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
@@ -37,12 +37,11 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::listener::place::ListenerPlace;
-use crate::listener::{arrival, attach, backfill, convert};
-use crate::thread_base::{FOLLOW_QUIET_SECONDS, ThreadReplyError, batch_delay_seconds};
+use crate::listener::{arrival, attach};
+use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
 use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_store::listener_files::{self, ListenerFile};
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCOPE: &str = "fakechat_reply_scope.md";
 
@@ -59,7 +58,6 @@ const FAKECHAT: ThreadPlatform = ThreadPlatform {
   id_key: IdOrdering::Snowflake,
   recheck_after_failed_post: false,
   origin_field: "fakechat_origin",
-  watermark_field: "fakechat_watermark_id",
   id_label: "id",
   mention_key: "mention_id",
   block_keys: &["channel_id", "thread_ts", "mention_id"],
@@ -99,30 +97,13 @@ fn fake_thread_origin_in_channel(key: &str, thread: &str) -> Option<Value> {
   Some(json!({"channel_id": key, "thread_ts": thread}))
 }
 
-/// A Snowflake id `offset` after the current time. The backfill window reads a thread's newest id as its time, so a
-/// thread the connect walk should take needs ids that are recent.
-fn fresh_snowflake(offset: u64) -> String {
-  let now_millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis() as u64;
-  (((now_millis - 1_420_070_400_000) << 22) + offset).to_string()
-}
-
 /// The synthetic platform with Slack-style text ids, which sort as text rather than as integers.
-const TEXT_ORDERED: ThreadPlatform = ThreadPlatform {
-  name: "textchat",
-  id_key: IdOrdering::Text,
-  watermark_field: "textchat_watermark_ts",
-  id_label: "ts",
-  ..FAKECHAT
-};
+const TEXT_ORDERED: ThreadPlatform =
+  ThreadPlatform { name: "textchat", id_key: IdOrdering::Text, id_label: "ts", ..FAKECHAT };
 
 /// The synthetic platform with Feishu-style composite ids, which sort by their milliseconds first.
-const TIME_ORDERED: ThreadPlatform = ThreadPlatform {
-  name: "timechat",
-  id_key: IdOrdering::TimeThenId,
-  watermark_field: "timechat_watermark_id",
-  id_label: "id",
-  ..FAKECHAT
-};
+const TIME_ORDERED: ThreadPlatform =
+  ThreadPlatform { name: "timechat", id_key: IdOrdering::TimeThenId, id_label: "id", ..FAKECHAT };
 
 /// The summon block every summon-side case sends.
 fn summon_block() -> Value {
@@ -253,10 +234,6 @@ impl ListenerPlatform for FakeChatListener {
     FAKECHAT.origin_field
   }
 
-  fn watermark_field(&self) -> &'static str {
-    FAKECHAT.watermark_field
-  }
-
   fn resolve_link<'a>(
     &'a self,
     _features: &'a FeatureContext,
@@ -292,19 +269,8 @@ fn register_fakechat(registry: &mut Registry) -> Result<(), RegistryError> {
     owner: "fakechat",
     on: MetadataFile::Session,
     after: None,
-    fields: vec![
-      SlotField { name: "fakechat_origin", default: Value::Null },
-      SlotField { name: "fakechat_watermark_id", default: Value::Null },
-    ],
+    fields: vec![SlotField { name: "fakechat_origin", default: Value::Null }],
   })?;
-  for platform in [&TEXT_ORDERED, &TIME_ORDERED] {
-    registry.metadata_slot(MetadataSlot {
-      owner: platform.name,
-      on: MetadataFile::Session,
-      after: None,
-      fields: vec![SlotField { name: platform.watermark_field, default: Value::Null }],
-    })?;
-  }
   registry.listener_platform("fakechat", Arc::new(FakeChatListener));
   Ok(())
 }
@@ -551,13 +517,38 @@ impl Home {
   }
 
   /// The read point of the thread a session listens to, as the listener file holds it.
-  async fn watermark(&self, session_id: &str) -> Option<String> {
+  async fn read_point(&self, session_id: &str) -> Option<String> {
     let origin = self.meta(session_id).await.extra("fakechat_origin").cloned().expect("the session has an origin");
     arrival::read_point(&self.features, &FAKECHAT, &origin).expect("the read point reads")
   }
 
+  /// Hold the whole channel of `origin` instead of its thread: the thread's listener file goes, and the channel's file
+  /// names the session.
+  async fn listen_channel(&self, session_id: &str, origin: &Value) {
+    let home = arrival::home_of(&self.features).expect("the home resolves");
+    let guard = self.features.store.control_lock().await;
+    let thread_key = fake_listener_key(origin).expect("the origin has a thread key");
+    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard).expect("the thread listener removes");
+    let file = ListenerFile {
+      session_id: session_id.to_string(),
+      label: "fake channel".to_string(),
+      read_points: BTreeMap::new(),
+    };
+    let channel_key = fake_channel_key(origin).expect("the origin names a channel");
+    listener_files::write_listener(&home, FAKECHAT.name, &channel_key, &file, &guard)
+      .expect("the channel listener writes");
+  }
+
+  /// Remove the listener file of the thread `origin` names, as a session that never listened to the thread holds none.
+  async fn unlisten(&self, origin: &Value) {
+    let home = arrival::home_of(&self.features).expect("the home resolves");
+    let guard = self.features.store.control_lock().await;
+    let thread_key = fake_listener_key(origin).expect("the origin has a thread key");
+    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard).expect("the thread listener removes");
+  }
+
   /// Move the read point of the thread a session listens to, the test's stand-in for an arrival.
-  async fn set_watermark(&self, session_id: &str, point: &str) {
+  async fn set_read_point(&self, session_id: &str, point: &str) {
     let origin = self.meta(session_id).await.extra("fakechat_origin").cloned().expect("the session has an origin");
     self.listen_on(&FAKECHAT, session_id, &origin, Some(point)).await;
   }
@@ -1016,15 +1007,15 @@ fn unread_after_orders_ids_by_the_platform_key() {
     Message { id: "100", human: true },
     Message { id: "101", human: false },
   ];
-  let ids = |watermark: Option<&str>| {
-    unread_after(&messages, |m| m.human, |m| m.id, watermark, IdOrdering::Snowflake)
+  let ids = |read_point: Option<&str>| {
+    unread_after(&messages, |m| m.human, |m| m.id, read_point, IdOrdering::Snowflake)
       .into_iter()
       .map(|m| m.id)
       .collect::<Vec<_>>()
   };
-  // Integer order: "100" sorts above the "99" watermark (the string sort would not).
+  // Integer order: "100" sorts above the "99" read point (the string sort would not).
   assert_eq!(ids(Some("99")), ["100"]);
-  // A None watermark passes every eligible message. The ineligible one still drops.
+  // A None read point passes every eligible message. The ineligible one still drops.
   assert_eq!(ids(None), ["98", "99", "100"]);
   assert!(ids(Some("100")).is_empty());
 }
@@ -1118,11 +1109,45 @@ async fn ack_messages_orders_ids_by_the_platform_id_key() {
 
   let readback = ack_messages(&adapter, &home.features, "s1", &ids).await.unwrap();
 
-  assert_eq!(readback, json!({"acked": 2, "watermark_id": "100"}));
-  assert_eq!(home.watermark("s1").await, Some("100".to_string()));
+  assert_eq!(readback, json!({"acked": 2, "read_point_id": "100"}));
+  assert_eq!(home.read_point("s1").await, Some("100".to_string()));
   let ack_event = home.events("s1").into_iter().find(|ev| ev["type"] == "fakechat_ack").expect("the ack is logged");
   assert_eq!(ack_event["content"], "Fakechat thread ack: 2 message(s) read through 100");
-  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99", "100"], "watermark_id": "100"}));
+  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99", "100"], "read_point_id": "100"}));
+}
+
+#[tokio::test]
+async fn an_advance_in_a_listened_channel_moves_the_channel_file_and_creates_no_thread_file() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  home.listen_channel("s1", &origin()).await;
+
+  arrival::advance_read_point(&home.features, &FAKECHAT, &origin(), "s1", "100").await.unwrap();
+
+  // The read point lives in the channel's file; the thread gets no file of its own beside the channel's.
+  assert_eq!(home.read_point("s1").await, Some("100".to_string()));
+  let channel = home.listener(&fake_channel_key(&origin()).expect("the origin names a channel"));
+  assert_eq!(
+    channel,
+    Some(("s1".to_string(), "fake channel".to_string(), BTreeMap::from([("t1".to_string(), "100".to_string())])))
+  );
+  assert_eq!(home.listener(&fake_listener_key(&origin()).expect("the origin has a key")), None);
+}
+
+#[tokio::test]
+async fn an_ack_of_a_thread_the_session_does_not_listen_to_is_refused_and_creates_no_file() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  home.unlisten(&origin()).await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a")]);
+
+  let refusal = ack_messages(&adapter, &home.features, "s1", &["99".to_string()])
+    .await
+    .expect_err("an ack of an unlistened thread is refused");
+
+  assert_eq!(refusal.status, StatusCode::CONFLICT);
+  assert_eq!(home.listener(&fake_listener_key(&origin()).expect("the origin has a key")), None);
+  assert!(home.events("s1").iter().all(|event| event["type"] != "fakechat_ack"), "a refused ack persists no ack event");
 }
 
 /// The summon event of the FAKECHAT block, received at `received_at` (the checkpoint stamps the receipt).
@@ -1618,15 +1643,15 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
 }
 
 #[tokio::test]
-async fn consume_mention_advances_the_watermark_by_the_platform_id_key() {
+async fn consume_mention_advances_the_read_point_by_the_platform_id_key() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  home.set_watermark("s1", "99").await;
+  home.set_read_point("s1", "99").await;
 
-  // Integer order: "100" sorts above the "99" watermark only as an integer.
+  // Integer order: "100" sorts above the "99" read point only as an integer.
   consume_mention(&FAKECHAT, &home.features, "s1", &origin(), "label", "100").await.unwrap();
 
-  assert_eq!(home.watermark("s1").await, Some("100".to_string()));
+  assert_eq!(home.read_point("s1").await, Some("100".to_string()));
   assert!(home.triggers("s1").await.is_empty());
 }
 
@@ -1651,11 +1676,11 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
 }
 
 /// The sequence that lost a follow-up: the session is archived, an unmentioned follow-up is skipped, then a bare
-/// mention reopens the session. The round input carries the follow-up, and the watermark moves to the mention.
-/// The backlog holds the eligible messages strictly between the watermark and the mention, under each platform's id
-/// ordering. Messages at or below the watermark and above the mention stay out.
+/// mention reopens the session. The round input carries the follow-up, and the read point moves to the mention.
+/// The backlog holds the eligible messages strictly between the read point and the mention, under each platform's id
+/// ordering. Messages at or below the read point and above the mention stay out.
 #[tokio::test]
-async fn summon_backlog_takes_the_messages_between_the_watermark_and_the_mention_on_each_id_order() {
+async fn summon_backlog_takes_the_messages_between_the_read_point_and_the_mention_on_each_id_order() {
   let cases: [(&'static ThreadPlatform, [&str; 5]); 3] = [
     (&FAKECHAT, ["40", "50", "60", "70", "80"]),
     (&TEXT_ORDERED, ["1.000040", "1.000050", "1.000060", "1.000070", "1.000080"]),
@@ -1665,7 +1690,7 @@ async fn summon_backlog_takes_the_messages_between_the_watermark_and_the_mention
     let home = Home::new();
     home.thread_session("s1", origin()).await;
     home.listen_on(platform, "s1", &origin(), Some(ids[1])).await;
-    let texts = ["old", "watermark", "backlog", "mention", "later"];
+    let texts = ["old", "read_point", "backlog", "mention", "later"];
     let messages: Vec<(&str, &str)> = ids.iter().copied().zip(texts).collect();
     let adapter = FakeAdapter::on_platform(platform, &messages, false);
 
@@ -2186,7 +2211,7 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
   assert_eq!(home.features.store.task_state(&web.id).unwrap(), "archived");
 }
 
-// The listener conversion, the attach routes and the connect backfill over listener files.
+// The attach routes and the connect backfill over listener files.
 
 /// The fake origin of a thread: its channel and thread timestamp.
 fn fake_origin(channel: &str, thread: &str) -> Value {
@@ -2230,75 +2255,12 @@ impl Home {
       .expect("the session is created");
   }
 
-  /// A thread session as the older release left it: its origin and watermark in the slot, and no listener file.
-  async fn old_thread_session(&self, session_id: &str, origin: Value, watermark: Option<&str>, group: Option<&str>) {
-    let slots = Map::from_iter([
-      ("fakechat_origin".to_string(), origin),
-      ("fakechat_watermark_id".to_string(), watermark.map_or(Value::Null, |point| json!(point))),
-    ]);
-    self
-      .features
-      .store
-      .create_task(Self::create_request(session_id), TaskCaller::System, slots)
-      .await
-      .expect("the session is created");
-    if let Some(group) = group {
-      self.features.store.set_group(session_id, Some(group)).await.expect("the group sets");
-    }
-  }
-
-  /// A pending follow trigger in the label the older release gave it.
-  async fn arm_old_follow(&self, session_id: &str, floor: &str) {
-    let manager = self.features.startup.require::<Arc<TriggerManager>>().expect("the manager is in startup");
-    let label = format!("fakechat-thread-follow floor={floor}");
-    manager
-      .create_trigger(session_id, FOLLOW_QUIET_SECONDS, &label, None, None, None, false)
-      .await
-      .expect("the trigger arms");
-  }
-
-  fn home_path(&self) -> PathBuf {
-    self._dir.path().to_path_buf()
-  }
-
-  fn backup_path(&self) -> PathBuf {
-    self.home_path().join(convert::BACKUP_FILE)
-  }
-
   /// The listener file of `key` on the fake platform, as its session, label and read points.
   fn listener(&self, key: &str) -> Option<(String, String, BTreeMap<String, String>)> {
     let home = arrival::home_of(&self.features).expect("the home resolves");
     listener_files::read_listener(&home, "fakechat", key)
       .expect("the listener file reads")
       .map(|file| (file.session_id, file.label, file.read_points))
-  }
-
-  /// The watermark value the session's metadata holds, or None when the field is cleared.
-  async fn stored_watermark(&self, session_id: &str) -> Option<String> {
-    self.meta(session_id).await.extra("fakechat_watermark_id").and_then(Value::as_str).map(str::to_string)
-  }
-
-  /// The bytes of every session's metadata file, in directory order.
-  fn metadata_bytes(&self) -> Vec<Vec<u8>> {
-    let mut files: Vec<PathBuf> = fs::read_dir(self.home_path().join("sessions"))
-      .expect("the sessions directory reads")
-      .map(|entry| entry.expect("the entry reads").path().join("metadata.json"))
-      .collect();
-    files.sort();
-    files.iter().map(|path| fs::read(path).expect("the metadata file reads")).collect()
-  }
-
-  /// The labels of the session's pending follow triggers on the fake platform. Cancelled records stay listed.
-  async fn pending_follows(&self, session_id: &str) -> Vec<String> {
-    self
-      .triggers(session_id)
-      .await
-      .into_iter()
-      .filter(|trigger| {
-        trigger.status == TriggerStatus::Pending && trigger.message.starts_with(FAKECHAT.follow_trigger_prefix)
-      })
-      .map(|trigger| trigger.message)
-      .collect()
   }
 
   /// The fake-platform arrival inputs of `session_id` for the place `key`, as the session stores them.
@@ -2309,118 +2271,6 @@ impl Home {
       .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["place"] == key)
       .count()
   }
-}
-
-/// Two old thread sessions on two threads of one channel: one with a group, one without.
-async fn old_home() -> Home {
-  let home = Home::new();
-  home.old_thread_session("old-1", fake_origin("c1", "t1"), Some("100"), Some("Ops")).await;
-  home.old_thread_session("old-2", fake_origin("c1", "t2"), Some("200"), None).await;
-  home
-}
-
-#[tokio::test]
-async fn conversion_writes_one_listener_file_per_thread_session_labelled_from_its_group_or_name() {
-  let home = old_home().await;
-  let converted = convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs");
-  assert_eq!(converted, 2);
-  let first = home.listener("c1-t1").expect("the first listener file exists");
-  assert_eq!(first, ("old-1".to_string(), "Ops".to_string(), BTreeMap::from([("t1".to_string(), "100".to_string())])));
-  let second = home.listener("c1-t2").expect("the second listener file exists");
-  assert_eq!(
-    second,
-    ("old-2".to_string(), "session old-2".to_string(), BTreeMap::from([("t2".to_string(), "200".to_string())]))
-  );
-  assert_eq!(home.stored_watermark("old-1").await, None);
-  assert_eq!(home.stored_watermark("old-2").await, None);
-}
-
-#[tokio::test]
-async fn a_rerun_of_the_conversion_changes_nothing() {
-  let home = old_home().await;
-  convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs");
-  let listeners = (home.listener("c1-t1"), home.listener("c1-t2"));
-  let metadata = home.metadata_bytes();
-  assert_eq!(convert::convert(&home.features, |_| Ok(())).await.expect("the rerun runs"), 0);
-  assert_eq!((home.listener("c1-t1"), home.listener("c1-t2")), listeners);
-  assert_eq!(home.metadata_bytes(), metadata);
-}
-
-#[tokio::test]
-async fn an_interrupted_conversion_converges_when_rerun_from_each_step() {
-  for point in
-    [convert::Checkpoint::ListenersWritten, convert::Checkpoint::BackupWritten, convert::Checkpoint::TriggersCancelled]
-  {
-    let home = old_home().await;
-    home.arm_old_follow("old-1", "100").await;
-    let crashed = convert::convert(&home.features, |reached| {
-      if reached == point {
-        anyhow::bail!("injected crash after {reached:?}");
-      }
-      Ok(())
-    })
-    .await;
-    assert!(crashed.is_err(), "{point:?} should stop the conversion");
-    if point == convert::Checkpoint::BackupWritten {
-      assert!(home.backup_path().is_file(), "the backup stands before any watermark is cleared");
-      assert_eq!(home.stored_watermark("old-1").await.as_deref(), Some("100"));
-    }
-    convert::convert(&home.features, |_| Ok(())).await.expect("the rerun converts");
-    assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("old-1".to_string()), "{point:?}");
-    assert_eq!(home.listener("c1-t2").map(|(session, _, _)| session), Some("old-2".to_string()), "{point:?}");
-    assert!(home.pending_follows("old-1").await.is_empty(), "{point:?}");
-    assert_eq!(home.stored_watermark("old-1").await, None, "{point:?}");
-  }
-}
-
-#[tokio::test]
-async fn the_backup_restores_the_watermarks_and_names_the_cancelled_triggers() {
-  let home = old_home().await;
-  home.arm_old_follow("old-1", "100").await;
-  convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs");
-  let backup: convert::ConversionBackup =
-    serde_json::from_str(&fs::read_to_string(home.backup_path()).expect("the backup reads"))
-      .expect("the backup parses");
-  assert_eq!(backup.sessions["old-1"].watermarks["fakechat_watermark_id"], json!("100"));
-  assert_eq!(backup.sessions["old-1"].cancelled_triggers, ["fakechat-thread-follow floor=100"]);
-  let platforms = convert::platform_list(&home.features.registry);
-  assert_eq!(
-    convert::restore(&home.features.store, &platforms, &home.backup_path()).await.expect("the restore runs"),
-    2
-  );
-  assert_eq!(home.stored_watermark("old-1").await.as_deref(), Some("100"));
-  assert_eq!(home.stored_watermark("old-2").await.as_deref(), Some("200"));
-}
-
-#[tokio::test]
-async fn the_count_form_matches_the_conversion_and_writes_nothing() {
-  let home = old_home().await;
-  let platforms = convert::platform_list(&home.features.registry);
-  let metadata = home.metadata_bytes();
-  let counted = convert::count_in_home(&home.home_path(), &platforms).expect("the count reads");
-  assert_eq!(home.metadata_bytes(), metadata);
-  assert!(!home.home_path().join("listeners").exists());
-  assert_eq!(counted, 2);
-  assert_eq!(convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs"), counted);
-  assert_eq!(convert::count_in_home(&home.home_path(), &platforms).expect("the count reads"), 0);
-}
-
-#[tokio::test]
-async fn an_old_follow_trigger_is_cancelled_and_its_unread_replies_arrive_at_connect() {
-  let home = Home::new();
-  home.old_thread_session("old-1", fake_origin("c1", "t1"), Some("99"), None).await;
-  home.arm_old_follow("old-1", "100").await;
-  convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs");
-  assert!(home.pending_follows("old-1").await.is_empty());
-  let (first, second) = (fresh_snowflake(1), fresh_snowflake(2));
-  let adapter: Arc<dyn ThreadAdapter> =
-    FakeAdapter::with_thread(&[(first.as_str(), "first"), (second.as_str(), "second")]);
-  assert_eq!(
-    backfill::catch_up_listened_threads(&adapter, &home.features).await.expect("the connect backfill runs"),
-    1
-  );
-  assert_eq!(home.arrivals("old-1", "c1-t1"), 2);
-  assert_eq!(home.pending_follows("old-1").await, ["fakechat-thread-follow"]);
 }
 
 #[tokio::test]

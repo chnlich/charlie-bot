@@ -3,7 +3,7 @@
 //!
 //! A channel crate pages its own thread through its client and builds its own message views from this module's field
 //! names. The window itself is this module's rule, so a channel's read answers the same messages and moves the same
-//! watermark.
+//! read point.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub const CONTENT: &str = "content";
 /// The reply field that counts the messages older than an earlier-history page, which that page leaves out.
 pub const MORE_OLDER: &str = "more_older";
 
-/// The reply field that marks a message the watermark still counts as unread.
+/// The reply field that marks a message the read point still counts as unread.
 pub const UNREAD: &str = "unread";
 
 /// The reply field that marks the message a pending summon answers.
@@ -51,8 +51,8 @@ pub struct ThreadRead<'a, M> {
   pub unread_ids: &'a HashSet<String>,
   /// The ids of the messages that carry a pending summon.
   pub pending: &'a HashSet<String>,
-  /// The session's watermark before the ack.
-  pub watermark: Option<&'a str>,
+  /// The session's read point before the ack.
+  pub read_point: Option<&'a str>,
   /// The most messages the window holds.
   pub limit: usize,
 }
@@ -80,7 +80,7 @@ impl<M> ThreadRead<'_, M> {
   }
 }
 
-/// The slice of the thread's messages that a read answers with, the unread it leaves out, and the watermark the ack
+/// The slice of the thread's messages that a read answers with, the unread it leaves out, and the read point the ack
 /// left.
 pub struct ReadWindow {
   /// The index of the window's first message.
@@ -89,9 +89,9 @@ pub struct ReadWindow {
   pub last: usize,
   /// The unread messages outside the window.
   pub more_unread: usize,
-  /// The session's watermark after the window's unread messages are acked, and the watermark as it stood when the
+  /// The session's read point after the window's unread messages are acked, and the read point as it stood when the
   /// window holds no unread message.
-  pub watermark: Value,
+  pub read_point: Value,
 }
 
 /// Pick the window and ack its unread messages. It answers the window's bounds as indices into `read.messages`, so the
@@ -112,13 +112,13 @@ where
     .filter(|message| read.unread_ids.contains(message_id(message)))
     .map(|message| message_id(message).to_string())
     .collect();
-  let mut watermark = json!(read.watermark);
+  let mut read_point = json!(read.read_point);
   if !unread_in_window.is_empty() {
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
     let ack = ack_messages(&dyn_adapter, features, session_id, &unread_in_window).await?;
-    watermark = ack[adapter.platform().watermark_key().as_str()].clone();
+    read_point = ack[adapter.platform().read_point_key().as_str()].clone();
   }
-  Ok(ReadWindow { first, last, more_unread, watermark })
+  Ok(ReadWindow { first, last, more_unread, read_point })
 }
 
 #[cfg(test)]
@@ -140,7 +140,7 @@ mod tests {
     let unread_ids = ids(unread);
     let pending_ids = ids(pending);
     let read =
-      ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, watermark: None, limit };
+      ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, read_point: None, limit };
     read.bounds(|message| message.id)
   }
 
@@ -174,7 +174,7 @@ mod tests {
     let mut more_unread = Vec::new();
     for _ in 0..message_names.len() {
       let read =
-        ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, watermark: None, limit: 2 };
+        ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, read_point: None, limit: 2 };
       let (first, last, left_out) = read.bounds(|message| message.id);
       windows.push((first, last));
       more_unread.push(left_out);

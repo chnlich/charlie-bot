@@ -45,7 +45,6 @@ A platform describes itself to the core with one `ThreadPlatform` value and one 
 | `follow_trigger_prefix` | Trigger-label prefix identifying the session's armed follow record | `slack-thread-follow` | `discord-thread-follow` | `feishu-thread-follow` |
 | `id_key` | Maps one message id to its ordering key | `str` (dotted ts strings sort as strings) | `snowflake_key` (snowflakes sort as integers) | `TimeThenId` (the `<create_time ms>-<om_id>` composite sorts by milliseconds, then by `om_id`) |
 | `origin_field` | Field holding the thread origin in the platform's registered session metadata slot | `slack_origin` | `discord_origin` | `feishu_origin` |
-| `watermark_field` | Field holding the newest consumed message id in the platform's registered session metadata slot | `slack_watermark_ts` | `discord_watermark_id` | `feishu_watermark_id` |
 | `id_label` | Key naming a message id in readbacks and refusals (the 412 payload's per-message key) | `ts` | `id` | `id` |
 | `mention_key` | Summon-block key of the mention message; a block without it carries no ack to clear | `mention_ts` | `mention_id` | `mention_id` |
 | `block_keys` | Summon-block keys the failed-turn recovery nudge copies from the summon | `channel_id`, `thread_ts`, `mention_ts` | `guild_id`, `channel_id`, `thread_id`, `mention_id` | `chat_id`, `root_id`, `mention_id` |
@@ -131,7 +130,7 @@ A new platform repeats the shape Slack, Discord, and Feishu already fill. Work d
 
 1. Describe the platform with one `ThreadPlatform` value — every field of the first table — built from the module's own constants, so each value keeps one home.
 2. Implement `ThreadAdapter` over the platform's client, supplying every method of the second table against the same platform value.
-3. Add the origin model to the platform's `metadata.rs`: the origin type, the `origin_field` on `SessionMetadata` and `CreateSessionRequest`, and the `watermark_field` on `SessionMetadata`; register the fields as a `MetadataSlot` from the package's `register()` (`rust/crates/infra/core/src/metadata_slot.rs`).
+3. Add the origin model to the platform's `metadata.rs`: the origin type, the `origin_field` on `SessionMetadata` and `CreateSessionRequest`; register the fields as a `MetadataSlot` from the package's `register()` (`rust/crates/infra/core/src/metadata_slot.rs`).
 4. Write the event parsing and drop rules: the summon handler and the follow handler, with the eligibility rule shared between the follow guard and the adapter's readback (gate eligibility equals read eligibility, so nothing is demanded of an ack the session would never consume).
 5. Write the connection loop (`run_listener`): connect, reconnect with backoff, and run the listener backfill (`backfill::catch_up_listened_threads` for the threads, then the platform's channel or group catch-up) on every (re)connection.
 6. Pick the session-id namespace and `summon_session_id`, and resolve the session label once per accepted summon.

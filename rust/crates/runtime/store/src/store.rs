@@ -1676,7 +1676,7 @@ mod tests {
       after: None,
       fields: vec![
         charliebot_core::metadata_slot::SlotField { name: "slack_origin", default: Value::Null },
-        charliebot_core::metadata_slot::SlotField { name: "slack_watermark_ts", default: Value::Null },
+        charliebot_core::metadata_slot::SlotField { name: "slack_fixture_ts", default: Value::Null },
       ],
     }];
     let store = Store::new(cfg, slots.clone(), explicit_test_hooks()).unwrap();
@@ -1686,11 +1686,11 @@ mod tests {
     fs::write(&path, meta.to_json_string(&slots, true)).unwrap();
 
     let updated_at = UtcDateTime::parse("2026-10-19T12:34:56Z").unwrap();
-    let (watermark_update, origin_update) = tokio::join!(
+    let (read_point_update, origin_update) = tokio::join!(
       store.update_slot_fields_at(
         "synthetic-thread",
         "slack",
-        Map::from_iter([("slack_watermark_ts".to_string(), json!("123.456"))]),
+        Map::from_iter([("slack_fixture_ts".to_string(), json!("123.456"))]),
         updated_at,
       ),
       store.update_slot_fields(
@@ -1699,11 +1699,11 @@ mod tests {
         Map::from_iter([("slack_origin".to_string(), json!({"channel_id": "C0SYNTHETIC"}))]),
       ),
     );
-    watermark_update.unwrap().unwrap();
+    read_point_update.unwrap().unwrap();
     origin_update.unwrap().unwrap();
 
     let saved = store.read_metadata_fresh("synthetic-thread").unwrap().unwrap();
-    assert_eq!(saved.extra("slack_watermark_ts"), Some(&json!("123.456")));
+    assert_eq!(saved.extra("slack_fixture_ts"), Some(&json!("123.456")));
     assert_eq!(saved.extra("slack_origin"), Some(&json!({"channel_id": "C0SYNTHETIC"})));
     assert_eq!(saved.updated_at, updated_at);
   }

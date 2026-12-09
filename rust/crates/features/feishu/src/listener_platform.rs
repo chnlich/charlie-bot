@@ -30,10 +30,6 @@ impl ListenerPlatform for FeishuListenerPlatform {
     FEISHU.origin_field
   }
 
-  fn watermark_field(&self) -> &'static str {
-    FEISHU.watermark_field
-  }
-
   fn resolve_link<'a>(
     &'a self,
     features: &'a FeatureContext,

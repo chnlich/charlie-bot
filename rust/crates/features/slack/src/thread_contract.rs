@@ -6,7 +6,7 @@ use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_fie
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use serde_json::{Value, json};
 
-use crate::metadata::{SLACK_ORIGIN, SLACK_WATERMARK_TS, STORED_THREAD_TS, SlackOrigin};
+use crate::metadata::{SLACK_ORIGIN, STORED_THREAD_TS, SlackOrigin};
 
 /// The Slack platform as the shared contract reads it.
 pub const SLACK: ThreadPlatform = ThreadPlatform {
@@ -21,7 +21,6 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
   id_key: IdOrdering::Text,
   recheck_after_failed_post: true,
   origin_field: SLACK_ORIGIN,
-  watermark_field: SLACK_WATERMARK_TS,
   id_label: "ts",
   mention_key: "mention_ts",
   block_keys: &["channel_id", STORED_THREAD_TS, "mention_ts", SENDER_USER_ID],

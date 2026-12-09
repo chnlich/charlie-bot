@@ -6,7 +6,7 @@ use std::sync::Arc;
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
 use charliebot_triggers::triggers::TriggerManager;
-use serde_json::{Map, json};
+use serde_json::json;
 
 use crate::listener_intake::handle_message;
 use crate::slack_client::ApiEndpoint;
@@ -32,13 +32,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   home.thread_session(&session_id, TS).await;
   // The reopen's catch-up builds its own client from the features, so it reads the fake's endpoint.
   home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
-  home
-    .features
-    .store
-    .update_slot_fields(&session_id, "slack", Map::from_iter([("slack_watermark_ts".to_string(), json!(TS))]))
-    .await
-    .unwrap()
-    .expect("the Slack session remains present");
+  home.listen_thread(&session_id, TS, Some(TS)).await;
   session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(long_ago())).await.unwrap();
   assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");

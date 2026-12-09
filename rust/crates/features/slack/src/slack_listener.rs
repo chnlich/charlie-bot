@@ -739,12 +739,12 @@ mod tests {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     let cases = [(TS, None, "1700000000.000200"), ("1700000000.000150", Some(TS), "1700000000.000250")];
-    for (thread_ts, watermark, message_ts) in cases {
+    for (thread_ts, read_point, message_ts) in cases {
       api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": message_ts, "text": "follow up"})]);
       let session_id = summon_session_id("T_TEST", "C_TEST", thread_ts);
       home.thread_session(&session_id, thread_ts).await;
-      if let Some(watermark) = watermark {
-        home.listen_thread(&session_id, thread_ts, Some(watermark)).await;
+      if let Some(read_point) = read_point {
+        home.listen_thread(&session_id, thread_ts, Some(read_point)).await;
       }
       let event = json!({
         "type": "message",
@@ -797,9 +797,9 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn watermark_persists_through_the_listener_file() {
+  async fn read_point_persists_through_the_listener_file() {
     let home = Home::new();
-    let session = home.thread_session("synthetic-watermark-session", TS).await;
+    let session = home.thread_session("synthetic-fixture-session", TS).await;
     home.listen_thread(&session.id, TS, Some("1700000000.000050")).await;
 
     assert_eq!(home.read_point(TS).as_deref(), Some("1700000000.000050"));
@@ -859,7 +859,7 @@ mod tests {
     assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
     let ThreadDetail::Structured(detail) = error.detail else { panic!("stale thread has a structured refusal") };
     assert_eq!(detail["error"], "stale_thread");
-    assert_eq!(detail["watermark_ts"], "1700000000.000050");
+    assert_eq!(detail["read_point_ts"], "1700000000.000050");
     assert_eq!(detail["new_messages"][0]["ts"], "1700000000.000110");
     assert!(api.posts().is_empty());
     assert_eq!(home.features.store.load_chat_events_sync(&session.id).unwrap(), events_before);

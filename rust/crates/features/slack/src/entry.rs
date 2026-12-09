@@ -12,14 +12,13 @@ use futures_util::future::BoxFuture;
 
 use crate::service::SlackService;
 use crate::turn_contribution::SlackTurnContribution;
-use crate::{api, colleague, config, draft, metadata, slack_client, thread_contract};
+use crate::{api, colleague, config, draft, metadata, slack_client};
 
 /// The thread fields of a Slack session's metadata slot.
 const THREAD_SLOT: ThreadSlot = ThreadSlot {
   origin_field: metadata::SLACK_ORIGIN,
   origin_type: "SlackOrigin",
   origin_keys: &["team_id", "channel_id", metadata::STORED_THREAD_TS],
-  watermark_field: thread_contract::SLACK.watermark_field,
 };
 
 /// `register`: the service, the routes and the package's other registrations, in server order.
@@ -38,7 +37,7 @@ pub(crate) fn register_with_owner_dm(registry: &mut Registry, owner_dm: OwnerDmF
       owner: "slack",
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
-      fields: [THREAD_SLOT.origin_field, THREAD_SLOT.watermark_field]
+      fields: [THREAD_SLOT.origin_field]
         .into_iter()
         .map(|name| SlotField { name, default: serde_json::Value::Null })
         .collect(),

@@ -28,10 +28,6 @@ impl ListenerPlatform for DiscordListenerPlatform {
     DISCORD.origin_field
   }
 
-  fn watermark_field(&self) -> &'static str {
-    DISCORD.watermark_field
-  }
-
   fn resolve_link<'a>(
     &'a self,
     features: &'a FeatureContext,

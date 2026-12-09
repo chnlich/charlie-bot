@@ -10,14 +10,13 @@ use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 use crate::origin_keys::{GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::service::DiscordService;
 use crate::turn_contribution::DiscordTurnContribution;
-use crate::{api, config, metadata, thread_contract};
+use crate::{api, config, metadata};
 
 /// The thread fields of a Discord session's metadata slot.
 const THREAD_SLOT: ThreadSlot = ThreadSlot {
   origin_field: metadata::DISCORD_ORIGIN,
   origin_type: "DiscordOrigin",
   origin_keys: &[GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID],
-  watermark_field: thread_contract::DISCORD.watermark_field,
 };
 
 /// `register`: the service, the routes and the package's other registrations, in server order.
@@ -30,7 +29,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
       owner: "discord",
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
-      fields: [THREAD_SLOT.origin_field, THREAD_SLOT.watermark_field]
+      fields: [THREAD_SLOT.origin_field]
         .into_iter()
         .map(|name| SlotField { name, default: serde_json::Value::Null })
         .collect(),

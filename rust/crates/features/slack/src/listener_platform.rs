@@ -26,10 +26,6 @@ impl ListenerPlatform for SlackListenerPlatform {
     SLACK.origin_field
   }
 
-  fn watermark_field(&self) -> &'static str {
-    SLACK.watermark_field
-  }
-
   fn resolve_link<'a>(
     &'a self,
     features: &'a FeatureContext,

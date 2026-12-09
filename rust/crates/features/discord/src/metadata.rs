@@ -6,8 +6,6 @@ use serde::Deserialize;
 
 /// The session-metadata field holding the Discord thread a session was summoned from.
 pub const DISCORD_ORIGIN: &str = "discord_origin";
-/// The session-metadata field holding the Discord id the session's turn has read up to.
-pub const DISCORD_WATERMARK_ID: &str = "discord_watermark_id";
 
 /// The Discord thread a session was summoned from. It is set at creation and never changes.
 #[derive(Clone, Debug, Deserialize)]

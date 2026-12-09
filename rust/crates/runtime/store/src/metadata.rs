@@ -1118,9 +1118,9 @@ mod tests {
         SlotField { name: "backend_from_pool", default: json!(false) },
         SlotField { name: "web_status", default: Value::Null },
         SlotField { name: "discord_origin", default: Value::Null },
-        SlotField { name: "discord_watermark_id", default: Value::Null },
+        SlotField { name: "discord_fixture_id", default: Value::Null },
         SlotField { name: "claude_account", default: Value::Null },
-        SlotField { name: "slack_watermark_ts", default: Value::Null },
+        SlotField { name: "slack_fixture_ts", default: Value::Null },
         SlotField { name: "slack_origin", default: Value::Null },
       ],
     }];
@@ -1170,9 +1170,9 @@ mod tests {
       "backend_from_pool",
       "web_status",
       "discord_origin",
-      "discord_watermark_id",
+      "discord_fixture_id",
       "claude_account",
-      "slack_watermark_ts",
+      "slack_fixture_ts",
       "slack_origin",
     ];
     let actual_fields: std::collections::BTreeSet<&str> = object.keys().map(String::as_str).collect();
@@ -1219,9 +1219,9 @@ mod tests {
       ("backend_from_pool", json!(false)),
       ("web_status", Value::Null),
       ("discord_origin", Value::Null),
-      ("discord_watermark_id", Value::Null),
+      ("discord_fixture_id", Value::Null),
       ("claude_account", Value::Null),
-      ("slack_watermark_ts", Value::Null),
+      ("slack_fixture_ts", Value::Null),
       ("slack_origin", Value::Null),
     ];
     for (field, expected) in &expected_defaults {

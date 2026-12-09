@@ -111,11 +111,13 @@ function runRowHtml(row, activeStartedAt) {
   if (duration) parts.push(duration);
   parts.push(escapeHtml(state));
   parts.push(escapeHtml(toolCallWords(row.tool_calls)));
+  // The dot leads each part after the first. A wrapped row then starts its next line with the dot, and no line ends
+  // with one. A part aligns to its top line, so a dot that leads a wrapped part sits beside that part's first line.
   return '<div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">'
     + parts.map((part, index) => (
-      '<span class="inline-flex items-center gap-1.5">'
+      '<span class="inline-flex items-start gap-1.5">'
+      + (index > 0 ? '<span class="text-slate-500"> · </span>' : '')
       + part
-      + (index < parts.length - 1 ? '<span class="text-slate-500"> · </span>' : '')
       + '</span>'
     )).join('')
     + '</div>';

@@ -4,8 +4,9 @@
 // shares with the server and the proxy.
 
 import { INTERCEPT_PATTERNS } from './assets.mjs';
-import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
+import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord, routeTemplate } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
+import { lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
@@ -127,9 +128,10 @@ export async function waitFor(check, timeoutMs, label) {
 export class Tab {
   name;
   page;
-  // requestId -> {url, startAt, finishAt, bytes, status, wireStatus, failed}, in the order the browser sent them.
-  // `status` is the answer the page got. `wireStatus` is the one the server sent: a revalidated answer reaches the page
-  // as the cached 200, while its wire status is 304.
+  // requestId -> {url, startAt, finishAt, bytes, status, wireStatus, failed, failedAt, path}, in the order the browser
+  // sent them. `status` is the answer the page got. `wireStatus` is the one the server sent: a revalidated answer
+  // reaches the page as the cached 200, while its wire status is 304. `failedAt` and `path` (the worker path tag of
+  // worker-records.mjs) feed the worker record only.
   requests = new Map();
   // Every WebSocket frame the page received: {at, bytes, type, text, requestId}.
   frames = [];
@@ -468,7 +470,9 @@ export class Tab {
         finishMs: ms(r.finishAt),
         bytes: r.bytes,
       })).sort((a, b) => a.startMs - b.startMs),
-      sockets: this.sockets.map((s) => ({ at: ms(s.at), url: s.url, requestId: s.requestId })),
+      // A socket's URL is written as its route template: the handshake is a GET, and the page's socket URL carries the
+      // access key as `token=`, which a stored trace must not hold.
+      sockets: this.sockets.map((s) => ({ at: ms(s.at), url: routeTemplate('GET', s.url), requestId: s.requestId })),
       handshakes: this.handshakes.map((h) => ({ at: ms(h.at), status: h.status })),
       socketCloses: this.socketCloses.map((c) => ({ at: ms(c.at), error: c.error })),
       frames: this.frames.map((f) => ({ at: ms(f.at), bytes: f.bytes, type: f.type })),
@@ -490,6 +494,7 @@ export class Tab {
   // Marks `request` failed with `error`, and records the failure in `failures`: its time, and whether it invalidates.
   recordFailure(request, error, at) {
     request.failed = error;
+    request.failedAt = at;
     this.failures.push({ at, url: request.url, error, invalidates: !isAborted(error) });
   }
 
@@ -508,10 +513,12 @@ export class Tab {
           status: null,
           wireStatus: null,
           failed: null,
+          failedAt: null,
           loaderId: message.params.loaderId ?? null,
           type: message.params.type ?? null,
           initiator: message.params.initiator?.type ?? null,
           initiatorUrl: message.params.initiator?.url ?? null,
+          path: workerPathOf(message.params.initiator),
           connectionId: null,
           fromServiceWorker: null,
           fromDiskCache: null,
@@ -678,6 +685,13 @@ export class Tabs {
   #origin;
   #cdn;
   #tabs = [];
+  // ENABLE_WORKER_TRANSFER_RECORD: whether the worker lifecycle is kept. Off, the browser sends no
+  // ServiceWorker command and keeps no lifecycle entry.
+  #recordWorkers;
+  // The worker lifecycle entries since attach, {at, event}, oldest first; and the versions whose first status is seen.
+  #lifecycle = [];
+  #seenVersionEvents = new Set();
+  #workerTargets = 0;
   // The origin's service worker targets, which the browser attaches to as they start. Their network events go to one
   // record, so a trace can name the requests a worker sent for the page.
   #worker = new Tab(SERVICE_WORKER_RECORD, null, () => this.recordContext());
@@ -689,15 +703,19 @@ export class Tabs {
   // `origin` is the TLS front's https origin; the page and its socket live there. `cdn` says where the CDN files come
   // from: `local` answers them in the browser from the assets, so they never cross the link; `link` lets the browser
   // fetch them, through the proxy, from the CDN stand-in.
-  constructor({ browser, assets, accessKey, origin, cdn }) {
+  constructor({ browser, assets, accessKey, origin, cdn, enableWorkerTransferRecord = false }) {
     if (cdn !== 'local' && cdn !== 'link') {
       throw new Error(`cdn must be local or link, got ${cdn}`);
+    }
+    if (typeof enableWorkerTransferRecord !== 'boolean') {
+      throw new Error(`enableWorkerTransferRecord must be a boolean, got ${enableWorkerTransferRecord}`);
     }
     this.#browser = browser;
     this.#assets = assets;
     this.#accessKey = accessKey;
     this.#origin = origin;
     this.#cdn = cdn;
+    this.#recordWorkers = enableWorkerTransferRecord;
     // A bench close ends the browser before this call answers, and the discovery has no later use then. Any other
     // failure is re-raised, so it stays unhandled and fails the run.
     browser.send('Target.setDiscoverTargets', { discover: true }).catch((error) => {
@@ -707,9 +725,22 @@ export class Tabs {
       }
       throw error;
     });
+    if (enableWorkerTransferRecord) {
+      // The worker's install and activate events are sent once this domain is enabled on the browser session.
+      browser.send('ServiceWorker.enable').catch((error) => {
+        if (error instanceof BrowserTeardownError) {
+          console.warn('ServiceWorker.enable closed during the bench teardown');
+          return;
+        }
+        throw error;
+      });
+    }
     browser.onMessage((message) => {
       if (message.method === 'Target.targetCreated' && message.params.targetInfo.type === 'service_worker' &&
           message.params.targetInfo.url.startsWith(this.#origin)) {
+        if (this.#recordWorkers) {
+          this.#noteWorkerTarget();
+        }
         const { targetId } = message.params.targetInfo;
         browser.send('Target.attachToTarget', { targetId, flatten: true })
           .then(({ sessionId }) => {
@@ -734,6 +765,9 @@ export class Tabs {
         return;
       }
       if (!message.sessionId) {
+        if (this.#recordWorkers) {
+          this.#noteLifecycle(message);
+        }
         return;
       }
       const tab = this.#tabs.find((candidate) => candidate.page.sessionId === message.sessionId);
@@ -757,7 +791,32 @@ export class Tabs {
   // browser fetches them over the link, so they take no harness class.
   recordContext() {
     const assets = this.#cdn === 'local' ? this.#assets : new Map();
-    return { sources: [...this.#tabs, this.#worker, this.#other], origin: this.#origin, assets };
+    return {
+      sources: [...this.#tabs, this.#worker, this.#other],
+      origin: this.#origin,
+      assets,
+      lifecycle: this.#lifecycle,
+    };
+  }
+
+  // A second service_worker target of the origin is a restart of the worker, as worker-records.mjs names it.
+  #noteWorkerTarget() {
+    this.#workerTargets += 1;
+    if (this.#workerTargets > 1) {
+      this.#lifecycle.push({ at: Date.now(), event: 'worker-restart' });
+    }
+  }
+
+  // Keeps the first event of each worker version's install and activate, from a browser-session message.
+  #noteLifecycle(message) {
+    const at = Date.now();
+    for (const { versionId, event } of lifecycleOf(message)) {
+      const key = `${versionId} ${event}`;
+      if (!this.#seenVersionEvents.has(key)) {
+        this.#seenVersionEvents.add(key);
+        this.#lifecycle.push({ at, event });
+      }
+    }
   }
 
   // The service worker requests of this browser, as Tab.traceFrom lists a tab's requests.

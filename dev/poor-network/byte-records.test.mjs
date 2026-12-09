@@ -5,9 +5,13 @@
 
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import {
+  SERVICE_WORKER_RECORD,
   arrivedBytes,
   assertNoCredentialTexts,
   clickRecord,
@@ -19,6 +23,17 @@ import {
   windowBytes,
   windowRecord,
 } from './byte-records.mjs';
+import { PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
+import {
+  LIFECYCLE_EVENTS,
+  OFFLINE_SHELL_WARM_EVENT,
+  WORKER_PATH_FUNCTIONS,
+  WORKER_PATH_TAGS,
+  lifecycleOf,
+  workerPathOf,
+  workerRecordFields,
+  workerWarmInit,
+} from './worker-records.mjs';
 
 // The bench's access key, as CHARLIEBOT_SERVE_AUTH_HEADER carries it. The credential check reads the key from that
 // variable on every call, so every test in this file runs with this synthetic header.
@@ -455,4 +470,258 @@ test('bare Basic text that is not an Authorization header passes the rep', () =>
 test('an Authorization Basic header value in a record text fails the rep and names its class', () => {
   const credentials = Buffer.from('synthetic-user:synthetic-password').toString('base64');
   assertPlantedValueFailsRecords(`Authorization: Basic ${credentials}`, 'authorization-header');
+});
+
+// The worker records (worker-records.mjs). The fixtures are synthetic: no browser, no network, and fixed times, so each
+// run gives the same output.
+
+const PAGE_URL = `${ORIGIN}/?session=${UUID}`;
+const PAGE_SHELL = fileURLToPath(new URL('../../web/static/js/offline-shell.js', import.meta.url));
+const WORKER_SHELL = fileURLToPath(new URL('../../web/static/js/offline-shell-worker.js', import.meta.url));
+const WINDOW_START = 1000;
+
+// A stack frame and a stack, as CDP lists them: the innermost frame first.
+const frameNamed = (functionName) => ({ functionName, url: '', lineNumber: 0, columnNumber: 0, scriptId: '1' });
+const stackOf = (...names) => ({ callFrames: names.map(frameNamed) });
+
+// A worker request as Tab keeps it, with the fields the record reads. Unlisted fields take the values of a request that
+// has not answered.
+const workerRequest = (fields) => ({
+  method: 'GET', status: null, failed: null, failedAt: null, finishAt: null, bytes: 0, path: 'other', ...fields,
+});
+
+test('a worker transfer takes the path tag of its outermost product function', () => {
+  assert.equal(workerPathOf({ stack: stackOf('installFetch', 'warmShell') }), 'warm');
+  assert.equal(workerPathOf({ stack: stackOf('installFetch', 'storeOnDemandFiles') }), 'install');
+  assert.equal(workerPathOf({ stack: stackOf('fetchStaleNavigation', 'answerShell') }), 'navigationFallback');
+  assert.equal(workerPathOf({ stack: stackOf('answerFile') }), 'answerFile');
+  assert.equal(workerPathOf({ stack: stackOf('networkAnswer', 'answerCopy') }), 'refresh');
+});
+
+test('a transfer with no stack is no-stack, and a stack that names no table function is other', () => {
+  assert.equal(workerPathOf({}), 'no-stack');
+  assert.equal(workerPathOf(undefined), 'no-stack');
+  assert.equal(workerPathOf({ stack: stackOf('installFetch') }), 'other');
+});
+
+test('the async parents of a stack count as its outer frames', () => {
+  const initiator = { stack: { callFrames: [frameNamed('installFetch')], parent: stackOf('warmShell') } };
+  assert.equal(workerPathOf(initiator), 'warm');
+});
+
+test('the path table names functions the product worker defines, and the warm event the page dispatches', () => {
+  const worker = readFileSync(WORKER_SHELL, 'utf8');
+  for (const [name, tag] of WORKER_PATH_FUNCTIONS) {
+    assert.match(worker, new RegExp(`function ${name}\\(`), `${name} is not a function of the product worker`);
+    assert.ok(WORKER_PATH_TAGS.has(tag), `${tag} is not a closed path tag`);
+  }
+  assert.ok(
+    readFileSync(PAGE_SHELL, 'utf8').includes(OFFLINE_SHELL_WARM_EVENT),
+    'the page no longer dispatches the warm event',
+  );
+});
+
+test('a worker version names its install and its activate at its first installing and activating status', () => {
+  const versionUpdate = (versions) => ({ method: 'ServiceWorker.workerVersionUpdated', params: { versions } });
+  assert.deepEqual(
+    lifecycleOf(versionUpdate([{ versionId: '1', status: 'installing' }, { versionId: '2', status: 'new' }])),
+    [{ versionId: '1', event: 'install' }],
+  );
+  assert.deepEqual(
+    lifecycleOf(versionUpdate([{ versionId: '1', status: 'activating' }])),
+    [{ versionId: '1', event: 'activate' }],
+  );
+  assert.deepEqual(lifecycleOf({ method: 'Target.targetCreated', params: {} }), []);
+});
+
+test('the warm init script reports the warm through the page report binding, with the page clock', () => {
+  const reports = [];
+  const listeners = new Map();
+  const page = {
+    document: { addEventListener: (type, listener) => listeners.set(type, listener) },
+    [PAGE_REPORT_BINDING]: (json) => reports.push(json),
+  };
+  vm.runInNewContext(workerWarmInit(PAGE_REPORT_BINDING), { ...page, window: page });
+  listeners.get(OFFLINE_SHELL_WARM_EVENT)({ detail: { stored: true } });
+  assert.deepEqual(
+    reports.map((json) => JSON.parse(json)).map(({ kind, stored }) => ({ kind, stored })),
+    [{ kind: 'warm', stored: true }],
+  );
+});
+
+test('the worker lists hold each transfer by its route template and path, and each lifecycle event by its time', () => {
+  const requests = new Map([
+    ['warm', workerRequest({ url: PAGE_URL, startAt: 1100, finishAt: 1260, bytes: 160, status: 200, path: 'warm' })],
+    ['static', workerRequest({
+      url: `${ORIGIN}/static/js/a/b.js?v=synthetic`, startAt: 900, status: 200, path: 'answerFile',
+    })],
+    ['install-abort', workerRequest({
+      url: `${ORIGIN}/static/js/c.js?v=synthetic`, startAt: 1200, failed: 'net::ERR_ABORTED', failedAt: 1230,
+      path: 'install',
+    })],
+    ['install-reset', workerRequest({
+      url: `${ORIGIN}/static/js/d.js?v=synthetic`, startAt: 1210, failed: 'net::ERR_CONNECTION_RESET', failedAt: 1215,
+      path: 'install',
+    })],
+    ['refresh-abort', workerRequest({
+      url: `${ORIGIN}/static/js/e.js?v=synthetic`, startAt: 1220, failed: 'net::ERR_ABORTED', failedAt: 1225,
+      path: 'refresh',
+    })],
+  ]);
+  const worker = { name: SERVICE_WORKER_RECORD, requests, chunkBytes: new Map([['static', 100]]), reports: [] };
+  const page = { name: 'visible', requests: new Map(), reports: [{ kind: 'warm', at: 1500, stored: true }] };
+  const context = {
+    ...contextOf([page, worker]),
+    lifecycle: [
+      { at: 1050, event: 'install' },
+      { at: 1080, event: 'activate' },
+      { at: 1300, event: 'worker-restart' },
+    ],
+  };
+  assert.deepEqual(workerRecordFields(context, WINDOW_START), {
+    workerTransfers: [
+      { startMs: 100, endMs: 260, bytes: 160, status: 200, route: 'GET /?{param}', path: 'warm' },
+      {
+        startMs: -100,
+        endMs: null,
+        bytes: 100,
+        status: 200,
+        route: 'GET /{id}/{id}/{id}/{id}?{param}',
+        path: 'answerFile',
+      },
+      { startMs: 200, endMs: 230, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'install' },
+      { startMs: 210, endMs: 215, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'install' },
+      { startMs: 220, endMs: 225, bytes: 0, status: null, route: 'GET /{id}/{id}/{id}?{param}', path: 'refresh' },
+    ],
+    workerLifecycle: [
+      { atMs: 50, event: 'install' },
+      { atMs: 80, event: 'activate' },
+      { atMs: 230, event: 'abort' },
+      { atMs: 300, event: 'worker-restart' },
+      { atMs: 500, event: 'warm' },
+    ],
+  });
+});
+
+test('the serialized worker lists hold no token, session id, URL key, body, credential or stack', () => {
+  const worker = {
+    name: SERVICE_WORKER_RECORD,
+    requests: new Map([['warm', workerRequest({
+      url: PAGE_URL, startAt: 1100, finishAt: 1160, bytes: 160, status: 200, path: 'warm',
+    })]]),
+    chunkBytes: new Map(),
+    reports: [],
+  };
+  const context = { ...contextOf([worker]), lifecycle: [{ at: 1050, event: 'install' }] };
+  const record = workerRecordFields(context, WINDOW_START);
+  const text = JSON.stringify(record);
+  for (const forbidden of [
+    'token=', UUID, SYNTHETIC_ACCESS_KEY, 'Bearer', 'eyJ', 'http', 'postData', 'body', 'callFrames', '"url"',
+  ]) {
+    assert.equal(text.includes(forbidden), false, `the serialized record holds ${forbidden}`);
+  }
+  for (const row of record.workerTransfers) {
+    assert.deepEqual(Object.keys(row), ['startMs', 'endMs', 'bytes', 'status', 'route', 'path']);
+    assert.match(row.route, /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|unknown|WS) \//);
+    assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
+  }
+  for (const row of record.workerLifecycle) {
+    assert.deepEqual(Object.keys(row), ['atMs', 'event']);
+    assert.ok(LIFECYCLE_EVENTS.has(row.event), `${row.event} is not a closed event`);
+  }
+});
+
+test('a stored trace writes its socket by route template, so the access key never reaches it', () => {
+  const tab = new Tab('visible', null, () => contextOf([]));
+  // The socket URL carries the access key as `token=`. Every other trace value keeps its base value.
+  tab.sockets = [{ at: 5, url: `wss://front.test/ws/sessions/${UUID}?token=synthetic-token`, requestId: 'socket-1' }];
+  assert.deepEqual(tab.traceFrom(0), {
+    requests: [],
+    sockets: [{ at: 5, url: 'GET /ws/sessions/{id}?{param}', requestId: 'socket-1' }],
+    handshakes: [],
+    socketCloses: [],
+    frames: [],
+  });
+});
+
+test('a stored trace request keeps the keys it had, so the worker tag and the failure time stay out of it', () => {
+  const tab = new Tab('visible', null, () => contextOf([]));
+  tab.requests.set('doc', workerRequest({
+    url: PAGE_URL, startAt: 10, finishAt: 20, bytes: 5, status: 200, path: 'warm',
+  }));
+  const [request] = tab.traceFrom(0).requests;
+  assert.deepEqual(Object.keys(request), [
+    'id', 'url', 'type', 'initiator', 'initiatorUrl', 'connectionId', 'fromServiceWorker', 'fromDiskCache',
+    'status', 'wireStatus', 'failed', 'startMs', 'finishMs', 'bytes',
+  ]);
+});
+
+test('a failed worker request keeps the time it failed, and the path of its initiator', () => {
+  const worker = new Tab(SERVICE_WORKER_RECORD, null, () => contextOf([]));
+  const initiator = { stack: stackOf('warmShell') };
+  worker.handle({
+    method: 'Network.requestWillBeSent',
+    params: { requestId: 'r', request: { url: PAGE_URL, method: 'GET' }, type: 'Fetch', initiator },
+  }, new Map());
+  const before = Date.now();
+  const failure = { requestId: 'r', errorText: 'net::ERR_ABORTED' };
+  worker.handle({ method: 'Network.loadingFailed', params: failure }, new Map());
+  const after = Date.now();
+  const request = worker.requests.get('r');
+  assert.equal(request.path, 'warm');
+  assert.ok(request.failedAt >= before && request.failedAt <= after, 'failedAt is the time the failure arrived');
+});
+
+// A browser that records the commands it is sent, and delivers each message to the listener the tabs register.
+function recordingBrowser() {
+  const sent = [];
+  let listener = null;
+  return {
+    sent,
+    browser: {
+      send: async (method) => {
+        sent.push(method);
+        return {};
+      },
+      sendTo: async () => ({}),
+      onMessage: (registered) => {
+        listener = registered;
+      },
+      newPage: async () => ({ targetId: 'page-1', send: async () => ({}) }),
+    },
+    deliver: (message) => listener(message),
+  };
+}
+
+const workerVersionUpdated = (versions) => ({ method: 'ServiceWorker.workerVersionUpdated', params: { versions } });
+const serviceWorkerTargetCreated = () => ({
+  method: 'Target.targetCreated',
+  params: { targetInfo: { type: 'service_worker', url: `${ORIGIN}/sw.js`, targetId: 'worker-target' } },
+});
+
+test('with the worker record off, the browser gets no ServiceWorker command and the tabs keep no lifecycle', () => {
+  const { sent, browser, deliver } = recordingBrowser();
+  const tabs = new Tabs({ browser, assets: new Map(), accessKey: 'k', origin: ORIGIN, cdn: 'link' });
+  deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
+  deliver(serviceWorkerTargetCreated());
+  deliver(serviceWorkerTargetCreated());
+  assert.equal(sent.some((method) => method.startsWith('ServiceWorker.')), false);
+  assert.deepEqual(tabs.recordContext().lifecycle, []);
+});
+
+test('with the worker record on, the browser enables ServiceWorker and keeps each lifecycle event once', () => {
+  const { sent, browser, deliver } = recordingBrowser();
+  const tabs = new Tabs({
+    browser, assets: new Map(), accessKey: 'k', origin: ORIGIN, cdn: 'link', enableWorkerTransferRecord: true,
+  });
+  assert.ok(sent.includes('ServiceWorker.enable'), 'ServiceWorker.enable is sent on the browser session');
+  deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }]));
+  deliver(workerVersionUpdated([{ versionId: '1', status: 'installing' }, { versionId: '1', status: 'installed' }]));
+  deliver(workerVersionUpdated([{ versionId: '1', status: 'activating' }]));
+  deliver(serviceWorkerTargetCreated());
+  deliver(serviceWorkerTargetCreated());
+  assert.deepEqual(
+    tabs.recordContext().lifecycle.map(({ event }) => event),
+    ['install', 'activate', 'worker-restart'],
+  );
 });

@@ -51,7 +51,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
-use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
+use charliebot_core::hooks::ADDITIONAL_CONTEXT_FIELD;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
@@ -66,6 +66,7 @@ mod foreground_call;
 use foreground_call::judged_input;
 mod material;
 mod small_output;
+use super::hook_io;
 use super::remaining_reminder;
 use small_output::{WithheldSize, small_output_notice, small_output_room};
 
@@ -224,12 +225,7 @@ fn run<R: Read, W: Write>(
   can_delegate: bool,
   output: &mut W,
 ) -> Result<(), CliExit> {
-  let mut input_text = String::new();
-  input
-    .read_to_string(&mut input_text)
-    .map_err(|error| CliExit::usage(format!("could not read hook input: {error}")))?;
-  let event: Value =
-    serde_json::from_str(&input_text).map_err(|error| CliExit::usage(format!("invalid hook JSON: {error}")))?;
+  let event = hook_io::read_event(&mut *input).map_err(CliExit::usage)?;
   if !run_dir.is_dir() {
     return Err(CliExit::usage(format!("run directory {} does not exist", run_dir.display())));
   }
@@ -242,9 +238,7 @@ fn run<R: Read, W: Write>(
     _ => None,
   };
   if let Some(decision) = decision {
-    serde_json::to_writer(&mut *output, &decision)
-      .map_err(|error| CliExit::usage(format!("could not write hook output: {error}")))?;
-    output.write_all(b"\n").map_err(|error| CliExit::usage(format!("could not write hook output: {error}")))?;
+    hook_io::write_decision(output, &decision).map_err(CliExit::usage)?;
   }
   Ok(())
 }
@@ -395,22 +389,12 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
   } else if let Some(file) = map.get_mut("file").and_then(Value::as_object_mut) {
     file.insert("content".to_string(), json!(notice));
   }
-  json!({
-    (HOOK_SPECIFIC_OUTPUT_FIELD): {
-      (HOOK_EVENT_NAME_FIELD): claude_launch::POST_TOOL_USE_HOOK_EVENT,
-      "updatedToolOutput": Value::Object(map)
-    }
-  })
+  hook_io::hook_output(claude_launch::POST_TOOL_USE_HOOK_EVENT, [("updatedToolOutput", Value::Object(map))])
 }
 
 /// The over-budget notice decision for a failure or a non-withholdable tool's output.
 fn notice_decision(hook_event: &str, notice: &str) -> Value {
-  json!({
-    (HOOK_SPECIFIC_OUTPUT_FIELD): {
-      (HOOK_EVENT_NAME_FIELD): hook_event,
-      (ADDITIONAL_CONTEXT_FIELD): notice
-    }
-  })
+  hook_io::hook_output(hook_event, [(ADDITIONAL_CONTEXT_FIELD, json!(notice))])
 }
 
 /// The notice that replaces a withheld output. It names the size a rerun must stay within, which is the larger of the

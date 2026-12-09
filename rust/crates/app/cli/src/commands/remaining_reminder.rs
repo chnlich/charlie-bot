@@ -8,12 +8,14 @@ use std::path::Path;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::event_types::SHELL_TOOL;
-use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
+use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_store::chat_events::{find_in_log, session_log_paths};
 use charliebot_store::layout;
 use charliebot_web_reply::remaining_reminder::{REMAINING_READ_FIELD, REMINDER_FIELD};
 use charliebot_web_reply::route_paths::STATUS_PATH;
 use serde_json::{Map, Value, json};
+
+use super::hook_io;
 
 /// The text that makes a Bash call a reminder call.
 const SET_COMMAND: &str = "web status set";
@@ -79,8 +81,7 @@ pub fn with_reminder(decision: Option<Value>, reminder: Option<String>, hook_eve
   let Some(reminder) = reminder else {
     return decision;
   };
-  let mut decision =
-    decision.unwrap_or_else(|| json!({(HOOK_SPECIFIC_OUTPUT_FIELD): {(HOOK_EVENT_NAME_FIELD): hook_event}}));
+  let mut decision = decision.unwrap_or_else(|| hook_io::hook_output(hook_event, []));
   let output = decision
     .get_mut(HOOK_SPECIFIC_OUTPUT_FIELD)
     .and_then(Value::as_object_mut)

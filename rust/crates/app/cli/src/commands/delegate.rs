@@ -7,16 +7,13 @@ use std::path::Path;
 use charliebot_cli_common::args::{self, with_infer_long_args};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
-use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_core::config;
 use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule};
-use charliebot_store::metadata::{
-  KEEP_WORKTREE_FIELD, REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line,
-};
+use charliebot_store::metadata::{REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line};
 use charliebot_tasks::routes as task_routes;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -33,6 +30,7 @@ mod delegate_sources;
 #[path = "task_spec_headings.rs"]
 mod task_spec_headings;
 
+use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
 use delegate_requester_quotes::{RequesterKind, parse_requester_line};
 use task_spec_headings::{is_heading, is_next_heading};
 
@@ -232,12 +230,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
   let session_id = resolve::resolve_from_env(cli.session.as_deref())?;
   if let Some(bound_task) = cli.bound_task.as_deref() {
-    let note = cli.note.as_deref().unwrap_or_default();
-    let mut payload = Map::new();
-    payload.insert(SESSION_ID.to_string(), json!(session_id));
-    payload.insert(task_routes::DELEGATE_DESCRIPTION_FIELD.to_string(), json!(note));
-    payload.insert(task_routes::DELEGATE_BOUND_TASK_FIELD.to_string(), json!(bound_task));
-    let result = client::post(task_routes::DELEGATE_PATH, Value::Object(payload), None, &[])?;
+    let request =
+      BoundTaskRequest { session_id: &session_id, description: cli.note.as_deref().unwrap_or_default(), bound_task };
+    let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, None, &[])?;
     return print_spawned(&result);
   }
 
@@ -275,33 +270,25 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   validate_requester_words(&task_spec, &home)?;
 
   let keep_worktree = cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
-  let mut invocation = Map::new();
-  invocation.insert(task_routes::DELEGATE_TASK_TYPE_FIELD.to_string(), json!(task_type));
-  invocation.insert(task_routes::DELEGATE_REPO_PATH_FIELD.to_string(), json_out::optional_string(&cli.repo));
-  invocation.insert(task_routes::DELEGATE_BASE_BRANCH_FIELD.to_string(), json_out::optional_string(&cli.base_branch));
-  invocation.insert(task_routes::DELEGATE_TASK_SPEC_FILE_FIELD.to_string(), json!(task_spec_file));
-  invocation.insert(task_routes::DELEGATE_REVIEWER_CONTEXT_FILE_FIELD.to_string(), Value::Null);
-  invocation.insert(KEEP_WORKTREE_FIELD.to_string(), json!(keep_worktree));
-  invocation.insert(task_routes::DELEGATE_BACKEND_FIELD.to_string(), json_out::optional_string(&cli.backend));
-
-  let mut payload = Map::new();
-  payload.insert(SESSION_ID.to_string(), json!(session_id));
-  payload.insert(task_routes::DELEGATE_DESCRIPTION_FIELD.to_string(), json!(task_spec));
-  payload.insert(KEEP_WORKTREE_FIELD.to_string(), json!(keep_worktree));
-  payload.insert(task_routes::DELEGATE_TASK_TYPE_FIELD.to_string(), json!(task_type));
-  payload.insert(event_types::DELEGATE_INVOCATION.to_string(), Value::Object(invocation));
-  if let Some(base_branch) = &cli.base_branch {
-    payload.insert(task_routes::DELEGATE_BASE_BRANCH_FIELD.to_string(), json!(base_branch));
-  }
-  if let Some(backend) = &cli.backend {
-    payload.insert(task_routes::DELEGATE_BACKEND_FIELD.to_string(), json!(backend));
-  }
-  if let Some(repo) = &cli.repo {
-    payload.insert(task_routes::DELEGATE_REPO_PATH_FIELD.to_string(), json!(repo));
-  }
-  if let Some(request_id) = &cli.request_id {
-    payload.insert(event_types::REQUEST_ID.to_string(), json!(request_id));
-  }
+  let request = SpawnRequest {
+    session_id: &session_id,
+    description: &task_spec,
+    keep_worktree,
+    task_type,
+    invocation: DelegateInvocation {
+      task_type,
+      repo_path: cli.repo.as_deref(),
+      base_branch: cli.base_branch.as_deref(),
+      task_spec_file,
+      reviewer_context_file: None,
+      keep_worktree,
+      backend: cli.backend.as_deref(),
+    },
+    base_branch: cli.base_branch.as_deref(),
+    backend: cli.backend.as_deref(),
+    repo_path: cli.repo.as_deref(),
+    request_id: cli.request_id.as_deref(),
+  };
 
   let readback_session = session_id.clone();
   let readback_description = task_spec.clone();
@@ -316,7 +303,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       readback_request_id.as_deref(),
     ))
   };
-  let result = client::post(task_routes::DELEGATE_PATH, Value::Object(payload), Some(Box::new(readback)), &[])?;
+  let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
   print_spawned(&result)
 }
 

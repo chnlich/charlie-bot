@@ -28,8 +28,9 @@ use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
 use charliebot_tasks::{cold_read, cold_read_answer, cold_read_boundaries, cold_read_optional};
 use clap::{Args, Parser, Subcommand};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
 use crate::opening_gate;
@@ -121,8 +122,8 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = files::read_reply_text(&args.file)?;
-  let request = json!({ "session_id": &session_id, "text": &text });
-  let unread_result = client::post(REPLY_UNREAD_PATH, request, None, &[])?;
+  let request = SessionText { session_id: &session_id, text: &text };
+  let unread_result: Value = client::post_typed(REPLY_UNREAD_PATH, &request, None, &[])?;
   let unread = unread_result
     .get("unread")
     .and_then(Value::as_bool)
@@ -140,18 +141,16 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       .collect::<Result<_, _>>()?;
 
     let findings = if !code_findings.is_empty() {
-      client::post(
-        COLD_READ_CHECK_PATH,
-        json!({
-          "session_id": &session_id,
-          "name": cold_read::REPLY,
-          "text": &text,
-          "backend": "code-assertions",
-          "findings": &code_findings,
-        }),
-        None,
-        &[],
-      )?;
+      let check = ColdReadCheck {
+        session_id: &session_id,
+        name: cold_read::REPLY,
+        text: Some(&text),
+        item: None,
+        backend: "code-assertions",
+        findings: Some(code_findings.as_slice()),
+        answer: None,
+      };
+      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       code_findings
     } else {
       let host = lazy_host.get().map_err(anyhow_exit)?;
@@ -174,19 +173,16 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       let model_findings =
         cold_read_answer::parse_questions(&answer, cold_read::REPLY_QUESTION_COUNT).map_err(anyhow_exit)?.concat();
       if !model_findings.is_empty() {
-        client::post(
-          COLD_READ_CHECK_PATH,
-          json!({
-            "session_id": &session_id,
-            "name": cold_read::REPLY,
-            "text": &text,
-            "backend": &backend,
-            "findings": &model_findings,
-            "answer": &answer,
-          }),
-          None,
-          &[],
-        )?;
+        let check = ColdReadCheck {
+          session_id: &session_id,
+          name: cold_read::REPLY,
+          text: Some(&text),
+          item: None,
+          backend: &backend,
+          findings: Some(model_findings.as_slice()),
+          answer: Some(&answer),
+        };
+        client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       }
       model_findings
     };
@@ -200,13 +196,8 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     }
   }
 
-  let mut payload = Map::new();
-  payload.insert("session_id".to_string(), json!(session_id));
-  payload.insert("text".to_string(), json!(text));
-  if let Some(reason) = &args.keep_language {
-    payload.insert("keep_language".to_string(), json!(reason));
-  }
-  let readback = client::post(REPLY_PATH, Value::Object(payload), None, &[])?;
+  let request = ReplyRequest { session_id: &session_id, text: &text, keep_language: args.keep_language.as_deref() };
+  let readback: Value = client::post_typed(REPLY_PATH, &request, None, &[])?;
   print!("{}", json_out::render(&readback, None));
   Ok(())
 }
@@ -233,8 +224,8 @@ fn dialog(args: &SessionArgs) -> Result<(), CliExit> {
 fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = files::read_reply_text(&args.file)?;
-  let request = json!({ "session_id": &session_id, "text": &text });
-  let unread_result = client::post(STATUS_UNREAD_PATH, request.clone(), None, &[])?;
+  let request = SessionText { session_id: &session_id, text: &text };
+  let unread_result: Value = client::post_typed(STATUS_UNREAD_PATH, &request, None, &[])?;
   let unread = list(field(&unread_result, "unread")?)?;
   let settle = unread_result.get("settle").and_then(Value::as_array).cloned().unwrap_or_default();
   let remaining = unread_result.get(REMAINING_FIELD).and_then(Value::as_array).cloned();
@@ -252,7 +243,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   };
   gate_taste_delivery(lazy_host, &session_id, &submitted_pages, &current)?;
   if unread.is_empty() && now_to_check.is_none() && settle.is_empty() && remaining.is_none() {
-    let result = client::post(STATUS_PATH, request, None, &[])?;
+    let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());
   }
@@ -313,18 +304,16 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful ask probe has the answering backend's response");
-      client::post(
-        COLD_READ_CHECK_PATH,
-        json!({
-          "session_id": session_id,
-          "name": cold_read::ASK,
-          "item": item,
-          "backend": backend,
-          "answer": answer,
-        }),
-        None,
-        &[],
-      )?;
+      let check = ColdReadCheck {
+        session_id: &session_id,
+        name: cold_read::ASK,
+        text: None,
+        item: Some(item),
+        backend: &backend,
+        findings: None,
+        answer: Some(&answer),
+      };
+      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       println!("Waiting on you: {}\nBackend: {backend}\n{answer}\n", text_repr::value_str(field(item, "text")?));
     }
   }
@@ -364,18 +353,16 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     };
     let answer = probe.answer.expect("a successful settle probe has the answering backend's response");
     for item in &settle {
-      client::post(
-        COLD_READ_CHECK_PATH,
-        json!({
-          "session_id": session_id,
-          "name": cold_read::SETTLE,
-          "item": item,
-          "backend": backend,
-          "answer": answer,
-        }),
-        None,
-        &[],
-      )?;
+      let check = ColdReadCheck {
+        session_id: &session_id,
+        name: cold_read::SETTLE,
+        text: None,
+        item: Some(item),
+        backend: &backend,
+        findings: None,
+        answer: Some(&answer),
+      };
+      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
     }
     if let Some(remaining_list) = &remaining {
       post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
@@ -417,7 +404,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   }
   let claims_have_source = now_claim::check_claims(&session_id, &now_claims)?;
   if now_findings.is_empty() && claims_have_source && unread.is_empty() && settle.is_empty() && remaining.is_none() {
-    let result = client::post(STATUS_PATH, request, None, &[])?;
+    let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());
   }
@@ -434,18 +421,17 @@ fn post_remaining_check(
   remaining: &[Value],
   previous: &Option<Vec<Value>>,
 ) -> Result<(), CliExit> {
-  client::post(
-    COLD_READ_CHECK_PATH,
-    json!({
-      "session_id": session_id,
-      "name": cold_read::REMAINING,
-      "text": cold_read_record::remaining_read_text(remaining, previous.as_deref()),
-      "backend": backend,
-      "answer": answer,
-    }),
-    None,
-    &[],
-  )?;
+  let text = cold_read_record::remaining_read_text(remaining, previous.as_deref());
+  let check = ColdReadCheck {
+    session_id,
+    name: cold_read::REMAINING,
+    text: Some(&text),
+    item: None,
+    backend,
+    findings: None,
+    answer: Some(answer),
+  };
+  client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
   Ok(())
 }
 
@@ -533,7 +519,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
 
 fn status_confirm() -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
-  let result = client::post(STATUS_CONFIRM_PATH, json!({ "session_id": session_id }), None, &[])?;
+  let result: Value = client::post_typed(STATUS_CONFIRM_PATH, &SessionOnly { session_id: &session_id }, None, &[])?;
   print!("{}", json_out::render(&result, None));
   Ok(())
 }

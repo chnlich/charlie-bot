@@ -17,6 +17,7 @@ use charliebot_cli_common::resolve;
 use charliebot_core::config;
 use charliebot_store::layout;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::command;
@@ -90,6 +91,27 @@ struct StopArgs {
   session: Option<String>,
 }
 
+/// The body of `improve start`. The plan is sent only when a plan file was given.
+#[derive(Serialize)]
+struct StartRequest<'a> {
+  session_id: &'a str,
+  repo_path: &'a str,
+  base_branch: &'a str,
+  backend: Option<&'a str>,
+  iterations: i64,
+  goal: &'a str,
+  work_branch: Option<&'a str>,
+  merge_back: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  plan: Option<&'a str>,
+}
+
+/// The body of `improve stop`.
+#[derive(Serialize)]
+struct StopRequest<'a> {
+  session_id: &'a str,
+}
+
 /// The improve verb, parsed and run. Parser errors print and exit on their own: help
 /// exits 0, a usage error exits 2.
 pub fn improve_main(args: &[OsString]) -> Result<(), CliExit> {
@@ -119,18 +141,17 @@ fn start_loop(args: &StartArgs) -> Result<(), CliExit> {
     None => None,
   };
 
-  let mut payload = Map::new();
-  payload.insert(wire::SESSION_ID.to_string(), json!(session_id));
-  payload.insert(wire::REPO_PATH_FIELD.to_string(), json!(args.repo));
-  payload.insert(wire::BASE_BRANCH_FIELD.to_string(), json!(args.base_branch));
-  payload.insert(wire::BACKEND.to_string(), json_out::optional_string(&args.backend));
-  payload.insert(wire::ITERATIONS.to_string(), json!(args.iterations));
-  payload.insert(wire::GOAL.to_string(), json!(goal));
-  payload.insert(wire::WORK_BRANCH.to_string(), json_out::optional_string(&args.work_branch));
-  payload.insert(wire::MERGE_BACK.to_string(), json!(args.merge_back));
-  if let Some(plan_text) = &plan {
-    payload.insert(wire::PLAN.to_string(), json!(plan_text));
-  }
+  let request = StartRequest {
+    session_id: &session_id,
+    repo_path: &args.repo,
+    base_branch: &args.base_branch,
+    backend: args.backend.as_deref(),
+    iterations: args.iterations,
+    goal: &goal,
+    work_branch: args.work_branch.as_deref(),
+    merge_back: args.merge_back,
+    plan: plan.as_deref(),
+  };
 
   let home = charliebot_home_or_exit()?;
   let readback_session = session_id.clone();
@@ -139,7 +160,7 @@ fn start_loop(args: &StartArgs) -> Result<(), CliExit> {
   let iterations = args.iterations;
   let readback =
     move || Ok(readback_launch(&home, &readback_session, &readback_goal, readback_plan.as_deref(), iterations));
-  let result = client::post(wire::START_PATH, Value::Object(payload), Some(Box::new(readback)), &[])?;
+  let result: Value = client::post_typed(wire::START_PATH, &request, Some(Box::new(readback)), &[])?;
 
   json_out::print_result(&result);
   Ok(())
@@ -148,7 +169,7 @@ fn start_loop(args: &StartArgs) -> Result<(), CliExit> {
 /// `improve stop`: stop the session's running loop and report the server's ack.
 fn stop_loop(args: &StopArgs) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  client::post(wire::STOP_PATH, json!({ (wire::SESSION_ID): session_id }), None, &[])?;
+  client::post_typed::<_, Value>(wire::STOP_PATH, &StopRequest { session_id: &session_id }, None, &[])?;
   println!("stopped");
   Ok(())
 }
@@ -204,4 +225,41 @@ fn readback_launch(home: &Path, session_id: &str, goal: &str, plan: Option<&str>
   )?;
   response.insert(wire::CHILD_SESSION_ID.to_string(), child.get("session_id")?.clone());
   Some(Value::Object(response))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::to_value;
+
+  #[test]
+  fn each_start_key_is_the_name_the_wire_module_names() {
+    let request = StartRequest {
+      session_id: "s",
+      repo_path: "/r",
+      base_branch: "main",
+      backend: None,
+      iterations: 3,
+      goal: "g",
+      work_branch: None,
+      merge_back: false,
+      plan: Some("p"),
+    };
+    let body = to_value(request).unwrap();
+    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+      keys,
+      [
+        wire::SESSION_ID,
+        wire::REPO_PATH_FIELD,
+        wire::BASE_BRANCH_FIELD,
+        wire::BACKEND,
+        wire::ITERATIONS,
+        wire::GOAL,
+        wire::WORK_BRANCH,
+        wire::MERGE_BACK,
+        wire::PLAN,
+      ]
+    );
+  }
 }

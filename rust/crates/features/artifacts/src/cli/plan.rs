@@ -11,15 +11,14 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::route;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::str_methods;
-use charliebot_store::metadata::BASE_BRANCH_FIELD;
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::plan_opening;
@@ -173,7 +172,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         &session_id,
         api::PLAN_PRESENT_PATH,
         Some(PRESENT_REMINDER),
-        present_payload(&session_id, &args),
+        &PresentRequest { session_id: &session_id, file: &args.file, title: &args.title, base: plan_base(&args.base) },
         move |plans| readback_present(plans, &title, &file),
       )?;
     }
@@ -183,21 +182,26 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         &session_id,
         api::PLAN_AMEND_PATH,
         Some(AMEND_REMINDER),
-        amend_payload(&session_id, &args),
+        &AmendRequest {
+          session_id: &session_id,
+          file: &args.file,
+          plan_id: args.plan,
+          trigger: &args.trigger,
+          note: &args.note,
+          base: plan_base(&args.base),
+        },
         move |plans| readback_amend(plans, plan, &file),
       )?;
     }
     Verb::Approve(args) => {
       let plan = args.plan;
-      register(&session_id, api::PLAN_APPROVE_PATH, None, approve_payload(&session_id, &args), move |plans| {
-        readback_approve(plans, plan)
-      })?;
+      let request = ApproveRequest { session_id: &session_id, plan_id: args.plan };
+      register(&session_id, api::PLAN_APPROVE_PATH, None, &request, move |plans| readback_approve(plans, plan))?;
     }
     Verb::Close(args) => {
       let (plan, close_as) = (args.plan, args.close_as);
-      register(&session_id, api::PLAN_CLOSE_PATH, None, close_payload(&session_id, &args), move |plans| {
-        readback_close(plans, plan, close_as)
-      })?;
+      let request = CloseRequest { session_id: &session_id, plan_id: args.plan, close_as: args.close_as.as_str() };
+      register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| readback_close(plans, plan, close_as))?;
     }
   }
   Ok(())
@@ -212,50 +216,71 @@ enum Verb {
   List,
 }
 
-fn present_payload(session_id: &str, args: &PresentArgs) -> Value {
-  json!({
-    (SESSION_ID): session_id,
-    "file": args.file,
-    "title": args.title,
-    "base_repo": args.base.base_repo,
-    (BASE_BRANCH_FIELD): args.base.base_branch,
-    "base_sha": args.base.base_sha,
-  })
+/// The base a plan is taken against, sent by the present and amend verbs. Each part is `null` when not named.
+#[derive(Serialize)]
+struct PlanBase<'a> {
+  base_repo: Option<&'a str>,
+  base_branch: Option<&'a str>,
+  base_sha: Option<&'a str>,
 }
 
-fn amend_payload(session_id: &str, args: &AmendArgs) -> Value {
-  json!({
-    (SESSION_ID): session_id,
-    "file": args.file,
-    "plan_id": args.plan,
-    "trigger": args.trigger,
-    "note": args.note,
-    "base_repo": args.base.base_repo,
-    (BASE_BRANCH_FIELD): args.base.base_branch,
-    "base_sha": args.base.base_sha,
-  })
+fn plan_base(base: &BaseArgs) -> PlanBase<'_> {
+  PlanBase {
+    base_repo: base.base_repo.as_deref(),
+    base_branch: base.base_branch.as_deref(),
+    base_sha: base.base_sha.as_deref(),
+  }
 }
 
-fn approve_payload(session_id: &str, args: &ApproveArgs) -> Value {
-  json!({ (SESSION_ID): session_id, "plan_id": args.plan })
+/// `POST` of `present`: a plan file for the session.
+#[derive(Serialize)]
+struct PresentRequest<'a> {
+  session_id: &'a str,
+  file: &'a str,
+  title: &'a str,
+  #[serde(flatten)]
+  base: PlanBase<'a>,
 }
 
-fn close_payload(session_id: &str, args: &CloseArgs) -> Value {
-  json!({ (SESSION_ID): session_id, "plan_id": args.plan, "close_as": args.close_as.as_str() })
+/// `POST` of `amend`: a revised plan file for an existing plan.
+#[derive(Serialize)]
+struct AmendRequest<'a> {
+  session_id: &'a str,
+  file: &'a str,
+  plan_id: Option<i64>,
+  trigger: &'a str,
+  note: &'a str,
+  #[serde(flatten)]
+  base: PlanBase<'a>,
+}
+
+/// `POST` of `approve`.
+#[derive(Serialize)]
+struct ApproveRequest<'a> {
+  session_id: &'a str,
+  plan_id: Option<i64>,
+}
+
+/// `POST` of `close`.
+#[derive(Serialize)]
+struct CloseRequest<'a> {
+  session_id: &'a str,
+  plan_id: i64,
+  close_as: &'a str,
 }
 
 /// The post of one registering verb to its `path`, answering a sent-but-lost call from the session's own registry and
 /// adding the verb's `reminder` when the server's response carries none.
-fn register(
+fn register<Req: Serialize>(
   session_id: &str,
   path: &str,
   reminder: Option<&str>,
-  payload: Value,
+  payload: &Req,
   readback: impl FnOnce(&[Value]) -> Option<Value> + 'static,
 ) -> Result<(), CliExit> {
   let session = session_id.to_string();
   let readback = move || readback_plan(&session, readback);
-  let mut result = client::post(path, payload, Some(Box::new(readback)), &[])?;
+  let mut result: Value = client::post_typed(path, payload, Some(Box::new(readback)), &[])?;
   if let Some(reminder) = reminder
     && let Value::Object(members) = &mut result
     && !members.contains_key("reminder")
@@ -430,6 +455,22 @@ fn read_version_file(session_dir: &Path, version: &Value) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_cli_common::fields::SESSION_ID;
+  use charliebot_store::metadata::BASE_BRANCH_FIELD;
+  use serde_json::to_value;
+
+  #[test]
+  fn the_present_request_names_the_keys_the_plan_route_reads() {
+    let request = PresentRequest {
+      session_id: "s",
+      file: "plan.html",
+      title: "t",
+      base: PlanBase { base_repo: None, base_branch: Some("main"), base_sha: None },
+    };
+    let body = to_value(request).unwrap();
+    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, [SESSION_ID, "file", "title", "base_repo", BASE_BRANCH_FIELD, "base_sha"]);
+  }
 
   fn plan_doc(id: i64, versions: Value) -> Value {
     json!({ "id": id, "title": "P1", "versions": versions, "takeoff": null, "closed": null, "state": "awaiting approval" })

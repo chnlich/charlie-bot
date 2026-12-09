@@ -15,7 +15,7 @@ use charliebot_core::paths::VENV_DIR_NAME;
 mod tests;
 
 use super::command::{self as words, base_name, ssh_call};
-use super::lex::{self, Command, SUBSTITUTION};
+use crate::commands::shell_lexer::{self, Command, SUBSTITUTION};
 
 /// The tmpfs roots. A path at or under one of them lives in memory, so an environment or cache there is lost at reboot
 /// and takes RAM.
@@ -85,7 +85,7 @@ fn refusal_text(path: &str) -> String {
 /// The tmpfs path that the first refused command of `text` puts an environment or cache under, reading `text` in `dir`.
 fn check_text(text: &str, dir: &str) -> Result<Option<String>, String> {
   let mut directories = HashMap::from([(Vec::<usize>::new(), dir.to_string())]);
-  for command in lex::commands(text)? {
+  for command in shell_lexer::commands(text)? {
     for depth in 1..=command.scope.len() {
       let scope = command.scope[..depth].to_vec();
       if !directories.contains_key(&scope) {
@@ -145,6 +145,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
       scope: command.scope.clone(),
+      line: command.line,
     };
     let mut tail_dir = command_dir.clone();
     if let Some(path) = check_command(&tail, &mut tail_dir)? {
@@ -182,7 +183,7 @@ fn check_ssh(args: &[String], stdin: Option<&str>) -> Result<Option<String>, Str
 
 /// Whether one of the simple commands of `text` runs a shell, after its wrappers.
 fn runs_shell(text: &str) -> Result<bool, String> {
-  for command in lex::commands(text)? {
+  for command in shell_lexer::commands(text)? {
     let invocation = words::unwrap(&command.words)?;
     if invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name))) {
       return Ok(true);

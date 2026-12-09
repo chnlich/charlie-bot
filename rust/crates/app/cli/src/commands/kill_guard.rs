@@ -13,8 +13,9 @@ use std::io::{Read, Write};
 
 use charliebot_cli_common::exit::CliExit;
 
-use super::bash_hook::run_bash_guard;
-use super::shell_commands::{Bodies, Invocation, Killer, invocations, killer_named};
+use super::hook_io::run_bash_guard;
+use super::shell_commands::{Invocation, Killer, invocations, killer_named};
+use super::shell_lexer::Bodies;
 
 /// The command names whose presence sends a command to the reader. A command with none of them passes unread.
 const KILL_NAMES: [&str; 3] = ["pkill", "killall", "pgrep"];
@@ -65,7 +66,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
-  run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON)))
+  run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON))).map_err(CliExit::error)
 }
 
 /// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's processes.

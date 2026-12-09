@@ -6,6 +6,7 @@
 mod api;
 pub mod audit;
 pub mod cli;
+mod cli_requests;
 mod cold_read_record;
 mod entry;
 mod history_relevance;

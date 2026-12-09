@@ -18,8 +18,9 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::improve_round::{self, Environment, ProcessEnvironment};
 use fancy_regex::{Captures, Regex};
 
-use super::bash_hook::run_bash_guard;
-use super::shell_commands::{Bodies, Invocation, base_name, invocations};
+use super::hook_io::run_bash_guard;
+use super::shell_commands::{Invocation, invocations};
+use super::shell_lexer::{Bodies, base_name};
 
 const WAIT_LIMIT_SECONDS: f64 = 60.0;
 /// The shortest poll interval, in seconds, that a GitHub watch may set.
@@ -43,7 +44,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run<R: Read, W: Write>(input: R, output: &mut W, env: &impl Environment) -> Result<(), CliExit> {
   let in_round = improve_round::in_improve_round_in(env)?;
-  run_bash_guard(input, output, |_event, command| refusal_reason(command, in_round))
+  run_bash_guard(input, output, |_event, command| refusal_reason(command, in_round)).map_err(CliExit::error)
 }
 
 /// The reason the guard refuses `command`, or `None` when the command runs. `in_round` is whether the process runs in

@@ -34,6 +34,7 @@ use clap::{Arg, ArgMatches, Command};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
+use crate::commands::session_trigger_request::TriggerRequest;
 use crate::launcher::{self, Launch, LaunchError};
 use crate::session_cgroup;
 
@@ -302,16 +303,14 @@ pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {
 /// Register the delay, or the watched targets, without starting anything.
 fn register_watch(sessions_dir: &Path, session_id: &str, args: &Args) -> Result<(), CliExit> {
   let watch_targets = args.watch.clone().unwrap_or_default();
-  let mut payload = Map::new();
-  payload.insert("session_id".to_string(), json!(session_id));
-  payload.insert(triggers::DELAY_SECONDS_FIELD.to_string(), json!(args.max_wait));
-  payload.insert("message".to_string(), json!(args.message));
-  if let Some(watch) = &args.watch {
-    payload
-      .insert(triggers::WATCH_TARGETS_FIELD.to_string(), Value::Array(watch.iter().map(WatchSpec::to_json).collect()));
-  }
+  let request = TriggerRequest {
+    session_id,
+    delay_seconds: args.max_wait,
+    message: &args.message,
+    watch_targets: args.watch.as_ref().map(|watch| watch.iter().map(WatchSpec::to_json).collect()),
+  };
   let key = TriggerKey { session_id: session_id.to_string(), message: args.message.clone(), watch_targets };
-  let result = post_registration(Value::Object(payload), &key, sessions_dir)?;
+  let result = post_registration(&request, &key, sessions_dir)?;
   json_out::print_result(&result);
   Ok(())
 }
@@ -412,10 +411,10 @@ fn cancelled_on_disk(record: &Path) -> Option<Value> {
 }
 
 /// The registration POST under the client contract: a 422 exits 2, and a sent-but-lost call reads back.
-fn post_registration(payload: Value, key: &TriggerKey, sessions_dir: &Path) -> Result<Value, CliExit> {
+fn post_registration(payload: &TriggerRequest<'_>, key: &TriggerKey, sessions_dir: &Path) -> Result<Value, CliExit> {
   let readback_key = key.clone();
   let readback_dir = sessions_dir.to_path_buf();
-  client::post(
+  client::post_typed(
     ENDPOINT,
     payload,
     Some(Box::new(move || Ok(readback_key.readback(&readback_dir)))),
@@ -437,13 +436,13 @@ fn register_held(
     message: args.message.clone(),
     watch_targets: vec![launch_watch(launch)],
   };
-  let payload = json!({
-    "session_id": session_id,
-    (triggers::DELAY_SECONDS_FIELD): args.max_wait,
-    "message": args.message,
-    (triggers::WATCH_TARGETS_FIELD): [launch_target(launch)],
-  });
-  let result = post_registration(payload, &key, sessions_dir)
+  let request = TriggerRequest {
+    session_id,
+    delay_seconds: args.max_wait,
+    message: &args.message,
+    watch_targets: Some(vec![launch_target(launch)]),
+  };
+  let result = post_registration(&request, &key, sessions_dir)
     .map_err(|failure| CliExit::contract(failure.body, EXIT_VERIFY_REJECTED))?;
   if key.readback(sessions_dir).is_none() {
     return Err(CliExit::usage("registration rejected: no pending trigger watching the started pid on readback"));

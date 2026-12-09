@@ -11,7 +11,7 @@ use charliebot_core::paths;
 use serde_json::Value;
 
 use super::command::{self, SHELLS, base_name, nested_text};
-use super::lex::{self, Command};
+use crate::commands::shell_lexer::{self, Command};
 
 mod location;
 mod script;
@@ -79,7 +79,7 @@ fn bash(command: &str, cwd: Option<&str>, roots: &Roots) -> Result<Option<String
 
 /// Every simple command of `text`, with `cd` tracked per scope. `Err` when the text does not lex.
 fn check_text(text: &str, dir: Dir, roots: &Roots, depth: usize) -> Result<Option<String>, String> {
-  let commands = lex::commands(text)?;
+  let commands = shell_lexer::commands(text)?;
   let mut directories: HashMap<Vec<usize>, Dir> = HashMap::from([(Vec::new(), dir)]);
   for command in &commands {
     for depth_index in 1..=command.scope.len() {
@@ -427,6 +427,13 @@ mod tests {
     ] {
       assert!(bash(&command).is_some(), "{command}");
     }
+  }
+
+  #[test]
+  fn bash_writes_in_a_substitution_between_expansion_quotes_deny() {
+    // Bash runs the `$(...)` between the `'` of an unquoted expansion, so the write it runs is refused.
+    assert!(bash(&format!("echo ${{x:-'$(echo y > {SESSION_META})'}}")).is_some());
+    assert!(bash(&format!("echo $(( 1 + '$(echo y > {SESSION_META})' ))")).is_some());
   }
 
   #[test]

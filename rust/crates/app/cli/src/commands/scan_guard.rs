@@ -14,7 +14,6 @@
 
 mod command;
 mod home_output;
-mod lex;
 mod metadata_write;
 mod shell;
 mod ssh_gpu;
@@ -26,7 +25,6 @@ use std::sync::OnceLock;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::SESSIONS_DIR_NAME;
-use charliebot_core::event_types;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
@@ -38,7 +36,7 @@ use regex::{Captures, Regex};
 use serde_json::Value;
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, strip_quotes};
 
-use super::bash_hook::run_guard;
+use super::hook_io::{self, run_guard};
 
 /// A recursive `grep`: `-r`, `-R` or `--recursive` among its options, alone or grouped with other flags. The
 /// command-word patterns match every `grep` and this checks the flag after the match, so the search patterns stay
@@ -164,13 +162,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     if let Some(reason) = metadata_write::refusal(event)? {
       return Ok(Some(reason));
     }
-    if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {
+    let Some(command) = hook_io::bash_command(event)? else {
       return Ok(None);
-    }
-    let command = event
-      .pointer(&format!("/{}/command", event_types::TOOL_INPUT))
-      .and_then(Value::as_str)
-      .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
+    };
     if let Some(reason) = ssh_gpu::refusal(command) {
       return Ok(Some(reason));
     }
@@ -184,6 +178,7 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     let forms = scan_forms(command, cwd)?;
     Ok(forms.first().map(|form| form.reason().to_string()))
   })
+  .map_err(CliExit::error)
 }
 
 /// The unbounded scan forms one command holds, in refusal order. The rules read the command as written and again with

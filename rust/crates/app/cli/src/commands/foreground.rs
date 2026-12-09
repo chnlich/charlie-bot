@@ -3,7 +3,7 @@
 //! the guard unit that ends a call at its deadline. The mechanism lives in `charliebot_agents::foreground`.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::PathBuf;
 use std::process::exit;
 
@@ -21,6 +21,8 @@ use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_diag::GUARD_START_FAILURE_PATH;
 use clap::Parser;
 use serde_json::json;
+
+use super::hook_io;
 
 /// The exit status that tells a `PreToolUse` hook to block the call, with its stderr as the reason.
 const HOOK_BLOCK_EXIT: i32 = 2;
@@ -59,22 +61,14 @@ struct GuardCli {
 /// `foreground-cap`: read one hook event on stdin and write its answer. A hook error blocks the call with exit 2, so a
 /// failed rewrite never runs the command without its deadline.
 pub fn cap_main() {
-  let mut input = String::new();
-  if let Err(error) = std::io::stdin().read_to_string(&mut input) {
-    block(&format!("foreground-cap: could not read hook input: {error}"));
-  }
-  let event: serde_json::Value = match serde_json::from_str(&input) {
+  let event = match hook_io::read_event(std::io::stdin().lock()) {
     Ok(event) => event,
-    Err(error) => block(&format!("foreground-cap: invalid hook JSON: {error}")),
+    Err(error) => block(&format!("foreground-cap: {error}")),
   };
   let session_cgroup_set = std::env::var_os(SESSION_CGROUP_ENV).is_some_and(|value| !value.is_empty());
   match answer(&event, session_cgroup_set) {
     Ok(Some(answer)) => {
-      let mut stdout = std::io::stdout().lock();
-      let written = serde_json::to_writer(&mut stdout, &answer)
-        .map_err(std::io::Error::other)
-        .and_then(|()| stdout.write_all(b"\n"));
-      if let Err(error) = written {
+      if let Err(error) = hook_io::write_line(&mut std::io::stdout().lock(), &answer) {
         block(&format!("foreground-cap: could not write the hook answer: {error}"));
       }
     }

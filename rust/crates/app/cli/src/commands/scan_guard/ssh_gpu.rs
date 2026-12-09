@@ -20,7 +20,7 @@ use charliebot_core::paths;
 use charliebot_tasks::ssh_gpu_guard::{CONFIG_SECTION, SshGpuGuardConfig};
 
 use super::command::{self as words, Invocation, base_name, ssh_call, ssh_host};
-use super::lex::{self, Command};
+use crate::commands::shell_lexer::{self, Command};
 
 /// The refusal text for a command that the guard refuses, or `None` when the guard lets it run. An unconfigured guard
 /// lets every command run. A config that fails to load, or a command that does not read, refuses the command with the
@@ -96,7 +96,7 @@ impl Guard<'_> {
     host: Option<&str>,
     inherited_env: &[(String, String)],
   ) -> Result<Option<Found>, String> {
-    for command in lex::commands(text)? {
+    for command in shell_lexer::commands(text)? {
       if let Some(found) = self.check_command(&command, host, inherited_env)? {
         return Ok(Some(found));
       }
@@ -142,7 +142,7 @@ impl Guard<'_> {
       return Ok(None);
     };
     let host = host.as_str();
-    let mut remote_commands = lex::commands(&remote.join(" "))?;
+    let mut remote_commands = shell_lexer::commands(&remote.join(" "))?;
     let mut stdin_attached = false;
     if stdin.is_some() {
       let reversed = remote_commands.iter_mut().rev();

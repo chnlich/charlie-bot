@@ -10,7 +10,7 @@ use charliebot_core::paths;
 use charliebot_core::paths::realpath;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 
-use super::super::lex;
+use crate::commands::shell_lexer;
 
 /// The paths a Bash call's directory can be, or `None` when a `cd` target could not be resolved.
 pub(super) type Dir = Option<String>;
@@ -36,7 +36,7 @@ pub(super) fn resolve(text: &str, dir: Option<&str>, roots: &Roots) -> Option<St
 
 /// `text` with the known home expansions applied. `None` when another `$` or a substitution remains.
 pub(super) fn expand(text: &str, roots: &Roots) -> Option<String> {
-  if text.contains(lex::SUBSTITUTION) {
+  if text.contains(shell_lexer::SUBSTITUTION) {
     return None;
   }
   let home = paths::display(&roots.home);

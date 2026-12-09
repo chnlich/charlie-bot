@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::headers::CONTENT_TYPE;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::exit::CliExit;
@@ -245,6 +247,67 @@ pub fn get(endpoint: &str, params: Option<Vec<(String, String)>>) -> Result<Valu
     readback: None,
     rejection_exit_codes: &[],
   })
+}
+
+/// One typed call on the process transport. `payload` serializes into the request body, and the response parses into
+/// `Resp`. The call runs through the same retry, readback and error shaping as the untyped calls above.
+pub fn call_typed<Req, Resp>(
+  method: Method,
+  endpoint: &str,
+  params: Option<Vec<(String, String)>>,
+  payload: Option<&Req>,
+  readback: Option<Readback<'_>>,
+  rejection_exit_codes: &[(u16, i32)],
+) -> Result<Resp, CliExit>
+where
+  Req: Serialize + ?Sized,
+  Resp: DeserializeOwned,
+{
+  let payload = payload
+    .map(|payload| {
+      serde_json::to_value(payload).map_err(|error| CliExit::error(format!("could not encode the request: {error}")))
+    })
+    .transpose()?;
+  let value =
+    run_call(ApiCall { method, endpoint: endpoint.to_string(), payload, params, readback, rejection_exit_codes })?;
+  serde_json::from_value(value)
+    .map_err(|error| CliExit::error(format!("the response does not have the expected shape: {error}")))
+}
+
+/// One typed POST: `payload` is the request body.
+pub fn post_typed<Req, Resp>(
+  endpoint: &str,
+  payload: &Req,
+  readback: Option<Readback<'_>>,
+  rejection_exit_codes: &[(u16, i32)],
+) -> Result<Resp, CliExit>
+where
+  Req: Serialize + ?Sized,
+  Resp: DeserializeOwned,
+{
+  call_typed(Method::Post, endpoint, None, Some(payload), readback, rejection_exit_codes)
+}
+
+/// One typed PATCH: `payload` is the request body, and a sent-but-lost call runs its readback.
+pub fn patch_typed<Req, Resp>(
+  endpoint: &str,
+  payload: &Req,
+  readback: Option<Readback<'_>>,
+  rejection_exit_codes: &[(u16, i32)],
+) -> Result<Resp, CliExit>
+where
+  Req: Serialize + ?Sized,
+  Resp: DeserializeOwned,
+{
+  call_typed(Method::Patch, endpoint, None, Some(payload), readback, rejection_exit_codes)
+}
+
+/// One typed read-only GET, so the sent-but-lost effect is `"none"`.
+pub fn get_typed<Resp: DeserializeOwned>(
+  endpoint: &str,
+  params: Option<Vec<(String, String)>>,
+) -> Result<Resp, CliExit> {
+  call_typed::<(), Resp>(Method::Get, endpoint, params, None, None, &[])
 }
 
 /// The HTTP status of one GET of `endpoint` on the process transport, with the caller's credential. The status is the

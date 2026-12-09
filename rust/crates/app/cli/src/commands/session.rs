@@ -15,6 +15,10 @@ use std::path::Path;
 
 use crate::commands::session_pending_triggers;
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
+use crate::commands::session_requests::{
+  AcknowledgeRequest, CancelRequest, CreateRequest, GroupRequest, ReparentRequest, RetryRequest, SendRequest,
+  SetApproverRequest,
+};
 use crate::commands::session_task_object::create_task_object;
 use crate::commands::session_trigger;
 use charliebot_cli_common::args::with_infer_long_args;
@@ -32,7 +36,7 @@ use charliebot_core::paging;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_session_api::api as session_routes;
-use charliebot_store::metadata::{APPROVER_FIELD, ARCHIVE_OFFSET, TASK_PARENT_ID_FIELD, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{ARCHIVE_OFFSET, TaskProfile, UtcDateTime};
 use charliebot_store::{control_events, layout};
 use charliebot_tasks::completion::STOPPED_RUNS_FIELD;
 use charliebot_tasks::routes as task_routes;
@@ -301,17 +305,18 @@ fn parse_json(flag_name: &str, text: &str) -> Result<Value, CliExit> {
 }
 
 fn create(args: &CreateArgs) -> Result<(), CliExit> {
-  let mut payload = Map::new();
-  if let Some(name) = &args.name {
-    payload.insert("name".to_string(), json!(name));
-  }
-  if let Some(backend) = &args.backend {
-    payload.insert("backend".to_string(), json!(backend));
-  }
   let v2 = args.parent.is_some() || args.profile.is_some() || args.task_file.is_some();
   if args.approver.is_some() && !v2 {
     return Err(CliExit::usage("--approver needs a v2 task create: pass --parent and --profile"));
   }
+  let mut request = CreateRequest {
+    name: args.name.as_deref(),
+    backend: args.backend.as_deref(),
+    task: None,
+    parent: None,
+    profile: None,
+    request_id: None,
+  };
   if v2 {
     let parent =
       args.parent.as_deref().ok_or_else(|| CliExit::usage("v2 task create requires both --parent and --profile"))?;
@@ -327,22 +332,21 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
       }
       None => None,
     };
-    if let Some(task) = create_task_object(task_file, args.approver.as_deref())? {
-      payload.insert("task".to_string(), task);
-    }
-    payload.insert(TASK_PARENT_ID_FIELD.to_string(), json!(parent));
-    payload.insert("profile".to_string(), json!(profile));
-    payload.insert(
-      event_types::REQUEST_ID.to_string(),
-      json!(args.request_id.clone().unwrap_or_else(control_events::new_request_id)),
-    );
+    request.task = create_task_object(task_file, args.approver.as_deref())?;
+    request.parent = Some(parent);
+    request.profile = Some(profile);
+    request.request_id = Some(args.request_id.clone().unwrap_or_else(control_events::new_request_id));
   }
-  let mut result = client::post(session_routes::SESSIONS_PATH, Value::Object(payload), None, &[])?;
+  let mut result: Value = client::post_typed(session_routes::SESSIONS_PATH, &request, None, &[])?;
   if let Some(group) = &args.group {
     let id =
       field(&result, "id")?.as_str().ok_or_else(|| CliExit::error("the create response's id is not a string"))?;
-    result =
-      client::post(&route::fill(session_routes::SESSION_GROUP_PATH, &[id]), json!({ "group": group }), None, &[])?;
+    result = client::post_typed(
+      &route::fill(session_routes::SESSION_GROUP_PATH, &[id]),
+      &GroupRequest { group: group.as_str() },
+      None,
+      &[],
+    )?;
   }
   json_out::print_result(&result);
   Ok(())
@@ -365,12 +369,16 @@ fn tree(args: &TreeArgs) -> Result<(), CliExit> {
 }
 
 fn retry(args: &RetryArgs) -> Result<(), CliExit> {
-  let payload = json!({
-    (event_types::REQUEST_ID): args.request_id.clone().unwrap_or_else(control_events::new_request_id),
-    (event_types::RUN_ID): args.run,
-  });
-  let result =
-    client::post(&route::fill(task_routes::SESSION_RETRY_PATH, &[args.session_id.as_str()]), payload, None, &[])?;
+  let request = RetryRequest {
+    request_id: args.request_id.clone().unwrap_or_else(control_events::new_request_id),
+    run_id: &args.run,
+  };
+  let result: Value = client::post_typed(
+    &route::fill(task_routes::SESSION_RETRY_PATH, &[args.session_id.as_str()]),
+    &request,
+    None,
+    &[],
+  )?;
   json_out::print_result(&result);
   Ok(())
 }
@@ -421,14 +429,14 @@ fn acknowledge(args: &AcknowledgeArgs) -> Result<(), CliExit> {
   if input_ids.is_empty() {
     return Err(CliExit::usage("--input-ids must name at least one input event id"));
   }
-  let payload = json!({
-    (event_types::REQUEST_ID): args.request_id.clone().unwrap_or_else(control_events::new_request_id),
-    (event_types::INPUT_IDS): input_ids,
-    "note": args.note,
-  });
-  let result = client::post(
+  let request = AcknowledgeRequest {
+    request_id: args.request_id.clone().unwrap_or_else(control_events::new_request_id),
+    input_ids,
+    note: &args.note,
+  };
+  let result: Value = client::post_typed(
     &route::fill(task_routes::TASK_INPUTS_ACKNOWLEDGE_PATH, &[args.session_id.as_str()]),
-    payload,
+    &request,
     None,
     &[],
   )?;
@@ -438,14 +446,14 @@ fn acknowledge(args: &AcknowledgeArgs) -> Result<(), CliExit> {
 
 fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
   let request_id = args.request_id.clone().unwrap_or_else(control_events::new_request_id);
-  let payload = json!({ (event_types::REQUEST_ID): request_id, "reason": args.reason });
+  let request = CancelRequest { request_id: request_id.clone(), reason: &args.reason };
 
   let home = charliebot_home_or_exit()?;
   let task_id = args.session_id.clone();
   let readback = move || find_local_task_close(&home, &task_id, &request_id);
-  let result = client::post(
+  let result: Value = client::post_typed(
     &route::fill(task_routes::SESSION_CANCEL_PATH, &[args.session_id.as_str()]),
-    payload,
+    &request,
     Some(Box::new(readback)),
     &[],
   )?;
@@ -494,9 +502,9 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
 }
 
 fn set_approver(args: &SetApproverArgs) -> Result<(), CliExit> {
-  let result = client::patch(
+  let result: Value = client::patch_typed(
     &route::fill(session_routes::SESSION_PATH, &[args.session_id.as_str()]),
-    json!({ (APPROVER_FIELD): args.approver }),
+    &SetApproverRequest { approver: &args.approver },
     None,
     &[],
   )?;
@@ -511,9 +519,9 @@ fn reparent(args: &ReparentArgs) -> Result<(), CliExit> {
   let caller_session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
   let sent_at = UtcDateTime::now();
   let readback = move || find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at);
-  let result = client::patch(
+  let result: Value = client::patch_typed(
     &route::fill(session_routes::SESSION_PATH, &[args.session_id.as_str()]),
-    json!({ (TASK_PARENT_ID_FIELD): args.parent }),
+    &ReparentRequest { parent: &args.parent },
     Some(Box::new(readback)),
     &[],
   )?;
@@ -533,14 +541,9 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
       return Err(CliExit::usage("one of --message or --file is required"));
     }
   };
-  let mut body = json!({
-    (task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD): args.target,
-    "content": content,
-  });
-  if args.no_wake {
-    body[task_routes::SESSION_MESSAGE_NO_WAKE_FIELD] = json!(true);
-  }
-  let result = client::post(task_routes::SESSION_MESSAGE_PATH, body, None, &[(422, EXIT_SEND_REFUSED)])?;
+  let request = SendRequest { target_session_id: &args.target, content: &content, no_wake: args.no_wake };
+  let result: Value =
+    client::post_typed(task_routes::SESSION_MESSAGE_PATH, &request, None, &[(422, EXIT_SEND_REFUSED)])?;
   json_out::print_result(&result);
   Ok(())
 }

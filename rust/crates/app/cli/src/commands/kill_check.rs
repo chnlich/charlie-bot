@@ -22,7 +22,8 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 
-use super::shell_commands::{Bodies, Invocation, Killer, SHELLS, base_name, invocations, killer_named};
+use super::shell_commands::{Invocation, Killer, invocations, killer_named};
+use super::shell_lexer::{Bodies, SHELLS, base_name};
 
 /// One refused site: its file, its line, and the message that names the safe form.
 #[derive(Debug, PartialEq, Eq)]

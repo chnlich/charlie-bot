@@ -91,15 +91,18 @@ async function withCleanup(body, cleanup) {
 // Opens a link's tabs on `browser`, the step withLink runs once Chrome is up. The first tab is the one the scenario
 // shows: it takes `initScript`, which runs in each of its documents before the page's own scripts, and, when
 // `reportBinding` is true, the page report binding. The others open in the background, so showing the first needs no
-// visibility change to reach them. Tabs sends the worker switch's browser command when the switch is on.
-export async function openLinkTabs(browser, ctx, tabNames, initScript, { reportBinding = false } = {}) {
+// visibility change to reach them. `enableWorkerTransferRecord` turns the worker switch on for these tabs, which sends
+// the browser's ServiceWorker command; only scenario 1's link turns it on.
+export async function openLinkTabs(
+  browser, ctx, tabNames, initScript, { reportBinding = false, enableWorkerTransferRecord = false } = {},
+) {
   const tabs = new Tabs({
     browser,
     assets: ctx.assets,
     accessKey: ctx.api.accessKey,
     origin: ctx.origin,
     cdn: 'local',
-    enableWorkerTransferRecord: ctx.enableWorkerTransferRecord,
+    enableWorkerTransferRecord,
   });
   const opened = [];
   for (const [index, name] of tabNames.entries()) {
@@ -120,11 +123,11 @@ function launchChrome(options) {
 // the first tab before the page's own scripts. One fresh browser profile behind one fresh proxy, with the tabs
 // `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. `reportBinding`, when true,
 // adds the page report binding to the first tab, so its init script can report through it. `launch` starts the browser
-// (the tests pass a fake). Exported for the For-you scenario's first-open cells, which need a fresh profile that has
-// opened no page yet.
+// (the tests pass a fake). `enableWorkerTransferRecord` is openLinkTabs' switch. Exported for the For-you scenario's
+// first-open cells, which need a fresh profile that has opened no page yet.
 export async function withLink(
   ctx, label, tabNames, body, initScript = null,
-  { netLogPath = null, reportBinding = false, launch = launchChrome } = {},
+  { netLogPath = null, reportBinding = false, enableWorkerTransferRecord = false, launch = launchChrome } = {},
 ) {
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: ctx.frontPort } });
   const proxyPort = await proxy.start();
@@ -140,7 +143,9 @@ export async function withLink(
     });
     ctx.chromeVersion = browser.version;
     try {
-      const { tabs, opened } = await openLinkTabs(browser, ctx, tabNames, initScript, { reportBinding });
+      const { tabs, opened } = await openLinkTabs(browser, ctx, tabNames, initScript, {
+        reportBinding, enableWorkerTransferRecord,
+      });
       return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
     } finally {
       // Chrome closes its network log on a shutdown it runs itself. The SIGTERM that close() sends left the log cut
@@ -370,8 +375,8 @@ async function clickDuringListRefresh(tab, sessionId) {
 // broadcasts and the trigger churn it does not. The visible tab shows the sidebar view `filter` (null: the Workspace);
 // the hidden tabs show the Workspace. `body` runs inside the load, which ends on every path. Exported for the
 // For-you scenario's switch cells, which measure under the same load the diagnostic run they replace used.
-// `workerRecord` adds the warm capture to the visible tab, for scenario 1's worker record. Other callers keep it off.
-// `launch` is withLink's launcher, passed through.
+// `workerRecord` adds the warm capture to the visible tab and turns the worker switch on for this link, for scenario
+// 1's worker record. Other callers keep it off. `launch` is withLink's launcher, passed through.
 export async function withBackground(
   ctx, { label, filter, renamed, churn, workerRecord = false, launch = launchChrome }, body,
 ) {
@@ -405,7 +410,7 @@ export async function withBackground(
       await driver.stop();
       await api.cancelRuns(running);
     });
-  }, warmInit, { reportBinding: workerRecord, launch });
+  }, warmInit, { reportBinding: workerRecord, enableWorkerTransferRecord: workerRecord, launch });
 }
 
 // The roles the report names a changed row by: the churned row, the session the held turn runs in, and the open chat.

@@ -275,10 +275,10 @@ stack names no such function; `no-stack` means it carries no stack. `workerLifec
 a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the
 bare flag `--enable-worker-transfer-record` (default off) and passes `1` to `bench.mjs`, so a run through the lock turns
 it on. At 0 the rep has neither key, the browser sends no `ServiceWorker` command, and the measured window makes no
-extra call. Warm is captured
-on scenario 1's visible tab only. Stored traces keep each URL whole, except that the value of every `token` query
-parameter is written `REDACTED` (`token=REDACTED`), so the access key in a socket URL never reaches a stored trace. That
-redaction is the one change the switch's 0 setting makes to the rep.
+extra call. At 1 the `ServiceWorker` command and the warm capture (on scenario 1's visible tab only) go to scenario 1's
+link alone; the other scenarios run as they do at 0. Stored traces keep each URL whole, except that the value of every
+`token` query parameter is written `REDACTED` (`token=REDACTED`), so the access key in a socket URL never reaches a
+stored trace. That redaction is the one change the switch's 0 setting makes to the rep.
 
 Known limits: install and activate come from the CDP `ServiceWorker` events that arrive once `ServiceWorker.enable` is
 sent. No run has captured one yet, so both stay unverified until the first run. Abort is a proxy: it counts an

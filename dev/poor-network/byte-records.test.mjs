@@ -28,7 +28,7 @@ import {
 import { openDocumentPath } from './foryou.mjs';
 import { hostInterference } from './open.mjs';
 import { TASK_TREE_LOAD } from './profile.mjs';
-import { measureWindow, traceInWindow, withBackground } from './scenarios.mjs';
+import { measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs, redactTokenQuery } from './tabs.mjs';
 import {
   LIFECYCLE_EVENTS,
@@ -1086,6 +1086,14 @@ test('A3: with the worker record on, each command goes once, the warm script onl
   assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['browser']);
   assert.deepEqual(targetsOf(({ method }) => method === 'Runtime.addBinding'), ['page-1']);
   assert.deepEqual(targetsOf(isWarmScript), ['page-1']);
+});
+
+test('A3: a link that keeps no worker lists sends no ServiceWorker command, even with the switch on', async (t) => {
+  const runDir = mkdtempSync(path.join(os.tmpdir(), 'worker-record-plain-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const chrome = fakeChrome();
+  await withLink(linkContext(runDir, true), 'plain', ['visible'], async () => {}, null, { launch: chrome.launch });
+  assert.equal(chrome.sent.some(({ method }) => method === 'ServiceWorker.enable'), false);
 });
 
 // origin/main's dev/poor-network, the base that the flag-0 identity compares with. The A1 test reads it from

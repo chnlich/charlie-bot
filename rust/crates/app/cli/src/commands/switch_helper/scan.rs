@@ -21,8 +21,8 @@ use charliebot_store::run_records::{ENDED_AT_FIELD, RUN_METADATA_NAME, STARTED_A
 use regex::Regex;
 use serde_json::Value;
 
-use crate::common::{exact, failed, metadata_read_failure, read_config, value_repr};
-use crate::process;
+use super::common::{exact, failed, metadata_read_failure, read_config, value_repr};
+use super::process;
 
 /// The three registration layouts a build may have, each with the directory that holds its backends: the agents
 /// crate's backends, the runtime/agents crate's backends, and each backend's own crate. A build's tree holds exactly

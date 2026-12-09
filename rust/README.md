@@ -176,13 +176,12 @@ rust/
 
 `crates/app/` — the two binaries and their composition:
 
-- [`cli`](crates/app/cli/README.md) — the `charliebot` dispatcher, one file per subcommand under `src/commands/`
+- [`cli`](crates/app/cli/README.md) — the `charliebot` dispatcher, one file per subcommand under `src/commands/`; its library target holds the switch helpers (`charliebot switch-helper`, the reads `scripts/switch-server.sh` performs on the home, the run records and the API answers, plus the switch's file and git steps)
 - `mock-home` — the synthetic session home: `generate` writes it, `check` reads a served copy back against its manifest
 - [`packages`](crates/app/packages/README.md) — the composition root both binaries share: the runtime registrations and the package list, in registration order
 - `script-tests` — the stand-in servers (`src/bin`) and the switch-server tests (`tests/switch_server/`)
 - `server` — `charliebot-server`: startup, the middleware stack, the route families, graceful shutdown
 - `structure` — the structure tests: name ownership, the environment rule, private statics, file-kind ownership
-- `switch-helper` — the reads `scripts/switch-server.sh` performs on the home, the run records and the API answers (`charliebot switch-helper`)
 
 `crates/backends/` — one crate per LLM CLI backend:
 

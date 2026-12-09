@@ -666,7 +666,6 @@ dependencies = [
  "charliebot-shell-harness",
  "charliebot-slack",
  "charliebot-store",
- "charliebot-switch-helper",
  "charliebot-tasks",
  "charliebot-taste",
  "charliebot-triggers",
@@ -697,6 +696,7 @@ dependencies = [
  "url",
  "uuid",
  "wait-timeout",
+ "zstd",
 ]
 
 [[package]]
@@ -1430,12 +1430,12 @@ dependencies = [
  "base64 0.22.1",
  "charliebot-agents",
  "charliebot-charlie-code",
+ "charliebot-cli",
  "charliebot-cli-common",
  "charliebot-core",
  "charliebot-session-api",
  "charliebot-shell-harness",
  "charliebot-store",
- "charliebot-switch-helper",
  "charliebot-tasks",
  "chrono",
  "http 1.5.0",
@@ -1599,24 +1599,6 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "toml",
-]
-
-[[package]]
-name = "charliebot-switch-helper"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-cli-common",
- "charliebot-core",
- "charliebot-improve",
- "charliebot-packages",
- "charliebot-store",
- "charliebot-tasks",
- "chrono",
- "regex",
- "serde_json",
- "tempfile",
- "zstd",
 ]
 
 [[package]]

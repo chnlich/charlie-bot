@@ -168,7 +168,7 @@ test('the committed mapping selects the switch-helper test when backends or swit
     readFileSync(COMMITTED_MAPPING, 'utf8'),
     [
       { path: 'rust/crates/backends/anthropic_compatible', name: 'charliebot-anthropic-compatible' },
-      { path: 'rust/crates/app/switch-helper', name: 'charliebot-switch-helper' },
+      { path: 'rust/crates/app/cli', name: 'charliebot-cli' },
     ],
     [],
   );
@@ -177,14 +177,14 @@ test('the committed mapping selects the switch-helper test when backends or swit
     parsed,
   );
   assert.equal(backendSelection.all, false);
-  assert.ok(backendSelection.rustFilter.includes('package(charliebot-switch-helper)'));
+  assert.ok(backendSelection.rustFilter.includes('package(charliebot-cli) & test(/switch_helper/)'));
 
   const helperSelection = selectIntegrationTests(
-    ['rust/crates/app/switch-helper/src/scan.rs'],
+    ['rust/crates/app/cli/src/commands/switch_helper/scan.rs'],
     parsed,
   );
   assert.equal(helperSelection.all, false);
-  assert.ok(helperSelection.rustFilter.includes('package(charliebot-switch-helper)'));
+  assert.ok(helperSelection.rustFilter.includes('package(charliebot-cli) & test(/switch_helper/)'));
 });
 
 test('the committed mapping selects the foreground-call test when the guard changes', () => {

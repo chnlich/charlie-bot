@@ -1053,11 +1053,9 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "live-capture.sh",
     "release/lock.sh",
     "release/executor.sh",
-    "switch/prior-record.sh",
     "switch/live-runs.sh",
-    "switch/cron-prompts.sh",
-    "switch/delegation-removal.sh",
     "switch/config.sh",
+    "switch/delegation-removal.sh",
     "switch/back-run.sh",
     "switch/target-tree.sh",
   ] {
@@ -2118,7 +2116,7 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   world.assert_untouched();
 }
 
-// ---- cron prompt gate: check_cron_prompts in scripts/switch/cron-prompts.sh ---------------------------------------
+// ---- cron prompt gate: `switch-helper cron-prompts` ---------------------------------------
 
 /// Runs `git` in `clone` with a fixed test identity, and returns its stdout. The command must succeed.
 fn git_in(clone: &Path, args: &[&str]) -> String {
@@ -2162,18 +2160,10 @@ fn write_cron_tasks_naming_triage_prompt(sandbox: &Sandbox) -> PathBuf {
   cron
 }
 
-/// Runs `check_cron_prompts` from scripts/switch/cron-prompts.sh over `cron`, for `clone` at `commit`, through bash.
+/// Runs `switch-helper cron-prompts` over `cron`, for `clone` at `commit`, through the fake release binary.
 fn run_cron_prompt_check(sandbox: &Sandbox, cron: &Path, clone: &Path, commit: &str) -> Run {
-  let script = harness::repo_root().join("scripts/switch/cron-prompts.sh");
-  let mut command = harness::command("bash", &sandbox.env());
-  command
-    .arg("-c")
-    .arg(r#". "$1" && check_cron_prompts "$2" "$3" "$4""#)
-    .arg("bash")
-    .arg(script)
-    .arg(cron)
-    .arg(clone)
-    .arg(commit);
+  let mut command = harness::command(fake_charliebot(), &sandbox.env());
+  command.arg("switch-helper").arg("cron-prompts").arg(cron).arg(clone).arg(commit);
   harness::run(&mut command)
 }
 

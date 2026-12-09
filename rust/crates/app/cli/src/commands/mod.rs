@@ -32,6 +32,7 @@ pub mod session_task_object;
 pub mod session_trigger;
 pub mod setup;
 pub mod shell_commands;
+pub mod switch_helper;
 pub mod triage;
 pub mod usage;
 pub mod voice;

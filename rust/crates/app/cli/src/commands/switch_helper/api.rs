@@ -24,7 +24,7 @@ use charliebot_store::run_records::{
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 
-use crate::common::{USAGE, exact, exit_with, failed, metadata_read_failure, read_json};
+use super::common::{USAGE, exact, exit_with, failed, metadata_read_failure, read_json};
 
 /// `json-field BODY NAME`: the top-level field's value as plain text.
 pub fn json_field(args: &[OsString]) -> Result<(), CliExit> {

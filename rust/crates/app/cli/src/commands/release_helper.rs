@@ -1,92 +1,51 @@
 //! The release scripts' helper verbs: `charliebot release-helper <name>`.
 //!
 //! `scripts/release/trial.sh` calls these verbs from the `charliebot` binary.
-//! Each verb keeps its arguments and its exit code. `assistant-reply` prints the form that answered the word; the other
-//! verbs keep their output format.
+//! Each verb keeps its arguments and its exit code and its output format.
 //! The script runs the `charliebot` of the release under test, so a release's checks and the server they check come
 //! from one commit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::process::exit;
 
 use charliebot_agents::call_resolve::{self, RESOLVE_PATH};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::route;
-use charliebot_cli_common::skew;
-use charliebot_compat::ws_client::{self, Error as WsError, Message, Options, Settings};
-use charliebot_core::cgroup::{
-  self, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT, SESSION_CGROUP_SWEEP_REMOVED_EVENT,
-};
+use charliebot_core::cgroup::{self, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_SWEEP_REMOVED_EVENT};
 use charliebot_core::config;
 use charliebot_core::credentials;
 use charliebot_core::event_types;
 use charliebot_core::logline::{self, Row};
 use charliebot_core::paging;
-use charliebot_core::proc_identity;
-use charliebot_core::run_kind::RunKind;
-use charliebot_core::text_repr::{self, JsonStyle};
+use charliebot_core::text_repr;
 use charliebot_cron::seed::SCHEDULED_TASKS_KEY;
-use charliebot_session_api::api;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::layout;
-use charliebot_store::metadata;
 use charliebot_store::run_records;
-use regex::Regex;
-use serde_json::{Map, Value, json};
-use time::OffsetDateTime;
-use time::macros::format_description;
+use serde_json::{Value, json};
 
 mod serve_server;
 mod xattr;
 
-/// The websocket frames and their signature list: raw UTF-8, compact separators.
-const COMPACT_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ":", indent: None };
-
-/// The display state of a run that finished successfully.
-const RUN_STATE_SUCCESS: &str = "success";
-
 /// The verbs and the number of arguments each takes; `--help` prints the list.
 const VERBS: &[(&str, &str)] = &[
-  ("assistant-reply", "EVENTS_PATH EXPECTED_WORD"),
-  ("cgroup-clean", "CGROUP_PATH TREE"),
-  ("cgroup-enabled", "SERVER_LOG"),
-  ("child-workers", "SESSIONS_DIR PARENT_ID"),
   ("created-cgroups", "SERVER_LOG"),
   ("credential-key", "CREDENTIALS_PATH SECTION"),
-  ("delegation-error", "SESSIONS_DIR MANAGER_ID"),
   ("disable-cron-tasks", "HOME REPO_ROOT"),
   ("endpoint-option", "HOME CALL_CLASS"),
-  ("event", "SERVER_LOG EVENT_NAME"),
-  ("event-type-count", "EVENTS_PATH EVENT_TYPE"),
   ("free-port", "MIN MAX"),
-  ("json-field", "JSON_PATH FIELD"),
-  ("leftovers", "TREE SELF_PID"),
-  ("listener-pid", "PORT TREE"),
-  ("pid-start", "PID"),
   ("redact-stdin", ""),
-  ("run-contract", "RUNS_PATH EVENTS_PATH MODE [FIRST_USER_ID] [DELEGATION_ID]"),
   ("run-page", "RUNS_PATH"),
-  ("run-summary", "RUNS_PATH"),
-  ("runs-success", "RUNS_PATH"),
   ("serve-on-free-port", "MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]"),
-  ("seed-run", "SESSIONS_DIR SESSION PID PID_START BACKEND RUN_ID"),
   ("self-test", ""),
-  ("session-id", "RESPONSE_PATH"),
   ("session-weights", "CONFIG_PATH"),
   ("stand-in-options", "CRON_DEFAULTS CONFIG_EXAMPLE"),
   ("sweep-check", "SERVER_LOG SESSIONS_DIR"),
-  ("version-sha", "RESPONSE_PATH"),
-  ("websocket", "BASE_URL SESSION CREDENTIALS_PATH OUTPUT_PATH"),
-  ("write-message", "PROMPT_PATH OUTPUT_PATH"),
   ("xattr", "PATH NAME"),
 ];
 
@@ -125,37 +84,18 @@ fn print_usage() {
 
 fn dispatch(name: &str, args: &[String]) -> Result<i32, String> {
   match name {
-    "assistant-reply" => assistant_reply(args),
-    "cgroup-clean" => cgroup_clean(args),
-    "cgroup-enabled" => cgroup_enabled(args),
-    "child-workers" => child_workers(args),
     "created-cgroups" => created_cgroups(args),
     "credential-key" => credential_key(args),
-    "delegation-error" => delegation_error(args),
     "disable-cron-tasks" => disable_cron_tasks(args),
     "endpoint-option" => endpoint_option(args),
-    "event" => event(args),
-    "event-type-count" => event_type_count(args),
     "free-port" => free_port(args),
-    "json-field" => json_field(args),
-    "leftovers" => leftovers(args),
-    "listener-pid" => listener_pid(args),
-    "pid-start" => pid_start(args),
     "redact-stdin" => redact_stdin(),
-    "run-contract" => run_contract(args),
     "run-page" => run_page(args),
-    "run-summary" => run_summary_command(args),
-    "runs-success" => runs_success(args),
-    "seed-run" => seed_run(args),
     "self-test" => self_test(args),
-    "session-id" => session_id(args),
     "session-weights" => session_weights(args),
     "serve-on-free-port" => serve_server::serve_on_free_port(args),
     "stand-in-options" => stand_in_options(args),
     "sweep-check" => sweep_check(args),
-    "version-sha" => version_sha(args),
-    "websocket" => websocket(args),
-    "write-message" => write_message(args),
     "xattr" => xattr::xattr_verb(args),
     other => Err(format!("unknown helper command: {other}")),
   }
@@ -193,77 +133,7 @@ fn read_text_lossy(path: &str) -> Result<String, String> {
   Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The event log lines that end in a newline; a line the server is still writing is not complete.
-fn complete_lines(path: &str) -> Result<Vec<String>, String> {
-  if !Path::new(path).is_file() {
-    return Ok(Vec::new());
-  }
-  let text = read_text_lossy(path)?;
-  let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-  lines.pop();
-  Ok(lines)
-}
-
-/// Every non-blank line of a JSON-lines file, parsed; a missing file is empty.
-fn event_rows(path: &str) -> Result<Vec<Value>, String> {
-  if !Path::new(path).is_file() {
-    return Ok(Vec::new());
-  }
-  let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-  let mut rows = Vec::new();
-  for line in text.lines() {
-    if line.trim().is_empty() {
-      continue;
-    }
-    rows.push(serde_json::from_str(line).map_err(|error| format!("{path}: {error}"))?);
-  }
-  Ok(rows)
-}
-
-fn emit_nul(fields: &[String]) -> Result<(), String> {
-  let joined = fields.join("\0");
-  let mut stdout = io::stdout().lock();
-  stdout.write_all(joined.as_bytes()).and_then(|()| stdout.write_all(b"\0")).map_err(|error| error.to_string())
-}
-
 // ---- the trial's checks ---------------------------------------------------------------------------------------------
-
-fn session_id(args: &[String]) -> Result<i32, String> {
-  let [path] = arguments::<1>(args, "session-id")?;
-  match load_json(path)?.get("id") {
-    Some(Value::String(id)) if !id.is_empty() => {
-      println!("{id}");
-      Ok(0)
-    }
-    _ => Err("session response has no id".to_string()),
-  }
-}
-
-fn run_summary_command(args: &[String]) -> Result<i32, String> {
-  let [path] = arguments::<1>(args, "run-summary")?;
-  let fields = run_summary_fields(&load_json(path)?)?;
-  emit_nul(&fields)?;
-  Ok(0)
-}
-
-/// The eight NUL-separated summary fields of a runs response.
-fn run_summary_fields(value: &Value) -> Result<Vec<String>, String> {
-  let items = value.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
-  let item = items.last().cloned().unwrap_or_else(|| json!({}));
-  let mut fields = vec![items.len().to_string()];
-  for key in [
-    "id",
-    "state",
-    "pid",
-    run_records::OBSERVATION_REPO_PATH,
-    run_records::OBSERVATION_WORKTREE_PATH,
-    run_records::OBSERVATION_BRANCH_NAME,
-  ] {
-    fields.push(or_default(item.get(key)));
-  }
-  fields.push(items.iter().map(run_state).collect::<Vec<_>>().join(","));
-  Ok(fields)
-}
 
 /// Whether one page of a runs response holds a queued or running run, then that page's next cursor.
 fn run_page_fields(value: &Value) -> Result<(bool, String), String> {
@@ -282,359 +152,9 @@ fn run_page(args: &[String]) -> Result<i32, String> {
   Ok(0)
 }
 
-fn json_field(args: &[String]) -> Result<i32, String> {
-  let [path, name] = arguments::<2>(args, "json-field")?;
-  match load_json(path)?.get(name) {
-    Some(Value::String(value)) if !value.is_empty() => {
-      println!("{value}");
-      Ok(0)
-    }
-    _ => Err(format!("JSON field {} is missing or not a non-empty string", text_repr::str_repr(name))),
-  }
-}
-
-fn run_contract(args: &[String]) -> Result<i32, String> {
-  if !(3..=5).contains(&args.len()) {
-    return Err("run-contract: wrong number of arguments".to_string());
-  }
-  let runs = load_json(&args[0])?;
-  let items = runs.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
-  let events = event_rows(&args[1])?;
-  let first_user_id = args.get(3).cloned().unwrap_or_default();
-  let delegation_id = args.get(4).cloned().unwrap_or_default();
-  let (ok, summary) = run_contract_value(items, &events, &args[2], &first_user_id, &delegation_id)?;
-  println!("{summary}");
-  Ok(if ok { 0 } else { 1 })
-}
-
-#[derive(Default)]
-struct RunCounts {
-  user_message: usize,
-  delegation_message: usize,
-  worker_task_report: usize,
-  nudge: usize,
-  other: usize,
-  mixed: usize,
-}
-
-impl RunCounts {
-  fn bump(&mut self, class: &str) {
-    match class {
-      "user_message" => self.user_message += 1,
-      "delegation_message" => self.delegation_message += 1,
-      "worker_task_report" => self.worker_task_report += 1,
-      "nudge" => self.nudge += 1,
-      other => panic!("unknown run class {other}"),
-    }
-  }
-}
-
-fn event_object_id(event: &Value) -> String {
-  match event.get("id") {
-    None | Some(Value::Null) => String::new(),
-    Some(value) => text_repr::value_str(value),
-  }
-}
-
-/// The run contract of one session's runs against its chat events. Returns whether it holds and the line the trial
-/// prints for a human to read.
-fn run_contract_value(
-  items: &[Value],
-  events: &[Value],
-  mode: &str,
-  first_user_id: &str,
-  delegation_id: &str,
-) -> Result<(bool, String), String> {
-  let mut events_by_id: BTreeMap<String, &Value> = BTreeMap::new();
-  for event in events {
-    let id = event_object_id(event);
-    if !id.is_empty() {
-      events_by_id.insert(id, event);
-    }
-  }
-  let expected_user_ids: Vec<String> =
-    [first_user_id, delegation_id].into_iter().filter(|id| !id.is_empty()).map(str::to_string).collect();
-  for expected in &expected_user_ids {
-    let is_user = events_by_id
-      .get(expected)
-      .is_some_and(|event| event.get("type").and_then(Value::as_str) == Some(event_types::USER));
-    if !is_user {
-      return Err(format!("expected user input event is missing from {}: {expected}", layout::CHAT_EVENTS_FILE_NAME));
-    }
-  }
-
-  let mut nudge_by_id: BTreeMap<String, String> = BTreeMap::new();
-  let mut report_ids: BTreeSet<String> = BTreeSet::new();
-  for event in events {
-    let id = event_object_id(event);
-    let kind = event.get("type").and_then(Value::as_str);
-    if kind == Some(event_types::AGENT_MESSAGE)
-      && let Some(parent) =
-        event.get(event_types::WEB_REPLY).and_then(Value::as_object).and_then(|reply| reply.get(event_types::NUDGE_OF))
-    {
-      let parent = text_repr::value_str(parent);
-      if expected_user_ids.contains(&parent) {
-        nudge_by_id.insert(id.clone(), parent);
-      }
-    }
-    if kind == Some(event_types::CHILD_REPORT) && !id.is_empty() {
-      report_ids.insert(id);
-    }
-  }
-
-  let mut counts = RunCounts::default();
-  let mut nudge_counts: Vec<(String, usize)> = expected_user_ids.iter().map(|id| (id.clone(), 0)).collect();
-  let mut states = Vec::new();
-  for run in items {
-    let input_ids: Vec<String> = match run.get(event_types::INPUT_EVENT_IDS) {
-      Some(Value::Array(ids)) => ids.iter().map(text_repr::value_str).collect(),
-      _ => Vec::new(),
-    };
-    let mut run_classes: BTreeSet<&'static str> = BTreeSet::new();
-    let mut matched_users: BTreeSet<&str> = BTreeSet::new();
-    for input_id in &input_ids {
-      if !first_user_id.is_empty() && input_id == first_user_id {
-        run_classes.insert("user_message");
-      }
-      if !delegation_id.is_empty() && input_id == delegation_id {
-        run_classes.insert("delegation_message");
-      }
-      if report_ids.contains(input_id) {
-        run_classes.insert("worker_task_report");
-      }
-      if let Some(parent) = nudge_by_id.get(input_id) {
-        run_classes.insert("nudge");
-        matched_users.insert(parent);
-      }
-    }
-    for class in &run_classes {
-      counts.bump(class);
-    }
-    for user in matched_users {
-      if let Some(entry) = nudge_counts.iter_mut().find(|(id, _)| id.as_str() == user) {
-        entry.1 += 1;
-      }
-    }
-    if run_classes.is_empty() {
-      counts.other += 1;
-    }
-    if run_classes.len() > 1 {
-      counts.mixed += 1;
-    }
-    states.push(run_state(run));
-  }
-
-  let all_success = states.iter().all(|state| state == RUN_STATE_SUCCESS);
-  let contract_ok = match mode {
-    "check2" | "check5" => {
-      !first_user_id.is_empty()
-        && counts.user_message == 1
-        && counts.delegation_message == 0
-        && counts.worker_task_report == 0
-        && counts.nudge <= 1
-        && counts.other == 0
-        && counts.mixed == 0
-        && all_success
-    }
-    "check4" => {
-      !first_user_id.is_empty()
-        && !delegation_id.is_empty()
-        && counts.user_message == 1
-        && counts.delegation_message == 1
-        && counts.worker_task_report == 1
-        && counts.other == 0
-        && counts.mixed == 0
-        && nudge_counts.iter().all(|(_, count)| *count <= 1)
-        && all_success
-    }
-    other => return Err(format!("unknown run contract mode: {other}")),
-  };
-  let nudge_by_user = if nudge_counts.is_empty() {
-    "none".to_string()
-  } else {
-    nudge_counts.iter().map(|(id, count)| format!("{id}:{count}")).collect::<Vec<_>>().join(",")
-  };
-  let states_summary = if states.is_empty() { "none".to_string() } else { states.join(",") };
-  let summary = format!(
-    "run_classes total={} user_message={} delegation_message={} worker_task_report={} nudge={} \
-nudge_by_user={} other={} mixed={} states={} all_success={}",
-    items.len(),
-    counts.user_message,
-    counts.delegation_message,
-    counts.worker_task_report,
-    counts.nudge,
-    nudge_by_user,
-    counts.other,
-    counts.mixed,
-    states_summary,
-    i32::from(all_success)
-  );
-  Ok((contract_ok, summary))
-}
-
-fn runs_success(args: &[String]) -> Result<i32, String> {
-  let [path] = arguments::<1>(args, "runs-success")?;
-  let value = load_json(path)?;
-  let items = value.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
-  let states: Vec<String> = items.iter().map(run_state).collect();
-  let ok = !items.is_empty() && states.iter().all(|state| state == RUN_STATE_SUCCESS);
-  println!(
-    "runs={} states={} all_success={}",
-    items.len(),
-    if states.is_empty() { "none".to_string() } else { states.join(",") },
-    i32::from(ok)
-  );
-  Ok(if ok { 0 } else { 1 })
-}
-
-fn child_workers(args: &[String]) -> Result<i32, String> {
-  let [sessions, parent_id] = arguments::<2>(args, "child-workers")?;
-  let mut directories = directory_entries(sessions)?;
-  directories.sort();
-  let mut rows = Vec::new();
-  for directory in directories {
-    if !directory.is_dir() {
-      continue;
-    }
-    let metadata_path = layout::metadata_path(&directory);
-    if !metadata_path.is_file() {
-      continue;
-    }
-    let metadata =
-      metadata::read_metadata_value(&metadata_path).map_err(|error| format!("{}: {error}", metadata_path.display()))?;
-    if metadata.get(metadata::TASK_PARENT_ID_FIELD).and_then(Value::as_str) != Some(parent_id) {
-      continue;
-    }
-    if metadata.get("profile").and_then(Value::as_str) != Some(metadata::TaskProfile::Worker.as_str()) {
-      continue;
-    }
-    let task = metadata.get("task").filter(|value| text_repr::is_truthy(value)).cloned().unwrap_or_else(|| json!({}));
-    let id = match or_default(metadata.get("id")) {
-      id if !id.is_empty() => id,
-      _ => directory.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-    };
-    rows.push(vec![
-      id,
-      or_default(task.get(metadata::TASK_TYPE_FIELD)),
-      or_default(task.get(metadata::REPO_PATH_FIELD)),
-    ]);
-  }
-  for row in &rows {
-    emit_nul(row)?;
-  }
-  Ok(0)
-}
-
 fn directory_entries(directory: &str) -> Result<Vec<PathBuf>, String> {
   let entries = fs::read_dir(directory).map_err(|error| format!("{directory}: {error}"))?;
   entries.map(|entry| entry.map(|entry| entry.path()).map_err(|error| error.to_string())).collect()
-}
-
-fn content_text(value: &Value, parts: &mut Vec<String>) {
-  match value {
-    Value::String(text) => parts.push(text.clone()),
-    Value::Array(items) => {
-      for item in items {
-        content_text(item, parts);
-      }
-    }
-    Value::Object(members) => match members.get("text") {
-      Some(Value::String(text)) => parts.push(text.clone()),
-      _ => {
-        if let Some(content) = members.get("content") {
-          content_text(content, parts);
-        }
-      }
-    },
-    _ => {}
-  }
-}
-
-/// `.strip().strip("` ").rstrip(".! ")`.
-fn normalize_reply(text: &str) -> &str {
-  let text = text.trim().trim_matches(['`', ' ']);
-  text.trim_end_matches(['.', '!', ' '])
-}
-
-/// The form that answers a reply check's word, as `assistant-reply` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReplyForm {
-  /// The manager's posted web reply, the answer the user reads.
-  WebReply,
-  /// An assistant text of the session.
-  AssistantText,
-  /// Neither form is the word.
-  NoMatch,
-}
-
-impl ReplyForm {
-  fn name(self) -> &'static str {
-    match self {
-      ReplyForm::WebReply => event_types::WEB_REPLY,
-      ReplyForm::AssistantText => "assistant_text",
-      ReplyForm::NoMatch => "none",
-    }
-  }
-}
-
-/// Whether a reply's text is the word: normalized, it equals the word and holds no space or newline.
-fn is_reply_word(content: &Value, expected: &str) -> bool {
-  let mut parts = Vec::new();
-  content_text(content, &mut parts);
-  parts.iter().any(|text| {
-    let normalized = normalize_reply(text);
-    normalized == expected && !normalized.contains(' ') && !normalized.contains('\n')
-  })
-}
-
-/// The form that answers `expected` in a session's chat events. The posted web reply, the answer the user reads, is
-/// judged first; an assistant text answers only when no web reply does.
-fn reply_form(events: &[Value], expected: &str) -> ReplyForm {
-  let mut web_reply = false;
-  let mut assistant_text = false;
-  for event in events {
-    if event.get("type").and_then(Value::as_str) == Some(event_types::WEB_REPLY) {
-      web_reply |= event.get("content").is_some_and(|content| is_reply_word(content, expected));
-      continue;
-    }
-    let message = event.get("message");
-    let mut role = event.get("type").and_then(Value::as_str) == Some(event_types::ASSISTANT)
-      || event.get("role").and_then(Value::as_str) == Some(event_types::ASSISTANT);
-    if message.and_then(Value::as_object).and_then(|message| message.get("role")).and_then(Value::as_str)
-      == Some(event_types::ASSISTANT)
-    {
-      role = true;
-    }
-    if !role {
-      continue;
-    }
-    let content = match message {
-      Some(Value::Object(_)) => message.and_then(|message| message.get("content")),
-      _ => event.get("content"),
-    };
-    assistant_text |= content.is_some_and(|content| is_reply_word(content, expected));
-  }
-  if web_reply {
-    ReplyForm::WebReply
-  } else if assistant_text {
-    ReplyForm::AssistantText
-  } else {
-    ReplyForm::NoMatch
-  }
-}
-
-fn assistant_reply(args: &[String]) -> Result<i32, String> {
-  let [path, expected] = arguments::<2>(args, "assistant-reply")?;
-  println!("{}", reply_form(&event_rows(path)?, expected).name());
-  Ok(0)
-}
-
-fn event_type_count(args: &[String]) -> Result<i32, String> {
-  let [path, wanted] = arguments::<2>(args, "event-type-count")?;
-  let count =
-    event_rows(path)?.iter().filter(|event| event.get("type").and_then(Value::as_str) == Some(wanted)).count();
-  println!("{count}");
-  Ok(0)
 }
 
 fn strings_in<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
@@ -748,42 +268,10 @@ fn collect_named_files(root: &Path, name: &str, found: &mut Vec<PathBuf>) -> Res
   Ok(())
 }
 
-fn delegation_error(args: &[String]) -> Result<i32, String> {
-  let [sessions, manager_id] = arguments::<2>(args, "delegation-error")?;
-  match delegation_error_text(Path::new(sessions), manager_id)? {
-    Some(line) => {
-      println!("{line}");
-      Ok(0)
-    }
-    None => Ok(1),
-  }
-}
-
 /// The rows of a server log: each line `logline` reads, in file order. Other lines are skipped.
 fn log_rows(path: &str) -> Result<Vec<Row>, String> {
   let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
   Ok(text.lines().filter_map(logline::parse).collect())
-}
-
-fn field_or_empty(row: &Row, key: &str) -> String {
-  row.field(key).unwrap_or_default().to_string()
-}
-
-fn cgroup_enabled(args: &[String]) -> Result<i32, String> {
-  let [path] = arguments::<1>(args, "cgroup-enabled")?;
-  for row in log_rows(path)? {
-    if row.event != SESSION_CGROUP_ENABLED_EVENT {
-      continue;
-    }
-    emit_nul(&[
-      "enabled".to_string(),
-      field_or_empty(&row, "memory_max_mb"),
-      field_or_empty(&row, "swap_max_mb"),
-      field_or_empty(&row, "tasks_max"),
-    ])?;
-    return Ok(0);
-  }
-  Ok(1)
 }
 
 fn created_cgroups(args: &[String]) -> Result<i32, String> {
@@ -798,7 +286,7 @@ fn created_cgroups(args: &[String]) -> Result<i32, String> {
   Ok(0)
 }
 
-// ---- the log check a release's stage scripts read --------------------------------------------------------------------
+// ---- the log check a release's stage scripts read ------------------------------------------------------------------
 
 fn session_cgroup_names(sessions: &str) -> Result<BTreeSet<String>, String> {
   let root = Path::new(sessions);
@@ -856,118 +344,6 @@ fn sweep_check(args: &[String]) -> Result<i32, String> {
     if foreign.is_empty() { "none".to_string() } else { foreign.join(",") }
   );
   Ok(if foreign.is_empty() { 0 } else { 1 })
-}
-
-// ---- the reads a release's stage scripts make of its own process tree ------------------------------------------------
-
-fn event(args: &[String]) -> Result<i32, String> {
-  let [log, wanted] = arguments::<2>(args, "event")?;
-  for line in complete_lines(log)? {
-    if logline::parse(&line).is_some_and(|row| row.event == wanted) {
-      return Ok(0);
-    }
-  }
-  Ok(1)
-}
-
-fn version_sha(args: &[String]) -> Result<i32, String> {
-  let [path] = arguments::<1>(args, "version-sha")?;
-  match load_json(path)?.get(skew::SHA_FIELD) {
-    Some(Value::String(sha)) if !sha.is_empty() => {
-      println!("{sha}");
-      Ok(0)
-    }
-    _ => Err("the version response has no sha".to_string()),
-  }
-}
-
-/// Whether the process's environment or argv names `needle`.
-fn environ_has(pid: u32, needle: &str) -> bool {
-  let needle = needle.as_bytes();
-  let holds = |data: Vec<u8>| data.windows(needle.len()).any(|window| window == needle);
-  proc_identity::read_environ(pid).is_ok_and(holds)
-    || proc_identity::read_cmdline(&proc_identity::process_dir(pid)).is_ok_and(holds)
-}
-
-fn listener_pid(args: &[String]) -> Result<i32, String> {
-  let [port, tree] = arguments::<2>(args, "listener-pid")?;
-  let output = Command::new("ss")
-    .arg("-Hltnp")
-    .arg(format!("sport = :{port}"))
-    .output()
-    .map_err(|error| format!("ss: {error}"))?;
-  if !output.status.success() {
-    return Err(format!("ss exited {}", output.status));
-  }
-  static PID: OnceLock<Regex> = OnceLock::new();
-  let pattern = PID.get_or_init(|| Regex::new(r"pid=(\d+)").expect("the ss pid pattern compiles"));
-  let pids: BTreeSet<u32> = pattern
-    .captures_iter(&String::from_utf8_lossy(&output.stdout))
-    .filter_map(|captures| captures[1].parse().ok())
-    .collect();
-  let owned: Vec<u32> = pids.into_iter().filter(|pid| environ_has(*pid, tree)).collect();
-  if owned.len() == 1 {
-    println!("{}", owned[0]);
-  }
-  Ok(0)
-}
-
-fn leftovers(args: &[String]) -> Result<i32, String> {
-  let [tree, self_pid] = arguments::<2>(args, "leftovers")?;
-  let self_pid: u32 = self_pid.parse().map_err(|error| format!("self pid {self_pid}: {error}"))?;
-  let skip: BTreeSet<u32> =
-    [std::process::id(), nix::unistd::getppid().as_raw().cast_unsigned(), self_pid].into_iter().collect();
-  let mut found = false;
-  let entries = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT))
-    .map_err(|error| format!("{}: {error}", proc_identity::PROC_ROOT))?;
-  for entry in entries {
-    let (pid, _) = entry.map_err(|error| error.to_string())?;
-    if skip.contains(&pid) || !environ_has(pid, tree) {
-      continue;
-    }
-    let command =
-      proc_identity::read_command_name(pid).map(|text| text.trim().to_string()).unwrap_or_else(|_| "?".to_string());
-    println!("{pid} {command}");
-    found = true;
-  }
-  Ok(if found { 1 } else { 0 })
-}
-
-fn cgroup_pids(path: &Path) -> Result<Vec<u32>, String> {
-  let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-  text.split_whitespace().map(|pid| pid.parse().map_err(|error| format!("{pid}: {error}"))).collect()
-}
-
-/// Removes one session cgroup; processes in it are signalled only when they name the tree.
-fn cgroup_clean(args: &[String]) -> Result<i32, String> {
-  let [path, tree] = arguments::<2>(args, "cgroup-clean")?;
-  let directory = Path::new(path);
-  if !directory.is_dir() {
-    return Ok(0);
-  }
-  let procs = directory.join(cgroup::PROCS_FILE_NAME);
-  for pid in cgroup_pids(&procs)? {
-    if !environ_has(pid, tree) {
-      continue;
-    }
-    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL) {
-      Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-      Err(error) => return Err(error.to_string()),
-    }
-  }
-  let deadline = Instant::now() + Duration::from_secs(10);
-  while !cgroup_pids(&procs)?.is_empty() && Instant::now() < deadline {
-    std::thread::sleep(Duration::from_millis(200));
-  }
-  if !cgroup_pids(&procs)?.is_empty() {
-    println!(
-      "populated by processes outside the tree: {}",
-      directory.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-    );
-    return Ok(1);
-  }
-  fs::remove_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-  Ok(0)
 }
 
 // ---- the preflight reads --------------------------------------------------------------------------------------------
@@ -1139,57 +515,7 @@ fn free_port(args: &[String]) -> Result<i32, String> {
   Ok(1)
 }
 
-fn pid_start(args: &[String]) -> Result<i32, String> {
-  let [pid] = arguments::<1>(args, "pid-start")?;
-  let pid: u32 = pid.parse().map_err(|error| format!("{pid}: {error}"))?;
-  match proc_identity::read_pid_stat(pid) {
-    Some(stat) => {
-      println!("{}", stat.pid_start);
-      Ok(0)
-    }
-    None => Ok(1),
-  }
-}
-
-fn seed_run(args: &[String]) -> Result<i32, String> {
-  let [sessions, session, pid, pid_start, backend, run_id] = arguments::<6>(args, "seed-run")?;
-  let run_dir = layout::runs_dir(&Path::new(sessions).join(session)).join(run_id);
-  if run_dir.exists() {
-    return Err(format!("{} already exists", run_dir.display()));
-  }
-  fs::create_dir_all(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
-  let pid: i64 = pid.parse().map_err(|error| format!("{pid}: {error}"))?;
-  let started_at = OffsetDateTime::now_utc()
-    .format(format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]+00:00"))
-    .map_err(|error| error.to_string())?;
-  let record = json!({
-    "id": run_id,
-    "session_id": session,
-    "kind": RunKind::ManagerTurn.as_str(),
-    "backend": backend,
-    "pid": pid,
-    (proc_identity::PID_START_FIELD): pid_start,
-    (run_records::STARTED_AT_FIELD): started_at,
-    (run_records::ENDED_AT_FIELD): Value::Null,
-  });
-  let metadata = run_dir.join(run_records::RUN_METADATA_NAME);
-  run_records::write_run_metadata(&metadata, &record, &text_repr::DEFAULT_JSON)
-    .map_err(|error| format!("{}: {error}", metadata.display()))?;
-  Ok(0)
-}
-
-// ---- the trial server's WebSocket replay -----------------------------------------------------------------------------
-
-fn write_message(args: &[String]) -> Result<i32, String> {
-  let [prompt_path, output_path] = arguments::<2>(args, "write-message")?;
-  let prompt = fs::read_to_string(prompt_path).map_err(|error| format!("{prompt_path}: {error}"))?;
-  // The message route requires a request_id, which deduplicates a retried send; each trial message is a new send.
-  let request_id = format!("trial-{}", uuid::Uuid::new_v4().simple());
-  let body = json!({ "content": prompt, (event_types::REQUEST_ID): request_id });
-  fs::write(output_path, text_repr::json_dumps(&body, &text_repr::DEFAULT_JSON))
-    .map_err(|error| format!("{output_path}: {error}"))?;
-  Ok(0)
-}
+// ---- the redaction of the trial's output (redact-stdin) -------------------------------------------------------------
 
 /// Replaces every occurrence of `value`, and of its quoted form, with the redaction marker. An empty value is not a
 /// pattern: a deployment whose endpoint needs no key has none to redact.
@@ -1220,167 +546,12 @@ fn redact_stdin() -> Result<i32, String> {
   Ok(0)
 }
 
-/// Percent-encode every byte but the unreserved characters (`A-Z a-z 0-9 - . _ ~`).
-fn quote_component(value: &str) -> String {
-  use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
-  const UNSAFE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-  percent_encoding::utf8_percent_encode(value, UNSAFE).to_string()
-}
-
-fn frame_signature(frame: &Map<String, Value>) -> Value {
-  let message = frame.get("message").and_then(Value::as_object);
-  let field = |key: &str| -> Value {
-    if let Some(value) = frame.get(key) {
-      return value.clone();
-    }
-    message.and_then(|message| message.get(key)).cloned().unwrap_or(Value::Null)
-  };
-  json!([field(event_types::EVENT_INDEX), field("role"), field("id")])
-}
-
-fn write_jsonl(path: &str, frames: &[Value]) -> Result<(), String> {
-  let mut text = String::new();
-  for frame in frames {
-    text.push_str(&text_repr::json_dumps(frame, &COMPACT_JSON));
-    text.push('\n');
-  }
-  fs::write(path, text).map_err(|error| format!("{path}: {error}"))
-}
-
-fn replay(
-  base_url: &str,
-  session: &str,
-  credentials_path: &str,
-  output_path: &str,
-) -> Result<(Vec<Value>, String), String> {
-  let home = Path::new(credentials_path).parent().ok_or_else(|| format!("{credentials_path} has no directory"))?;
-  let credentials = credentials::load_credentials(home).map_err(|error| error.to_string())?;
-  let token = credentials.access_key().ok_or("the credentials response has no access key")?;
-  // The replay cursor rides the handshake query; cursor 0 replays every event.
-  let path = route::fill(api::SESSION_WEBSOCKET_PATH, &[session]);
-  let url = format!("{base_url}{path}?token={}&cursor=0", quote_component(&token));
-  let outcome = replay_frames(&url).map_err(|error| error.replace(&token, credentials::REDACTED))?;
-  let frames = outcome.ok_or("ValueError: replay returned no catchup frames")?;
-  let mut signatures = Vec::new();
-  for frame in &frames {
-    let object = frame.as_object().ok_or("a replay frame is not a JSON object")?;
-    signatures.push(frame_signature(object));
-  }
-  let sequence = serde_json::to_string(&Value::Array(signatures)).map_err(|error| error.to_string())?;
-  write_jsonl(output_path, &frames)?;
-  Ok((frames, sequence))
-}
-
-/// Every frame before `catchup_complete`; `None` when the server sent no frame at all.
-fn replay_frames(url: &str) -> Result<Option<Vec<Value>>, String> {
-  let runtime =
-    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
-  runtime.block_on(async {
-    let options = Options {
-      open_timeout: Some(Duration::from_secs(10)),
-      close_timeout: None,
-      max_size: None,
-      ping_interval: None,
-      ping_timeout: None,
-    };
-    let (sender, mut receiver) =
-      ws_client::connect(url, &options, &Settings::default()).await.map_err(|error| error.to_string())?;
-    let mut frames = Vec::new();
-    loop {
-      let message = match tokio::time::timeout(Duration::from_secs(15), receiver.recv())
-        .await
-        .map_err(|_| "the websocket replay timed out".to_string())?
-      {
-        Some(Ok(message)) => message,
-        Some(Err(WsError::ConnectionClosed { .. })) | None => {
-          return Err("the websocket closed before catchup_complete".to_string());
-        }
-        Some(Err(error)) => return Err(error.to_string()),
-      };
-      let text = match message {
-        Message::Text(text) => text,
-        Message::Binary(bytes) => String::from_utf8(bytes).map_err(|error| error.to_string())?,
-        Message::Close(_) => return Err("the websocket closed before catchup_complete".to_string()),
-      };
-      let frame: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-      if frame.get("type").and_then(Value::as_str) == Some(api::CATCHUP_COMPLETE_FRAME) {
-        break;
-      }
-      frames.push(frame);
-    }
-    drop(sender);
-    if frames.is_empty() {
-      return Ok(None);
-    }
-    Ok(Some(frames))
-  })
-}
-
-fn websocket(args: &[String]) -> Result<i32, String> {
-  let [base_url, session, credentials_path, output_path] = arguments::<4>(args, "websocket")?;
-  match replay(base_url, session, credentials_path, output_path) {
-    Ok((frames, sequence)) => {
-      println!("rust_frame_sequence={sequence}");
-      println!("frames={}", frames.len());
-      Ok(0)
-    }
-    Err(error) => {
-      eprintln!("websocket replay failed: {error}");
-      Ok(1)
-    }
-  }
-}
-
-// ---- the helpers' own checks -----------------------------------------------------------------------------------------
+// ---- the helpers' own checks ----------------------------------------------------------------------------------------
 
 fn self_test(args: &[String]) -> Result<i32, String> {
   if !args.is_empty() {
     return Err("self-test: wrong number of arguments".to_string());
   }
-  let summary = json!({"items": [
-    {"id": "run-a", "state": "success", "pid": 101, (run_records::OBSERVATION_REPO_PATH): "/repo",
-     (run_records::OBSERVATION_WORKTREE_PATH): "/work", (run_records::OBSERVATION_BRANCH_NAME): "trial"},
-    {"id": "run-b", "state": "", "pid": null, (run_records::OBSERVATION_REPO_PATH): "",
-     (run_records::OBSERVATION_WORKTREE_PATH): "", (run_records::OBSERVATION_BRANCH_NAME): ""},
-  ]});
-  let fields = run_summary_fields(&summary)?;
-  let expected = ["2", "run-b", "", "", "", "", "", "success,"];
-  if fields.iter().map(String::as_str).ne(expected) {
-    return Err(format!("empty run-summary fields are not preserved: {fields:?}"));
-  }
-  println!("PASS self-test empty run-summary fields preserved");
-
-  let nested = json!({"type": "message", (event_types::EVENT_INDEX): 3,
-    "message": {(event_types::EVENT_INDEX): 77, "role": "assistant", "id": "nested-id"}});
-  if frame_signature(nested.as_object().expect("a frame object")) != json!([3, "assistant", "nested-id"]) {
-    return Err("the frame signature used a nested event_index".to_string());
-  }
-  println!("PASS self-test frame signature uses only top-level event_index");
-
-  let events = vec![
-    json!({"id": "user-1", "type": event_types::USER}),
-    json!({"id": "nudge-1", "type": event_types::AGENT_MESSAGE, (event_types::WEB_REPLY): {(event_types::NUDGE_OF): "user-1"}}),
-  ];
-  let runs = vec![
-    json!({"id": "run-user", "state": "success", (event_types::INPUT_EVENT_IDS): ["user-1"]}),
-    json!({"id": "run-nudge", "state": "success", (event_types::INPUT_EVENT_IDS): ["nudge-1"]}),
-  ];
-  let (ok, _) = run_contract_value(&runs, &events, "check2", "user-1", "")?;
-  if !ok {
-    return Err("check 2 rejected one nudge run".to_string());
-  }
-  println!("PASS self-test check 2 allows one nudge run");
-
-  let runs = vec![
-    json!({"id": "run-user-a", "state": "success", (event_types::INPUT_EVENT_IDS): ["user-1"]}),
-    json!({"id": "run-user-b", "state": "success", (event_types::INPUT_EVENT_IDS): ["user-1"]}),
-  ];
-  let (ok, _) = run_contract_value(&runs, &events, "check2", "user-1", "")?;
-  if ok {
-    return Err("check 2 accepted two runs for one user message".to_string());
-  }
-  println!("PASS self-test check 2 rejects two runs for one user message");
-
   let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
   let sessions = directory.path();
   let session = sessions.join("manager");
@@ -1399,6 +570,8 @@ fn self_test(args: &[String]) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::cgroup::SESSION_CGROUP_ENABLED_EVENT;
+
   use super::*;
 
   fn temporary() -> tempfile::TempDir {
@@ -1410,8 +583,6 @@ mod tests {
 
   /// The location column of the cgroup events, from `crates/runtime/agents/src/transport/cgroup.rs`.
   const CGROUP_LOCATION: &str = "agents/transport/cgroup.rs:350";
-  /// The location column of the server's startup events, from `crates/app/server/src/main.rs`.
-  const SERVER_LOCATION: &str = "server/main.rs:307";
 
   #[test]
   fn first_endpoint_member_takes_the_first_member_with_an_api_base() {
@@ -1536,10 +707,10 @@ mod tests {
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].event, SESSION_CGROUP_ENABLED_EVENT);
-    assert_eq!(field_or_empty(&rows[0], "memory_max_mb"), "1024");
-    assert_eq!(field_or_empty(&rows[0], "tasks_max"), "256");
+    assert_eq!(rows[0].field("memory_max_mb"), Some("1024"));
+    assert_eq!(rows[0].field("tasks_max"), Some("256"));
     assert_eq!(rows[1].event, SESSION_CGROUP_CREATED_EVENT);
-    assert_eq!(field_or_empty(&rows[1], "path"), "/a/charliebot-sess-aaaaaaaa");
+    assert_eq!(rows[1].field("path"), Some("/a/charliebot-sess-aaaaaaaa"));
   }
 
   #[test]
@@ -1556,65 +727,9 @@ mod tests {
     let rows = log_rows(&path.to_string_lossy()).unwrap();
 
     assert_eq!(rows[0].event, SESSION_CGROUP_CREATED_EVENT);
-    assert_eq!(field_or_empty(&rows[0], "path"), "/a/charliebot-sess-bbbbbbbb");
+    assert_eq!(rows[0].field("path"), Some("/a/charliebot-sess-bbbbbbbb"));
     assert_eq!(rows[0].field("level"), None);
     assert_eq!(rows[0].field("timestamp"), None);
-  }
-
-  #[test]
-  fn the_event_verb_finds_an_event_in_a_text_log_or_a_json_log() {
-    let directory = temporary();
-    let text = directory.path().join("text.log");
-    let json = directory.path().join("json.log");
-    let ready =
-      logline::render(STAMP, "info", SERVER_LOCATION, "server_ready", &[("ready_in_ms".to_string(), json!(1))]);
-    // A release before the location column writes the text form without it, which a rollback switch restores.
-    let old_ready = format!("{} [info     ] server_ready                   ready_in_ms=1\n", STAMP);
-    fs::write(&text, format!("{ready}\n{old_ready}")).unwrap();
-    fs::write(
-      &json,
-      "{\"event\": \"server_ready\", \"ready_in_ms\": 1, \"level\": \"info\", \"timestamp\": \"2026-10-21T10:00:02.000000Z\"}\n",
-    )
-    .unwrap();
-
-    for log in [&text, &json] {
-      let log = log.to_string_lossy().into_owned();
-      assert_eq!(event(&[log.clone(), "server_ready".to_string()]), Ok(0), "{log}");
-      assert_eq!(event(&[log, "task_recovery_resume".to_string()]), Ok(1));
-    }
-  }
-
-  #[test]
-  fn the_event_verb_finds_an_event_written_through_the_event_field_form() {
-    use std::sync::{Arc, Mutex};
-
-    use tracing::Subscriber;
-    use tracing_subscriber::layer::{Context as LayerContext, SubscriberExt};
-    use tracing_subscriber::{Layer, Registry};
-
-    /// The lines of the events recorded under it, rendered by the logging writer the server's stdout layer uses.
-    struct Rendered(Arc<Mutex<Vec<String>>>);
-
-    impl<S: Subscriber> Layer<S> for Rendered {
-      fn on_event(&self, event: &tracing::Event<'_>, _context: LayerContext<'_, S>) {
-        self.0.lock().unwrap().push(charliebot_core::logging::render_line(event));
-      }
-    }
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = Registry::default().with(Rendered(Arc::clone(&lines)));
-    tracing::subscriber::with_default(subscriber, || {
-      tracing::info!(event = "slack_listener_connected", path = "/slack/events");
-    });
-    let directory = temporary();
-    let path = directory.path().join("server.log");
-    let mut text = lines.lock().unwrap().join("\n");
-    text.push('\n');
-    fs::write(&path, text).unwrap();
-
-    let log = path.to_string_lossy().into_owned();
-    assert_eq!(event(&[log.clone(), "slack_listener_connected".to_string()]), Ok(0), "{log}");
-    assert_eq!(event(&[log, "task_recovery_resume".to_string()]), Ok(1));
   }
 
   /// The session-weight lines carry the live switches, and an absent switch reads the server's default.
@@ -1652,51 +767,6 @@ mod tests {
     assert_eq!(run_page_fields(&page).unwrap(), (true, "c-2".to_string()));
     let last = json!({"items": [{"state": "success"}, {"state": ""}], "next_cursor": null});
     assert_eq!(run_page_fields(&last).unwrap(), (false, String::new()));
-  }
-
-  #[test]
-  fn a_reply_is_normalized_before_comparison() {
-    assert_eq!(normalize_reply("  `HELLO`  "), "HELLO");
-    // The trailing punctuation strip runs after the backtick strip.
-    assert_eq!(normalize_reply("`HELLO`."), "HELLO`");
-    assert_eq!(normalize_reply("HELLO!"), "HELLO");
-    assert_eq!(normalize_reply("two words"), "two words");
-  }
-
-  /// An assistant text row, as a session's chat events hold a model's text block.
-  fn assistant_text_row(text: &str) -> Value {
-    json!({
-      "type": event_types::ASSISTANT,
-      "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
-    })
-  }
-
-  /// A posted web reply row, as the manager's chat events hold it.
-  fn web_reply_row(content: &str) -> Value {
-    json!({"id": "web-1", "type": event_types::WEB_REPLY, "content": content,
-      (event_types::WEB_REPLY): {"chars": content.chars().count()}})
-  }
-
-  #[test]
-  fn a_posted_web_reply_answers_the_word_when_the_assistant_text_adds_prose() {
-    // The assistant text carries prose around the word; the posted web reply is the bare word.
-    let started = [assistant_text_row("STARTED — worker w-1 delegated; the run is queued."), web_reply_row("STARTED")];
-    assert_eq!(reply_form(&started, "STARTED"), ReplyForm::WebReply);
-    let done = [assistant_text_row("DONE\n\nThe worker session s-1 completed its run."), web_reply_row("DONE")];
-    assert_eq!(reply_form(&done, "DONE"), ReplyForm::WebReply);
-  }
-
-  #[test]
-  fn an_assistant_text_that_is_the_word_still_answers_it() {
-    assert_eq!(reply_form(&[assistant_text_row("HELLO")], "HELLO"), ReplyForm::AssistantText);
-    let both = [assistant_text_row("HELLO"), web_reply_row("HELLO")];
-    assert_eq!(reply_form(&both, "HELLO"), ReplyForm::WebReply);
-  }
-
-  #[test]
-  fn a_session_whose_web_reply_and_assistant_texts_differ_from_the_word_does_not_answer_it() {
-    let events = [assistant_text_row("DONE soon"), web_reply_row("DONE soon")];
-    assert_eq!(reply_form(&events, "DONE"), ReplyForm::NoMatch);
   }
 
   /// The stand-ins are the memory-curator's step backends in step order, each copied from the example config by id.
@@ -1745,49 +815,5 @@ mod tests {
     let records = stand_in_records(cron, example).unwrap();
     assert!(!records.is_empty());
     assert!(records.iter().all(|record| record["type"] == "cc-claude"), "{records:?}");
-  }
-
-  fn spawn_ws_script(messages: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
-    use futures_util::SinkExt as _;
-    use tokio_tungstenite::accept_async;
-    use tokio_tungstenite::tungstenite::Message as ServerMessage;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-      let (stream, _) = listener.accept().unwrap();
-      let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-      runtime.block_on(async move {
-        stream.set_nonblocking(true).unwrap();
-        let stream = tokio::net::TcpStream::from_std(stream).unwrap();
-        let mut ws = accept_async(stream).await.unwrap();
-        for text in messages {
-          ws.send(ServerMessage::Text(text.into())).await.unwrap();
-        }
-        let _ = ws.close(None).await;
-      });
-    });
-    (format!("ws://{address}/ws/sessions/s?cursor=0"), handle)
-  }
-
-  #[test]
-  fn replay_frames_collects_frames_until_catchup_complete_and_fails_on_early_close() {
-    let (url, server) = spawn_ws_script(vec![
-      json!({"type": "message", "id": "m1"}).to_string(),
-      json!({"type": api::CATCHUP_COMPLETE_FRAME}).to_string(),
-    ]);
-    let frames = replay_frames(&url).unwrap().unwrap();
-    server.join().unwrap();
-    assert_eq!(frames, vec![json!({"type": "message", "id": "m1"})]);
-
-    let (empty_url, empty_server) = spawn_ws_script(vec![json!({"type": api::CATCHUP_COMPLETE_FRAME}).to_string()]);
-    let empty = replay_frames(&empty_url).unwrap();
-    empty_server.join().unwrap();
-    assert_eq!(empty, None);
-
-    let (closed_url, closed_server) = spawn_ws_script(vec![json!({"type": "message", "id": "m1"}).to_string()]);
-    let error = replay_frames(&closed_url).unwrap_err();
-    closed_server.join().unwrap();
-    assert_eq!(error, "the websocket closed before catchup_complete");
   }
 }

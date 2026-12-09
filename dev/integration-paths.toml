@@ -231,5 +231,9 @@ rust = "package(charliebot-antigravity)"
 
 # The release switch preflight scan checks every registered backend's reattach declaration across backend crates.
 [[entry]]
-paths = ["rust/crates/backends/**", "rust/crates/app/switch-helper/**"]
-rust = "package(charliebot-switch-helper)"
+paths = [
+  "rust/crates/backends/**",
+  "rust/crates/app/cli/src/commands/switch_helper.rs",
+  "rust/crates/app/cli/src/commands/switch_helper/**",
+]
+rust = "package(charliebot-cli) & test(/switch_helper/)"

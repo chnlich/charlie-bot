@@ -57,7 +57,7 @@ impl<S: Subscriber> Layer<S> for StdoutLines {
   }
 }
 
-/// The line one event renders to. `on_event` writes it, and the release-helper tests read real lines back through it.
+/// The line one event renders to. `on_event` writes it, and the tests read real lines back through it.
 pub fn render_line(event: &Event<'_>) -> String {
   let mut fields = FieldMap::default();
   event.record(&mut fields);

@@ -10,7 +10,7 @@ use std::path::Path;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::{credentials, paths};
 
-use crate::common::{exact, failed};
+use super::common::{exact, failed};
 
 /// `access-key HOME FILE`: writes `charliebot.access_key` and a newline to FILE. FILE must not exist: it is created
 /// with mode `0600`, so the key is readable only by the caller's user. An unset or falsy key (such as `""`) exits 1

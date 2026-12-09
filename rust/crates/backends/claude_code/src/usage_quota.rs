@@ -34,9 +34,10 @@ use charliebot_registry::usage::{
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use regex::Regex;
-use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, USER_AGENT};
+use reqwest::{Client, Response, StatusCode};
 use serde_json::{Map, Value, json};
+use tokio::process::Command;
 
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
@@ -78,7 +79,7 @@ static CLI_VERSION: LazyLock<Regex> =
 /// The HTTP client and the two endpoints the quota accounts call. Production builds it from the environment and the URL
 /// constants. Tests point the endpoints at a local server.
 pub struct QuotaHttp {
-  client: reqwest::Client,
+  client: Client,
   usage_url: String,
   token_url: String,
   outage: UsageOutage,
@@ -91,7 +92,7 @@ impl QuotaHttp {
     Ok(Self::with_endpoints(client, USAGE_URL, TOKEN_REFRESH_URL))
   }
 
-  pub fn with_endpoints(client: reqwest::Client, usage_url: &str, token_url: &str) -> Self {
+  pub fn with_endpoints(client: Client, usage_url: &str, token_url: &str) -> Self {
     Self { client, usage_url: usage_url.to_string(), token_url: token_url.to_string(), outage: UsageOutage::default() }
   }
 }
@@ -288,7 +289,7 @@ impl ClaudeQuotaAccount {
   }
 
   /// One usage answer, and whether it is the first 5xx of an outage (see [`UsageOutage::record`]).
-  async fn get_usage(&self, access_token: &str) -> anyhow::Result<(reqwest::Response, bool)> {
+  async fn get_usage(&self, access_token: &str) -> anyhow::Result<(Response, bool)> {
     let user_agent = user_agent(&self.state.quota).await;
     let response = self
       .http
@@ -307,7 +308,7 @@ impl ClaudeQuotaAccount {
 
   /// A 5xx is transient: the account backs off on the 429 ladder and shows the status as its last error, and it keeps
   /// its last reading. Only the outage's first 5xx returns the error, which the poller logs once.
-  fn server_error(&self, response: reqwest::Response, opens: bool) -> anyhow::Result<Option<Map<String, Value>>> {
+  fn server_error(&self, response: Response, opens: bool) -> anyhow::Result<Option<Map<String, Value>>> {
     let status = response.status();
     let error = raise_for_status(response).expect_err("a 5xx status is always an error");
     self.set_error(&format!("usage endpoint {}", status.as_u16()));
@@ -545,7 +546,7 @@ fn read_credentials(quota: &QuotaState, path: &Path) -> anyhow::Result<Option<Cr
 }
 
 /// The error for a non-success status: its class, the code and reason, the URL, and the MDN page for the code.
-fn raise_for_status(response: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+fn raise_for_status(response: Response) -> anyhow::Result<Response> {
   let status = response.status();
   let category = match status.as_u16() {
     200..=299 => return Ok(response),
@@ -606,7 +607,7 @@ async fn probe_user_agent() -> String {
 /// One `claude --version` probe. The program is found on PATH and runs without a shell. A missing program, a non-zero
 /// exit, a timeout, or output without a version all return `None`.
 async fn probe_cli_version() -> Option<String> {
-  let child = match tokio::process::Command::new("claude")
+  let child = match Command::new("claude")
     .arg("--version")
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())

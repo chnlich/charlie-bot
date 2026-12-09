@@ -6,10 +6,14 @@
 //! of its own.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use glob::Pattern;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use tokio::sync::OnceCell;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::accounts::ClaudeAccount;
@@ -72,7 +76,7 @@ struct Readings {
 /// resolved, and the warnings already logged.
 #[derive(Default)]
 pub struct QuotaState {
-  pub(super) user_agent: tokio::sync::OnceCell<String>,
+  pub(super) user_agent: OnceCell<String>,
   pub(super) warned: std::sync::Mutex<Warned>,
 }
 
@@ -442,7 +446,7 @@ pub fn run_key(ctx: &LaunchContext) -> String {
 /// a literal path, and the session id joins the pattern unescaped, so its glob characters take effect.
 pub fn transcript_matches(config_dir: &Path, session_id: &str) -> anyhow::Result<Vec<PathBuf>> {
   let root = expand_account_path(&config_dir.to_string_lossy())?.join(login_dirs::PROJECTS_DIR_NAME);
-  let pattern = format!("{}/*/{session_id}.jsonl", glob::Pattern::escape(&root.to_string_lossy()));
+  let pattern = format!("{}/*/{session_id}.jsonl", Pattern::escape(&root.to_string_lossy()));
   let mut matches = Vec::new();
   for entry in glob::glob(&pattern).with_context(|| format!("reading transcript projects {}", root.display()))? {
     let path = entry.with_context(|| format!("reading transcript projects {}", root.display()))?;
@@ -560,7 +564,7 @@ fn sidecar_file_diff(src: &Path, dst: &Path) -> anyhow::Result<String> {
 fn copy2(src: &Path, dst: &Path) -> anyhow::Result<()> {
   fs::copy(src, dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
   let modified = fs::metadata(src)?.modified()?;
-  fs::File::open(dst)?.set_times(fs::FileTimes::new().set_modified(modified))?;
+  File::open(dst)?.set_times(FileTimes::new().set_modified(modified))?;
   Ok(())
 }
 
@@ -670,7 +674,7 @@ pub fn newest_transcript_copy(
 fn tail_window(path: &Path) -> anyhow::Result<String> {
   use std::io::{Read, Seek, SeekFrom};
 
-  let mut file = fs::File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
+  let mut file = File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
   let end = file.seek(SeekFrom::End(0))?;
   file.seek(SeekFrom::Start(end.saturating_sub(PROBE_TAIL_BYTES)))?;
   let mut bytes = Vec::new();
@@ -696,7 +700,7 @@ pub fn retire_transcript_copies(cfg: &CharlieBotConfig, session_id: &str, keep: 
       copies.push((file_mtime_ns(&path)?, path));
     }
   }
-  copies.sort_by_key(|copy| std::cmp::Reverse(copy.0));
+  copies.sort_by_key(|copy| Reverse(copy.0));
   let excess_copies = copies.into_iter().skip(keep);
   for (_, path) in excess_copies {
     let result = (|| -> anyhow::Result<()> {

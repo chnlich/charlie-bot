@@ -6,11 +6,13 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::claude_accounts::ClaudeAccountState;
 use super::claude_pool::{self, PlaceRequest, Placement};
 use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SwitchMode, log_switch};
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_registry::backend::{LaunchContext, LaunchKind, LaunchRefused, MemberFailure, RunningTurnsFn};
@@ -31,7 +33,7 @@ fn session_metadata(ctx: &LaunchContext) -> SessionMetadata {
 async fn compact_session_transcript(
   ctx: &LaunchContext,
   session_id: &str,
-  account: &charliebot_core::accounts::ClaudeAccount,
+  account: &ClaudeAccount,
   trigger: &str,
   context_tokens: Option<i64>,
 ) -> anyhow::Result<bool> {
@@ -58,8 +60,8 @@ async fn compact_session_transcript(
 pub async fn move_transcript_to_login(
   ctx: &LaunchContext,
   session_id: &str,
-  previous: &charliebot_core::accounts::ClaudeAccount,
-  chosen: &charliebot_core::accounts::ClaudeAccount,
+  previous: &ClaudeAccount,
+  chosen: &ClaudeAccount,
 ) -> Result<(), LaunchRefused> {
   match claude_accounts::move_transcript(session_id, Path::new(&previous.config_dir), Path::new(&chosen.config_dir)) {
     Ok(_) => Ok(()),
@@ -79,7 +81,7 @@ pub async fn move_transcript_to_login(
 pub async fn adopt_transcript_holder(
   ctx: &LaunchContext,
   session_id: Option<&str>,
-  holder: &charliebot_core::accounts::ClaudeAccount,
+  holder: &ClaudeAccount,
   previous_label: Option<&str>,
   reason: &str,
 ) -> anyhow::Result<()> {
@@ -235,11 +237,7 @@ where
   Ok(placement)
 }
 
-async fn report_login_required(
-  ctx: &LaunchContext,
-  account: &charliebot_core::accounts::ClaudeAccount,
-  reason: &str,
-) -> anyhow::Result<()> {
+async fn report_login_required(ctx: &LaunchContext, account: &ClaudeAccount, reason: &str) -> anyhow::Result<()> {
   tracing::error!(
     target: AGENTS_LOG_TARGET,
     session = %session_metadata(ctx).id,
@@ -257,7 +255,7 @@ pub async fn report_login_failure(
   pool: &BackendPool,
   ctx: &LaunchContext,
   option: &BackendOption,
-  account: &charliebot_core::accounts::ClaudeAccount,
+  account: &ClaudeAccount,
 ) -> anyhow::Result<()> {
   claude_pool::record_auth_failure(pool, &ctx.cfg, option, &account.label, claude_accounts::now_or(None))?;
   report_login_required(ctx, account, claude_relay::LOGIN_REASON_AUTH_FAILED).await
@@ -280,7 +278,7 @@ pub async fn prepare_relay(
   pool: &BackendPool,
   state: &ClaudeAccountStateRef,
   ctx: &LaunchContext,
-  current: &charliebot_core::accounts::ClaudeAccount,
+  current: &ClaudeAccount,
   session_id: Option<&str>,
   reason: &str,
   used: &HashSet<String>,
@@ -403,7 +401,7 @@ fn refusal(error: anyhow::Error, failure: MemberFailure, resets_at: Option<UtcDa
   LaunchRefused { message: error.to_string(), failure, resets_at }
 }
 
-pub type ClaudeAccountStateRef = Arc<claude_accounts::ClaudeAccountState>;
+pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 
 #[cfg(test)]
 mod tests {

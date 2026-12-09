@@ -20,13 +20,13 @@ fn main() {
   match args.first().and_then(|argument| argument.to_str()) {
     Some("screenshots") => screenshots(&args[1..]),
     Some("backend") => backend(&args[1..]),
-    Some(sub) if sub == charliebot_switch_helper::SUBCOMMAND => {}
+    Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {
       eprintln!("charliebot: unknown subcommand");
       exit(2);
     }
   }
-  match charliebot_switch_helper::main(&args[1..]) {
+  match charliebot_cli::commands::switch_helper::main(&args[1..]) {
     Ok(()) => exit(0),
     Err(failure) => {
       match serde_json::to_string(&failure.body) {

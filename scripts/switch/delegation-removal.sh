@@ -1,11 +1,8 @@
-# The delegation check's removal step: scripts/switch-server.sh sources this file, as it sources
-# scripts/switch/live-runs.sh. It reads the check session's live-run state at the moment of removal, so a run that
-# starts after the check's clear pass keeps its worktree. It calls the switch's api, its helper readers
-# (newest_run_fields, run_states), run_ended, check_log and REPO_ROOT, and sets LIVE_RUN, CHECK_RUN, REMOVE_WORKTREE
-# and REMOVE_BRANCH.
-#
-#   delegation_read_removal       the live run of the session and the newest run's removal fields, at removal time
-#   delegation_remove_worktree    removes the newest run's worktree and branch unless a live run keeps them
+# The delegation check's removal step: scripts/switch-server.sh sources this file, as it sources the other
+# scripts/switch/ helpers. It reads the check session's live-run state at the moment of removal, so a run that starts
+# after the check's clear pass keeps its worktree. It calls the switch's api, its helper readers (newest_run_fields,
+# run_states), run_ended, check_log, `helper` and REPO_ROOT, and sets LIVE_RUN, CHECK_RUN, REMOVE_WORKTREE and
+# REMOVE_BRANCH.
 
 # delegation_read_removal: reads the check session's runs at the moment of removal, the last read before the worktree
 # goes. A session's runs share its worktree, so the first run that has not ended sets LIVE_RUN, and that run keeps the
@@ -34,13 +31,14 @@ delegation_read_removal() {
       LIVE_RUN=$run_id
       break
     fi
-  done <<<"$runs"
-  IFS=$'\x1f' read -r REMOVE_WORKTREE REMOVE_BRANCH <<<"$fields"
+  done <<< "$runs"
+  IFS=$'\x1f' read -r REMOVE_WORKTREE REMOVE_BRANCH <<< "$fields"
 }
 
 # delegation_remove_worktree: removes the worktree the newest run names and the branch it created, unless a live run of
-# the session uses the worktree (delegation_read_removal). A live run keeps both, and the check logs the kept line
-# with the worktree and the run. A path or a branch that is already gone is skipped.
+# the session uses the worktree (delegation_read_removal). A live run keeps both, and the check logs the kept line with
+# the worktree and the run. The git steps are `switch-helper delegation-remove`: a path or a branch already gone is
+# skipped.
 delegation_remove_worktree() {
   delegation_read_removal || return 1
   if [ -n "$LIVE_RUN" ]; then
@@ -48,17 +46,10 @@ delegation_remove_worktree() {
     check_log "kept the worktree ${REMOVE_WORKTREE:--} and its branch ${REMOVE_BRANCH:--}: run $LIVE_RUN is live"
     return 0
   fi
-  if [ -n "$REMOVE_WORKTREE" ] && [ -e "$REMOVE_WORKTREE" ]; then
-    git -C "$REPO_ROOT" worktree remove --force "$REMOVE_WORKTREE" || {
-      check_log "step cleanup failed: git worktree remove $REMOVE_WORKTREE"
-      return 1
-    }
-  fi
-  if [ -n "$REMOVE_BRANCH" ] && git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$REMOVE_BRANCH"; then
-    git -C "$REPO_ROOT" branch -D "$REMOVE_BRANCH" > /dev/null || {
-      check_log "step cleanup failed: git branch -D $REMOVE_BRANCH"
-      return 1
-    }
-  fi
+  local removal
+  removal="$(helper delegation-remove "$REPO_ROOT" "$REMOVE_WORKTREE" "$REMOVE_BRANCH")" || {
+    check_log "$removal"
+    return 1
+  }
   check_log "removed the worktree and branch of the task"
 }

@@ -89,15 +89,13 @@ struct World {
 }
 
 /// The scripts the entry points load. Each entry-point world copies them from the repository.
-const ENTRY_POINT_SCRIPTS: [&str; 10] = [
+const ENTRY_POINT_SCRIPTS: [&str; 8] = [
   "scripts/release.sh",
   "scripts/switch-server.sh",
   "scripts/systemd-user.sh",
   "scripts/release/lock.sh",
   "scripts/release/executor.sh",
-  "scripts/switch/prior-record.sh",
   "scripts/switch/live-runs.sh",
-  "scripts/switch/cron-prompts.sh",
   "scripts/switch/config.sh",
   "scripts/switch/delegation-removal.sh",
 ];

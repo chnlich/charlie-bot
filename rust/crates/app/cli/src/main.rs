@@ -4,10 +4,7 @@
 //! usage block and exits 0; an unknown name exits 2; a vocabulary name with no dispatch arm prints
 //! the not-ported JSON error and exits 1.
 
-mod commands;
-mod host;
-mod launcher;
-mod session_cgroup;
+use charliebot_cli::{commands, host};
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -56,7 +53,7 @@ const COMMANDS: [&str; 43] = [
   "session",
   "setup",
   "slack",
-  charliebot_switch_helper::SUBCOMMAND,
+  commands::switch_helper::SUBCOMMAND,
   "taste",
   "triage",
   "usage",
@@ -169,7 +166,7 @@ fn run_subcommand(
     "session" => commands::session::main(args),
     "setup" => commands::setup::main(args),
     "slack" => charliebot_slack::cli::main(args),
-    charliebot_switch_helper::SUBCOMMAND => charliebot_switch_helper::main(args),
+    commands::switch_helper::SUBCOMMAND => commands::switch_helper::main(args),
     "taste" => {
       // The plan registry is composed only when `candidates` reads a session's notes.
       let read_plans = |session_dir: &Path| -> anyhow::Result<Option<Vec<serde_json::Value>>> {

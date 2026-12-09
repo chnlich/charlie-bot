@@ -23,7 +23,6 @@ members = [
     "crates/app/server",
     "crates/app/script-tests",
     "crates/app/structure",
-    "crates/app/switch-helper",
     "crates/runtime/tasks",
     "crates/infra/html",
     "crates/features/artifacts",
@@ -173,6 +172,7 @@ charliebot-backup = { path = "crates/features/backup" }
 charliebot-chat-threads = { path = "crates/features/chat_threads" }
 charliebot-charlie-code = { path = "crates/backends/charlie_code" }
 charliebot-claude-code = { path = "crates/backends/claude_code" }
+charliebot-cli = { path = "crates/app/cli" }
 charliebot-cli-common = { path = "crates/infra/cli-common" }
 charliebot-code-server = { path = "crates/features/code_server" }
 charliebot-codex = { path = "crates/backends/codex" }
@@ -208,7 +208,6 @@ charliebot-slack = { path = "crates/features/slack" }
 charliebot-store = { path = "crates/runtime/store" }
 charliebot-session-api = { path = "crates/runtime/session-api" }
 charliebot-shell-harness = { path = "crates/infra/shell-harness" }
-charliebot-switch-helper = { path = "crates/app/switch-helper" }
 charliebot-triggers = { path = "crates/runtime/triggers" }
 charliebot-tasks = { path = "crates/runtime/tasks" }
 charliebot-taste = { path = "crates/features/taste" }

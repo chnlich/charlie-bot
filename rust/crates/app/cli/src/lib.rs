@@ -1,0 +1,7 @@
+//! The `charliebot` CLI's library: the command modules the dispatcher in `main.rs` routes to. The switch tests reach
+//! `commands::switch_helper` through this target, so the group runs the same code as the release binary.
+
+pub mod commands;
+pub mod host;
+pub mod launcher;
+pub mod session_cgroup;

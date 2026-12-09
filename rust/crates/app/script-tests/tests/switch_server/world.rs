@@ -181,16 +181,14 @@ impl World {
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
     copy_repo_file("scripts/release/executor.sh", &scripts.join("release/executor.sh"));
-    // The switch sources its record readers, the prior switch's and the live-run recorder, and the cron prompt gate,
-    // from beside itself, as it does the lock.
+    // The switch sources its config views, its live-run recorder, its delegation removal, the back run and the target
+    // tree that it exports, from beside itself, as it does the lock.
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");
     copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
-    copy_repo_file("scripts/switch/prior-record.sh", &scripts.join("switch/prior-record.sh"));
+    copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
-    copy_repo_file("scripts/switch/cron-prompts.sh", &scripts.join("switch/cron-prompts.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/delegation-removal.sh", &scripts.join("switch/delegation-removal.sh"));
-    copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");

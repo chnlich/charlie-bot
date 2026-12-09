@@ -60,7 +60,7 @@
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
-# The cron prompt check (scripts/switch/cron-prompts.sh) runs in the preflight after the target fetch: each prompt_file
+# The cron prompt check (`switch-helper cron-prompts`) runs in the preflight after the target fetch: each prompt_file
 # that a cron task file in the home names inside the runtime clone must be a file of the target commit. A missing one
 # refuses the switch before anything stops, and the refusal names each missing file.
 #
@@ -88,7 +88,8 @@
 # does, before it stops the new release. The new release then keeps serving on the new config and the switch exits 5.
 #
 # The switch preflight reads the home, run records and API answers through the target release's `charliebot
-# switch-helper` (rust/crates/app/switch-helper). A target that lacks its script's reads fails preflight with exit 2.
+# switch-helper` (rust/crates/app/cli/src/commands/switch_helper). A target that lacks its script's reads fails
+# preflight with exit 2.
 # The transient unit exports the target's scripts tree and the files outside it that the scripts read at run time
 # (TARGET_TREE_FILES in scripts/switch/target-tree.sh), and runs its switch script with the runtime clone as its root.
 # The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
@@ -171,14 +172,10 @@ if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check 
   echo "switch-server.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
   exit 1
 fi
-# The prior switch's record and the server log its stop led to: check A reads them through these two functions.
-. "$SCRIPT_DIR/switch/prior-record.sh"
-# The live runs at a stop: runs_missing_from and record_live_runs, the second read before the old server's SIGTERM.
-. "$SCRIPT_DIR/switch/live-runs.sh"
-# The cron prompt gate: check_cron_prompts, which the preflight runs before the old server stops.
-. "$SCRIPT_DIR/switch/cron-prompts.sh"
+# The config views and backup the switch moves, the live-run recorder, and the delegation check's removal step: each
+# reads the switch's globals and calls the target release's `switch-helper` for its file and git steps.
 . "$SCRIPT_DIR/switch/config.sh" || { echo "cannot load $SCRIPT_DIR/switch/config.sh" >&2; exit 1; }
-# The delegation check's removal step, which reads the session's live runs at the moment of removal.
+. "$SCRIPT_DIR/switch/live-runs.sh"
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
@@ -273,23 +270,34 @@ RELEASE_DIR="$RELEASES_DIR/$TARGET_SHA"
 TARGET_RELEASE="$TARGET_SHA"
 HELPER_BIN=""   # the release's `charliebot`, chosen by helper_binary below
 
-# supports_switch_helper BIN: the binary exists and carries the reads the script calls: the subcommand group,
-# `run-first-command`, `home-helper own-failure` and `home-helper access-key`.
-# Each read is probed on a home path that does not exist: a binary that has it does not answer the unknown name with
-# the usage exit 2, and one that lacks it does.
+# probe_verb BIN VERB ARG...: runs one switch-helper verb with the arguments the switch passes it, on paths that do not
+# exist, so the run writes nothing. A binary that has the verb exits with a read's code (0 or 1) there; one that lacks
+# it answers the unknown name with the usage exit 2.
+probe_verb() {
+  local bin=$1
+  shift
+  "$bin" switch-helper "$@" < /dev/null > /dev/null 2>&1
+  [ "$?" -ne 2 ]
+}
+
+# supports_switch_helper BIN: the binary exists and carries the subcommand group and every verb the script calls.
 supports_switch_helper() {
   [ -x "$1" ] || return 1
   "$1" switch-helper --help > /dev/null 2>&1 || return 1
-  local rc
-  "$1" switch-helper run-first-command "$1.probe-home" probe probe > /dev/null 2>&1
-  rc=$?
-  [ "$rc" -ne 2 ] || return 1
-  "$1" switch-helper home-helper own-failure "$1.probe-home" probe probe > /dev/null 2>&1
-  rc=$?
-  [ "$rc" -ne 2 ] || return 1
-  "$1" switch-helper home-helper access-key "$1.probe-home" "$1.probe-key" > /dev/null 2>&1
-  rc=$?
-  [ "$rc" -ne 2 ]
+  local home="$1.probe-home" key="$1.probe-key"
+  probe_verb "$1" run-first-command "$home" probe probe || return 1
+  probe_verb "$1" home-helper own-failure "$home" probe probe || return 1
+  probe_verb "$1" home-helper access-key "$home" "$key" || return 1
+  probe_verb "$1" runs-missing "$home" || return 1
+  probe_verb "$1" prior-stop-line "$home" || return 1
+  probe_verb "$1" new-server-log "$home" 0 || return 1
+  probe_verb "$1" cron-prompts "$home" "$home" 0 || return 1
+  probe_verb "$1" config-check "$home" 0 "$home" "$home" || return 1
+  probe_verb "$1" config-backup "$home" || return 1
+  probe_verb "$1" config-replace "$home" "$home" || return 1
+  probe_verb "$1" config-view "$home" "$home" "$home" || return 1
+  probe_verb "$1" delegation-remove "$home" "" "" || return 1
+  probe_verb "$1" probe-backend "$home"
 }
 
 # helper_binary: choose the target's binary once, and exit 2 when it lacks the reads.
@@ -811,62 +819,13 @@ json_quote() {
   printf '"%s"' "${text//\"/\\\"}"
 }
 
-# read_probe_backend: the `backends.calls.probe` id from the home's config.yaml, printed on stdout. A key that is
-# absent, or an id no backends.options or backends.pools entry holds, prints the refusal on stdout and exits 1. Every
-# check session the switch creates names this backend, so a probe turn cannot fall back to the server's `new_session`
-# backend, whose pool can sit exhausted while the probe's own backend would answer. The read is an awk walk over the
-# file's own nesting: the scalar under backends > calls > probe, and the ids under backends' options and pools.
-read_probe_backend() {
-  awk -v config="$TARGET_HOME/config.yaml" '
-    {
-      line = $0
-      sub(/[[:space:]]+$/, "", line)
-      if (match(line, /[[:space:]]#/)) line = substr(line, 1, RSTART - 1)
-      if (match(line, /[^ ]/) == 0) next
-      indent = RSTART - 1
-      line = substr(line, RSTART)
-      if (line ~ /^#/) next
-      if (line ~ /^- /) { indent += 2; line = substr(line, 3) }
-      else if (line == "-") next
-      colon = index(line, ":")
-      if (colon == 0) next
-      key = substr(line, 1, colon - 1)
-      value = substr(line, colon + 1)
-      sub(/^[[:space:]]+/, "", value)
-      sub(/[[:space:]]+$/, "", value)
-      if ((value ~ /^".*"$/ || value ~ /^'\''.*'\''$/) && length(value) >= 2) value = substr(value, 2, length(value) - 2)
-      if (indent == 0) {
-        in_backends = key == "backends"
-        in_calls = 0
-      } else if (in_backends && indent <= 2) {
-        in_calls = key == "calls"
-      } else if (in_backends && in_calls) {
-        if (key == "probe" && value != "") probe = value
-      } else if (in_backends && key == "id" && value != "") {
-        ids[value] = 1
-      }
-    }
-    END {
-      if (probe == "") {
-        printf "backends.calls.probe is unset in %s; the switch check sessions need it\n", config
-        exit 1
-      }
-      if (!(probe in ids)) {
-        printf "backends.calls.probe names %s, which is no backends.options or backends.pools id in %s\n", probe, config
-        exit 1
-      }
-      print probe
-    }
-  ' "$TARGET_HOME/config.yaml"
-}
-
 # require_probe_backend: CHECK_BACKEND, the backend every check session the switch creates names. The preflight reads
 # it first, so a switch reaches its checks only with the key set; a check that runs without it fails here, before it
 # creates a session.
 require_probe_backend() {
   [ -n "$CHECK_BACKEND" ] && return 0
   local backend
-  backend="$(read_probe_backend)" || {
+  backend="$(helper probe-backend "$TARGET_HOME")" || {
     check_log "no check backend: $backend"
     return 1
   }
@@ -1603,12 +1562,12 @@ check_prior_switch() {
   else
     runs="${prior%.log}.runs"
     server=""
-    stop="$(prior_stop_line "$prior")"
+    stop="$(helper prior-stop-line "$prior")"
     if [ -z "$stop" ]; then
       gap="the prior switch stopped no server, so none of its runs was reattached on a server it started"
     else
       stop_stamp="$(cut -c1-23 <<<"$stop" | tr -dc '0-9')"
-      server="$(new_server_log "$LOG_DIR" "$stop_stamp")"
+      server="$(helper new-server-log "$LOG_DIR" "$stop_stamp")"
       if [ -z "$server" ]; then
         gap="no server log in $LOG_DIR started after the prior switch's last server stop at ${stop:0:23}"
       fi
@@ -1640,12 +1599,18 @@ preflight() {
   # The reset below moves the branch that HEAD names, so a commit that exists only on another branch drops out of the
   # clone. A detached HEAD names no branch; main is the one branch the switch may move.
   local head_ref dirty
-  config_prepare || fail "cannot prepare --config $CONFIG_FILE"
   if head_ref="$(git -C "$REPO_ROOT" symbolic-ref -q HEAD)" && [ "$head_ref" != refs/heads/main ]; then
     fail "runtime clone $REPO_ROOT has branch ${head_ref#refs/heads/} checked out; check out main or detach HEAD first"
   fi
   dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all)"
   [ -z "$dirty" ] || fail "runtime clone $REPO_ROOT has local changes: ${dirty//$'\n'/; }"
+  # The target's release is verified and its binary chosen before the first read through that binary: config_prepare
+  # and check A call it. A target that lacks the reads exits 2 here, in this shell, with its reason. The refusals above
+  # come first, so a refused switch never runs the target's binary.
+  [ -d "$RELEASE_DIR" ] || fail "no release $TARGET_SHA in $RELEASES_DIR"
+  (cd "$RELEASE_DIR" && sha256sum -c sha256sums.txt) || fail "$RELEASE_DIR does not match its sha256sums.txt"
+  helper_binary
+  config_prepare || fail "cannot prepare --config $CONFIG_FILE"
   # A back run continues the forward switch that it reverts, whose runs its own readback adopts: check A reads that
   # switch's runs as a prior switch's, which the forward switch's failed readback left unaccounted.
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
@@ -1653,16 +1618,13 @@ preflight() {
   fi
 
   PREV_CURRENT="$(readlink "$CURRENT" 2> /dev/null || true)"
-  [ -d "$RELEASE_DIR" ] || fail "no release $TARGET_SHA in $RELEASES_DIR"
-  (cd "$RELEASE_DIR" && sha256sum -c sha256sums.txt) || fail "$RELEASE_DIR does not match its sha256sums.txt"
-  helper_binary   # exits 2 when the target lacks the subcommand, before anything changes
   "$SYSTEMD_USER" --check || fail "the user manager did not answer"
   OLD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
   git -C "$REPO_ROOT" fetch --quiet origin || fail "cannot fetch origin in $REPO_ROOT"
   git -C "$REPO_ROOT" cat-file -e "$TARGET_SHA^{commit}" 2> /dev/null \
     || fail "target commit $TARGET_SHA is not in the runtime clone after fetching origin"
   local cron_missing
-  cron_missing="$(check_cron_prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
+  cron_missing="$(helper cron-prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
     || fail "cron task files name prompt files that $TARGET_SHA lacks: ${cron_missing//$'\n'/; }"
   log "cron prompt check: every prompt file the cron tasks name is in $TARGET_SHA"
   PORT="$(home_helper config)" || fail "cannot read $HOME_DIR/config.yaml"
@@ -1676,7 +1638,7 @@ preflight() {
   [ "$read_rc" -eq 0 ] || fail "cannot read the access key in $HOME_DIR/credentials.yaml"
   # The check sessions' backend must resolve before the switch stops anything: a probe turn without it would run on the
   # server's new_session fallback, whose pool can sit exhausted while the switch reads an empty error and switches back.
-  CHECK_BACKEND="$(read_probe_backend)" || fail "$CHECK_BACKEND"
+  CHECK_BACKEND="$(helper probe-backend "$TARGET_HOME")" || fail "$CHECK_BACKEND"
   log "check backend: backends.calls.probe names $CHECK_BACKEND"
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" = 1 ] && [ -z "$(listener_pids)" ]; then
     # A back run after the forward switch's new server exited before it took the port. The clone holds the commit that
@@ -1707,13 +1669,14 @@ preflight() {
   fi
   # Each release checks its own config and source tree before the old server stops.
   local refusal
-  refusal="$(config_check "$RELEASE_DIR/charliebot-server" "$TARGET_SHA" "$TARGET_HOME")" \
+  refusal="$(helper config-check "$REPO_ROOT" "$TARGET_SHA" "$TARGET_HOME" "$RELEASE_DIR/charliebot-server")" \
     || fail "--check-config of $TARGET_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
   log "config check: rust $TARGET_SHA accepts $HOME_DIR"
   # A back run's old release is the one it stops only to fail over, so the serving release's check of the home is the
   # forward switch's check, not the back run's: the forward switch restored the backup this run reads.
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
-    refusal="$(config_check "$RELEASES_DIR/$PREV_CURRENT/charliebot-server" "$OLD_SHA" "$HOME_DIR")" \
+    refusal="$(helper config-check "$REPO_ROOT" "$OLD_SHA" "$HOME_DIR" \
+      "$RELEASES_DIR/$PREV_CURRENT/charliebot-server")" \
       || fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
     log "config check: $OLD_IMPL accepts $HOME_DIR at $OLD_SHA"
   fi

@@ -1,15 +1,15 @@
-//! The items every switch helper shares: the group's usage line, the argument shapes, the failure code and the raw
-//! file reads. No module here reads another module of this crate, so every helper can use them.
+//! The items every switch helper shares: the group's usage line, the argument shapes, the failure code and the profile
+//! home's config read. No module here reads another module of this crate, so every helper can use them.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::Path;
 
-use anyhow::Context as _;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::{self, CONFIG_FILENAME};
 use charliebot_store::metadata::MetadataReadError;
 use serde_json::Value;
+
+use crate::commands::helper_shared::exact_count;
 
 /// The repr of a loaded JSON value, from the module that owns it.
 pub(crate) use charliebot_core::text_repr::value_repr;
@@ -17,13 +17,11 @@ pub(crate) use charliebot_core::text_repr::value_repr;
 /// The group's usage line, printed for `--help` and for a bad name or argument count.
 pub(crate) const USAGE: &str = "usage: charliebot switch-helper <name> [args...]";
 
-/// Exactly `N` positional arguments, as text. Any other count is a usage error.
+/// Exactly `N` positional arguments, as text. Any other count, or an argument that is not UTF-8, is a usage error.
 pub(crate) fn exact<const N: usize>(args: &[OsString]) -> Result<[String; N], CliExit> {
-  let values = args
-    .iter()
-    .map(|arg| arg.to_str().map(str::to_string).ok_or_else(|| CliExit::usage(USAGE)))
-    .collect::<Result<Vec<_>, _>>()?;
-  values.try_into().map_err(|_| CliExit::usage(USAGE))
+  let texts =
+    args.iter().map(|arg| arg.to_str().ok_or_else(|| CliExit::usage(USAGE))).collect::<Result<Vec<&str>, _>>()?;
+  exact_count::<N, _>(texts.as_slice()).map(|words| words.map(str::to_string)).ok_or_else(|| CliExit::usage(USAGE))
 }
 
 /// The failure of a helper's work: a broken file or a bad record exits 1.
@@ -37,14 +35,8 @@ pub(crate) fn exit_with(code: i32) -> ! {
   std::process::exit(code)
 }
 
-/// One JSON document parsed from a file.
-pub(crate) fn read_json(path: &Path) -> anyhow::Result<Value> {
-  let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-  serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
-}
-
-/// The failure text of a metadata read: the verb names the step that failed, as `read_json` reports it. An
-/// unreadable file reads `read <path>` and a file that is not JSON reads `parse <path>`.
+/// The failure text of a metadata read: the verb names the step that failed, as `helper_shared::read_json` reports it.
+/// An unreadable file reads `read <path>` and a file that is not JSON reads `parse <path>`.
 pub(crate) fn metadata_read_failure(path: &Path, error: MetadataReadError) -> String {
   match error {
     MetadataReadError::Io(_) => format!("read {}", path.display()),

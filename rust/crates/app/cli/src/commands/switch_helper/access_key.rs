@@ -8,17 +8,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::{credentials, paths};
+use charliebot_core::paths;
 
-use crate::common::{exact, failed};
+use super::common::{exact, failed};
+use crate::commands::helper_shared::load_home_credentials;
 
 /// `access-key HOME FILE`: writes `charliebot.access_key` and a newline to FILE. FILE must not exist: it is created
 /// with mode `0600`, so the key is readable only by the caller's user. An unset or falsy key (such as `""`) exits 1
 /// before FILE is created: an empty key would leave every access-key gate open.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let [home, file] = exact::<2>(args)?;
-  let credentials =
-    credentials::load_credentials(Path::new(&home)).map_err(|error| CliExit::error(error.to_string()))?;
+  let credentials = load_home_credentials(Path::new(&home)).map_err(failed)?;
   let Some(key) = credentials.access_key() else {
     return Err(CliExit::error(format!("no charliebot.access_key in {}", paths::display(&credentials.path))));
   };

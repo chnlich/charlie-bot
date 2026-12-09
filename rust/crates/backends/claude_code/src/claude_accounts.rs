@@ -55,8 +55,8 @@ pub struct RateLimitReading {
   pub windows: Vec<QuotaWindowReading>,
 }
 
-/// The rejection key that holds every model of a login out: a rejection whose reading is the login's whole window,
-/// or one that names no model.
+/// The scope of a login's account-wide quota: a whole-login window's reading, its bucket, and a rejection that holds
+/// every model of the login out. A reading and a bucket must spell this value alike, or the login's quota splits.
 pub const ALL_MODELS: &str = "*";
 
 #[derive(Clone, Debug)]

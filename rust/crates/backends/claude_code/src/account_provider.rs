@@ -20,7 +20,7 @@ use charliebot_registry::usage::PANEL_SCOPE_LABEL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
-use crate::claude_accounts::{self, ClaudeAccountState};
+use crate::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
 use crate::claude_metadata;
 use crate::{login_dirs, options};
 
@@ -60,9 +60,6 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
 /// The provider id of the Claude logins: the `provider` part of their quota bucket keys. The usage reader names the
 /// same provider in its panel and its logs, so it reads this constant too.
 pub(crate) const PROVIDER_ID: &str = "claude";
-
-/// The scope of a login's account-wide windows.
-const ALL_MODELS: &str = "*";
 
 /// The Claude Code logins, read from the state the Claude backend shares with its Auto reading and its pool.
 pub struct ClaudeAccounts {

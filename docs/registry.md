@@ -217,7 +217,9 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 - Rust: `account_provider(backend_type: &'static str, provider: Arc<dyn AccountProvider>)`. A backend type that runs
   under personal-subscription logins registers one provider. The trait `AccountProvider`
   (`charliebot_registry::account_usage`) has `provider_id`, `accounts_for_option`, `quota_buckets`, `read_usage`,
-  `account_env`, and two defaults: `can_hot_relay` and `reserves_five_hour_headroom`, both `false`.
+  `account_env`, and three defaults: `can_hot_relay` and `reserves_five_hour_headroom`, both `false`, and
+  `recorded_label`, which returns `None`. A provider whose session metadata records a login label overrides it to
+  name that label.
 - `quota_buckets` returns `QuotaBucketKey` values (`charliebot_core::slot`): `account:<provider>:<account>:<scope>` for a
   login's window, and `option:<option_id>` for an option that no login holds.
 - `read_usage` returns the reading that the backend's usage reader already holds. A provider starts no polling of its

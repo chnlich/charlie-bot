@@ -4,6 +4,7 @@
 //! codex package's registered host. The config and store values the resolver reads come from [`UsageHost`],
 //! retained by the resolver constructed for the usage owner.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -176,7 +177,7 @@ impl CodexUsageResolver {
         Ok((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), path))
       })
       .collect::<anyhow::Result<_>>()?;
-    newest.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
+    newest.sort_by_key(|(mtime, _)| Reverse(*mtime));
     let Some((_, path)) = newest.into_iter().next() else {
       return Ok(None);
     };

@@ -20,7 +20,7 @@ use charliebot_compat::compression::{
 use charliebot_compat::kept_form;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
-use charliebot_compat::{responses, validation};
+use charliebot_compat::{extract, responses};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
@@ -644,7 +644,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
   let filter = query.get("filter");
   let raw_ids = query.get("ids");
   if filter.is_none() && raw_ids.is_none() {
-    return validation::response(&[validation::missing(validation::Source::Query, "ids")]);
+    return *extract::missing_query("ids");
   }
   // The filter names the row set the page shows, and the ids add the sessions the list does not paint, such as the
   // open chat. A view the registry does not know is refused rather than answered with an empty set. The filter's own

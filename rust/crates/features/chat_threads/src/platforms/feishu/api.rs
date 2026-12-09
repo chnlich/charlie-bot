@@ -12,41 +12,47 @@ use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN};
-use charliebot_cli_common::fields::{LIMIT, SESSION_ID};
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_field};
+use charliebot_compat::choices;
+use charliebot_compat::extract::{ValidatedJson, between_non_null, non_null};
 use charliebot_compat::routing::post_only;
-use charliebot_compat::validation::Bound;
 use charliebot_registry::FeatureContext;
 use http::StatusCode;
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::platforms::feishu::adapter::Bot;
 use crate::platforms::feishu::client::BASE_URL;
-use crate::platforms::feishu::fields::{
-  DOWNLOAD_KINDS, FILE_KEY, KIND, MESSAGE_ID, OUTPUT, PAGE, READ_MODE, READ_MODE_CHAT, READ_MODE_TOPIC, READ_MODES,
-  TOPIC_ID,
-};
+use crate::platforms::feishu::fields::{DOWNLOAD_KINDS, READ_MODE_CHAT, READ_MODE_TOPIC, READ_MODES};
+
+choices!(ReadMode = READ_MODES);
+choices!(DownloadKind = DOWNLOAD_KINDS);
 
 /// The read request's fields: the calling session, window size, and optional read mode parameters.
-const READ_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::optional(LIMIT, FieldType::Integer).ge(Bound::Int(READ_LIMIT_MIN)).le(Bound::Int(READ_LIMIT_MAX)),
-  Field::optional(READ_MODE, FieldType::Literal(READ_MODES)),
-  Field::optional(TOPIC_ID, FieldType::String),
-  Field::optional(PAGE, FieldType::String),
-];
-const READ_BODY: BodyModel = BodyModel::required(READ_FIELDS).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadBody {
+  session_id: String,
+  #[serde(default, deserialize_with = "between_non_null::<READ_LIMIT_MIN, READ_LIMIT_MAX, _>")]
+  limit: Option<i64>,
+  #[serde(default, deserialize_with = "ReadMode::optional")]
+  mode: Option<String>,
+  #[serde(default, deserialize_with = "non_null")]
+  topic_id: Option<String>,
+  #[serde(default, deserialize_with = "non_null")]
+  page: Option<String>,
+}
 
 /// The download request's fields: the calling session's id, the message and resource keys, the kind, and the output
 /// path.
-const DOWNLOAD_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required(MESSAGE_ID, FieldType::String),
-  Field::required(FILE_KEY, FieldType::String),
-  Field::required(KIND, FieldType::Literal(DOWNLOAD_KINDS)),
-  Field::required(OUTPUT, FieldType::String),
-];
-const DOWNLOAD_BODY: BodyModel = BodyModel::required(DOWNLOAD_FIELDS).forbid_extra();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadBody {
+  session_id: String,
+  message_id: String,
+  file_key: String,
+  #[serde(deserialize_with = "DownloadKind::text")]
+  kind: String,
+  output: String,
+}
 
 /// The four internal route paths. The `cli` verbs build their requests from these names, so a rename here cannot
 /// leave a verb posting to a path the router no longer serves.
@@ -98,25 +104,13 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
 }
 
 /// The read route (`POST /api/internal/feishu/read`): the session's topic or one of its read-only group views.
-async fn post_read(State(bot): State<Bot>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
-  let fields = match body.declared_fields(&READ_BODY) {
-    Ok(fields) => fields,
-    Err(response) => return *response,
-  };
-  let session_id = text_field(&fields, SESSION_ID);
-  let limit = fields.get(LIMIT).and_then(Value::as_u64).unwrap_or(READ_LIMIT_DEFAULT as u64) as usize;
-  let mode = fields.get(READ_MODE).and_then(Value::as_str);
-  let topic_id = fields.get(TOPIC_ID).and_then(Value::as_str);
-  let page = fields.get(PAGE).and_then(Value::as_str);
-  let result = match (mode, topic_id, page) {
-    (None, None, None) => bot.read_thread(&session_id, limit).await,
-    (Some(READ_MODE_CHAT), None, page) => bot.read_chat(&session_id, limit, page).await,
-    (Some(READ_MODE_TOPIC), Some(thread_id), page) => bot.read_topic(&session_id, thread_id, limit, page).await,
+async fn post_read(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<ReadBody>) -> Response {
+  let limit = body.limit.unwrap_or(READ_LIMIT_DEFAULT) as usize;
+  let page = body.page.as_deref();
+  let result = match (body.mode.as_deref(), body.topic_id.as_deref(), page) {
+    (None, None, None) => bot.read_thread(&body.session_id, limit).await,
+    (Some(READ_MODE_CHAT), None, page) => bot.read_chat(&body.session_id, limit, page).await,
+    (Some(READ_MODE_TOPIC), Some(thread_id), page) => bot.read_topic(&body.session_id, thread_id, limit, page).await,
     _ => Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
       "read mode parameters do not match the selected mode",
@@ -127,27 +121,8 @@ async fn post_read(State(bot): State<Bot>, request: Request<Body>) -> Response {
 
 /// The download route (`POST /api/internal/feishu/download`): writes one image or file from the session's group into
 /// the session directory.
-async fn post_download(State(bot): State<Bot>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
-  let fields = match body.declared_fields(&DOWNLOAD_BODY) {
-    Ok(fields) => fields,
-    Err(response) => return *response,
-  };
-  reply_response(
-    bot
-      .download(
-        &text_field(&fields, SESSION_ID),
-        &text_field(&fields, MESSAGE_ID),
-        &text_field(&fields, FILE_KEY),
-        &text_field(&fields, KIND),
-        &text_field(&fields, OUTPUT),
-      )
-      .await,
-  )
+async fn post_download(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<DownloadBody>) -> Response {
+  reply_response(bot.download(&body.session_id, &body.message_id, &body.file_key, &body.kind, &body.output).await)
 }
 
 /// The check route (`POST /api/internal/feishu/check`): the app's setup.

@@ -4,22 +4,20 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{FromRequestParts, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use charliebot_agents::backend_pool::{BackendRoute, RouteTarget, RoutedRequest};
 use charliebot_agents::model_pool;
 use charliebot_agents::pool_display::session_detail_shown;
-use charliebot_cli_common::fields::SESSION_ID;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_registry::colleague_gate::{guard_agent_work, refuse_colleague_work};
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
-use charliebot_core::text_repr::string_field;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::registry::{ScheduledKind, ScheduledRoundStart};
@@ -27,12 +25,12 @@ use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{
-  BACKEND_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD,
-  COLD_READ_TRIGGER_FIELD, ColdReadSpec, KEEP_WORKTREE_FIELD, PARENT_SESSION_ID, REPO_PATH_FIELD, SessionMetadata,
-  TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
+  BACKEND_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, ColdReadSpec, KEEP_WORKTREE_FIELD, PARENT_SESSION_ID,
+  REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
 use charliebot_store::run_records::RunOutcomeKind;
 use charliebot_store::{CreateTask, SESSION_NOT_FOUND_DETAIL, StoreError};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -93,7 +91,7 @@ pub const ARCHIVE_NON_CHILD_FIELD: &str = "non_child";
 /// Build the task orchestration routes.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
-    .route("/api/chat/{session_id}/upload", post_only(crate::upload::upload_file))
+    .route("/api/chat/{session_id}/upload", post_only(crate::upload::upload_file).layer(DefaultBodyLimit::disable()))
     .route(CHAT_MESSAGE_PATH, post_only(send_message))
     .route("/api/chat/{session_id}/cancel", post_only(cancel_chat))
     .route(SESSION_RETRY_PATH, post_only(retry_run))
@@ -122,86 +120,68 @@ pub const ROUTE_PATTERNS: &[&str] = &[
   SESSION_MESSAGE_PATH,
 ];
 
+#[derive(Deserialize)]
 struct UploadedFileRef {
   filename: String,
   path: String,
   size: Option<i64>,
 }
 
+/// The body of a chat send-message request. `input_mode` is `None` when absent and `Some(None)` when null.
+#[derive(Deserialize)]
 struct SendMessageRequest {
   content: String,
+  #[serde(default)]
   uploaded_files: Vec<UploadedFileRef>,
+  #[serde(default, deserialize_with = "extract::present")]
   input_mode: Option<Option<String>>,
+  #[serde(deserialize_with = "extract::min_chars::<1, _>")]
   request_id: String,
 }
 
-const UPLOADED_FILE_BODY_FIELDS: &[Field] = &[
-  Field::required("filename", FieldType::String),
-  Field::required("path", FieldType::String),
-  Field::optional("size", FieldType::NullableInteger),
-];
-const UPLOADED_FILE_BODY: BodyModel = BodyModel::required(UPLOADED_FILE_BODY_FIELDS);
-const SEND_MESSAGE_BODY_FIELDS: &[Field] = &[
-  Field::required("content", FieldType::String),
-  Field::optional(event_types::UPLOADED_FILES, FieldType::ModelList { model: &UPLOADED_FILE_BODY }),
-  Field::optional(event_types::INPUT_MODE, FieldType::NullableString),
-  Field::required(event_types::REQUEST_ID, FieldType::String).min_length(1),
-];
-const SEND_MESSAGE_BODY: BodyModel = BodyModel::required(SEND_MESSAGE_BODY_FIELDS);
+/// The `cold_read` object of a cold-read delegation or a session create: the page, its genre and its trigger.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColdReadSpecBody {
+  pub page_path: String,
+  pub genre: String,
+  pub trigger: String,
+}
 
-const RETRY_RUN_BODY_FIELDS: &[Field] = &[
-  Field::required(event_types::REQUEST_ID, FieldType::String),
-  Field::required(event_types::RUN_ID, FieldType::String),
-];
-const RETRY_RUN_BODY: BodyModel = BodyModel::required(RETRY_RUN_BODY_FIELDS).forbid_extra();
+/// The `delegate_invocation` object. `checked_value` checks it and keeps it as sent, so no field is read.
+#[allow(dead_code)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelegateInvocationBody {
+  task_type: TaskType,
+  keep_worktree: bool,
+  repo_path: Option<String>,
+  base_branch: Option<String>,
+  task_spec_file: Option<String>,
+  reviewer_context_file: Option<String>,
+  backend: Option<String>,
+}
 
-const CANCEL_RUN_BODY_FIELDS: &[Field] = &[Field::required(event_types::REQUEST_ID, FieldType::String)];
-const CANCEL_RUN_BODY: BodyModel = BodyModel::required(CANCEL_RUN_BODY_FIELDS).forbid_extra();
+/// The body of a delegate request. Its nested objects are checked as their own models and kept as sent.
+#[derive(Deserialize)]
+struct DelegateBody {
+  session_id: String,
+  description: String,
+  base_branch: Option<String>,
+  backend: Option<String>,
+  repo_path: Option<String>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  task_type: Option<TaskType>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  keep_worktree: Option<bool>,
+  #[serde(default, deserialize_with = "extract::checked_value::<DelegateInvocationBody, _>")]
+  delegate_invocation: Option<Value>,
+  request_id: Option<String>,
+  #[serde(default, deserialize_with = "extract::checked_value::<ColdReadSpecBody, _>")]
+  cold_read: Option<Value>,
+  bound_task: Option<String>,
+}
 
-const DELEGATE_TASK_TYPE: &[&str] = TaskType::NAMES;
-
-/// The class name every request schema gives the store's `ColdReadSpec` model, in the schema docs and in a
-/// validation error.
-pub const COLD_READ_SPEC_CLASS_NAME: &str = "ColdReadSpec";
-
-/// The fields of the store's `ColdReadSpec` model. The delegate route requires the model and the session create route
-/// accepts it as optional, so both read this one field list, and each field's name comes from the model's owner.
-pub const COLD_READ_FIELDS: &[Field] = &[
-  Field::required(COLD_READ_PAGE_PATH_FIELD, FieldType::String),
-  Field::required(COLD_READ_GENRE_FIELD, FieldType::String),
-  Field::required(COLD_READ_TRIGGER_FIELD, FieldType::String),
-];
-const COLD_READ_BODY: BodyModel = BodyModel::required(COLD_READ_FIELDS).forbid_extra();
-const DELEGATE_INVOCATION_FIELDS: &[Field] = &[
-  Field::required(DELEGATE_TASK_TYPE_FIELD, FieldType::Enum(DELEGATE_TASK_TYPE)),
-  Field::optional(DELEGATE_REPO_PATH_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_BASE_BRANCH_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_TASK_SPEC_FILE_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_REVIEWER_CONTEXT_FILE_FIELD, FieldType::NullableString),
-  Field::required(KEEP_WORKTREE_FIELD, FieldType::Boolean),
-  Field::optional(DELEGATE_BACKEND_FIELD, FieldType::NullableString),
-];
-const DELEGATE_INVOCATION_BODY: BodyModel = BodyModel::required(DELEGATE_INVOCATION_FIELDS).forbid_extra();
-const DELEGATE_BODY_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required(DELEGATE_DESCRIPTION_FIELD, FieldType::String),
-  Field::optional(DELEGATE_BASE_BRANCH_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_BACKEND_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_REPO_PATH_FIELD, FieldType::NullableString),
-  Field::optional(DELEGATE_TASK_TYPE_FIELD, FieldType::Enum(DELEGATE_TASK_TYPE)),
-  Field::optional(KEEP_WORKTREE_FIELD, FieldType::Boolean),
-  Field::optional(
-    event_types::DELEGATE_INVOCATION,
-    FieldType::NullableModel { class_name: "DelegateInvocationMetadata", model: &DELEGATE_INVOCATION_BODY },
-  ),
-  Field::optional(event_types::REQUEST_ID, FieldType::NullableString),
-  Field::optional(
-    COLD_READ_FIELD,
-    FieldType::NullableModel { class_name: COLD_READ_SPEC_CLASS_NAME, model: &COLD_READ_BODY },
-  ),
-  Field::optional(DELEGATE_BOUND_TASK_FIELD, FieldType::NullableString),
-];
-const DELEGATE_BODY: BodyModel = BodyModel::required(DELEGATE_BODY_FIELDS);
 /// The fields a bound delegation refuses when the request carries them, present or null. Each one has a default in
 /// the unbound path, so its presence is read from the body before the default is filled in.
 const BOUND_REFUSED_FIELDS: &[&str] = &[
@@ -231,30 +211,28 @@ struct DelegateRequest {
   sent_refused_fields: Vec<&'static str>,
 }
 
-fn parse_delegate_request(body: &RequestBody) -> Result<DelegateRequest, Box<Response>> {
-  let values = body.validate(&DELEGATE_BODY)?;
-  let values = values.expect("a required request body validates to an object");
-  let task_type = match values.get(DELEGATE_TASK_TYPE_FIELD) {
-    Some(value) => serde_json::from_value(value.clone()).expect("validated task_type is a known task type"),
-    None => TaskType::Implement,
-  };
-  let cold_read = values
-    .get(COLD_READ_FIELD)
-    .filter(|value| !value.is_null())
-    .map(|value| serde_json::from_value(value.clone()).expect("validated cold_read matches ColdReadSpec"));
-  let sent_refused_fields = BOUND_REFUSED_FIELDS.iter().copied().filter(|field| values.get(field).is_some()).collect();
+/// Validates a delegate body. The bound-refused fields are the ones the raw object carries, present or null.
+fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Response>> {
+  let sent_refused_fields = BOUND_REFUSED_FIELDS
+    .iter()
+    .copied()
+    .filter(|field| json.as_ref().and_then(Value::as_object).is_some_and(|object| object.contains_key(*field)))
+    .collect();
+  let ValidatedJson(body) = ValidatedJson::<DelegateBody>::from_json(json)?;
   Ok(DelegateRequest {
-    session_id: values[SESSION_ID].as_str().expect("validated session_id is a string").to_string(),
-    description: values[DELEGATE_DESCRIPTION_FIELD].as_str().expect("validated description is a string").to_string(),
-    base_branch: string_field(&values, DELEGATE_BASE_BRANCH_FIELD),
-    backend: string_field(&values, DELEGATE_BACKEND_FIELD),
-    repo_path: string_field(&values, DELEGATE_REPO_PATH_FIELD),
-    task_type,
-    keep_worktree: values.get(KEEP_WORKTREE_FIELD).and_then(Value::as_bool).unwrap_or(false),
-    delegate_invocation: values.get(event_types::DELEGATE_INVOCATION).filter(|value| !value.is_null()).cloned(),
-    request_id: string_field(&values, event_types::REQUEST_ID),
-    cold_read,
-    bound_task: string_field(&values, DELEGATE_BOUND_TASK_FIELD),
+    session_id: body.session_id,
+    description: body.description,
+    base_branch: body.base_branch,
+    backend: body.backend,
+    repo_path: body.repo_path,
+    task_type: body.task_type.unwrap_or(TaskType::Implement),
+    keep_worktree: body.keep_worktree.unwrap_or(false),
+    delegate_invocation: body.delegate_invocation,
+    request_id: body.request_id,
+    cold_read: body
+      .cold_read
+      .map(|value| serde_json::from_value(value).expect("a checked cold_read matches ColdReadSpec")),
+    bound_task: body.bound_task,
     sent_refused_fields,
   })
 }
@@ -341,11 +319,11 @@ fn delegate_invocation_event_payload(request: &DelegateRequest) -> Value {
 
 async fn delegate_task(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let request = match parse_delegate_request(&body) {
+  let request = match parse_delegate_request(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -811,54 +789,14 @@ async fn require_session(features: &FeatureContext, session_id: &str) -> Result<
   }
 }
 
-fn parse_send_message_request(body: &RequestBody) -> Result<SendMessageRequest, Box<Response>> {
-  let values = body.validate(&SEND_MESSAGE_BODY)?;
-  let values = values.expect("a required request body validates to an object");
-  let content = values["content"].as_str().expect("validated content is a string").to_string();
-  let uploaded_files = match values.get(event_types::UPLOADED_FILES) {
-    None | Some(Value::Null) => Vec::new(),
-    Some(Value::Array(items)) => items.iter().map(uploaded_file).collect(),
-    _ => unreachable!("validated uploaded_files is a list"),
-  };
-  let input_mode = values.get(event_types::INPUT_MODE).map(|value| value.as_str().map(str::to_string));
-  let request_id = values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string();
-  Ok(SendMessageRequest { content, uploaded_files, input_mode, request_id })
-}
-
-fn uploaded_file(item: &Value) -> UploadedFileRef {
-  let object = item.as_object().expect("a validated uploaded file is an object");
-  UploadedFileRef {
-    filename: object["filename"].as_str().expect("validated filename is a string").to_string(),
-    path: object["path"].as_str().expect("validated path is a string").to_string(),
-    size: object.get("size").and_then(Value::as_i64),
-  }
-}
-
-fn parse_retry_run_request(body: &RequestBody) -> Result<RetryRunRequest, Box<Response>> {
-  let values = body.validate(&RETRY_RUN_BODY)?;
-  let values = values.expect("a required request body validates to an object");
-  Ok(RetryRunRequest {
-    request_id: values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string(),
-    run_id: values[event_types::RUN_ID].as_str().expect("validated run_id is a string").to_string(),
-  })
-}
-
-fn parse_cancel_run_request(body: &RequestBody) -> Result<CancelRunRequest, Box<Response>> {
-  let values = body.validate(&CANCEL_RUN_BODY)?;
-  let values = values.expect("a required request body validates to an object");
-  Ok(CancelRunRequest {
-    request_id: values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string(),
-  })
-}
-
 async fn send_message(
   State(features): State<Arc<FeatureContext>>,
   Path(session_id): Path<String>,
   request: axum::http::Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   match require_session(&features, &session_id).await {
@@ -873,7 +811,7 @@ async fn send_message(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let request = match parse_send_message_request(&body) {
+  let ValidatedJson(request) = match ValidatedJson::<SendMessageRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -974,14 +912,14 @@ async fn send_message(
 /// An over-limit message is refused before any lookup.
 async fn session_message(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
     return refusal;
   }
-  let request = match session_relay::parse_session_message_request(&body) {
+  let ValidatedJson(request) = match ValidatedJson::<session_relay::SessionMessageRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -1120,6 +1058,8 @@ async fn cancel_chat(
   responses::json(StatusCode::OK, &json!({ "ok": true }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RetryRunRequest {
   request_id: String,
   run_id: String,
@@ -1131,8 +1071,8 @@ async fn retry_run(
   request: axum::http::Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   match require_session(&features, &session_id).await {
@@ -1147,7 +1087,7 @@ async fn retry_run(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let request = match parse_retry_run_request(&body) {
+  let ValidatedJson(request) = match ValidatedJson::<RetryRunRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -1195,6 +1135,8 @@ async fn retry_run(
   responses::json(StatusCode::OK, &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CancelRunRequest {
   request_id: String,
 }
@@ -1205,15 +1147,15 @@ async fn cancel_run(
   request: axum::http::Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let request = match parse_cancel_run_request(&body) {
+  let ValidatedJson(request) = match ValidatedJson::<CancelRunRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -1237,103 +1179,82 @@ async fn cancel_run(
   )
 }
 
-/// The POST /api/sessions/{session_id}/archive body model.
-const ARCHIVE_TASK_BODY: BodyModel = BodyModel::required(&[
-  Field::required(event_types::REQUEST_ID, FieldType::String),
-  Field::optional("summary", FieldType::String),
-  Field::optional(event_types::RESULT_REFS, FieldType::StringList),
-  Field::optional(event_types::RUN_IDS, FieldType::StringList),
-  Field::optional(ARCHIVE_NON_CHILD_FIELD, FieldType::Boolean),
-]);
+/// The archive route's body. `non_child` archives a task outside the caller's own subtree.
+#[derive(Deserialize)]
+struct ArchiveTaskBody {
+  request_id: String,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  summary: Option<String>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  result_refs: Option<Vec<String>>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  run_ids: Option<Vec<String>>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  non_child: Option<bool>,
+}
 
-/// The POST /api/sessions/{session_id}/cancel body model.
-const CANCEL_TASK_BODY: BodyModel = BodyModel::required(&[
-  Field::required(event_types::REQUEST_ID, FieldType::String),
-  Field::required("reason", FieldType::String),
-]);
+/// The cancel route's body.
+#[derive(Deserialize)]
+struct CancelTaskBody {
+  request_id: String,
+  reason: String,
+}
 
-/// The task-inputs/acknowledge body model.
-const ACKNOWLEDGE_TASK_INPUTS_BODY: BodyModel = BodyModel::required(&[
-  Field::required(event_types::REQUEST_ID, FieldType::String),
-  Field::required(event_types::INPUT_IDS, FieldType::StringList),
-  Field::optional("note", FieldType::String),
-]);
+/// The task-inputs/acknowledge route's body.
+#[derive(Deserialize)]
+struct AcknowledgeTaskInputsBody {
+  request_id: String,
+  input_ids: Vec<String>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  note: Option<String>,
+}
 
-/// Read the body first, then the session and caller dependencies.
+/// Read the body first, then the session and caller dependencies. The body is validated by the handler, after them.
 #[allow(clippy::result_large_err)]
 async fn body_session_caller(
   features: &Arc<FeatureContext>,
   request: Request<Body>,
-) -> Result<(SessionMetadata, CallerIdentity, RequestBody), Response> {
+) -> Result<(SessionMetadata, CallerIdentity, Option<Value>), Response> {
   let (mut parts, body) = request.into_parts();
-  let body = match request_body::read(&parts.headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, body).await {
+    Ok(json) => json,
     Err(response) => return Err(*response),
   };
   let Path(session_id) =
     Path::<String>::from_request_parts(&mut parts, features).await.map_err(IntoResponse::into_response)?;
   let meta = features.store.require_session(&session_id).await.map_err(task_http_error)?;
   let caller = CallerIdentity::from_request_parts(&mut parts, features).await.map_err(IntoResponse::into_response)?;
-  Ok((meta, caller, body))
-}
-
-fn validated_string(fields: &Value, name: &str) -> String {
-  fields[name].as_str().expect("validated field is a string").to_string()
-}
-
-fn optional_validated_string(fields: &Value, name: &str) -> String {
-  fields.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-fn validated_string_list(fields: &Value, name: &str) -> Vec<String> {
-  fields[name]
-    .as_array()
-    .expect("validated field is a list")
-    .iter()
-    .map(|value| value.as_str().expect("validated list item is a string").to_string())
-    .collect()
-}
-
-fn optional_validated_string_list(fields: &Value, name: &str) -> Vec<String> {
-  match fields.get(name).and_then(Value::as_array) {
-    Some(items) => {
-      items.iter().map(|item| item.as_str().expect("validated list item is a string").to_string()).collect()
-    }
-    None => Vec::new(),
-  }
+  Ok((meta, caller, json))
 }
 
 /// `POST /api/sessions/{session_id}/archive`: an operator archives the open subtree; an agent's own manager task
 /// archives after its Run succeeds, and an agent manager archives a task of its subtree, or another task with
 /// `non_child`. All paths reach the one completion owner.
 async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  let (meta, caller, body) = match body_session_caller(&features, request).await {
+  let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
   };
-  let fields = match body.validate(&ARCHIVE_TASK_BODY) {
-    Ok(Some(fields)) => fields,
-    Ok(None) => unreachable!("a required model body is present after validation"),
+  let ValidatedJson(fields) = match ValidatedJson::<ArchiveTaskBody>::from_json(json) {
+    Ok(fields) => fields,
     Err(response) => return *response,
   };
   let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
     return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
   };
   let evidence = CompletionEvidence {
-    summary: optional_validated_string(&fields, "summary"),
-    result_refs: optional_validated_string_list(&fields, event_types::RESULT_REFS),
-    run_ids: optional_validated_string_list(&fields, event_types::RUN_IDS),
+    summary: fields.summary.unwrap_or_default(),
+    result_refs: fields.result_refs.unwrap_or_default(),
+    run_ids: fields.run_ids.unwrap_or_default(),
     review_run_ids: Vec::new(),
     landing: None,
   };
-  let non_child = fields.get(ARCHIVE_NON_CHILD_FIELD).and_then(Value::as_bool).unwrap_or(false);
-  let (status, payload) = match completion
-    .archive_task(&meta.id, &validated_string(&fields, event_types::REQUEST_ID), &evidence, &caller, non_child)
-    .await
-  {
-    Ok(result) => result,
-    Err(error) => return task_http_error(error),
-  };
+  let non_child = fields.non_child.unwrap_or(false);
+  let (status, payload) =
+    match completion.archive_task(&meta.id, &fields.request_id, &evidence, &caller, non_child).await {
+      Ok(result) => result,
+      Err(error) => return task_http_error(error),
+    };
   // An operator archive names the ids it archived; every other outcome answers the session detail.
   if status == 202 || payload.get("archived").is_some() {
     let status_code = if status == 202 { StatusCode::ACCEPTED } else { StatusCode::OK };
@@ -1347,27 +1268,18 @@ async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Requ
 }
 
 async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  let (meta, caller, body) = match body_session_caller(&features, request).await {
+  let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
   };
-  let fields = match body.validate(&CANCEL_TASK_BODY) {
-    Ok(Some(fields)) => fields,
-    Ok(None) => unreachable!("a required model body is present after validation"),
+  let ValidatedJson(fields) = match ValidatedJson::<CancelTaskBody>::from_json(json) {
+    Ok(fields) => fields,
     Err(response) => return *response,
   };
   let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
     return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
   };
-  let result = match completion
-    .cancel_task(
-      &meta.id,
-      &validated_string(&fields, event_types::REQUEST_ID),
-      &validated_string(&fields, "reason"),
-      &caller,
-    )
-    .await
-  {
+  let result = match completion.cancel_task(&meta.id, &fields.request_id, &fields.reason, &caller).await {
     Ok(result) => result,
     Err(error) => return task_http_error(error),
   };
@@ -1388,26 +1300,19 @@ async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Reque
 }
 
 async fn acknowledge_task_inputs(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  let (meta, caller, body) = match body_session_caller(&features, request).await {
+  let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
   };
-  let fields = match body.validate(&ACKNOWLEDGE_TASK_INPUTS_BODY) {
-    Ok(Some(fields)) => fields,
-    Ok(None) => unreachable!("a required model body is present after validation"),
+  let ValidatedJson(fields) = match ValidatedJson::<AcknowledgeTaskInputsBody>::from_json(json) {
+    Ok(fields) => fields,
     Err(response) => return *response,
   };
   let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
     return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
   };
   match completion
-    .acknowledge_inputs(
-      &meta.id,
-      &validated_string(&fields, event_types::REQUEST_ID),
-      &validated_string_list(&fields, event_types::INPUT_IDS),
-      &optional_validated_string(&fields, "note"),
-      &caller,
-    )
+    .acknowledge_inputs(&meta.id, &fields.request_id, &fields.input_ids, &fields.note.unwrap_or_default(), &caller)
     .await
   {
     Ok(response) => responses::json(StatusCode::OK, &response),

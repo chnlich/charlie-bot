@@ -9,7 +9,8 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::delete;
 use charliebot_agents::pool_display::session_metadata_shown;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
+use charliebot_compat::choices;
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_registry::FeatureContext;
@@ -18,20 +19,39 @@ use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::metadata::{HAS_UNREAD, RoundRating, THUMBS_DOWN, THUMBS_UP};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, Store};
 use charliebot_tasks::completion::TaskCompletion;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::api;
 use crate::route_support::Query;
 
-const RENAME_GROUP_FIELDS: &[Field] =
-  &[Field::required("old_name", FieldType::String), Field::required("new_name", FieldType::String)];
-const RENAME_GROUP_BODY: BodyModel = BodyModel::required(RENAME_GROUP_FIELDS);
-const DELETE_GROUP_FIELDS: &[Field] = &[Field::required("group", FieldType::String)];
-const DELETE_GROUP_BODY: BodyModel = BodyModel::required(DELETE_GROUP_FIELDS);
-const RATE_ROUND_FIELDS: &[Field] = &[Field::required("rating", FieldType::NullableLiteral(&[THUMBS_UP, THUMBS_DOWN]))];
-const RATE_ROUND_BODY: BodyModel = BodyModel::required(RATE_ROUND_FIELDS);
-const SET_GROUP_FIELDS: &[Field] = &[Field::optional("group", FieldType::NullableString)];
-const SET_GROUP_BODY: BodyModel = BodyModel::required(SET_GROUP_FIELDS);
+choices!(RatingChoice = &[THUMBS_UP, THUMBS_DOWN]);
+
+/// The body of the group rename route.
+#[derive(Deserialize)]
+struct RenameGroupBody {
+  old_name: String,
+  new_name: String,
+}
+
+/// The body of the group delete route.
+#[derive(Deserialize)]
+struct DeleteGroupBody {
+  group: String,
+}
+
+/// The body of the set-group route. A null or absent `group` clears the group.
+#[derive(Deserialize)]
+struct SetGroupBody {
+  group: Option<String>,
+}
+
+/// The body of the round rating route. A null or absent `rating` clears the rating.
+#[derive(Deserialize)]
+struct RateRoundBody {
+  #[serde(default, deserialize_with = "RatingChoice::nullable")]
+  rating: Option<String>,
+}
 
 /// The fixed group routes, registered before the routes whose first segment is a session id.
 pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
@@ -51,13 +71,12 @@ async fn rename_group(State(features): State<Arc<FeatureContext>>, request: Requ
     Ok(body) => body,
     Err(response) => return response,
   };
-  let payload = match body.validate(&RENAME_GROUP_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(payload) = match ValidatedJson::<RenameGroupBody>::from_json(body) {
+    Ok(payload) => payload,
     Err(response) => return *response,
   };
-  let old_name = payload["old_name"].as_str().expect("validated string field");
-  let new_name = payload["new_name"].as_str().expect("validated string field");
+  let old_name = payload.old_name.as_str();
+  let new_name = payload.new_name.as_str();
   match features.store.rename_group(old_name, new_name).await {
     Ok(updated) => responses::fast_json(StatusCode::OK, &json!({"updated": updated})),
     Err(error) => task_http_error(error),
@@ -69,12 +88,11 @@ async fn delete_group(State(features): State<Arc<FeatureContext>>, request: Requ
     Ok(body) => body,
     Err(response) => return response,
   };
-  let payload = match body.validate(&DELETE_GROUP_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(payload) = match ValidatedJson::<DeleteGroupBody>::from_json(body) {
+    Ok(payload) => payload,
     Err(response) => return *response,
   };
-  let group = payload["group"].as_str().expect("validated string field");
+  let group = payload.group.as_str();
   match features.store.delete_group(group).await {
     Ok(updated) => responses::fast_json(StatusCode::OK, &json!({"updated": updated})),
     Err(error) => task_http_error(error),
@@ -153,15 +171,14 @@ async fn set_session_group(
     Err(response) => return response,
   };
   let session = features.store.require_session(&session_id).await;
-  let payload = match body.validate(&SET_GROUP_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(payload) = match ValidatedJson::<SetGroupBody>::from_json(body) {
+    Ok(payload) => payload,
     Err(response) => return *response,
   };
   if let Err(error) = session {
     return task_http_error(error);
   }
-  let group = payload.get("group").and_then(Value::as_str);
+  let group = payload.group.as_deref();
   let meta = match features.store.set_group(&session_id, group).await {
     Ok(Some(meta)) => meta,
     Ok(None) => return session_not_found(),
@@ -189,16 +206,12 @@ async fn rate_round(
   if let Err(error) = features.store.require_session(&session_id).await {
     return task_http_error(error);
   }
-  let payload = match body.validate(&RATE_ROUND_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(payload) = match ValidatedJson::<RateRoundBody>::from_json(body) {
+    Ok(payload) => payload,
     Err(response) => return *response,
   };
-  let rating = match payload.get("rating") {
-    Some(Value::Null) => None,
-    Some(Value::String(value)) => Some(RoundRating::from_wire(value).expect("a validated literal names a rating")),
-    _ => unreachable!("validated nullable literal field"),
-  };
+  let rating =
+    payload.rating.as_deref().map(|value| RoundRating::from_wire(value).expect("a validated choice names a rating"));
   match features.store.rate_round(&session_id, &round_id, rating).await {
     Ok(Some(meta)) => metadata_response(&features.store, meta),
     Ok(None) => session_not_found(),
@@ -225,9 +238,9 @@ async fn delete_session_permanently(
 }
 
 #[allow(clippy::result_large_err)]
-async fn read_body(request: Request<Body>) -> Result<RequestBody, Response> {
+async fn read_body(request: Request<Body>) -> Result<Option<Value>, Response> {
   let (parts, body) = request.into_parts();
-  request_body::read(&parts.headers, body).await.map_err(|response| *response)
+  extract::read_json(&parts.headers, body).await.map_err(|response| *response)
 }
 
 #[allow(clippy::result_large_err)]

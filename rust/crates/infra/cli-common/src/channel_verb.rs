@@ -2,8 +2,8 @@
 //! setup. Each verb resolves the session it needs, POSTs to the channel's endpoint, and prints the readback as one
 //! JSON line.
 
-use charliebot_compat::request_body::{BodyModel, Field, FieldType};
 use clap::Args;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::client;
@@ -23,16 +23,16 @@ pub const READ_LIMIT_MAX: i64 = 100;
 /// The page size a read takes when the caller names none: the CLI flag's default and the route's fallback.
 pub const READ_LIMIT_DEFAULT: i64 = 50;
 
-/// The reply request's fields: the calling session's id, reply text and optional channel-listener thread.
-pub const REPLY_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required(TEXT, FieldType::String),
-  Field::optional(THREAD, FieldType::String),
-];
-
-/// The reply request body that `post_reply` builds and a chat channel's internal reply route validates: `REPLY_FIELDS`
-/// and no other field.
-pub const REPLY_BODY: BodyModel = BodyModel::required(REPLY_FIELDS).forbid_extra();
+/// The reply request body that `post_reply` builds and a chat channel's internal reply route reads: the calling
+/// session's id, the reply text and an optional channel-listener thread, and no other field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyBody {
+  pub session_id: String,
+  pub text: String,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub thread: Option<String>,
+}
 
 /// The reply verb's arguments: the file that holds the text, and the session.
 #[derive(Args)]

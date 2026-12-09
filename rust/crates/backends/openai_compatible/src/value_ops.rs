@@ -1,8 +1,7 @@
 //! The value operations the proxy's translations use: truthiness, key lookup, iteration, subscripts, and the error
 //! each misuse raises. A translation runs over whatever JSON the client sent. Each operation answers on a value that
-//! `charliebot_core::json_loads` produced, and each error carries the text the route reports.
+//! `serde_json` produced, and each error carries the text the route reports.
 
-use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::text_repr::{
   INDEX_ERROR, LIST_INDEX_OUT_OF_RANGE, STRING_INDEX_OUT_OF_RANGE, is_truthy, no_attribute, not_iterable,
   not_subscriptable, type_name,
@@ -89,19 +88,12 @@ pub fn require_dict<'a>(value: &'a Value, label: &str) -> ValueResult<&'a Map<St
 
 /// The value parsed from JSON text, with the fault a load failure raises.
 pub fn loads_text(text: &str) -> ValueResult<Value> {
-  json_loads::loads_text(text).map_err(fault_of_load)
+  serde_json::from_str(text).map_err(|error| Fault::Value(error.to_string()))
 }
 
 /// The value parsed from JSON bytes, with the fault a load failure raises.
 pub fn loads_bytes(body: &[u8]) -> ValueResult<Value> {
-  json_loads::loads(body).map_err(fault_of_load)
-}
-
-fn fault_of_load(error: LoadError) -> Fault {
-  match error {
-    LoadError::Value(text) => Fault::Value(text),
-    LoadError::Unrepresentable(text) => Fault::Raised { kind: "Unrepresentable", message: text },
-  }
+  serde_json::from_slice(body).map_err(|error| Fault::Value(error.to_string()))
 }
 
 #[cfg(test)]

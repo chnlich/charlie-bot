@@ -5,7 +5,6 @@ use std::fmt;
 use std::path::Path;
 
 use anyhow::Context as _;
-use charliebot_core::json_loads;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot};
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr::{self, JsonStyle};
@@ -14,6 +13,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use crate::non_finite_constants::non_finite_constant;
 use crate::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use crate::{StoreError, StoreResult};
 
@@ -970,14 +970,16 @@ pub fn read_metadata(path: &Path, log_event: &str) -> anyhow::Result<Option<Valu
     }
   };
   let text = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", path.display()))?;
-  match json_loads::loads_text(&text) {
+  match serde_json::from_str::<Value>(&text) {
     Ok(Value::Null) => Ok(None),
     Ok(value) => Ok(Some(value)),
-    Err(json_loads::LoadError::Value(error)) => {
-      tracing::debug!(path = %path.display(), error = %error, "{log_event}");
-      Ok(None)
-    }
-    Err(json_loads::LoadError::Unrepresentable(error)) => Err(anyhow::anyhow!("{}: {error}", path.display())),
+    Err(error) => match non_finite_constant(&text) {
+      Some(constant) => Err(anyhow::anyhow!("{}: JSON value {constant} is not representable", path.display())),
+      None => {
+        tracing::debug!(path = %path.display(), error = %error, "{log_event}");
+        Ok(None)
+      }
+    },
   }
 }
 

@@ -13,8 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_agents::model_pool::MISSING_BACKEND_OPTION;
 use charliebot_agents::pool_display::{session_detail_shown, session_metadata_shown};
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
-use charliebot_compat::{responses, validation};
+use charliebot_compat::extract::{self, ValidatedJson};
+use charliebot_compat::responses;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::metadata_slot::MetadataFile;
 use charliebot_core::{event_types, text_repr};
@@ -23,17 +23,16 @@ use charliebot_registry::colleague_gate::refuse_colleague_work;
 use charliebot_registry::task_errors::task_http_error;
 use charliebot_registry::{FeatureContext, Registry};
 use charliebot_store::metadata::{
-  ACCEPTANCE_FIELD, APPROVER_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, CONTEXT_REFS_FIELD, KEEP_WORKTREE_FIELD,
-  PROMPT_RULES_FIELD, REPO_PATH_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE, TASK_TYPE_FIELD,
-  TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
+  APPROVER_FIELD, COLD_READ_FIELD, PROMPT_RULES_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
+  TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
 };
 use charliebot_store::{
   AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreResult,
   TASK_CREATE_REQUEST_ID_REQUIRED,
 };
 use charliebot_tasks::dispatch;
-use charliebot_tasks::routes::{COLD_READ_FIELDS, COLD_READ_SPEC_CLASS_NAME};
-use serde::de::DeserializeOwned;
+use charliebot_tasks::routes::ColdReadSpecBody;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
@@ -41,64 +40,37 @@ use crate::detail::response_metadata;
 use crate::route_support::store_error;
 
 const LOG_TARGET: &str = "charliebot_session_api";
-const TASK_TYPE_CHOICES: &[&str] = TaskType::NAMES;
 const PROFILE_REQUIRED: &str = "profile must be 'manager' or 'worker'";
 const RENAME_REQUIRES_NAME: &str = "rename requires a non-empty name";
 const PATCH_TASK_NAMES_NO_APPROVER: &str = "a PATCH sets the approver at its top level, not inside the task object";
 
-/// `models.ColdReadSpec`, which the store's `ColdReadSpec` deserializes. The create route accepts it as optional.
-const COLD_READ_SPEC: BodyModel = BodyModel::optional(COLD_READ_FIELDS).forbid_extra();
+/// The field names a create body declares. Any other key is a registered session slot value.
+const CREATE_FIELD_NAMES: &[&str] =
+  &["name", "backend", "session_id", event_types::REQUEST_ID, TASK_PARENT_ID_FIELD, "profile", "task", "group"];
 
-/// `models.TaskSpec`. Its model check is `_cold_read_matches_task_type`. The retired acceptance and context-refs lists
-/// stay accepted: the record read drops them, so a request that still names them does not fail. A create's task object
-/// names the approver of the child it creates; `PATCH_TASK_SPEC` refuses an approver in a PATCH's task object.
-const TASK_SPEC_FIELDS: &[Field] = &[
-  Field::optional("goal", FieldType::String),
-  Field::optional(ACCEPTANCE_FIELD, FieldType::StringList),
-  Field::optional(CONTEXT_REFS_FIELD, FieldType::StringList),
-  Field::optional(REPO_PATH_FIELD, FieldType::NullableString),
-  Field::optional(BASE_BRANCH_FIELD, FieldType::NullableString),
-  Field::optional(TASK_TYPE_FIELD, FieldType::NullableEnum(TASK_TYPE_CHOICES)),
-  Field::optional(KEEP_WORKTREE_FIELD, FieldType::Boolean),
-  Field::optional(
-    COLD_READ_FIELD,
-    FieldType::NullableModel { class_name: COLD_READ_SPEC_CLASS_NAME, model: &COLD_READ_SPEC },
-  ),
-  Field::optional(APPROVER_FIELD, FieldType::Literal(TaskApprover::NAMES)),
-];
-const TASK_SPEC: BodyModel = BodyModel::optional(TASK_SPEC_FIELDS).forbid_extra().checked(cold_read_matches_task_type);
-/// The task object of a PATCH. A PATCH sets the approver at its top level, so its task object does not name one.
-const PATCH_TASK_SPEC: BodyModel = BodyModel::optional(TASK_SPEC_FIELDS).forbid_extra().checked(patch_task_matches);
+/// `models.TaskSpec`: the task object of a create or a PATCH. The retired acceptance and context-refs lists stay
+/// accepted, since the record read drops them. The object is checked here and kept as sent.
+#[allow(dead_code)] // Validation-only: `task_object` keeps the object as sent, so no field is read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskSpecBody {
+  #[serde(default, deserialize_with = "extract::non_null")]
+  goal: Option<String>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  acceptance: Option<Vec<String>>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  context_refs: Option<Vec<String>>,
+  repo_path: Option<String>,
+  base_branch: Option<String>,
+  task_type: Option<TaskType>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  keep_worktree: Option<bool>,
+  cold_read: Option<ColdReadSpecBody>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  approver: Option<TaskApprover>,
+}
 
-/// `models.CreateSessionRequest`. Its extra keys are the registered session slot values.
-const CREATE_FIELDS: &[Field] = &[
-  Field::optional("name", FieldType::NullableString),
-  Field::optional("backend", FieldType::NullableString),
-  Field::optional("session_id", FieldType::NullableString),
-  Field::optional(event_types::REQUEST_ID, FieldType::NullableString),
-  Field::optional(TASK_PARENT_ID_FIELD, FieldType::NullableString),
-  Field::optional("profile", FieldType::NullableLiteral(TaskProfile::NAMES)),
-  Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &TASK_SPEC }),
-  Field::optional("group", FieldType::NullableString),
-];
-const CREATE_SESSION: BodyModel = BodyModel::required(CREATE_FIELDS);
-
-/// `models.PatchSessionTaskRequest`.
-const PATCH_FIELDS: &[Field] = &[
-  Field::optional("name", FieldType::NullableString),
-  Field::optional(TASK_PARENT_ID_FIELD, FieldType::NullableString),
-  Field::optional("profile", FieldType::NullableLiteral(TaskProfile::NAMES)),
-  Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &PATCH_TASK_SPEC }),
-  Field::optional("subtree_prompt", FieldType::NullableString),
-  Field::optional("node_prompt", FieldType::NullableString),
-  Field::optional(APPROVER_FIELD, FieldType::Literal(TaskApprover::NAMES)),
-];
-const PATCH_SESSION: BodyModel = BodyModel::required(PATCH_FIELDS).forbid_extra();
-
-/// `models.SwitchBackendRequest`.
-const SWITCH_BACKEND: BodyModel = BodyModel::required(&[Field::required("backend", FieldType::String)]);
-
-/// The validated create body. `slot_values` takes the keys that no declared field names.
+/// The validated create body. Keys beyond these fields are slot values, routed by `create_fields`.
 #[derive(Deserialize)]
 struct CreateFields {
   #[serde(default)]
@@ -113,28 +85,29 @@ struct CreateFields {
   task_parent_id: Option<String>,
   #[serde(default)]
   profile: Option<TaskProfile>,
-  #[serde(default)]
-  task: Option<TaskSpec>,
+  #[serde(default, deserialize_with = "create_task")]
+  task: Option<Option<Value>>,
   #[serde(default)]
   group: Option<String>,
 }
 
 /// The validated PATCH body. An absent key is `None`, an explicit null is `Some(None)`, and a value is `Some(Some(_))`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PatchFields {
   #[serde(default)]
   name: Option<String>,
-  #[serde(default, deserialize_with = "present")]
+  #[serde(default, deserialize_with = "extract::present")]
   task_parent_id: Option<Option<String>>,
-  #[serde(default, deserialize_with = "present")]
+  #[serde(default, deserialize_with = "extract::present")]
   profile: Option<Option<TaskProfile>>,
-  #[serde(default, deserialize_with = "present")]
-  task: Option<Option<TaskSpec>>,
-  #[serde(default, deserialize_with = "present")]
+  #[serde(default, deserialize_with = "patch_task")]
+  task: Option<Option<Value>>,
+  #[serde(default, deserialize_with = "extract::present")]
   subtree_prompt: Option<Option<String>>,
-  #[serde(default, deserialize_with = "present")]
+  #[serde(default, deserialize_with = "extract::present")]
   node_prompt: Option<Option<String>>,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "extract::non_null")]
   approver: Option<TaskApprover>,
 }
 
@@ -143,12 +116,33 @@ struct SwitchFields {
   backend: String,
 }
 
-fn present<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-  T: Deserialize<'de>,
-  D: Deserializer<'de>,
-{
-  Option::<T>::deserialize(deserializer).map(Some)
+/// A task object read as sent, with its presence kept: absent is `None`, null is `Some(None)`. The object is checked
+/// as `TaskSpecBody`, then by `check`.
+fn task_object<'de, D: Deserializer<'de>>(
+  deserializer: D,
+  check: fn(&Map<String, Value>) -> Option<String>,
+) -> Result<Option<Option<Value>>, D::Error> {
+  let task = Option::<Value>::deserialize(deserializer).map(Some)?;
+  if let Some(Some(value)) = &task {
+    TaskSpecBody::deserialize(value).map_err(D::Error::custom)?;
+    if let Some(message) = value.as_object().and_then(check) {
+      return Err(D::Error::custom(message));
+    }
+  }
+  Ok(task)
+}
+
+fn create_task<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Value>>, D::Error> {
+  task_object(deserializer, cold_read_matches_task_type)
+}
+
+fn patch_task<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Value>>, D::Error> {
+  task_object(deserializer, patch_task_matches)
+}
+
+/// A checked task object as the store's `TaskSpec`.
+fn task_spec(value: Value) -> TaskSpec {
+  serde_json::from_value(value).expect("a checked task object matches TaskSpec")
 }
 
 /// `TaskSpec._cold_read_matches_task_type`: a cold-read task carries `cold_read`, and no other task does.
@@ -175,15 +169,15 @@ pub(crate) async fn create_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let body = match request_body::read(&headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let caller = match caller::resolve_caller(&headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  match create(&features, &caller, &body).await {
+  match create(&features, &caller, json).await {
     Ok(meta) => model_response(&features.store, &meta),
     Err(response) => response,
   }
@@ -197,15 +191,15 @@ pub(crate) async fn switch_backend(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let body = match request_body::read(&headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let parent = match features.store.require_session(&session_id).await {
     Ok(parent) => parent,
     Err(error) => return store_error(error),
   };
-  match switch(&features, &session_id, parent, &body).await {
+  match switch(&features, &session_id, parent, json).await {
     Ok(meta) => model_response(&features.store, &meta),
     Err(response) => response,
   }
@@ -218,15 +212,15 @@ pub(crate) async fn patch_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let body = match request_body::read(&headers, body).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&headers, body).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let caller = match caller::resolve_caller(&headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  match patch(&features, &session_id, &caller, &body).await {
+  match patch(&features, &session_id, &caller, json).await {
     Ok(detail) => responses::json(StatusCode::OK, &detail),
     Err(response) => response,
   }
@@ -235,9 +229,9 @@ pub(crate) async fn patch_session(
 async fn create(
   features: &FeatureContext,
   caller: &CallerIdentity,
-  body: &RequestBody,
+  json: Option<Value>,
 ) -> Result<SessionMetadata, Response> {
-  let (fields, slot_values) = create_fields(features, body)?;
+  let (fields, slot_values) = create_fields(features, json)?;
   if fields.task_parent_id.is_some()
     && let Some(refusal) = refuse_colleague_work(features, caller).await
   {
@@ -264,7 +258,7 @@ async fn create(
       request_id,
       task_parent_id: task_parent_id.clone(),
       profile,
-      task: fields.task,
+      task: fields.task.flatten().map(task_spec),
       name: fields.name,
       backend: fields.backend,
       group: fields.group,
@@ -309,15 +303,14 @@ async fn create(
 /// slot key, as `CreateSessionRequest._registered_keys_only` checks it.
 fn create_fields(
   features: &FeatureContext,
-  body: &RequestBody,
+  json: Option<Value>,
 ) -> Result<(CreateFields, Map<String, Value>), Response> {
-  let values = validated_object(body, &CREATE_SESSION)?;
-  let RequestBody::Json(Value::Object(raw)) = body else {
-    return Err(responses::internal_error("RuntimeError", "validated create body is not an object".to_string()));
-  };
+  let raw = json.clone();
+  let ValidatedJson(fields) = ValidatedJson::<CreateFields>::from_json(json).map_err(|response| *response)?;
+  let Some(Value::Object(raw)) = raw else { unreachable!("a validated create body is an object") };
   let mut slot_values: Map<String, Value> = raw
     .iter()
-    .filter(|(key, _)| !CREATE_SESSION.declares(key))
+    .filter(|(key, _)| !CREATE_FIELD_NAMES.contains(&key.as_str()))
     .map(|(key, value)| (key.clone(), value.clone()))
     .collect();
   let slots = features.registry.metadata_slots();
@@ -330,12 +323,8 @@ fn create_fields(
     slot_values.keys().map(String::as_str).filter(|key| !registered.contains(*key)).collect();
   if !unknown.is_empty() {
     unknown.sort_unstable();
-    let error = validation::FieldError {
-      loc: vec![validation::Loc::Field("body".to_string())],
-      input: Value::Object(raw.clone()),
-      kind: validation::Kind::ValueError { message: format!("unknown keys {}", list_repr(&unknown)) },
-    };
-    return Err(validation::response(&[error]));
+    let message = format!("Value error, unknown keys {}", list_repr(&unknown));
+    return Err(*extract::unprocessable("value_error", vec![json!("body")], message));
   }
   let session_slots = slots.iter().filter(|slot| slot.on == MetadataFile::Session);
   for slot in session_slots {
@@ -351,27 +340,22 @@ fn create_fields(
       ));
     };
     if let Some(message) = validate(&mut owner_values) {
-      let error = validation::FieldError {
-        loc: vec![validation::Loc::Field("body".to_string())],
-        input: Value::Object(raw.clone()),
-        kind: validation::Kind::ValueError {
-          message: format!("invalid value for keys of {:?}: {message}", slot.owner),
-        },
-      };
-      return Err(validation::response(&[error]));
+      let message = format!("Value error, invalid value for keys of {:?}: {message}", slot.owner);
+      return Err(*extract::unprocessable("value_error", vec![json!("body")], message));
     }
     slot_values.extend(owner_values);
   }
-  Ok((typed(values)?, slot_values))
+  Ok((fields, slot_values))
 }
 
 async fn switch(
   features: &FeatureContext,
   session_id: &str,
   parent: SessionMetadata,
-  body: &RequestBody,
+  json: Option<Value>,
 ) -> Result<SessionMetadata, Response> {
-  let SwitchFields { backend: target } = typed(validated_object(body, &SWITCH_BACKEND)?)?;
+  let ValidatedJson(SwitchFields { backend: target }) =
+    ValidatedJson::<SwitchFields>::from_json(json).map_err(|response| *response)?;
   let cfg = config(features)?;
   cfg.backends.check_backend_id(&target).map_err(StoreError::invalid).map_err(store_error)?;
   let binding = features
@@ -433,11 +417,10 @@ async fn patch(
   features: &FeatureContext,
   session_id: &str,
   caller: &CallerIdentity,
-  body: &RequestBody,
+  json: Option<Value>,
 ) -> Result<Value, Response> {
-  let values = validated_object(body, &PATCH_SESSION)?;
-  let name_only = values.keys().all(|key| key == "name");
-  let fields: PatchFields = typed(values)?;
+  let name_only = json.as_ref().and_then(Value::as_object).is_some_and(|values| values.keys().all(|key| key == "name"));
+  let ValidatedJson(fields) = ValidatedJson::<PatchFields>::from_json(json).map_err(|response| *response)?;
   if name_only {
     return rename(features, session_id, fields.name).await;
   }
@@ -445,7 +428,7 @@ async fn patch(
     name: fields.name,
     task_parent_id: fields.task_parent_id,
     profile: fields.profile,
-    task: fields.task,
+    task: fields.task.map(|task| task.map(task_spec)),
     subtree_prompt: fields.subtree_prompt,
     node_prompt: fields.node_prompt,
     approver: fields.approver,
@@ -487,21 +470,6 @@ fn rename_response(store: &Store, meta: &SessionMetadata) -> Result<Value, Respo
   object.insert("ancestors".to_string(), json!([]));
   object.insert(PROMPT_RULES_FIELD.to_string(), json!({}));
   Ok(detail)
-}
-
-/// The declared fields of a body that validates against `model`. Any other shape answers 422.
-fn validated_object(body: &RequestBody, model: &BodyModel) -> Result<Map<String, Value>, Response> {
-  match body.validate(model) {
-    Ok(Some(Value::Object(values))) => Ok(values),
-    Ok(other) => Err(responses::internal_error("RuntimeError", format!("validated body is {other:?}"))),
-    Err(response) => Err(*response),
-  }
-}
-
-/// Deserialize validated fields. Validation has already fixed their shape, so a failure here is a server fault.
-pub(crate) fn typed<T: DeserializeOwned>(values: Map<String, Value>) -> Result<T, Response> {
-  serde_json::from_value(Value::Object(values))
-    .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))
 }
 
 pub(crate) fn config(features: &FeatureContext) -> Result<Arc<CharlieBotConfig>, Response> {
@@ -694,7 +662,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn create_profile_literal_errors_keep_the_error_type() {
+  async fn create_profile_literal_errors_answer_a_value_error_at_profile() {
     let (_home, features) = feature_context();
     let (headers, body) = json_request(json!({"request_id": "bad-profile", "profile": "reviewer"}));
 
@@ -702,7 +670,7 @@ mod tests {
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["loc"], json!(["body", "profile"]));
-    assert_eq!(detail["detail"][0]["type"], "literal_error");
+    assert_eq!(detail["detail"][0]["type"], "value_error");
   }
 
   #[tokio::test]
@@ -946,7 +914,7 @@ mod tests {
   async fn task_field_patch_refuses_an_agent_caller() {
     let (_home, features) = feature_context();
     install_dispatcher(&features);
-    let body = RequestBody::Json(json!({"task": {"goal": "Synthetic task"}}));
+    let body = Some(json!({"task": {"goal": "Synthetic task"}}));
     let caller = CallerIdentity::Agent {
       claims: RunTokenClaims {
         session_id: "agent-task".to_string(),
@@ -955,7 +923,7 @@ mod tests {
       },
     };
 
-    let response = patch(&features, "agent-task", &caller, &body).await.unwrap_err();
+    let response = patch(&features, "agent-task", &caller, body).await.unwrap_err();
     let (status, detail) = answer(response).await;
 
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1166,7 +1134,7 @@ mod tests {
   #[tokio::test]
   async fn an_agent_create_outside_its_own_task_is_forbidden() {
     let (_home, features) = feature_context();
-    let body = RequestBody::Json(json!({
+    let body = Some(json!({
       "request_id": "agent-outside",
       "task_parent_id": "foreign-task",
       "profile": "worker",
@@ -1179,7 +1147,7 @@ mod tests {
       },
     };
 
-    let response = create(&features, &caller, &body).await.unwrap_err();
+    let response = create(&features, &caller, body).await.unwrap_err();
     let (status, detail) = answer(response).await;
 
     assert_eq!(status, StatusCode::FORBIDDEN);

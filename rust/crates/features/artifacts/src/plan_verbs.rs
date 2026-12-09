@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::artifact_check;
 use crate::plan_diff;
 use crate::plan_paths;
-use crate::plans::{self, LoadFailure, PLANS_FILE, PlanCloseMode};
+use crate::plans::{self, PLANS_FILE, PlanCloseMode};
 
 /// How a verb fails, as its route answers it.
 #[derive(Debug)]
@@ -220,10 +220,7 @@ fn load(path: &Path) -> Result<Value, VerbError> {
     return Ok(json!({"plans": []}));
   }
   let bytes = fs::read(path).map_err(|error| escaped(plans::os_escape(&error, path)))?;
-  plans::decode_registry(&bytes).map_err(|failure| match failure {
-    LoadFailure::Caught(text) => VerbError::Refused(text),
-    LoadFailure::Escaped(error) => escaped(error),
-  })
+  plans::decode_registry(&bytes).map_err(VerbError::Refused)
 }
 
 /// The write of the projected registry, followed by marking the session's sidebar row dirty. The write creates no

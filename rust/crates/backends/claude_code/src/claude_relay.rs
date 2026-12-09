@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::SelectionContext;
-use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
@@ -359,7 +359,7 @@ pub fn login_required_event(account: &ClaudeAccount, reason: &str) -> Value {
   json!({
     "type": event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED,
     "account": account.label,
-    "config_dir": account.config_dir,
+    (CONFIG_DIR_FIELD): account.config_dir,
     "reason": reason
   })
 }

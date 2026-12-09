@@ -1,6 +1,7 @@
 //! The registered cc-claude backend factory.
 
 use anyhow::{Context, bail};
+use charliebot_core::accounts::CONFIG_DIR_FIELD;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::backend::{
   AgentBackend, BackendFactory, CLAUDE_ACCOUNT_KWARG, CLAUDE_CONFIG_DIR_FIELD, EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs,
@@ -74,7 +75,7 @@ pub fn launch_config_dir(launch: &LaunchArgs) -> anyhow::Result<Option<String>> 
   let value = launch
     .backend_kwargs
     .get(CLAUDE_CONFIG_DIR_FIELD)
-    .or_else(|| launch.backend_kwargs.get(CLAUDE_ACCOUNT_KWARG).and_then(|account| account.get("config_dir")));
+    .or_else(|| launch.backend_kwargs.get(CLAUDE_ACCOUNT_KWARG).and_then(|account| account.get(CONFIG_DIR_FIELD)));
   match value {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(value)) => Ok(Some(value.clone())),

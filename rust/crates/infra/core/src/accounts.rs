@@ -13,6 +13,10 @@ use serde_yaml::Value;
 /// The `accounts:` config section key.
 pub const ACCOUNTS_SECTION_KEY: &str = "accounts";
 
+/// The key of a Claude login's config directory. It names the `config_dir` of `accounts.claude` and the same key in the
+/// launch object that carries the login and in the login-required event. Code that spells the key uses this constant.
+pub const CONFIG_DIR_FIELD: &str = "config_dir";
+
 /// One Claude Code login that a session can run under.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +110,7 @@ pub fn dump_accounts(accounts: &AccountsConfig) -> Result<serde_json::Value, Str
 /// The checks every config load runs on the accounts: labels and config directories are unique across `accounts.claude`.
 pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
   check_unique(accounts.claude.iter().map(|account| account.label.as_str()), "label")?;
-  check_unique(accounts.claude.iter().map(|account| account.config_dir.as_str()), "config_dir")
+  check_unique(accounts.claude.iter().map(|account| account.config_dir.as_str()), CONFIG_DIR_FIELD)
 }
 
 /// Refuse a value that two logins of `accounts.claude` share under `field`.

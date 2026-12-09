@@ -844,3 +844,43 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   harness.set_goal(&tree.low, "Low goal").await;
   assert_ne!(harness.snapshot_for(&tree.worker1, "work").await.prompt_hash(), worker_before, "worker's parent Goal");
 }
+
+/// A parent whose stored status does not parse degrades its Goal to none instead of failing the child's capture: the
+/// failure is logged naming the parent, and the child's own Goal still reads.
+#[tokio::test]
+async fn an_unreadable_parent_status_degrades_the_goal_and_logs_it() {
+  let mut harness = Harness::new();
+  let tree = harness.tree().await;
+  harness.set_goal(&tree.low, "Low goal").await;
+  // The corrupt status a direct metadata write leaves: the file parses, the stored status does not.
+  let mut meta = harness.store.load_meta(&tree.mid).await.expect("metadata reads").expect("the node exists");
+  meta.set_extra("web_status", json!({"waiting": ["waiting on pipeline"]}));
+  fs::write(harness.store.metadata_path(&tree.mid), meta.to_json_string(&harness.registry.metadata_slots(), true))
+    .expect("metadata writes");
+  harness.reopen_store();
+
+  let logs = charliebot_core::test_support::LogCapture::default();
+  let _guard = logs.install();
+  let meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  let goals = capture_session_goals(&harness.store, &harness.registry, &meta).await.expect("goals capture");
+
+  assert_eq!(goals.parent, None, "the corrupt parent's Goal degrades to none");
+  assert_eq!(goals.own.as_deref(), Some("Low goal"), "the child's own Goal still reads");
+  assert!(logs.text().contains(&tree.mid), "the failure log names the parent: {}", logs.text());
+}
+
+/// A session whose own stored status does not parse fails its capture, naming the session.
+#[tokio::test]
+async fn an_unreadable_own_status_fails_the_goal_capture() {
+  let mut harness = Harness::new();
+  let tree = harness.tree().await;
+  let mut meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  meta.set_extra("web_status", json!({"waiting": ["waiting on pipeline"]}));
+  fs::write(harness.store.metadata_path(&tree.low), meta.to_json_string(&harness.registry.metadata_slots(), true))
+    .expect("metadata writes");
+  harness.reopen_store();
+
+  let meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  let error = capture_session_goals(&harness.store, &harness.registry, &meta).await.expect_err("own status fails");
+  assert!(format!("{error:#}").contains(&tree.low), "the failure names the session: {error:#}");
+}

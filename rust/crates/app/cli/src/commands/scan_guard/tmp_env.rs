@@ -140,8 +140,12 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   if let Some(index) = argv.iter().position(|arg| arg == "--")
     && index + 1 < argv.len()
   {
-    let tail =
-      Command { words: argv[index + 1..].to_vec(), stdin: command.stdin.clone(), scope: command.scope.clone() };
+    let tail = Command {
+      words: argv[index + 1..].to_vec(),
+      redirects: Vec::new(),
+      stdin: command.stdin.clone(),
+      scope: command.scope.clone(),
+    };
     let mut tail_dir = command_dir.clone();
     if let Some(path) = check_command(&tail, &mut tail_dir)? {
       return Ok(Some(path));

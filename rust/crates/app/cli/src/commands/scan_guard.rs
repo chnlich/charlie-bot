@@ -15,6 +15,7 @@
 mod command;
 mod home_output;
 mod lex;
+mod metadata_write;
 mod shell;
 mod ssh_gpu;
 mod tmp_env;
@@ -158,6 +159,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
   run_guard(input, output, |event| {
     if let Some(reason) = home_output::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = metadata_write::refusal(event)? {
       return Ok(Some(reason));
     }
     if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {

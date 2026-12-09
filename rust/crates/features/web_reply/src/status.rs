@@ -10,10 +10,8 @@ use std::fs;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_compat::file_urls;
 use charliebot_compat::file_urls::ScanContext;
-use charliebot_core::config::LabelStyle;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types::{
   BACKEND_LABEL, COLD_READ_CHECK, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
@@ -45,6 +43,11 @@ use crate::status_record::{
 };
 use crate::waiting_id;
 use crate::waiting_kind;
+
+mod isolation;
+mod stored;
+
+use self::stored::{StatusDescendant, stored_status};
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -118,16 +121,6 @@ impl StatusPatch {
 struct Problem {
   loc: String,
   msg: &'static str,
-}
-
-/// The status a session stores, or `None` before its first set.
-fn stored_status(meta: &SessionMetadata) -> Result<Option<WebStatus>, WebReplyError> {
-  match meta.extra.get(STATUS_FIELD) {
-    None | Some(Value::Null) => Ok(None),
-    Some(value) => Ok(Some(serde_json::from_value(value.clone()).map_err(|error| {
-      WebReplyError::Failed(anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id))
-    })?)),
-  }
 }
 
 /// The status Goal text the session stores, or `None` before it sets one. An unreadable status is the failure this
@@ -975,15 +968,6 @@ struct StatusTree {
   statuses: Vec<StatusDescendant>,
 }
 
-struct StatusDescendant {
-  session_id: String,
-  metadata: SessionMetadata,
-  status: WebStatus,
-  clicked: Vec<String>,
-  /// The compact `Pool → Member` label the row shows, for a session whose backend is a pool; `None` for one option.
-  backend_label: Option<String>,
-}
-
 /// Read the session's subtree: the direct children, then each descendant's metadata and stored status while that
 /// descendant is open (its task state is `open`, and neither it nor an ancestor is archived).
 ///
@@ -995,20 +979,8 @@ fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebRe
   let mut statuses = Vec::new();
   for meta in open_descendants {
     let descendant_id = meta.id.clone();
-    let backend_label = config.backends.pool(&meta.backend).map(|_| {
-      let member = meta.extra(POOL_MEMBER_FIELD).and_then(Value::as_str).unwrap_or_default();
-      config.backends.session_model_label(&meta.backend, member, LabelStyle::Compact)
-    });
-    if let Some(status) = stored_status(&meta)? {
-      // The click fold needs earlier clicks that remain valid for these waiting items.
-      let clicked = if status.waiting.is_empty() { Vec::new() } else { store.status_clicked(&descendant_id)? };
-      statuses.push(StatusDescendant {
-        session_id: descendant_id.clone(),
-        metadata: meta,
-        status,
-        clicked,
-        backend_label,
-      });
+    if let Some(descendant) = isolation::descendant_status(store, config, session_id, meta) {
+      statuses.push(descendant);
     }
     open.push(descendant_id);
   }
@@ -1196,6 +1168,7 @@ mod tests {
   use std::time::Duration;
 
   use axum::http::Method;
+  use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
   use charliebot_core::event_types::COLD_READ_CHECK;
   use charliebot_store::Subscription;
   use serde_json::json;

@@ -72,8 +72,9 @@ pub async fn capture_prompt_chain(
   Ok((chain, meta.node_prompt_ref.clone()))
 }
 
-/// The status Goals of `meta` and of its nearest parent. The caller holds the control lock. A parent that stores an
-/// unreadable status fails the capture, as the registry's hook reports it.
+/// The status Goals of `meta` and of its nearest parent. The caller holds the control lock. `meta`'s own unreadable
+/// status fails the capture, naming the session. A corrupt parent status is logged with the parent's id and contributes
+/// no Goal, so it never fails a child's launch.
 pub async fn capture_session_goals(
   store: &Store,
   registry: &Registry,
@@ -83,7 +84,18 @@ pub async fn capture_session_goals(
     Some(parent_id) => {
       let parent =
         store.load_meta(parent_id).await?.ok_or_else(|| anyhow!("task {parent_id} vanished during prompt assembly"))?;
-      registry.status_goal(&parent)?
+      match registry.status_goal(&parent) {
+        Ok(goal) => goal,
+        Err(error) => {
+          tracing::error!(
+            session_id = %meta.id,
+            parent_session_id = %parent.id,
+            error = %error,
+            "parent_web_status_goal_read_failed"
+          );
+          None
+        }
+      }
     }
     None => None,
   };

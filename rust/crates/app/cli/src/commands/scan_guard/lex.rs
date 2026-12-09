@@ -9,10 +9,19 @@
 /// Stands in for a substitution inside a word, so a word that runs one is never empty.
 pub(super) const SUBSTITUTION: char = '\u{2}';
 
-/// One simple command: its words from the first word on, and the text on its stdin when it has a heredoc or here-string.
+/// One redirection of a simple command: its operator (`>`, `>>`, `2>`, `&>`, `<>`, ...) and its target word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+  pub operator: String,
+  pub target: String,
+}
+
+/// One simple command: its words from the first word on, its redirections, and the text on its stdin when it has a
+/// heredoc or here-string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
   pub words: Vec<String>,
+  pub redirects: Vec<Redirect>,
   pub stdin: Option<String>,
   /// The nested subshells this command runs in. A fresh id marks each parenthesized or substituted command list.
   pub scope: Vec<usize>,
@@ -25,12 +34,11 @@ pub fn commands(text: &str) -> Result<Vec<Command>, String> {
   Ok(lexer.done.into_iter().map(|(_, command)| command).collect())
 }
 
-/// What the next finished word is for: a redirection target that is dropped, a here-string that becomes stdin, or a
-/// command word.
+/// What the next finished word is for: a command word, a redirection target, or a here-string that becomes stdin.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
   Word,
-  Drop,
+  Redirect,
   Stdin,
 }
 
@@ -61,6 +69,9 @@ struct Lexer {
   /// The simple command being built, and its id.
   id: usize,
   words: Vec<String>,
+  redirects: Vec<Redirect>,
+  /// The operator of the redirection whose target word is being read.
+  pending_operator: Option<String>,
   stdin: Option<String>,
   /// The word being built.
   word: Option<String>,
@@ -81,6 +92,8 @@ impl Lexer {
       next_id: first_id + 1,
       id: first_id,
       words: Vec::new(),
+      redirects: Vec::new(),
+      pending_operator: None,
       stdin: None,
       word: None,
       word_quoted: false,
@@ -145,7 +158,11 @@ impl Lexer {
           *self.cases.last_mut().expect("pattern is true, so a case arm is open") = CaseArm::PatternWord;
         }
       }
-      Pending::Drop => self.pending = Pending::Word,
+      Pending::Redirect => {
+        self.pending = Pending::Word;
+        let operator = self.pending_operator.take().expect("a redirect target follows its operator");
+        self.redirects.push(Redirect { operator, target: word });
+      }
       Pending::Stdin => {
         self.pending = Pending::Word;
         self.stdin = Some(word);
@@ -166,10 +183,14 @@ impl Lexer {
 
   fn end_simple(&mut self) {
     self.finish_word();
+    // A redirection or here-string whose target never came ends with this command.
+    self.pending = Pending::Word;
+    self.pending_operator = None;
     let words = std::mem::take(&mut self.words);
+    let redirects = std::mem::take(&mut self.redirects);
     let stdin = self.stdin.take();
-    if !words.is_empty() {
-      self.done.push((self.id, Command { words, stdin, scope: self.scope.clone() }));
+    if !words.is_empty() || !redirects.is_empty() {
+      self.done.push((self.id, Command { words, redirects, stdin, scope: self.scope.clone() }));
     }
     self.id = self.fresh_id();
   }
@@ -344,6 +365,8 @@ impl Lexer {
   fn substitution(&mut self, close: char) -> Result<(), String> {
     let saved_id = self.id;
     let saved_words = std::mem::take(&mut self.words);
+    let saved_redirects = std::mem::take(&mut self.redirects);
+    let saved_pending_operator = self.pending_operator.take();
     let saved_stdin = self.stdin.take();
     let saved_word = self.word.take();
     let saved_word_quoted = std::mem::replace(&mut self.word_quoted, false);
@@ -357,6 +380,8 @@ impl Lexer {
     let result = self.list(Some(close));
     self.id = saved_id;
     self.words = saved_words;
+    self.redirects = saved_redirects;
+    self.pending_operator = saved_pending_operator;
     self.stdin = saved_stdin;
     self.word = saved_word;
     self.word_quoted = saved_word_quoted;
@@ -431,7 +456,8 @@ impl Lexer {
         Ok(())
       }
       _ => {
-        self.pending = Pending::Drop;
+        self.pending = Pending::Redirect;
+        self.pending_operator = Some(operator);
         Ok(())
       }
     }

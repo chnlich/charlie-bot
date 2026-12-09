@@ -25,6 +25,8 @@ pub const PARENT_TOOL_USE_ID: &str = "parent_tool_use_id";
 pub const IS_ERROR: &str = "is_error";
 /// The `input` key of a file tool call: the path a `Read`, `Edit` or `Write` tool names.
 pub const TOOL_INPUT_FILE_PATH: &str = "file_path";
+/// The `input` key of a `NotebookEdit` call: the path of the notebook it edits, where a file tool names `file_path`.
+pub const TOOL_INPUT_NOTEBOOK_PATH: &str = "notebook_path";
 /// The tool name of a shell call in the events log that the Claude Code, Codex and charlie_code backends write.
 /// Devin's events carry `exec` for the same call. Hook matchers, tool-input readers and the store's tool rows name the
 /// shell tool through it.

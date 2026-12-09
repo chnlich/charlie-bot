@@ -489,7 +489,7 @@ fn oldest_kept(entries: &[String], budget: usize, separator: usize) -> usize {
 /// Collect the paths a tool input names: a singular file field or a list of paths.
 fn collect_files(input: &Value, files: &mut Vec<String>) {
   let Some(object) = input.as_object() else { return };
-  for key in [event_types::TOOL_INPUT_FILE_PATH, "path", "notebook_path"] {
+  for key in [event_types::TOOL_INPUT_FILE_PATH, "path", event_types::TOOL_INPUT_NOTEBOOK_PATH] {
     if let Some(path) = object.get(key).and_then(Value::as_str).filter(|path| !path.is_empty()) {
       push_once(files, path);
     }

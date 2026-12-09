@@ -15,7 +15,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
       event_types::TOOL_INPUT_FILE_PATH
     }
-    event_types::NOTEBOOK_EDIT_TOOL => "notebook_path",
+    event_types::NOTEBOOK_EDIT_TOOL => event_types::TOOL_INPUT_NOTEBOOK_PATH,
     _ => return Ok(None),
   };
   let input = event

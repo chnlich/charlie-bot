@@ -968,8 +968,8 @@ function shotIdleFilterOf() {
 // The fake Chrome that withBackground's link runs on. It answers each command the link and the scenario's background
 // steps send, and records each one as {target, method, params}, where `target` is `browser` or the session the command
 // went to. Its pages are page-1, page-2 and so on, in the order they open.
-// The value a page answers for one DOM expression the bench evaluates: the chat is loaded, the other tabs are hidden, and
-// the sidebar probe has counted some repaints.
+// The value a page answers for one DOM expression the bench evaluates: the chat is loaded, the other tabs are
+// hidden, and the sidebar probe has counted some repaints.
 function pageAnswer(expression) {
   if (expression.includes('readyState')) {
     return true;
@@ -1073,7 +1073,7 @@ async function backgroundCommandsWith(t, enableWorkerTransferRecord) {
   return chrome.sent;
 }
 
-test('A3: with the worker record off, withBackground sends no ServiceWorker command, binding or warm script', async (t) => {
+test('A3: with the worker record off, withBackground sends no ServiceWorker, binding or warm script', async (t) => {
   const sent = await backgroundCommandsWith(t, false);
   assert.equal(sent.some(({ method }) => method === 'ServiceWorker.enable'), false);
   assert.equal(sent.some(({ method }) => method === 'Runtime.addBinding'), false);
@@ -1194,7 +1194,7 @@ test('A1: at flag 0 the measured window equals origin/main\'s, but each token va
   t.diagnostic(`difference set (${diffs.length}): ${diffs.map(({ at }) => at).join(', ')}`);
 });
 
-test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLifecycle (two), closed tags', async (t) => {
+test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLifecycle (two)', async (t) => {
   const { measured } = await measureFixtureWindow(t, { Tabs, measureWindow }, true, true);
   assert.deepEqual(
     Object.keys(measured).filter((key) => key.startsWith('worker')),

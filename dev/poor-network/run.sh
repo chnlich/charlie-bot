@@ -36,6 +36,7 @@
 # --scenario-repetitions NAME=N,...  gives the named scenarios their own repetition count; the rest take --repetitions.
 # --foryou-shots  after the after side's measurement, writes the For-you screenshots (switch, retry and offline reopen at
 #                the three CSS sizes) into <run dir>/foryou-shots; needs the foryou scenario.
+# --enable-worker-transfer-record  adds scenario 1's workerTransfers and workerLifecycle lists to the rep (default off).
 # --seed-home DIR  the view home that the run copies as its seed (default: the shared home
 #                  ~/improve/mock-home/<version>-view-<sessions>). A run with a pinned home names it here, so a
 #                  rebuild of the shared home cannot change the run's seed; each side still checks the copy's
@@ -104,6 +105,7 @@ assets_dir=
 detach=0
 seed_only=0
 foryou_shots=0
+enable_worker_record=0
 scenario_repetitions=
 lock_wait=$BENCH_LOCK_WAIT_SECONDS
 open_rate_args=()
@@ -149,6 +151,7 @@ while (($#)); do
     --seed-only) seed_only=1; shift ;;
     --scenario-repetitions) scenario_repetitions=${2:?--scenario-repetitions needs a value}; shift 2 ;;
     --foryou-shots) foryou_shots=1; shift ;;
+    --enable-worker-transfer-record) enable_worker_record=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die 2 "unknown argument: $1" ;;
   esac
@@ -231,6 +234,7 @@ if ((detach)); then
   fi
   [[ -n $scenario_repetitions ]] && forwarded+=(--scenario-repetitions "$scenario_repetitions")
   ((foryou_shots)) && forwarded+=(--foryou-shots)
+  ((enable_worker_record)) && forwarded+=(--enable-worker-transfer-record)
   systemd-run --user --unit="pn-$run_id" --collect --working-directory="$tree" \
     --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
     "${detached_env[@]}" \
@@ -586,7 +590,11 @@ run_side() {
   export POOR_NETWORK_CHROME_TMPDIR=${TMPDIR:-/tmp}
   export TRIAL_PORT_MIN=$BENCH_PORT_MIN TRIAL_PORT_MAX=$BENCH_PORT_MAX
   # The after side of one invocation checks its newest-row targets against the before side's JSON.
-  local expect_args=() reps_args=() shots_args=()
+  local expect_args=() reps_args=() shots_args=() worker_args=()
+  # bench.mjs reads the flag as a key and its value, so the pass-through sends the value 1 after the flag.
+  if ((enable_worker_record)); then
+    worker_args=(--enable-worker-transfer-record 1)
+  fi
   [[ -z $scenario_repetitions ]] || reps_args=(--scenario-repetitions "$scenario_repetitions")
   if [[ $name == after ]] && ((foryou_shots)); then
     shots_args=(--foryou-shots-dir "$run_dir/foryou-shots")
@@ -612,7 +620,8 @@ run_side() {
       --repetitions "$repetitions" --scenarios "$side_scenarios" --open-conditions "$side_conditions" \
       --lock-wait "$lock_wait" \
       ${open_rate_args+"${open_rate_args[@]}"} ${expect_args+"${expect_args[@]}"} \
-      ${mode_args+"${mode_args[@]}"} ${reps_args+"${reps_args[@]}"} ${shots_args+"${shots_args[@]}"} &
+      ${mode_args+"${mode_args[@]}"} ${reps_args+"${reps_args[@]}"} ${shots_args+"${shots_args[@]}"} \
+      ${worker_args+"${worker_args[@]}"} &
   trial_pid=$!
   # The side JSON is the bench's last artifact, and a bench that has written it can still sit alive and hold the trial.
   # Once the JSON is SIDE_EXIT_GRACE_SECONDS old and the trial still runs, the runner ends the trial tree itself, so the

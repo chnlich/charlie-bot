@@ -30,7 +30,7 @@ use charliebot_tasks::delegate_origin::{
 };
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 
 #[derive(Parser)]
 #[command(name = "config", about = "Read CharlieBot config values through the loader")]
@@ -245,9 +245,7 @@ fn option_field_json(raw: &serde_yaml::Value, kind: OptionFieldKind) -> Result<V
     // A `float` field: an integer entry prints as a float (`1` prints `1.0`).
     OptionFieldKind::Float => {
       let number = raw.as_f64().ok_or_else(|| format!("expected a number, got {}", config::yaml_value_kind(raw)))?;
-      serde_json::Number::from_f64(number)
-        .map(Value::Number)
-        .ok_or_else(|| "a non-finite number has no JSON form".to_string())
+      Number::from_f64(number).map(Value::Number).ok_or_else(|| "a non-finite number has no JSON form".to_string())
     }
   }
 }

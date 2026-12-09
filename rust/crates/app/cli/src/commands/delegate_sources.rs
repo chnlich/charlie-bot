@@ -3,6 +3,7 @@ use std::process::Output;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git::{GIT_DIR_NAME, remote_url_key};
+use url::Url;
 
 use super::task_spec_headings::{is_heading, is_next_heading};
 
@@ -52,7 +53,7 @@ fn repository(dir: &Path) -> Result<Option<Repository>, CliExit> {
 }
 
 fn normalize_origin(origin: &str) -> String {
-  let remote = if let Ok(url) = url::Url::parse(origin) {
+  let remote = if let Ok(url) = Url::parse(origin) {
     if matches!(url.scheme(), "ssh" | "https" | "http") && url.host_str().is_some() {
       let host = url.host_str().expect("host checked above").to_ascii_lowercase();
       let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();

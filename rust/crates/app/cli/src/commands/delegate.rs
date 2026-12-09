@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::path::Path;
 
 use charliebot_cli_common::args::{self, with_infer_long_args};
@@ -15,6 +16,7 @@ use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::metadata::{REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line};
 use charliebot_tasks::routes as task_routes;
+use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde_json::{Map, Value, json};
@@ -183,7 +185,7 @@ struct DelegateCli {
   // The store owns the task-type names. Cold read is the artifacts feature's child, so the command names these four.
   #[arg(
     long,
-    value_parser = clap::builder::PossibleValuesParser::new([
+    value_parser = PossibleValuesParser::new([
       StoreTaskType::Implement.as_str(),
       StoreTaskType::QuickEdit.as_str(),
       StoreTaskType::ScriptRun.as_str(),
@@ -373,7 +375,7 @@ fn is_known_long_option(argument: &str) -> bool {
   LONG_OPTIONS.iter().filter(|known| known.starts_with(option)).count() == 1
 }
 
-fn parser_error(command: &mut clap::Command, kind: ErrorKind, message: impl std::fmt::Display) -> ! {
+fn parser_error(command: &mut clap::Command, kind: ErrorKind, message: impl Display) -> ! {
   command.error(kind, message).exit()
 }
 

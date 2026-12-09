@@ -11,6 +11,7 @@ use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
 use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
 use chrono::Utc;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use tokio::runtime::Builder;
 
 #[derive(Parser)]
 #[command(name = "disk-sweep", about = "Inspect what the disk sweep would remove, without removing anything")]
@@ -46,10 +47,8 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
   // `List` never calls the remover; the registry supplies it because the sweep's signature takes one.
   let remove_worktree = host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let report = runtime
     .block_on(run_sweep(roots, SweepMode::List, Utc::now(), deadline, remove_worktree))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;

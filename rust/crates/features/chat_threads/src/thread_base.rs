@@ -56,8 +56,6 @@ pub struct ThreadPlatform {
   pub recheck_after_failed_post: bool,
   /// The thread origin field in the platform's metadata slot.
   pub origin_field: &'static str,
-  /// The newest consumed message id field in the platform's metadata slot.
-  pub watermark_field: &'static str,
   /// The key naming a message id in readbacks and refusals (`ts` for Slack, `id` for Discord).
   pub id_label: &'static str,
   /// The summon-block key of the mention message. A block without it carries no ack to clear.
@@ -81,9 +79,9 @@ impl ThreadPlatform {
     format!("{}_backfill", self.name)
   }
 
-  /// The key naming the thread's newest consumed message id in the read and ack readbacks (`watermark_key`).
-  pub fn watermark_key(&self) -> String {
-    format!("watermark_{}", self.id_label)
+  /// The key naming the thread's newest consumed message id in the read and ack readbacks (`read_point_key`).
+  pub fn read_point_key(&self) -> String {
+    format!("read_point_{}", self.id_label)
   }
 
   /// The platform line every platform's contract part opens with (`platform_line`).

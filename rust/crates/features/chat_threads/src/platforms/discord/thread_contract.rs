@@ -8,7 +8,7 @@ use charliebot_core::event_types::MENTION_ID;
 
 use serde_json::{Value, json};
 
-use crate::platforms::discord::metadata::{DISCORD_ORIGIN, DISCORD_WATERMARK_ID};
+use crate::platforms::discord::metadata::DISCORD_ORIGIN;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 
 /// The command the reply-format contract names for posting a reply.
@@ -33,7 +33,6 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   id_key: IdOrdering::Snowflake,
   recheck_after_failed_post: false,
   origin_field: DISCORD_ORIGIN,
-  watermark_field: DISCORD_WATERMARK_ID,
   id_label: "id",
   mention_key: MENTION_ID,
   block_keys: &[GUILD_ID, CHANNEL_ID, THREAD_ID, MENTION_ID, SENDER_USER_ID],

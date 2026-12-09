@@ -368,23 +368,20 @@ impl Home {
     crate::platforms::discord::api::routes_at(&self.features, &self.api)
   }
 
-  /// A Discord-origin manager session `session_id` (or a generated id) in `thread`, with an optional read watermark.
-  pub async fn thread_session(&self, session_id: &str, origin: Value, watermark: Option<&str>) -> String {
+  /// A Discord-origin manager session `session_id` (or a generated id) listening to `thread`, with an optional read
+  /// point. A summon claims its thread's listener, so the session always holds the thread's file.
+  pub async fn thread_session(&self, session_id: &str, origin: Value, read_point: Option<&str>) -> String {
     let mut slots = Map::new();
     slots.insert("discord_origin".to_string(), origin.clone());
     let meta = self.create(session_id, "discord session", slots).await;
-    if let Some(watermark) = watermark {
-      let home = arrival::home_of(&self.features).expect("the home resolves");
-      let key = (DISCORD.listener.key_of)(&origin).expect("the origin names a place");
-      let thread = (DISCORD.listener.thread_of)(&origin).expect("the origin names a thread");
-      let file = ListenerFile {
-        session_id: meta.id.clone(),
-        label: "discord session".to_string(),
-        read_points: BTreeMap::from([(thread, watermark.to_string())]),
-      };
-      let guard = self.features.store.control_lock().await;
-      listener_files::write_listener(&home, DISCORD.name, &key, &file, &guard).expect("the listener file writes");
-    }
+    let home = arrival::home_of(&self.features).expect("the home resolves");
+    let key = (DISCORD.listener.key_of)(&origin).expect("the origin names a place");
+    let thread = (DISCORD.listener.thread_of)(&origin).expect("the origin names a thread");
+    let read_points =
+      read_point.map_or_else(BTreeMap::new, |read_point| BTreeMap::from([(thread, read_point.to_string())]));
+    let file = ListenerFile { session_id: meta.id.clone(), label: "discord session".to_string(), read_points };
+    let guard = self.features.store.control_lock().await;
+    listener_files::write_listener(&home, DISCORD.name, &key, &file, &guard).expect("the listener file writes");
     meta.id
   }
 

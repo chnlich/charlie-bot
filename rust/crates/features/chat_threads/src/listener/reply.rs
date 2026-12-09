@@ -210,7 +210,7 @@ pub async fn assert_fresh(
   let mut detail = Map::new();
   detail.insert("error".to_string(), json!("stale_thread"));
   detail.insert("new_messages".to_string(), Value::Array(new_messages));
-  detail.insert(platform.watermark_key(), json!(bound));
+  detail.insert(platform.read_point_key(), json!(bound));
   Err(ThreadReplyError {
     status: StatusCode::PRECONDITION_FAILED,
     detail: ThreadDetail::Structured(Value::Object(detail)),

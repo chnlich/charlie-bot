@@ -82,16 +82,16 @@ pub struct ThreadMessage {
   pub eligible: bool,
 }
 
-/// The eligible messages whose id sorts strictly above `watermark` under `id_key`. A None watermark passes every
+/// The eligible messages whose id sorts strictly above `read_point` under `id_key`. A None `read_point` passes every
 /// eligible message (`unread_after`).
 pub fn unread_after<'a, T>(
   messages: &'a [T],
   eligible: impl Fn(&T) -> bool,
   message_id: impl Fn(&T) -> &str,
-  watermark: Option<&str>,
+  read_point: Option<&str>,
   id_key: IdOrdering,
 ) -> Vec<&'a T> {
-  let floor = watermark.map(|watermark| id_key.key(watermark));
+  let floor = read_point.map(|read_point| id_key.key(read_point));
   messages
     .iter()
     .filter(|message| eligible(message) && floor.is_none_or(|floor| id_key.key(message_id(message)) > floor))

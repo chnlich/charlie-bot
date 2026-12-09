@@ -1,4 +1,4 @@
-//! The internal routes behind `charliebot slack reply` and `charliebot slack ack`.
+//! The internal routes behind `charliebot slack reply`.
 
 use std::sync::Arc;
 

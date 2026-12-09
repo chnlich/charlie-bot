@@ -6,8 +6,6 @@ use serde::Deserialize;
 
 /// The session-metadata field holding the Slack thread a session was summoned from.
 pub const SLACK_ORIGIN: &str = "slack_origin";
-/// The session-metadata field holding the Slack id the session's turn has read up to.
-pub const SLACK_WATERMARK_TS: &str = "slack_watermark_ts";
 /// The key of the Slack thread id in the stored origin and the thread block. Its bytes are Slack's `thread_ts`, the
 /// same bytes as `slack_client::THREAD_TS`, and `SlackOrigin` reads it through its `thread_ts` field. The two
 /// constants stay apart, so a change to Slack's payload key does not move the stored records, and the reverse.

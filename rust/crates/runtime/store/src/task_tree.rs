@@ -3646,7 +3646,7 @@ pub(crate) mod tests {
         owner: "slack",
         on: MetadataFile::Session,
         after: Some("successor_session_id"),
-        fields: vec![SlotField { name: "slack_watermark_ts", default: Value::Null }],
+        fields: vec![SlotField { name: "slack_fixture_ts", default: Value::Null }],
       },
     ]
   }
@@ -3732,7 +3732,7 @@ pub(crate) mod tests {
     let store = make_store(home.path());
     let root = create_node(&store, "root-request", None, TaskProfile::Manager).await;
     let mut values = Map::new();
-    values.insert("slack_watermark_ts".to_string(), json!("before"));
+    values.insert("slack_fixture_ts".to_string(), json!("before"));
     let child_request = CreateTask {
       request_id: "child-request".to_string(),
       task_parent_id: Some(root.id.clone()),
@@ -3760,9 +3760,9 @@ pub(crate) mod tests {
 
     let guard = store.control_lock().await;
     let mut update = Map::new();
-    update.insert("slack_watermark_ts".to_string(), json!("after"));
+    update.insert("slack_fixture_ts".to_string(), json!("after"));
     let updated = store.update_task_slot_fields_locked(&guard, &child.id, "slack", update).await.unwrap();
-    assert_eq!(updated.extra("slack_watermark_ts"), Some(&json!("after")));
+    assert_eq!(updated.extra("slack_fixture_ts"), Some(&json!("after")));
     assert_eq!(updated.backend, "synthetic");
     assert_eq!(updated.task_parent_id.as_deref(), Some(root.id.as_str()));
   }

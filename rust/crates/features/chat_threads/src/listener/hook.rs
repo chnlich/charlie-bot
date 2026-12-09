@@ -1,6 +1,6 @@
 //! The listener hook every chat platform registers with the registry: one `ListenerPlatform` over a driver. The
-//! platform's descriptor supplies its place functions, its origin and watermark fields and its wake label. The driver
-//! supplies the link reader, the reopen catch-up and the operator check.
+//! platform's descriptor supplies its place functions, its origin field and its wake label. The driver supplies the link
+//! reader, the reopen catch-up and the operator check.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -28,10 +28,6 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
 
   fn origin_field(&self) -> &'static str {
     D::platform().origin_field
-  }
-
-  fn watermark_field(&self) -> &'static str {
-    D::platform().watermark_field
   }
 
   fn resolve_link<'a>(

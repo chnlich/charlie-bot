@@ -69,9 +69,9 @@ impl Bot {
   /// fit inside one `limit`-sized window. The summon's root message rides first, outside the count, when the thread's
   /// listing does not carry it.
   pub async fn read_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let watermark = arrival::read_point(&self.features, &FEISHU, &session.origin)?;
+    let read_point = arrival::read_point(&self.features, &FEISHU, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
@@ -89,7 +89,7 @@ impl Bot {
       &thread_messages,
       |message| message.eligible,
       |message| message.id.as_str(),
-      watermark.as_deref(),
+      read_point.as_deref(),
       IdOrdering::TimeThenId,
     )
     .into_iter()
@@ -103,7 +103,7 @@ impl Bot {
         messages: &thread_messages,
         unread_ids: &unread_ids,
         pending: &pending,
-        watermark: watermark.as_deref(),
+        read_point: read_point.as_deref(),
         limit,
       },
       |message| message.id.as_str(),
@@ -120,15 +120,15 @@ impl Bot {
     );
     Ok(json!({
       (thread_read::MESSAGES): messages,
-      (FEISHU.watermark_key()): window.watermark,
+      (FEISHU.read_point_key()): window.read_point,
       (thread_read::MORE_UNREAD): window.more_unread,
     }))
   }
 
   /// The read of up to `limit` messages from the session group's main chat, newest first, without changing the topic
-  /// watermark.
+  /// read point.
   pub async fn read_chat(&self, session_id: &str, limit: usize, page: Option<&str>) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
@@ -167,7 +167,7 @@ impl Bot {
   }
 
   /// The read of up to `limit` messages in one topic of the session's group, oldest first, without changing its
-  /// watermark.
+  /// read point.
   pub async fn read_topic(
     &self,
     session_id: &str,
@@ -175,7 +175,7 @@ impl Bot {
     limit: usize,
     page: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
@@ -506,10 +506,10 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn group_chat_reads_are_newest_first_paged_and_leave_the_topic_watermark_untouched() {
+  async fn group_chat_reads_are_newest_first_paged_and_leave_the_topic_read_point_untouched() {
     let home = Home::new();
-    let watermark = "1700000000000-om_seen";
-    let session_id = home.thread_session(SESSION_ID, origin(), Some(watermark)).await;
+    let read_point = "1700000000000-om_seen";
+    let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
     let first = vec![
       message("om_new", "1700000002000", CHAT_ID, Some("omt_new_topic"), None, "newest"),
       message("om_middle", "1700000001000", CHAT_ID, None, None, "middle"),
@@ -587,10 +587,10 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn topic_reads_pages_without_changing_the_watermark() {
+  async fn topic_reads_pages_without_changing_the_read_point() {
     let home = Home::new();
-    let watermark = "1700000000000-om_seen";
-    let session_id = home.thread_session(SESSION_ID, origin(), Some(watermark)).await;
+    let read_point = "1700000000000-om_seen";
+    let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
     let reply_one =
       message("om_reply_one", "1700000000000", CHAT_ID, Some(TOPIC_ID), Some("om_topic_root"), "reply one");
     let reply_two =
@@ -651,14 +651,14 @@ mod tests {
       assert!(requests.iter().any(|request| request.target.contains("page_token=topic_two")));
     }
 
-    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(watermark)));
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(read_point)));
   }
 
   #[tokio::test]
   async fn topic_reads_reject_other_groups_and_feishu_errors() {
     let home = Home::new();
-    let watermark = "1700000000000-om_seen";
-    let session_id = home.thread_session(SESSION_ID, origin(), Some(watermark)).await;
+    let read_point = "1700000000000-om_seen";
+    let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
     let other =
       message("om_cross", "1700000000000", OTHER_CHAT_ID, Some("omt_cross"), Some("om_cross_root"), "private");
     let stub = serve(move |request: &Recorded| {
@@ -677,7 +677,7 @@ mod tests {
     let feishu_error = bot.read_topic(&session_id, "omt_refused", 10, None).await.unwrap_err();
     assert_eq!(feishu_error.status, StatusCode::BAD_GATEWAY);
     assert!(error_text(&feishu_error).contains("permission denied"));
-    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(watermark)));
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(read_point)));
   }
 
   #[tokio::test]
@@ -782,10 +782,10 @@ mod tests {
   #[tokio::test]
   async fn default_read_keeps_its_existing_fields_and_adds_thread_id() {
     let home = Home::new();
-    let watermark = "1700000000000-om_plain";
+    let read_point = "1700000000000-om_plain";
     let mut plain_origin = origin();
     plain_origin["root_id"] = json!("om_plain");
-    let session_id = home.thread_session(SESSION_ID, plain_origin, Some(watermark)).await;
+    let session_id = home.thread_session(SESSION_ID, plain_origin, Some(read_point)).await;
     let item = message("om_plain", "1700000000000", CHAT_ID, Some("omt_summon"), None, "existing output");
     let response = item.clone();
     let stub = serve(move |_| list(vec![response.clone()], false, None)).await;
@@ -807,7 +807,7 @@ mod tests {
           "unread": false,
           "summon": false,
         }],
-        "watermark_id": watermark,
+        "read_point_id": read_point,
         "more_unread": 0,
       })
     );

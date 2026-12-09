@@ -859,6 +859,11 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
 #[tokio::test]
 async fn test_archived_session_skips_an_unmentioned_message() {
   let home = Home::new(true).await;
+  home
+    .fake()
+    .channel_objects
+    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), None).await;
   home.features.store.archive_session(&sid).await.unwrap();

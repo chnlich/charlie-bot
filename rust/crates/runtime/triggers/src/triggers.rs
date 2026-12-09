@@ -4151,7 +4151,7 @@ mod tests {
     features.startup.insert(gate).expect("insert the wake gate");
     let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
     let mut trigger = pending_trigger("synthetic-follow-trigger", SESSION_ID, near_future(-1), Vec::new());
-    trigger.message = "slack-thread-follow floor=1700000000.000100".to_string();
+    trigger.message = "slack-thread-follow".to_string();
     manager.save_trigger(&trigger).await.expect("save trigger");
 
     manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");

@@ -15,7 +15,7 @@
 //! - `load_prompt_doc`, `thread_reply_contract`, `thread_reply_segment`: the reply contract (`LINKED_PAGES_LINE` joins
 //!   it for every platform). The scope doc is `<charliebot_home>/prompts/<scope_doc>` when the host has that file,
 //!   else the repo's `prompts/<scope_doc>`. The red line and the reply format always come from the repo.
-//! - Pure helpers: `follow_wake_label`, `follow_floor`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
+//! - Pure helpers: `follow_wake_label`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
 //!   `replied`, `noticed`, `lost_summons`, `unread_after`.
 //! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`, `unread_messages`,
 //!   `assert_thread_fresh` (the reply gate), `post_reply`, `ack_messages`, `check_thread_reply`, `show_turn_notice`,
@@ -459,18 +459,18 @@ pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &s
   spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move { adapter.remove_ack(&block).await });
 }
 
-/// The thread's eligible messages above `watermark`. None passes all (`unread_messages`).
+/// The thread's eligible messages above `read_point`. None passes all (`unread_messages`).
 pub async fn unread_messages(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
   config: &CharlieBotConfig,
-  watermark: Option<&str>,
+  read_point: Option<&str>,
 ) -> anyhow::Result<Vec<ThreadMessage>> {
   let messages = adapter.read_eligible(origin, config).await?;
-  let Some(watermark) = watermark else {
+  let Some(read_point) = read_point else {
     return Ok(messages);
   };
-  let floor = adapter.platform().id_key.key(watermark);
+  let floor = adapter.platform().id_key.key(read_point);
   Ok(messages.into_iter().filter(|message| adapter.platform().id_key.key(&message.id) > floor).collect())
 }
 
@@ -485,8 +485,10 @@ fn origin_of<'a>(meta: &'a SessionMetadata, platform: &ThreadPlatform) -> Option
   meta.extra(platform.origin_field).filter(|origin| !origin.is_null())
 }
 
-/// Load the session and its thread origin for a reply-path entry (`require_thread_session`).
-pub async fn require_thread_session(
+/// Load the session and its thread origin for a read (`thread_read_session`). A session that listens to a place reads
+/// that place; a session with no listener reads the thread it was summoned from, whether or not another session listens
+/// to that thread now. Refusals: 404 unknown session, 409 when the session has no thread of the platform.
+pub async fn thread_read_session(
   platform: &ThreadPlatform,
   features: &FeatureContext,
   session_id: &str,
@@ -508,20 +510,33 @@ pub async fn require_thread_session(
       };
     return Ok(ThreadSession { meta, origin });
   }
-  // A session with no listener answers the thread it was summoned from (the summon rule), unless another session
-  // listens to that thread now.
   let origin = origin_of(&meta, platform).cloned().ok_or_else(|| {
     ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
   })?;
-  let key = (platform.listener.key_of)(&origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
-  if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
-    return Err(ThreadReplyError::refused(
-      StatusCode::CONFLICT,
-      format!("Session no longer listens to this {} thread", platform.display_name),
-    ));
-  }
   Ok(ThreadSession { meta, origin })
+}
+
+/// Load the session and its thread origin for a reply-path entry (`require_thread_session`). A session with no listener
+/// of its own answers the thread it was summoned from (the summon rule), unless another session listens to that thread
+/// now: 409 then. Refusals: as `thread_read_session`, plus 409 for that thread.
+pub async fn require_thread_session(
+  platform: &ThreadPlatform,
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<ThreadSession, ThreadReplyError> {
+  let session = thread_read_session(platform, features, session_id).await?;
+  let home = arrival::home_of(features)?;
+  if listener_files::listener_of_session(&home, platform.name, session_id)?.is_none() {
+    let key = (platform.listener.key_of)(&session.origin)
+      .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
+    if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
+      return Err(ThreadReplyError::refused(
+        StatusCode::CONFLICT,
+        format!("Session no longer listens to this {} thread", platform.display_name),
+      ));
+    }
+  }
+  Ok(session)
 }
 
 /// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
@@ -809,9 +824,10 @@ fn no_reply_record(platform: &ThreadPlatform) -> String {
   )
 }
 
-/// Advance the session's read watermark over `message_ids` and return the readback (`ack_messages`). Refusals: 404
+/// Advance the session's read point over `message_ids` and return the readback (`ack_messages`). Refusals: 404
 /// unknown session, 409 no platform thread, 422 an empty set, 422 an unknown or ineligible id, 422 an eligible unread
-/// id at or below the ceiling that the set skips. A refusal persists nothing.
+/// id at or below the ceiling that the set skips. A refusal persists nothing. A session that holds no listener of the
+/// thread acks nothing: it moves no read point, creates no listener file and persists no ack (`acked` is 0).
 pub async fn ack_messages(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -819,7 +835,7 @@ pub async fn ack_messages(
   message_ids: &[String],
 ) -> Result<Value, ThreadReplyError> {
   let platform = adapter.platform();
-  let session = require_thread_session(platform, features, session_id).await?;
+  let session = thread_read_session(platform, features, session_id).await?;
   let mut ids: Vec<String> = message_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
   ids.sort_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b)));
   if ids.is_empty() {
@@ -835,9 +851,9 @@ pub async fn ack_messages(
       format!("Unknown or ineligible message id: {unknown}"),
     ));
   }
-  let mut watermark = arrival::read_point(features, platform, &session.origin)?;
+  let mut read_point = arrival::read_point(features, platform, &session.origin)?;
   let ceiling = ids.last().expect("the set is not empty").clone();
-  let floor = watermark.as_deref().map(|watermark| platform.id_key.key(watermark));
+  let floor = read_point.as_deref().map(|read_point| platform.id_key.key(read_point));
   let ceiling_key = platform.id_key.key(&ceiling);
   let skipped = eligible.iter().find(|id| {
     let key = platform.id_key.key(id);
@@ -849,9 +865,11 @@ pub async fn ack_messages(
       format!("Skipped eligible message id at or below {ceiling}: {skipped}"),
     ));
   }
+  if !arrival::advance_read_point(features, platform, &session.origin, session_id, &ceiling).await? {
+    return Ok(json!({"acked": 0, (platform.read_point_key()): read_point}));
+  }
   if floor.is_none_or(|floor| ceiling_key > floor) {
-    arrival::advance_read_point(features, platform, &session.origin, session_id, &ceiling).await?;
-    watermark = Some(ceiling.clone());
+    read_point = Some(ceiling.clone());
   }
   features
     .store
@@ -862,14 +880,14 @@ pub async fn ack_messages(
         "content": format!("{} thread ack: {} message(s) read through {ceiling}", platform.display_name, ids.len()),
         (platform.ack_event_type): {
           (MESSAGE_IDS): ids,
-          (platform.watermark_key()): watermark,
+          (platform.read_point_key()): read_point,
         },
       }),
     )
     .await?;
   let event = format!("{}_thread_acked", platform.name);
-  tracing::info!(%event, session = session_id, acked = ids.len(), watermark = ?watermark);
-  Ok(json!({"acked": ids.len(), (platform.watermark_key()): watermark}))
+  tracing::info!(%event, session = session_id, acked = ids.len(), read_point = ?read_point);
+  Ok(json!({"acked": ids.len(), (platform.read_point_key()): read_point}))
 }
 
 /// Whether the log holds the nudge sent after a failed turn for summon_id.
@@ -1245,7 +1263,7 @@ fn unrouted_backend(cfg: &CharlieBotConfig) -> Option<String> {
   }
 }
 
-/// Read eligible thread messages after the session's watermark and before `mention_id`, oldest first.
+/// Read eligible thread messages after the session's read point and before `mention_id`, oldest first.
 async fn summon_backlog(
   adapter: &dyn ThreadAdapter,
   features: &FeatureContext,
@@ -1261,15 +1279,15 @@ async fn summon_backlog(
     .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_eligible(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let watermark = arrival::read_point(features, platform, origin)?;
-  Ok(unread_before_mention(&messages, watermark.as_deref(), mention_id, platform.id_key))
+  let read_point = arrival::read_point(features, platform, origin)?;
+  Ok(unread_before_mention(&messages, read_point.as_deref(), mention_id, platform.id_key))
 }
 
 /// Accept one summon: resolve the session, persist the summon, fire the round, and light the ack (`accept_summon`).
 /// The session is created as a manager root named `<label> <local time>` and born with the origin, or reused. A
 /// session archived by the operator is unarchived and its task-tree change broadcast, and an archived task chain is
 /// reopened before the mention's input is admitted. The input carries the thread's unread human messages posted before
-/// the mention, and the watermark moves to the mention once that input is admitted. Returns the session id.
+/// the mention, and the read point moves to the mention once that input is admitted. Returns the session id.
 pub async fn accept_summon(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -1365,7 +1383,7 @@ pub async fn accept_summon(
     features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
   // A mention reopens an archived chain, an archived ancestor's included, before its input is admitted. A non-mention
   // message never reaches this path, so an archived session takes no input from one (`backfill::land_taken`).
-  // The backlog is read before the watermark moves. The round input carries it, and the mention consumes the watermark
+  // The backlog is read before the read point moves. The round input carries it, and the mention consumes the read point
   // only once that input is admitted.
   let backlog = summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
   let content = with_backlog(summon.content, &backlog);

@@ -112,7 +112,7 @@ pub const THREAD_REPLY_ROLE: &str = "thread_reply";
 pub const SLACK_REPLY: &str = "slack_reply";
 pub const DISCORD_REPLY: &str = "discord_reply";
 pub const FEISHU_REPLY: &str = "feishu_reply";
-/// Each platform's audit record of a thread ack. An ack advances the session's read watermark over the
+/// Each platform's audit record of a thread ack. An ack advances the session's read point over the
 /// message ids it names.
 pub const SLACK_ACK: &str = "slack_ack";
 pub const DISCORD_ACK: &str = "discord_ack";

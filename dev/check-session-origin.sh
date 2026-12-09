@@ -22,7 +22,7 @@ BANNED_PATTERN='is_web_session|require_web_session|fn turn_owner|\.turn_owner\('
 BANNED_PATTERN+='|is_cron_session|require_cron_session|isWebSession'
 
 # Names that read the thread origin.
-BINDING_PATTERN='is_thread_session|require_thread_session|THREAD_SESSION|\.thread_session([^A-Za-z0-9_]|$)'
+BINDING_PATTERN='is_thread_session|require_thread_session|thread_read_session|THREAD_SESSION|\.thread_session([^A-Za-z0-9_]|$)'
 
 # Each entry is a channel binding: it defines the thread origin, loads or reads the thread session for a reply, or
 # filters the Threads view on it. The Threads view is a view over the binding, not a core capability.

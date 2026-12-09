@@ -8,8 +8,6 @@ use crate::platforms::feishu::fields::{CHAT_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
 
 /// The session-metadata field holding the Feishu thread a session was summoned from.
 pub const FEISHU_ORIGIN: &str = "feishu_origin";
-/// The session-metadata field holding the Feishu id the session's turn has read up to.
-pub const FEISHU_WATERMARK_ID: &str = "feishu_watermark_id";
 
 /// The Feishu thread a session was summoned from. `root_id` is set at creation and never changes. `thread_id` is
 /// absent until the bot's first reply creates the thread.

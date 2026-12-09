@@ -32,7 +32,6 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   id_key: IdOrdering::TimeThenId,
   recheck_after_failed_post: false,
   origin_field: crate::platforms::feishu::metadata::FEISHU_ORIGIN,
-  watermark_field: crate::platforms::feishu::metadata::FEISHU_WATERMARK_ID,
   id_label: "id",
   mention_key: MENTION_ID,
   block_keys: &[CHAT_ID, ROOT_ID, MENTION_ID, SENDER_USER_ID],

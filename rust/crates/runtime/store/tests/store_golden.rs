@@ -174,7 +174,7 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
         }
         "update_slot_fields" => {
           let mut values = Map::new();
-          values.insert("slack_watermark_ts".to_string(), json!("new-slack-watermark"));
+          values.insert("slack_fixture_ts".to_string(), json!("new-slack-fixture"));
           rust_store.update_slot_fields(SESSION_ID, "slack", values).await.unwrap();
         }
         _ => unreachable!("the operation list names every operation"),
@@ -264,14 +264,14 @@ async fn archive_updates_global_indexes_and_control_appends_require_the_store_gu
   let event = store.append_control_fact(&guard, SESSION_ID, json!({"type": "task_closed"})).await.unwrap();
   assert!(event["id"].is_string());
   let mut values = Map::new();
-  values.insert("slack_watermark_ts".to_string(), json!("locked-update"));
+  values.insert("slack_fixture_ts".to_string(), json!("locked-update"));
   store.update_slot_fields_locked(&guard, SESSION_ID, "slack", values).await.unwrap();
   assert!(tokio::time::timeout(std::time::Duration::from_millis(10), store.control_lock()).await.is_err());
   let other_store = make_store(&root.path().join("other-home"));
   let foreign_guard = other_store.control_lock().await;
   assert!(store.append_control_fact(&foreign_guard, SESSION_ID, json!({"type": "task_closed"})).await.is_err());
   let mut foreign_values = Map::new();
-  foreign_values.insert("slack_watermark_ts".to_string(), json!("foreign-update"));
+  foreign_values.insert("slack_fixture_ts".to_string(), json!("foreign-update"));
   assert!(store.update_slot_fields_locked(&foreign_guard, SESSION_ID, "slack", foreign_values).await.is_err());
 }
 
@@ -678,7 +678,7 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   assert_eq!(rust_seed.load_chat_events_sync(&child.id).unwrap().len(), child_event_count);
   let guard = rust_seed.control_lock().await;
   let mut slot_values = Map::new();
-  slot_values.insert("slack_watermark_ts".to_string(), json!("updated-watermark"));
+  slot_values.insert("slack_fixture_ts".to_string(), json!("updated-fixture"));
   rust_seed.update_task_slot_fields_locked(&guard, "synthetic-task-worker", "slack", slot_values).await.unwrap();
   drop(guard);
   assert!(
@@ -719,8 +719,8 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   rust_seed.invalidate_tree_index();
   assert_eq!(rust_seed.task_state("synthetic-task-worker").unwrap(), "archived");
   assert_eq!(
-    rust_seed.read_metadata_fresh("synthetic-task-worker").unwrap().unwrap().extra("slack_watermark_ts"),
-    Some(&json!("updated-watermark"))
+    rust_seed.read_metadata_fresh("synthetic-task-worker").unwrap().unwrap().extra("slack_fixture_ts"),
+    Some(&json!("updated-fixture"))
   );
 }
 
@@ -1772,7 +1772,7 @@ fn slots() -> Vec<MetadataSlot> {
       after: Some("successor_session_id"),
       fields: vec![
         SlotField { name: "slack_origin", default: Value::Null },
-        SlotField { name: "slack_watermark_ts", default: Value::Null },
+        SlotField { name: "slack_fixture_ts", default: Value::Null },
       ],
     },
     MetadataSlot {
@@ -1781,7 +1781,7 @@ fn slots() -> Vec<MetadataSlot> {
       after: Some("successor_session_id"),
       fields: vec![
         SlotField { name: "discord_origin", default: Value::Null },
-        SlotField { name: "discord_watermark_id", default: Value::Null },
+        SlotField { name: "discord_fixture_id", default: Value::Null },
       ],
     },
     MetadataSlot {

@@ -16,7 +16,7 @@ use charliebot_cli_common::json_out;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 43] = [
+const COMMANDS: [&str; 42] = [
   "artifact",
   "backend",
   "backup",
@@ -40,7 +40,6 @@ const COMMANDS: [&str; 43] = [
   "kill-guard",
   "land",
   "linear",
-  "listeners",
   "memory",
   "plan",
   "preflight-charlie-code",
@@ -150,7 +149,6 @@ fn run_subcommand(
     "kill-guard" => commands::kill_guard::main(args),
     "land" => commands::land::main(args),
     "linear" => commands::linear::main(args),
-    "listeners" => commands::listeners::main(args, host),
     "memory" => charliebot_memory::cli::main(args),
     "plan" => charliebot_artifacts::cli::plan::main(args, host),
     "preflight-charlie-code" => commands::preflight_charlie_code::main(args),

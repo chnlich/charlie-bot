@@ -47,9 +47,6 @@ pub trait ListenerPlatform: Send + Sync {
   /// The session metadata field that holds the platform's thread origin.
   fn origin_field(&self) -> &'static str;
 
-  /// The session metadata field of the platform's old read point, which the one-time conversion reads and clears.
-  fn watermark_field(&self) -> &'static str;
-
   /// Resolve a link into the place it names and read that place from the platform. None when the link is not one of
   /// this platform's; `Some(Err)` when the platform cannot read the place it names.
   fn resolve_link<'a>(

@@ -5,15 +5,12 @@
 //! appends the message as an `agent_message` input, and moves the read point to it (`land`). A thread's read point
 //! lives in its file, so the lookup and the store never interleave with a move or a removal of the listener.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::{ChatEvent, CompactValue, control_events};
 use serde_json::{Map, Value, json};
@@ -56,6 +53,28 @@ pub struct Target {
   pub thread: bool,
 }
 
+/// The listener file that holds the thread `origin` names, read without the store's lock: the thread's own file first,
+/// then the channel's. It returns the file with the target it reads as.
+fn holding_file(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  origin: &Value,
+) -> Result<Option<(Target, ListenerFile)>, ThreadReplyError> {
+  let home = home_of(features)?;
+  let (thread_key, thread) = thread_place(platform, origin)?;
+  if let Some(file) = listener_files::read_listener(&home, platform.name, &thread_key)? {
+    let target = Target { session_id: file.session_id.clone(), key: thread_key, read_key: thread, thread: true };
+    return Ok(Some((target, file)));
+  }
+  let channel_key = (platform.listener.channel_key_of)(origin)
+    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name)))?;
+  let Some(file) = listener_files::read_listener(&home, platform.name, &channel_key)? else {
+    return Ok(None);
+  };
+  let target = Target { session_id: file.session_id.clone(), key: channel_key, read_key: thread, thread: false };
+  Ok(Some((target, file)))
+}
+
 /// The listener a message reaches, read without the store's lock: the thread's file first, then the channel's. Either
 /// file moves the message's thread read point, so a channel's thread and a thread's own listener share one rule.
 pub fn resolve(
@@ -63,17 +82,7 @@ pub fn resolve(
   platform: &ThreadPlatform,
   origin: &Value,
 ) -> Result<Option<Target>, ThreadReplyError> {
-  let home = home_of(features)?;
-  let (thread_key, thread) = thread_place(platform, origin)?;
-  if let Some(file) = listener_files::read_listener(&home, platform.name, &thread_key)? {
-    return Ok(Some(Target { session_id: file.session_id, key: thread_key, read_key: thread, thread: true }));
-  }
-  let channel_key = (platform.listener.channel_key_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name)))?;
-  let Some(file) = listener_files::read_listener(&home, platform.name, &channel_key)? else {
-    return Ok(None);
-  };
-  Ok(Some(Target { session_id: file.session_id, key: channel_key, read_key: thread, thread: false }))
+  Ok(holding_file(features, platform, origin)?.map(|(target, _)| target))
 }
 
 /// The threads of a channel's listener file that hold a taken reply: a read point past the thread's own id. A channel's
@@ -113,9 +122,10 @@ pub fn read_point(
   platform: &ThreadPlatform,
   origin: &Value,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let (key, thread) = thread_place(platform, origin)?;
-  let file = listener_files::read_listener(&home_of(features)?, platform.name, &key)?;
-  Ok(file.and_then(|file| file.read_points.get(&thread).cloned()))
+  Ok(
+    holding_file(features, platform, origin)?
+      .and_then(|(target, file)| file.read_points.get(&target.read_key).cloned()),
+  )
 }
 
 /// The read point of a listener target: its file's read point under the target's read key.
@@ -153,40 +163,29 @@ pub fn listened_by(
   Ok(file.is_some_and(|file| file.session_id == session_id))
 }
 
-/// Move the thread's read point to `to` when the session listens to the thread and `to` is newer (the ack's write).
+/// Move the read point of the thread `origin` names to `to`, inside the listener file that holds the thread for
+/// `session_id`, when `to` is newer (the ack's write). Returns whether a listener of `session_id` holds the thread. When
+/// none does, nothing is written: an ack never creates a listener file, and a thread whose file another session holds
+/// keeps that session's read point.
 pub async fn advance_read_point(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   origin: &Value,
   session_id: &str,
   to: &str,
-) -> Result<(), ThreadReplyError> {
-  let (key, thread) = thread_place(platform, origin)?;
+) -> Result<bool, ThreadReplyError> {
   let home = home_of(features)?;
-  let meta = features
-    .store
-    .get_session(session_id)
-    .await?
-    .ok_or_else(|| ThreadReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))?;
   let guard = features.store.control_lock().await;
-  let mut file = match listener_files::read_listener(&home, platform.name, &key)? {
-    // A thread nobody listens to is claimed by the session that names it: its first read starts the listener.
-    None => {
-      ListenerFile { session_id: session_id.to_string(), label: listener_label(&meta), read_points: BTreeMap::new() }
-    }
-    Some(file) if file.session_id == session_id => file,
-    Some(_) => {
-      return Err(ThreadReplyError::refused(
-        StatusCode::CONFLICT,
-        format!("Session no longer listens to this {} thread", platform.display_name),
-      ));
-    }
+  let Some((target, mut file)) =
+    holding_file(features, platform, origin)?.filter(|(_, file)| file.session_id == session_id)
+  else {
+    return Ok(false);
   };
-  if file.read_points.get(&thread).is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to)) {
-    file.read_points.insert(thread, to.to_string());
-    listener_files::write_listener(&home, platform.name, &key, &file, &guard)?;
+  if file.read_points.get(&target.read_key).is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to)) {
+    file.read_points.insert(target.read_key, to.to_string());
+    listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
   }
-  Ok(())
+  Ok(true)
 }
 
 /// The stored arrival of message `id` in the session's chat log, when the session has taken it.

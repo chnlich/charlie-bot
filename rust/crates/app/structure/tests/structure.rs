@@ -1537,9 +1537,9 @@ const OWNER_TABLE: &[OwnerRow] = &[
            default read it.",
   },
   OwnerRow {
-    name: "watermark_id",
+    name: "read_point_id",
     owner: "features/chat_threads",
-    hint: "Use `ThreadPlatform::watermark_key` in `charliebot_chat_threads::thread_entry`.",
+    hint: "Use `ThreadPlatform::read_point_key` in `charliebot_chat_threads::thread_entry`.",
   },
   OwnerRow {
     name: "message_ids",

@@ -301,10 +301,6 @@ mod tests {
       "turnchat_origin"
     }
 
-    fn watermark_field(&self) -> &'static str {
-      "turnchat_watermark"
-    }
-
     fn resolve_link<'a>(
       &'a self,
       _features: &'a FeatureContext,

@@ -50,8 +50,6 @@ tracing.workspace = true
 anyhow.workspace = true
 # The hash-count test reads the entity tag counter, which the feature compiles into the compat crate.
 charliebot-compat = { workspace = true, features = ["hash-count"] }
-# The startup conversion test reads the conversion's count and backup file through the chat threads crate.
-charliebot-chat-threads.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 # The minified inline script check builds its home with the mock home generator.
 charliebot-mock-home.workspace = true

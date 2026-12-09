@@ -199,7 +199,7 @@ pub(crate) async fn notify_handler_failure(
   notify_read_failure(features, check, channel, thread_ts, Some(sender), None, error).await;
 }
 
-/// Whether a follow wake of `session_id` may start a run: the first unread colleague message above the watermark must
+/// Whether a follow wake of `session_id` may start a run: the first unread colleague message above the read point must
 /// pass the admission check. A wake without an unread colleague message passes.
 async fn follow_wake_admitted(features: &FeatureContext, client: &SlackClient, session_id: &str) -> Result<bool> {
   let Some(meta) = features.store.get_session(session_id).await? else {
@@ -211,8 +211,8 @@ async fn follow_wake_admitted(features: &FeatureContext, client: &SlackClient, s
   let (channel, thread_ts) = thread_of(origin)?;
   let config = features.config.get().context("load config")?;
   let slack = config.section::<SlackConfig>(NAME);
-  let watermark = arrival::read_point(features, &SLACK, origin)?;
-  let watermark = watermark.as_deref();
+  let read_point = arrival::read_point(features, &SLACK, origin)?;
+  let read_point = read_point.as_deref();
   let colleague_user_id = session_colleague_sender(features, session_id, &slack.colleague_user_ids);
   let messages = match client.get_thread_replies(channel, thread_ts).await {
     Ok(messages) => messages,
@@ -232,8 +232,8 @@ async fn follow_wake_admitted(features: &FeatureContext, client: &SlackClient, s
   };
   let unread_colleague = messages.iter().find(|message| {
     sent_by(message, &slack.colleague_user_ids)
-      && watermark.is_none_or(|watermark| {
-        SLACK.id_key.key(message.get("ts").and_then(Value::as_str).unwrap_or_default()) > SLACK.id_key.key(watermark)
+      && read_point.is_none_or(|read_point| {
+        SLACK.id_key.key(message.get("ts").and_then(Value::as_str).unwrap_or_default()) > SLACK.id_key.key(read_point)
       })
   });
   let Some(colleague) = unread_colleague else {

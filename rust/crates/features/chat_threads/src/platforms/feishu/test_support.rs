@@ -123,8 +123,8 @@ impl Home {
     Self { _dir: dir, features }
   }
 
-  /// The creation of a Feishu-origin manager session. With a read watermark, its listener file holds the read point.
-  pub async fn thread_session(&self, session_id: &str, origin: Value, watermark: Option<&str>) -> String {
+  /// The creation of a Feishu-origin manager session. With a read point, its listener file holds the read point.
+  pub async fn thread_session(&self, session_id: &str, origin: Value, read_point: Option<&str>) -> String {
     let slots = Map::from_iter([(crate::platforms::feishu::metadata::FEISHU_ORIGIN.to_string(), origin.clone())]);
     let request = CreateTask {
       request_id: format!("root-{session_id}"),
@@ -143,14 +143,14 @@ impl Home {
       .await
       .expect("the Feishu test session is created")
       .id;
-    if let Some(watermark) = watermark {
+    if let Some(read_point) = read_point {
       let home = crate::listener::arrival::home_of(&self.features).expect("the home resolves");
       let key = (FEISHU.listener.key_of)(&origin).expect("the origin names a place");
       let thread = (FEISHU.listener.thread_of)(&origin).expect("the origin names a thread");
       let file = ListenerFile {
         session_id: id.clone(),
         label: "Feishu test session".to_string(),
-        read_points: BTreeMap::from([(thread, watermark.to_string())]),
+        read_points: BTreeMap::from([(thread, read_point.to_string())]),
       };
       let guard = self.features.store.control_lock().await;
       listener_files::write_listener(&home, FEISHU.name, &key, &file, &guard).expect("the listener file writes");

@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use charliebot_core::{home, proc_identity};
 use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, SNAPSHOT_READING_KIND, UsageSource};
+use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, SNAPSHOT_READING_KIND, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
 use crate::account_provider::OpenCodeAccounts;
 use crate::backend::{OpenCodeFactory, OpenCodeLifecycle};
 use crate::server::{OpenCodeHost, OpenCodeServerPool, ServerTimeouts};
 use crate::usage_logs::{OpencodeLogs, USAGE_SOURCE};
-use crate::{opencode_limits, options, usage_quota};
+use crate::usage_quota::OpenCodeQuotaState;
+use crate::{opencode_limits, options};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.opencode";
@@ -73,14 +74,14 @@ pub fn register_usage_source(registry: &mut Registry) -> Result<(), RegistryErro
 /// The usage-source registration that [`register_usage_source`] performs, over an explicit database and process root
 /// for the writer count.
 pub(crate) fn register_source(registry: &mut Registry, db: PathBuf, proc_root: PathBuf) -> Result<(), RegistryError> {
-  let quota_state = Arc::new(usage_quota::OpenCodeQuotaState::default());
+  let quota_state = Arc::new(OpenCodeQuotaState::default());
   registry.account_provider("opencode", Arc::new(OpenCodeAccounts::new(Arc::clone(&quota_state))))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["opencode-", "oc-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(OpencodeLogs::new(db, proc_root, quota_state))),
   })?;

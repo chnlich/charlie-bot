@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
 use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, UsageSource};
+use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
 use crate::account_provider::AntigravityAccounts;
+use crate::factory::AntigravityFactory;
+use crate::lifecycle::AntigravityLifecycle;
 use crate::options::{self, TYPE_NAME};
-use crate::{factory, lifecycle, usage_quota};
+use crate::usage_quota::{AntigravityQuotaAccount, AntigravityQuotaState, AntigravityUsageSource};
 
 /// The ledger's source value and the usage page's card title for antigravity's usage.
 pub const USAGE_SOURCE: &str = "Antigravity";
@@ -25,8 +27,8 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
-  let state = Arc::new(usage_quota::AntigravityQuotaState::default());
-  let account = Arc::new(usage_quota::AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state)));
+  let state = Arc::new(AntigravityQuotaState::default());
+  let account = Arc::new(AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state)));
   registry.backend_type(BackendTypeRegistration {
     type_name: TYPE_NAME,
     traits: BackendTraits {
@@ -39,8 +41,8 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
       resume_reloads_instructions: true,
     },
     option_model: options::option_model,
-    factory: Arc::new(factory::AntigravityFactory::new(host)),
-    lifecycle: Some(Arc::new(lifecycle::AntigravityLifecycle) as Arc<dyn BackendLifecycle>),
+    factory: Arc::new(AntigravityFactory::new(host)),
+    lifecycle: Some(Arc::new(AntigravityLifecycle) as Arc<dyn BackendLifecycle>),
     translate_fallback: false,
   })?;
   registry.option_schema(TYPE_NAME, options::SCHEMA)?;
@@ -49,10 +51,10 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
     name: USAGE_SOURCE,
     id_prefixes: &["antigravity-", "agy-"],
     run_logs_only: true,
-    native_input: charliebot_registry::usage::NativeInput::Exclusive,
-    native_scope: charliebot_registry::usage::NativeScope::Conversation,
+    native_input: NativeInput::Exclusive,
+    native_scope: NativeScope::Conversation,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
-    implementation: Some(Arc::new(usage_quota::AntigravityUsageSource::new(account))),
+    implementation: Some(Arc::new(AntigravityUsageSource::new(account))),
   })?;
   registry.attribute_backend_type(TYPE_NAME, USAGE_SOURCE)
 }

@@ -16,6 +16,7 @@ use charliebot_registry::backend::{
 };
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
+use nix::sys::signal::Signal;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -407,7 +408,7 @@ async fn run_one_shot_process(
     Some(limit) => match tokio::time::timeout(limit, &mut output_future).await {
       Ok(result) => result?,
       Err(error) => {
-        kill_process_group(pid, nix::sys::signal::Signal::SIGKILL);
+        kill_process_group(pid, Signal::SIGKILL);
         let _ = output_future.await;
         stdin_task.abort();
         let _ = stdin_task.await;
@@ -477,7 +478,7 @@ impl AgentBackend for ClaudeCodeBackend {
     Some((CLAUDE_INSTRUCTIONS_FILE_NAME, INSTRUCTIONS_WRITTEN_EVENT))
   }
 
-  fn prepare_transport(&mut self, log_dir: &std::path::Path) -> anyhow::Result<()> {
+  fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
     self.debug_run_dir = Some(log_dir.to_path_buf());
     Ok(())
   }
@@ -707,7 +708,7 @@ impl AgentBackend for AnthropicEndpointBackend {
     self.backend.instructions_target()
   }
 
-  fn prepare_transport(&mut self, log_dir: &std::path::Path) -> anyhow::Result<()> {
+  fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
     self.backend.prepare_transport(log_dir)
   }
 

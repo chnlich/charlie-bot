@@ -11,18 +11,23 @@
 
 use std::ffi::OsString;
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use charliebot_agents::cli_base::CliHost;
+use charliebot_charlie_code::factory::CharlieCodeFactory;
 use charliebot_charlie_code::flags;
+use charliebot_charlie_code::options::CharlieCodeOption;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::backend_types;
 use charliebot_core::home;
 use charliebot_registry::backend::{BackendFactory, Env, LaunchArgs};
 use clap::Parser;
+use reqwest::{Client, NoProxy, Proxy, StatusCode};
 use serde_json::Value;
+use tokio::runtime::Builder;
 use wait_timeout::ChildExt;
 
 /// The `charlie-code --help` flags the backend's command carries, so the installed CLI answers to it.
@@ -85,11 +90,7 @@ fn preflight(backend_id: &str) -> Result<(), String> {
 
   // Mechanism 2: the backend builds, so its binary resolves.
   let host = CliHost::from_process().map_err(|error| error.to_string())?;
-  let backend = match charliebot_charlie_code::factory::CharlieCodeFactory::new(host.clone()).build(
-    Some(option),
-    &cfg,
-    LaunchArgs::default(),
-  ) {
+  let backend = match CharlieCodeFactory::new(host.clone()).build(Some(option), &cfg, LaunchArgs::default()) {
     Ok(backend) => backend,
     Err(error) => {
       let text = format!("{error:#}");
@@ -121,8 +122,8 @@ fn preflight(backend_id: &str) -> Result<(), String> {
   }
 
   // Mechanism 5: the endpoint serves the configured model.
-  let fields = charliebot_charlie_code::options::CharlieCodeOption::from_fields(&option.type_fields)
-    .expect("mechanism 2 built this option, so its fields parse");
+  let fields =
+    CharlieCodeOption::from_fields(&option.type_fields).expect("mechanism 2 built this option, so its fields parse");
   let api_base = fields.api_base.as_deref().unwrap_or_default().trim_end_matches('/').to_string();
   let url = format!("{api_base}/models");
   // The child env carries the key and the proxy the backend's runs use, so the request reaches the endpoint the
@@ -158,7 +159,7 @@ fn preflight(backend_id: &str) -> Result<(), String> {
 
 /// Run `<bin> --help` under the backend's child env with a 60 s budget; the error is a
 /// `binary-broken` line naming the first stderr line on a nonzero exit.
-fn run_help(bin: &std::path::Path, child_env: &Env) -> Result<String, String> {
+fn run_help(bin: &Path, child_env: &Env) -> Result<String, String> {
   let mut child = Command::new(bin)
     .arg("--help")
     .env_clear()
@@ -194,7 +195,7 @@ fn run_help(bin: &std::path::Path, child_env: &Env) -> Result<String, String> {
 /// refused the credential the option's runs carry.
 enum ServedModelsError {
   Unreachable(String),
-  AuthRefused(reqwest::StatusCode),
+  AuthRefused(StatusCode),
 }
 
 /// The model ids the endpoint's `/models` lists, sorted, under a 15 s budget. `api_key` travels as the bearer
@@ -207,16 +208,16 @@ fn fetch_served_models(
   no_proxy: Option<&str>,
 ) -> Result<Vec<String>, ServedModelsError> {
   charliebot_cli_common::http::ensure_crypto_provider();
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
   runtime.block_on(async {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(15));
+    let mut builder = Client::builder().timeout(Duration::from_secs(15));
     if let Some(proxy_url) = proxy_url {
-      let proxy = reqwest::Proxy::all(proxy_url)
+      let proxy = Proxy::all(proxy_url)
         .map_err(|error| ServedModelsError::Unreachable(error.to_string()))?
-        .no_proxy(no_proxy.and_then(reqwest::NoProxy::from_string));
+        .no_proxy(no_proxy.and_then(NoProxy::from_string));
       builder = builder.proxy(proxy);
     }
     let client = builder.build().map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
@@ -226,7 +227,7 @@ fn fetch_served_models(
     }
     let response = request.send().await.map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
     let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
       return Err(ServedModelsError::AuthRefused(status));
     }
     let response = response.error_for_status().map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;

@@ -466,7 +466,7 @@ test('run rows, status header and stop line wrap instead of clipping on narrow c
   assert.match(html, /class="flex flex-wrap items-center gap-x-2 gap-y-1">/);
   assert.match(html, /class="flex flex-wrap items-center gap-1\.5 text-xs text-slate-400">/);
   assert.doesNotMatch(html, /class="flex items-center gap-1\.5 text-xs text-slate-400 whitespace-nowrap">/);
-  assert.match(html, /<span class="inline-flex items-center gap-1\.5">work run<span class="text-slate-500"> · <\/span><\/span>/);
-  assert.match(html, /<span class="inline-flex items-center gap-1\.5">161 tool calls<\/span>/);
+  assert.match(html, /<span class="inline-flex items-start gap-1\.5">work run<\/span>/);
+  assert.match(html, /<span class="inline-flex items-start gap-1\.5"><span class="text-slate-500"> · <\/span>161 tool calls<\/span>/);
   assert.match(html, /class="text-xs text-slate-400 break-words">Stop requested /);
 });

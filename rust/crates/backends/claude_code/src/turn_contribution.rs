@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use charliebot_registry::turn::TurnContribution;
+use charliebot_registry::turn::{EventRenderer, TurnContribution};
 
 use super::event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED;
 
@@ -17,7 +17,7 @@ pub fn render_login_required(_event: &Value) -> Value {
 }
 
 impl TurnContribution for ClaudeCodeTurnContribution {
-  fn event_renderers(&self) -> Vec<(&'static str, charliebot_registry::turn::EventRenderer)> {
+  fn event_renderers(&self) -> Vec<(&'static str, EventRenderer)> {
     vec![(CLAUDE_ACCOUNT_LOGIN_REQUIRED, render_login_required)]
   }
 }

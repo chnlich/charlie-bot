@@ -5,6 +5,7 @@
 use charliebot_core::event_types;
 use charliebot_core::providers;
 use charliebot_core::text_repr::{self, is_truthy, type_name};
+use reqwest::Url;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -27,7 +28,7 @@ pub enum StreamRules {
 
 /// The stream rules `api_base` uses: the Gemini rules for Google's Gemini endpoint, the OpenAI rules otherwise.
 pub fn stream_rules(api_base: &str) -> Result<StreamRules, String> {
-  let url = reqwest::Url::parse(api_base).map_err(|error| error.to_string())?;
+  let url = Url::parse(api_base).map_err(|error| error.to_string())?;
   Ok(if url.host_str() == Some(providers::GEMINI_HOST) { StreamRules::Gemini } else { StreamRules::OpenAi })
 }
 

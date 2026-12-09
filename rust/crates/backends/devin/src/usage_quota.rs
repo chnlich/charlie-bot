@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_agents::cli_base::CliHost;
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -45,15 +46,11 @@ struct QuotaState {
 pub struct DevinQuotaAccount {
   state: Arc<DevinQuotaState>,
   credentials_path: PathBuf,
-  host: charliebot_agents::cli_base::CliHost,
+  host: CliHost,
 }
 
 impl DevinQuotaAccount {
-  pub fn new(
-    state: Arc<DevinQuotaState>,
-    credentials_path: PathBuf,
-    host: charliebot_agents::cli_base::CliHost,
-  ) -> Self {
+  pub fn new(state: Arc<DevinQuotaState>, credentials_path: PathBuf, host: CliHost) -> Self {
     Self { state, credentials_path, host }
   }
 

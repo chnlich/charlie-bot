@@ -9,11 +9,12 @@ use charliebot_registry::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
 };
 use charliebot_registry::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, CLAUDE_ACCOUNT_FIELD, Env, LaunchArgs,
+  ResumeStyle,
 };
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
@@ -76,6 +77,10 @@ struct FakeLogins;
 impl AccountProvider for FakeLogins {
   fn provider_id(&self) -> &'static str {
     "claude"
+  }
+
+  fn recorded_label(&self, meta: &SessionMetadata) -> Option<String> {
+    meta.extra(CLAUDE_ACCOUNT_FIELD).and_then(Value::as_str).map(str::to_string)
   }
 
   fn accounts_for_option(

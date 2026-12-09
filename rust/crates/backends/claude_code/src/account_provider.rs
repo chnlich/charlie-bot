@@ -17,9 +17,11 @@ use charliebot_registry::account_usage::{
 };
 use charliebot_registry::backend::Env;
 use charliebot_registry::usage::PANEL_SCOPE_LABEL;
+use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
 use crate::claude_accounts::{self, ClaudeAccountState};
+use crate::claude_metadata;
 use crate::{login_dirs, options};
 
 /// The config check that pins each `cc-claude` option to one login. With `accounts.claude` listing logins, every
@@ -90,6 +92,10 @@ fn window_scope(window: &Value) -> String {
 impl AccountProvider for ClaudeAccounts {
   fn provider_id(&self) -> &'static str {
     PROVIDER_ID
+  }
+
+  fn recorded_label(&self, meta: &SessionMetadata) -> Option<String> {
+    claude_metadata::account_of(meta)
   }
 
   /// The option's one login, the `account` it names. An option with no login (no `accounts.claude`) lists none.

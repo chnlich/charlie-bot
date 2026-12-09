@@ -9,7 +9,7 @@
 //!
 //! The event's field names are read back by name, so renaming one breaks the readback.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,7 +98,7 @@ fn status_kb(text: &str, key: &str) -> io::Result<u64> {
     .find_map(|line| line.strip_prefix(key))
     .and_then(|rest| rest.trim().strip_suffix(" kB"))
     .and_then(|kb| kb.parse().ok())
-    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{key} with a kB figure is missing")))
+    .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, format!("{key} with a kB figure is missing")))
 }
 
 /// The process totals that mimalloc reports, in bytes.

@@ -8,8 +8,11 @@
 //! malloc, and `configure` does nothing.
 
 #[cfg(feature = "use-mimalloc")]
+use mimalloc::MiMalloc;
+
+#[cfg(feature = "use-mimalloc")]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: MiMalloc = MiMalloc;
 
 /// The `mi_option_purge_delay` index in mimalloc's `mi_option_e` (`c_src/mimalloc/v3/include/mimalloc.h` of
 /// libmimalloc-sys 0.1.49). The option has no Rust constant in the bindings.

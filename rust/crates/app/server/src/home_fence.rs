@@ -6,7 +6,7 @@
 //! refuses while this one holds the home.
 //! A symlinked state directory or fence file refuses acquisition.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -49,8 +49,8 @@ pub enum FenceError {
   Identity(std::io::Error),
 }
 
-impl fmt::Display for FenceError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for FenceError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       FenceError::Active { holder, home, purpose } => {
         let detail = match holder {

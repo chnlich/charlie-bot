@@ -5,6 +5,7 @@
 //! the auth gate, transport gzip, the JSON entity tags, and the router.
 
 use std::any::Any;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::extract::Request;
@@ -21,7 +22,7 @@ use crate::{auth, etag, gzip, request_log, request_path};
 
 /// The application service: the route families, then each registered router in registration order, under the
 /// middleware stack.
-pub fn build(state: Arc<AppState>) -> BoxCloneSyncService<Request, Response, std::convert::Infallible> {
+pub fn build(state: Arc<AppState>) -> BoxCloneSyncService<Request, Response, Infallible> {
   let features = Arc::clone(&state.features);
   let router = features
     .registry

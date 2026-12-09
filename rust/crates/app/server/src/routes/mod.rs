@@ -13,7 +13,7 @@ pub mod websockets;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::response::Response;
 use axum::routing::any;
 use charliebot_compat::responses;
@@ -106,7 +106,7 @@ fn redirect_url(request: &Request, path: &str) -> String {
     None => {
       let server = request
         .extensions()
-        .get::<axum::extract::ConnectInfo<ConnectionInfo>>()
+        .get::<ConnectInfo<ConnectionInfo>>()
         .expect("the server records every connection's addresses")
         .0
         .server;

@@ -6,6 +6,7 @@
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
+import { ABORTED_ERROR, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
@@ -83,13 +84,22 @@ const SIDEBAR_PROBE_SOURCE = `(() => {
 // included. A load failure with this error says what the host did, not what the page did.
 export const NETWORK_CHANGED_ERROR = 'net::ERR_NETWORK_CHANGED';
 
-// The error text of a request that was aborted rather than failed: Chrome's ERR_ABORTED, and the entry
-// endReplacedRequests writes for a request its replaced document left, which starts with the same text. An aborted
-// request does not invalidate a held repetition, and a fail-fast wait does not end on it.
-const ABORTED_ERROR = 'net::ERR_ABORTED';
-
+// An aborted request (ABORTED_ERROR: Chrome's ERR_ABORTED, which endReplacedRequests also writes for a request its
+// replaced document left) does not invalidate a held repetition, and a fail-fast wait does not end on it.
 function isAborted(error) {
   return error.startsWith(ABORTED_ERROR);
+}
+
+// The `token` query parameter of a URL: the web client appends it to a WebSocket URL (web/static/js/config.js), and its
+// value is the access key. Its name stays in the redacted URL, so the URL still shows where the value was.
+const TOKEN_QUERY = /([?&]token=)[^&#]*/g;
+
+// The URL with each `token` query value replaced by the marker `REDACTED`. The path and every other part of the URL
+// stay as they are, so a reader that matches the session id in a URL still matches it. Each URL a tab stores passes
+// through this function when the tab captures it, so no stored trace holds an access key. An absent URL stays absent,
+// as the base commit stored it; a value that is not a string still throws.
+export function redactTokenQuery(url) {
+  return url?.replace(TOKEN_QUERY, '$1REDACTED');
 }
 
 // The binding a measured page reports through: `window[PAGE_REPORT_BINDING](json)` hands the tab one JSON report. A
@@ -127,13 +137,14 @@ export async function waitFor(check, timeoutMs, label) {
 export class Tab {
   name;
   page;
-  // requestId -> {url, startAt, finishAt, bytes, status, wireStatus, failed}, in the order the browser sent them.
-  // `status` is the answer the page got. `wireStatus` is the one the server sent: a revalidated answer reaches the page
-  // as the cached 200, while its wire status is 304.
+  // requestId -> {url, startAt, finishAt, bytes, status, wireStatus, failed, failedAt, path}, in the order the browser
+  // sent them. `status` is the answer the page got. `wireStatus` is the one the server sent: a revalidated answer
+  // reaches the page as the cached 200, while its wire status is 304. `failedAt` and `path` (the worker path tag of
+  // worker-records.mjs) feed the worker record only. `url` and `initiatorUrl` hold their token values redacted.
   requests = new Map();
   // Every WebSocket frame the page received: {at, bytes, type, text, requestId}.
   frames = [];
-  // Every WebSocket the page opened: {at, url, requestId}.
+  // Every WebSocket the page opened: {at, url, requestId}, with the url's token value redacted.
   sockets = [];
   // Every WebSocket handshake answer: {at, status, requestId}.
   handshakes = [];
@@ -317,8 +328,8 @@ export class Tab {
     } catch (err) {
       const urlAfter = await this.evaluate('location.href').catch((readErr) => `unreadable: ${readErr.message}`);
       const evidence = {
-        urlBefore,
-        urlAfter,
+        urlBefore: redactTokenQuery(urlBefore),
+        urlAfter: redactTokenQuery(urlAfter),
         navigations: this.navigations.filter((nav) => nav.at >= sendStart),
         pageErrors: this.pageErrors.filter((error) => error.at >= sendStart),
         consoleLines: this.consoleLines.filter((line) => line.at >= sendStart),
@@ -490,6 +501,7 @@ export class Tab {
   // Marks `request` failed with `error`, and records the failure in `failures`: its time, and whether it invalidates.
   recordFailure(request, error, at) {
     request.failed = error;
+    request.failedAt = at;
     this.failures.push({ at, url: request.url, error, invalidates: !isAborted(error) });
   }
 
@@ -499,8 +511,9 @@ export class Tab {
     switch (message.method) {
       case 'Network.requestWillBeSent': {
         const { requestId, request } = message.params;
+        const initiatorUrl = message.params.initiator?.url ?? null;
         this.requests.set(requestId, {
-          url: request.url,
+          url: redactTokenQuery(request.url),
           method: request.method ?? null,
           startAt: at,
           finishAt: null,
@@ -508,10 +521,12 @@ export class Tab {
           status: null,
           wireStatus: null,
           failed: null,
+          failedAt: null,
           loaderId: message.params.loaderId ?? null,
           type: message.params.type ?? null,
           initiator: message.params.initiator?.type ?? null,
-          initiatorUrl: message.params.initiator?.url ?? null,
+          initiatorUrl: initiatorUrl === null ? null : redactTokenQuery(initiatorUrl),
+          path: workerPathOf(message.params.initiator),
           connectionId: null,
           fromServiceWorker: null,
           fromDiskCache: null,
@@ -531,7 +546,7 @@ export class Tab {
           // A response without a request entry keeps its URL, so the bytes it carries still name their route.
           this.unmatchedResponses.set(message.params.requestId, {
             type: message.params.type ?? null,
-            url: message.params.response.url,
+            url: redactTokenQuery(message.params.response.url),
           });
         }
         return;
@@ -566,7 +581,7 @@ export class Tab {
         // The main frame's new document has committed: the requests of the document it replaces end with it.
         if (!message.params.frame.parentId) {
           this.endReplacedRequests(message.params.frame.loaderId);
-          this.navigations.push({ at, url: message.params.frame.url });
+          this.navigations.push({ at, url: redactTokenQuery(message.params.frame.url) });
         }
         return;
       }
@@ -581,7 +596,7 @@ export class Tab {
         return;
       }
       case 'Network.webSocketCreated':
-        this.sockets.push({ at, url: message.params.url, requestId: message.params.requestId });
+        this.sockets.push({ at, url: redactTokenQuery(message.params.url), requestId: message.params.requestId });
         return;
       case 'Network.webSocketWillSendHandshakeRequest':
         this.handshakeSends.push({ at, requestId: message.params.requestId });
@@ -678,6 +693,13 @@ export class Tabs {
   #origin;
   #cdn;
   #tabs = [];
+  // ENABLE_WORKER_TRANSFER_RECORD: whether the worker lifecycle is kept. Off, the browser sends no
+  // ServiceWorker command and keeps no lifecycle entry.
+  #recordWorkers;
+  // The worker lifecycle entries since attach, {at, event}, oldest first; and the versions whose first status is seen.
+  #lifecycle = [];
+  #seenVersionEvents = new Set();
+  #workerTargets = 0;
   // The origin's service worker targets, which the browser attaches to as they start. Their network events go to one
   // record, so a trace can name the requests a worker sent for the page.
   #worker = new Tab(SERVICE_WORKER_RECORD, null, () => this.recordContext());
@@ -689,15 +711,19 @@ export class Tabs {
   // `origin` is the TLS front's https origin; the page and its socket live there. `cdn` says where the CDN files come
   // from: `local` answers them in the browser from the assets, so they never cross the link; `link` lets the browser
   // fetch them, through the proxy, from the CDN stand-in.
-  constructor({ browser, assets, accessKey, origin, cdn }) {
+  constructor({ browser, assets, accessKey, origin, cdn, enableWorkerTransferRecord = false }) {
     if (cdn !== 'local' && cdn !== 'link') {
       throw new Error(`cdn must be local or link, got ${cdn}`);
+    }
+    if (typeof enableWorkerTransferRecord !== 'boolean') {
+      throw new Error(`enableWorkerTransferRecord must be a boolean, got ${enableWorkerTransferRecord}`);
     }
     this.#browser = browser;
     this.#assets = assets;
     this.#accessKey = accessKey;
     this.#origin = origin;
     this.#cdn = cdn;
+    this.#recordWorkers = enableWorkerTransferRecord;
     // A bench close ends the browser before this call answers, and the discovery has no later use then. Any other
     // failure is re-raised, so it stays unhandled and fails the run.
     browser.send('Target.setDiscoverTargets', { discover: true }).catch((error) => {
@@ -707,9 +733,22 @@ export class Tabs {
       }
       throw error;
     });
+    if (enableWorkerTransferRecord) {
+      // The worker's install and activate events are sent once this domain is enabled on the browser session.
+      browser.send('ServiceWorker.enable').catch((error) => {
+        if (error instanceof BrowserTeardownError) {
+          console.warn('ServiceWorker.enable closed during the bench teardown');
+          return;
+        }
+        throw error;
+      });
+    }
     browser.onMessage((message) => {
       if (message.method === 'Target.targetCreated' && message.params.targetInfo.type === 'service_worker' &&
           message.params.targetInfo.url.startsWith(this.#origin)) {
+        if (this.#recordWorkers) {
+          this.#noteWorkerTarget();
+        }
         const { targetId } = message.params.targetInfo;
         browser.send('Target.attachToTarget', { targetId, flatten: true })
           .then(({ sessionId }) => {
@@ -734,6 +773,9 @@ export class Tabs {
         return;
       }
       if (!message.sessionId) {
+        if (this.#recordWorkers) {
+          this.#noteLifecycle(message);
+        }
         return;
       }
       const tab = this.#tabs.find((candidate) => candidate.page.sessionId === message.sessionId);
@@ -757,7 +799,32 @@ export class Tabs {
   // browser fetches them over the link, so they take no harness class.
   recordContext() {
     const assets = this.#cdn === 'local' ? this.#assets : new Map();
-    return { sources: [...this.#tabs, this.#worker, this.#other], origin: this.#origin, assets };
+    return {
+      sources: [...this.#tabs, this.#worker, this.#other],
+      origin: this.#origin,
+      assets,
+      lifecycle: this.#lifecycle,
+    };
+  }
+
+  // A second service_worker target of the origin is a restart of the worker, as worker-records.mjs names it.
+  #noteWorkerTarget() {
+    this.#workerTargets += 1;
+    if (this.#workerTargets > 1) {
+      this.#lifecycle.push({ at: Date.now(), event: 'worker-restart' });
+    }
+  }
+
+  // Keeps the first event of each worker version's install and activate, from a browser-session message.
+  #noteLifecycle(message) {
+    const at = Date.now();
+    for (const { versionId, event } of lifecycleOf(message)) {
+      const key = `${versionId} ${event}`;
+      if (!this.#seenVersionEvents.has(key)) {
+        this.#seenVersionEvents.add(key);
+        this.#lifecycle.push({ at, event });
+      }
+    }
   }
 
   // The service worker requests of this browser, as Tab.traceFrom lists a tab's requests.

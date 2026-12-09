@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { DESKTOP, TOUCH } from './ux-input-profile-expected.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
 import { CATCH_UP_MARKER, cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
-import { KEY, gatedServer, originOf, pageServer } from './ux-shot-fixture.mjs';
+import { KEY, MOTION_PAGE, gatedServer, originOf, pageServer } from './ux-shot-fixture.mjs';
 import { evaluate, launchChrome, launchChromeOnProfile, pinnedBrowser, shootView } from './ux-shot.mjs';
 
 // Read at load: without the pinned Chrome the file throws here, before any case starts, so no case runs or passes.
@@ -28,10 +28,10 @@ function pngDimensions(png) {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
-// Runs BODY with the pinned Chrome and the gate's server, and closes both when BODY ends or when the browser does not
-// start. A listening server would keep the test process alive, so it closes on every path.
-async function withPinnedChrome(body) {
-  const server = await gatedServer();
+// Runs BODY with the pinned Chrome and the gate's server, which serves PAGE when a caller names one. Both close on
+// every path, when BODY ends or when the browser does not start. A listening server would keep the test process alive.
+async function withPinnedChrome(body, page) {
+  const server = await gatedServer(page);
   try {
     const browser = await launchChrome(PINNED_BROWSER);
     try {
@@ -69,6 +69,21 @@ test('the pinned Chrome gives the desktop size its fine pointer after the touch 
   );
   assert.deepEqual(captures.map((capture) => capture.readings), [TOUCH, DESKTOP]);
 }));
+
+// The same-commit control: the chat page in motion, captured twice at each window size. The freeze holds the spinner,
+// the pulse, the transition and the caret still, so each size's pair of PNGs is identical.
+test('two captures of a page in motion are identical at every window size', {
+  timeout: 300000,
+}, () => withPinnedChrome(async (browser, origin) => {
+  const view = `${origin}/?session=s1`;
+  const first = await shootView(() => browser.openPage({ origin, key: KEY }), view, WINDOW_SIZES);
+  const second = await shootView(() => browser.openPage({ origin, key: KEY }), view, WINDOW_SIZES);
+  assert.equal(first.length, WINDOW_SIZES.length);
+  first.forEach((capture, index) => {
+    const { width, height } = capture.size;
+    assert.ok(capture.png.equals(second[index].png), `the pair at ${width}x${height} differs`);
+  });
+}, MOTION_PAGE));
 
 // The first-screen fixtures run with a 3 s bound and a 1 s quiet window, so each case takes seconds, not the
 // production 30 s. judge() takes the bound and the window as arguments, so the cases use the same rule.

@@ -13,6 +13,11 @@
 // 200, a keyless request to the view must answer 401, and the page must show neither the access-key login page nor the
 // app's access-key prompt. live-shot.mjs runs its capture as a script, so this module keeps its own copy of the gate.
 //
+// Each capture freezes the page first, so two captures of one commit match: reduced motion is emulated, every CSS
+// animation and transition ends at its final state, the caret is hidden, and native audio controls are hidden with
+// their boxes kept, all without changing the app's code or CSS. ux-freeze.mjs holds the freeze, which runs after the
+// page's check and before its capture.
+//
 // Each PNG is written as <out prefix>-<WIDTH>x<HEIGHT>.png. The command exits 0 when every size passes, 1 when a size
 // fails (the message names the view, the size and the reason), and 2 on a usage error.
 
@@ -22,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { freezePage } from './ux-freeze.mjs';
 import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
 
 // The pause after a view's load, so the app's own scripts draw the page before the check and the capture.
@@ -318,6 +324,7 @@ async function shootSize(openPageFor, size, url, settleMs) {
     await sleep(settleMs);
     const readings = await checkInputProfile(page.send, size);
     refuseNonAppPage(status, await renderedPageFacts(page.send), await gateProbeStatus(url));
+    await freezePage(page.send);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     const png = Buffer.from(data, 'base64');
     const dimensions = pngSize(png);

@@ -221,9 +221,11 @@ Every capture and click runs under the input profile of its window size, which `
 a desktop size reports a fine pointer that hovers, and a touch size reports touch with no hover. A driver starts its
 browser with `INPUT_BROWSER_ARGS` from that module, and it checks each size's profile on the loaded page before its
 first capture at that size. A page whose hover and pointer answers differ from the profile is not captured. The kit's
-screenshot driver makes this check for every view it captures. A driver that reuses one page for several sizes applies
-each size's profile on that page: `applyInputProfile` reloads the page when a desktop size follows a touch size, so
-the check and the capture at that size run on the new document, and the page state from earlier sizes is gone.
+screenshot driver makes this check for every view it captures. Before each capture, a driver calls `freezePage(send)`
+from `dev/improve/ux-freeze.mjs` after that check, as the kit's screenshot driver does, so two captures of one commit
+match. A driver that reuses one page for several sizes applies each size's profile on that page: `applyInputProfile`
+reloads the page when a desktop size follows a touch size, so the check and the capture at that size run on the new
+document, and the page state from earlier sizes is gone.
 
 Every click a driver makes goes through the click helper, `dev/improve/ux-click-target.mjs` (`clickTarget`). The helper
 resolves the control's selector at the moment of each click, so a click never lands on a position that an earlier load

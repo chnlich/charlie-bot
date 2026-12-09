@@ -58,9 +58,17 @@ class FakePage {
     this.honorsTouch = honorsTouch;
     this.viewport = null;
     this.touch = false;
+    this.methods = [];
     this.context = vm.createContext({
       matchMedia: (query) => ({ matches: this.matches(query) }),
-      document: { readyState: 'complete', getElementById: () => null, querySelector: () => null },
+      document: {
+        readyState: 'complete',
+        getElementById: () => null,
+        querySelector: () => null,
+        createElement: () => ({}),
+        documentElement: { appendChild: () => {} },
+        getAnimations: () => [],
+      },
     });
   }
 
@@ -70,7 +78,10 @@ class FakePage {
   }
 
   async send(method, params = {}) {
+    this.methods.push(method);
     switch (method) {
+      case 'Emulation.setEmulatedMedia':
+        return {};
       case 'Emulation.setDeviceMetricsOverride':
         this.viewport = { width: params.width, height: params.height, mobile: params.mobile };
         return {};
@@ -142,6 +153,9 @@ test('each window size captures under its own profile, and each capture is that 
       const size = WINDOW_SIZES[index];
       assert.deepEqual(page.viewport, { width: size.width, height: size.height, mobile: size.touch });
       assert.equal(page.touch, size.touch, JSON.stringify(size));
+      // The freeze runs before each capture, so the capture at this size shows the frozen page.
+      const frozen = page.methods.indexOf('Emulation.setEmulatedMedia');
+      assert.ok(frozen !== -1 && frozen < page.methods.indexOf('Page.captureScreenshot'), JSON.stringify(size));
     });
   } finally {
     server.close();

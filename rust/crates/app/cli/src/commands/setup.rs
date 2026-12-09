@@ -3,12 +3,15 @@
 //! the home block reports what exists and what it would create, and each step runs in its dry form.
 
 use std::ffi::OsString;
+use std::path::Path;
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::home;
 use charliebot_core::home_init;
 use charliebot_core::repo_root;
+use charliebot_core::repo_root::RepoRoot;
 use clap::Parser;
 
 #[derive(Parser)]
@@ -34,7 +37,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 /// message on stderr.
 fn run(dry_run: bool) -> Result<(), String> {
   let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
-  let repo = repo_root::RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let home_dir = home::charliebot_home_dir().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;
 
@@ -54,11 +57,7 @@ fn run(dry_run: bool) -> Result<(), String> {
 /// In a dry run nothing is written and an absent item reads `would-create`; otherwise the run created each item
 /// that did not exist before. The memory store creates its own scaffold at first use, so setup leaves the
 /// memory directory alone.
-fn provision_home(
-  cfg: &charliebot_core::config::CharlieBotConfig,
-  repo: &std::path::Path,
-  dry_run: bool,
-) -> Result<(), String> {
+fn provision_home(cfg: &CharlieBotConfig, repo: &Path, dry_run: bool) -> Result<(), String> {
   println!("==> Provisioning {}", home::DISPLAY_HOME);
   let home_items = [
     ("dir", home::display_dir(""), cfg.charliebot_home.clone()),

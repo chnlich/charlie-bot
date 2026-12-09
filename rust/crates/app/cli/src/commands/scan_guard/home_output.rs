@@ -1,6 +1,7 @@
 //! Refuses new non-hidden home-directory entries named by guarded tool calls.
 
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 use charliebot_core::event_types;
 use charliebot_core::paths;
@@ -49,10 +50,10 @@ fn check_file(path: &str, cwd: Option<&str>, home: &str) -> Result<Option<String
   }
   let cwd = cwd.ok_or_else(|| "file hook input must include a string cwd for a relative path".to_string())?;
   let absolute = Path::new(cwd).join(path);
-  let mut normalized = std::path::PathBuf::new();
+  let mut normalized = PathBuf::new();
   for component in absolute.components() {
     match component {
-      std::path::Component::ParentDir => {
+      Component::ParentDir => {
         normalized.pop();
       }
       component => normalized.push(component.as_os_str()),
@@ -148,7 +149,7 @@ fn check_path(path: &str, home: &str, dynamic_segment: bool) -> Result<Option<St
   let target = Path::new(home).join(first);
   match target.symlink_metadata() {
     Ok(_) => Ok(None),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(format!(
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(format!(
       "Refused home path {path}: put disposable files in /tmp, files kept for a few days in \
        ~/scripts/<YYYYMMDD>_<slug>/, and long-term files in the session directory."
     ))),

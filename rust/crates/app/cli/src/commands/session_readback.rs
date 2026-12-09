@@ -2,6 +2,7 @@
 //! own chat log whether the request's fact was written. A missing log proves nothing, and a read error stops the
 //! readback, naming the file and the physical line: a readback that skipped the line could report the wrong answer.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
@@ -112,7 +113,7 @@ pub(super) fn find_local_task_reparent(
 fn open_live_log(events_path: &Path) -> Result<Option<LogLines>, CliExit> {
   match chat_events::read_chat_lines(events_path, LineRule::PerLine) {
     Ok(lines) => Ok(Some(lines)),
-    Err(LogReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(LogReadError::Io(error)) => Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
     Err(error @ LogReadError::Line { .. }) => Err(CliExit::error(error.to_string())),
   }

@@ -5,8 +5,8 @@
 //! calling tool call's cgroup. The parent reads the same file back after the spawn. A placement that cannot be written
 //! or read back is an error, and the caller starts nothing.
 
-use std::ffi::CString;
-use std::io;
+use std::ffi::{CStr, CString};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -29,14 +29,14 @@ pub fn procs_from_env() -> io::Result<PathBuf> {
 
 /// The C string of the `cgroup.procs` path, built before the fork so the pre-exec step allocates nothing.
 pub fn procs_cstring(procs: &Path) -> io::Result<CString> {
-  CString::new(procs.as_os_str().as_bytes()).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+  CString::new(procs.as_os_str().as_bytes()).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
 /// Child side, between fork and exec: move the calling process into the cgroup whose `cgroup.procs` is `procs`.
 ///
 /// Only syscalls run here, with no allocation, because the forked child of a multithreaded parent may use only
 /// async-signal-safe calls.
-pub fn move_self_before_exec(procs: &std::ffi::CStr) -> io::Result<()> {
+pub fn move_self_before_exec(procs: &CStr) -> io::Result<()> {
   let fd = open(procs, OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
   let mut digits = [0u8; 12];
   let mut start = digits.len();

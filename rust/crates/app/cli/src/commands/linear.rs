@@ -4,6 +4,7 @@ mod graphql_lex;
 mod subtree_language;
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +22,7 @@ use clap::{Args, Parser, Subcommand};
 use comment_guard::PendingCommentGuard;
 use serde_json::{Value, json};
 use subtree_language::LinearLanguage;
+use tokio::runtime::Builder;
 
 const GRAPHQL_ENDPOINT: &str = "https://api.linear.app/graphql";
 /// How long an identical `commentCreate` on the same issue is refused, blocking double-posts within one shell
@@ -71,7 +73,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 fn read_request(file: Option<&Path>) -> Result<Vec<u8>, CliExit> {
   let mut body = Vec::new();
   match file {
-    Some(path) => std::fs::File::open(path)
+    Some(path) => File::open(path)
       .and_then(|mut input| input.read_to_end(&mut body))
       .map_err(|_| CliExit::usage("could not read the request body"))?,
     None => std::io::stdin().read_to_end(&mut body).map_err(|_| CliExit::usage("could not read the request body"))?,
@@ -117,7 +119,7 @@ fn execute_graphql_with_window(
   }
   let api_key = read_api_key(home)?;
   let comment_guard = PendingCommentGuard::acquire(&request_value, home, dedup_window)?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| response_failure(None, "request failed", Some(&error), &api_key))?;

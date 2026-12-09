@@ -1,10 +1,10 @@
-//! The query parameters of the `/api/git` routes. A missing required name, a value outside the allowed literals,
-//! or a value that is not a boolean is one 422 entry. A handler collects its entries in declaration
-//! order and answers them together.
+//! The query parameters of the `/api/git` routes. A handler reads them in declaration order, and the first missing
+//! or invalid one answers 422 at its `["query", name]`.
 
 use std::collections::HashMap;
 
-use charliebot_compat::validation::{self, FieldError, Source};
+use axum::response::Response;
+use charliebot_compat::extract::{Flag, QueryParam, missing_query, query_choice, query_int};
 
 /// The decoded query string. A name that repeats keeps its last value.
 pub(crate) type Params = HashMap<String, String>;
@@ -72,8 +72,8 @@ impl Side {
 }
 
 /// A required text parameter.
-pub(crate) fn text(params: &Params, name: &str) -> Result<String, FieldError> {
-  params.get(name).cloned().ok_or_else(|| validation::missing(Source::Query, name))
+pub(crate) fn text(params: &Params, name: &str) -> Result<String, Box<Response>> {
+  QueryParam::<String>::required(params, name).map(|param| param.0)
 }
 
 /// An optional text parameter: `None` when the name is absent. An empty value is present.
@@ -86,19 +86,13 @@ pub(crate) fn one_of(
   params: &Params,
   name: &str,
   choices: &'static [&'static str],
-) -> Result<&'static str, FieldError> {
-  match params.get(name) {
-    Some(value) => validation::parse_literal(Source::Query, name, value, choices).map_err(|error| *error),
-    None => Err(validation::missing(Source::Query, name)),
-  }
+) -> Result<&'static str, Box<Response>> {
+  query_choice(params, name, choices)?.ok_or_else(|| missing_query(name))
 }
 
 /// An `int` parameter, at least `ge`.
-pub(crate) fn uint(params: &Params, name: &str, ge: i64) -> Result<i64, FieldError> {
-  match params.get(name) {
-    Some(text) => validation::parse_int(Source::Query, name, text, Some(ge), None).map_err(|error| *error),
-    None => Err(validation::missing(Source::Query, name)),
-  }
+pub(crate) fn uint(params: &Params, name: &str, ge: i64) -> Result<i64, Box<Response>> {
+  query_int(params, name, Some(ge), None)?.ok_or_else(|| missing_query(name))
 }
 
 /// A `Literal[...]` parameter with its default when absent.
@@ -107,28 +101,11 @@ pub(crate) fn literal(
   name: &str,
   default: &'static str,
   choices: &'static [&'static str],
-) -> Result<&'static str, FieldError> {
-  match params.get(name) {
-    Some(value) => validation::parse_literal(Source::Query, name, value, choices).map_err(|error| *error),
-    None => Ok(default),
-  }
+) -> Result<&'static str, Box<Response>> {
+  Ok(query_choice(params, name, choices)?.unwrap_or(default))
 }
 
 /// A `bool` parameter with its default when absent.
-pub(crate) fn flag(params: &Params, name: &str, default: bool) -> Result<bool, FieldError> {
-  match params.get(name) {
-    Some(value) => validation::parse_bool(Source::Query, name, value).map_err(|error| *error),
-    None => Ok(default),
-  }
-}
-
-/// A parameter's value when it parsed, with its error appended to `errors` when it did not.
-pub(crate) fn take<T>(outcome: Result<T, FieldError>, errors: &mut Vec<FieldError>) -> Option<T> {
-  match outcome {
-    Ok(value) => Some(value),
-    Err(error) => {
-      errors.push(error);
-      None
-    }
-  }
+pub(crate) fn flag(params: &Params, name: &str, default: bool) -> Result<bool, Box<Response>> {
+  Ok(QueryParam::<Flag>::optional(params, name)?.map_or(default, |param| param.0.0))
 }

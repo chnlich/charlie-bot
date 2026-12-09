@@ -3,22 +3,19 @@
 use std::io;
 use std::sync::Arc;
 
-use anyhow::anyhow;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use charliebot_compat::request_body::{self};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::colleague_gate::guard_agent_work;
 use charliebot_registry::context::FeatureContext;
-use charliebot_store::trigger_files::{
-  EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus, WatchTarget,
-};
+use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 use charliebot_tasks::completion::PendingTriggerCancel;
 use serde_json::{Map, Value, json};
@@ -60,83 +57,27 @@ pub(super) fn trigger_store_error(error: anyhow::Error) -> StoreError {
   StoreError::new(format!("{error:#}"))
 }
 
-/// The schedule request the body model's validated fields name, in the model's declaration order.
-pub(super) fn schedule_request(payload: &Value) -> anyhow::Result<ScheduleTriggerRequest> {
-  Ok(ScheduleTriggerRequest {
-    session_id: payload["session_id"].as_str().expect("validated string field").to_string(),
-    delay_seconds: integer_field(payload, DELAY_SECONDS_FIELD)?,
-    message: payload["message"].as_str().expect("validated string field").to_string(),
-    watch_targets: match payload.get(WATCH_TARGETS_FIELD) {
-      None | Some(Value::Null) => None,
-      Some(Value::Array(items)) => Some(items.iter().map(watch_target).collect::<anyhow::Result<_>>()?),
-      other => unreachable!("validated watch targets are null or a list, not {other:?}"),
-    },
-  })
-}
-
-/// One watched target from a validated member of the tagged union.
-pub(super) fn watch_target(value: &Value) -> anyhow::Result<WatchTarget> {
-  Ok(match value["kind"].as_str().expect("validated tag") {
-    LOCAL_PID_KIND => WatchTarget::LocalPid {
-      pid: integer_field(value, "pid")?,
-      exit_file: optional_string(value, EXIT_FILE_FIELD),
-      log: optional_string(value, "log"),
-    },
-    REMOTE_PID_KIND => WatchTarget::RemotePid {
-      host: value["host"].as_str().expect("validated string field").to_string(),
-      pid: integer_field(value, "pid")?,
-      exit_file: optional_string(value, EXIT_FILE_FIELD),
-      log: optional_string(value, "log"),
-    },
-    SLURM_JOB_KIND => {
-      WatchTarget::SlurmJob { host: optional_string(value, "host"), job_id: integer_field(value, JOB_ID_FIELD)? }
-    }
-    other => unreachable!("validated watch target kind {other}"),
-  })
-}
-
-/// A validated integer field as the 64-bit field it is stored in. The validator reads any integer up to `u64::MAX`.
-/// A value past `i64::MAX` has no stored form.
-pub(super) fn integer_field(value: &Value, field: &str) -> anyhow::Result<i64> {
-  value[field].as_i64().ok_or_else(|| anyhow!("{field} {} is past the 64-bit integer range", value[field]))
-}
-
-/// An optional validated string field: null and absent are both `None`.
-pub(super) fn optional_string(value: &Value, field: &str) -> Option<String> {
-  match &value[field] {
-    Value::Null => None,
-    Value::String(text) => Some(text.clone()),
-    other => unreachable!("validated string field {field} is null or a string, not {other:?}"),
-  }
-}
-
 pub(super) async fn schedule_trigger(
   State(features): State<Arc<FeatureContext>>,
   request: axum::http::Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
     return refusal;
   }
-  let payload = match body.validate(&SCHEDULE_TRIGGER_BODY) {
-    Ok(Some(payload)) => payload,
-    Ok(None) => unreachable!("a required request body validates to an object"),
+  let ValidatedJson(request) = match ValidatedJson::<ScheduleTriggerRequest>::from_json(json) {
+    Ok(request) => request,
     Err(response) => return *response,
   };
-  let session_id = payload["session_id"].as_str().expect("validated string field");
-  match features.store.get_session(session_id).await {
+  match features.store.get_session(&request.session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   }
-  let request = match schedule_request(&payload) {
-    Ok(request) => request,
-    Err(error) => return responses::internal_error("OverflowError", error.to_string()),
-  };
   let watched = request.watch_targets.as_ref().is_some_and(|targets| !targets.is_empty());
   if let Some(detail) = wait_limits::delay_refusal(request.delay_seconds, watched) {
     return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({ "detail": detail }));

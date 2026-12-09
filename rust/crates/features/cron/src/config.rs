@@ -1,6 +1,5 @@
 //! Scheduled-task request and file models.
 
-use charliebot_compat::request_body::{BodyModel, Field, FieldType};
 use charliebot_core::config::{CharlieBotConfig, HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use serde::{Deserialize, Serialize};
 
@@ -222,31 +221,43 @@ fn default_true() -> bool {
   true
 }
 
-const CREATE_FIELDS: &[Field] = &[
-  Field::required("name", FieldType::String),
-  Field::required("cron", FieldType::String),
-  Field::optional("prompt_file", FieldType::NullableString),
-  Field::optional("repo", FieldType::NullableString),
-  Field::optional("timezone", FieldType::String),
-  Field::optional("enabled", FieldType::Boolean),
-  Field::optional("allow_failure", FieldType::Boolean),
-  Field::optional("session_id", FieldType::NullableString),
-  Field::optional("mode", FieldType::NullableLiteral(&["master", "worker"])),
-];
+charliebot_compat::choices!(CronMode = &["master", "worker"]);
 
-/// The HTTP create-field model; unknown extra keys are ignored.
-pub const CREATE_MODEL: BodyModel = BodyModel::required(CREATE_FIELDS);
+/// The HTTP create body. Its fields are the task file's keys, except `name`, which names the file. Keys that the body
+/// omits stay absent from the file, and the file takes the defaults set in `create_file_body`.
+#[derive(Deserialize, Serialize)]
+pub struct CreateBody {
+  #[serde(skip_serializing)]
+  pub name: String,
+  pub cron: String,
+  pub prompt_file: Option<String>,
+  pub repo: Option<String>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub timezone: Option<String>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub enabled: Option<bool>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub allow_failure: Option<bool>,
+  pub session_id: Option<String>,
+  #[serde(default, deserialize_with = "CronMode::nullable")]
+  pub mode: Option<String>,
+}
 
-/// The patch body model; omitted and nullable values remain distinguishable in the validated object.
-pub const UPDATE_MODEL: BodyModel = BodyModel::required(&[
-  Field::optional("cron", FieldType::NullableString),
-  Field::optional("prompt_file", FieldType::NullableString),
-  Field::optional("repo", FieldType::NullableString),
-  Field::optional("timezone", FieldType::NullableString),
-  Field::optional("enabled", FieldType::Boolean),
-  Field::optional("allow_failure", FieldType::Boolean),
-  Field::optional("session_id", FieldType::NullableString),
-]);
+/// The PATCH body. A sent `cron`, `prompt_file`, `timezone`, `enabled` or `allow_failure` replaces the task's value,
+/// and a null leaves it. A `repo` of "" clears it. A `session_id` that is sent as null or "" clears the binding.
+#[derive(Deserialize)]
+pub struct UpdateBody {
+  pub cron: Option<String>,
+  pub prompt_file: Option<String>,
+  pub repo: Option<String>,
+  pub timezone: Option<String>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub enabled: Option<bool>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub allow_failure: Option<bool>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::present")]
+  pub session_id: Option<Option<String>>,
+}
 
 /// The task file model for one resolved mapping, named by the file stem and checked by [`validate_task`].
 pub fn task_from_value(name: &str, value: serde_json::Value) -> Result<ScheduledTaskConfig, String> {

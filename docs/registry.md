@@ -318,23 +318,23 @@ identity. `CallerIdentity` exposes `is_operator()`, `session_id()` and `claims()
 maps refusal variants to their HTTP status and detail, conflicts include their message and blockers, and failures use
 the ordinary unhandled-exception response. Every task-error answer from a route uses this function.
 
-`request_body::read(&headers, body).await` reads a route's body before its dependencies. It decodes only
-`application/json` and `application/*+json` bodies through `json_loads`; other
-content types stay raw bytes. After the dependencies succeed, `RequestBody::validate(&model)` checks the body model
-and returns its declared fields. A handler keeps that order:
+A route reads its JSON body with `charliebot_compat::extract`. `extract::read_json(&headers, body).await` reads the bytes
+before the route's dependencies run: an `application/json` or `application/*+json` body parses to a `serde_json::Value`,
+and any other content type reads as `None`. After the dependencies succeed, `ValidatedJson::<T>::from_json(json)` checks
+the parsed value against the route's request struct `T`. A handler keeps that order:
 
 ```rust
 async fn update(request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   let session = match require_session(&parts).await {
     Ok(session) => session,
     Err(response) => return response,
   };
-  let model = match body.validate(&SESSION_BODY) {
+  let ValidatedJson(model) = match ValidatedJson::<SessionBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -342,35 +342,16 @@ async fn update(request: Request<Body>) -> Response {
 }
 ```
 
-`form_body::read(&headers, body).await` streams multipart file parts to temporary files before route dependencies run.
-After the dependencies succeed, `FormBody::validate(&model)` checks required and typed `File` and `Form` fields in
-declaration order. A handler then reads the parsed values:
+A refused body answers 422 with `{"detail": [{"type", "loc", "msg"}]}` holding the first failure. A missing field is
+`missing`. An undeclared key is `extra_forbidden` when the struct carries `#[serde(deny_unknown_fields)]`, and it is
+ignored otherwise. Any other failure is `value_error` with serde's text. `loc` is `["body", ...path]`. A field's bound
+or choice is a `deserialize_with` helper on the field, such as `extract::between_non_null::<MIN, MAX, _>` or
+`Mode::text`, and a model-level check is a method the handler calls after `from_json`.
 
-```rust
-async fn upload(request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let form = match form_body::read(&parts.headers, stream).await {
-    Ok(form) => form,
-    Err(response) => return *response,
-  };
-  let session = match require_session(&parts).await {
-    Ok(session) => session,
-    Err(response) => return response,
-  };
-  if let Err(response) = form.validate(&UPLOAD_FORM) {
-    return *response;
-  }
-  let file = form.file("file").expect("the required file field validated");
-  save_upload(session, file).await
-}
-```
-
-A model forbids extra keys with `BodyModel::required(FIELDS).forbid_extra()`. Each `Field`
-declares its bounds as builders: `ge`, `gt` and `le` on an `Integer`, `NullableInteger` or `NullableFloat` field,
-with a `Bound::Int` or `Bound::Float` bound, and `min_length` and `max_length` on a `String` or `StringList` field. `validate` reports the
-pinned validation errors for the body, in a fixed order: the declared fields in declaration order, then
-the forbidden keys in input order. A route takes these errors from `validate` and does not re-derive them. The module
-doc of `charliebot_compat::request_body` gives the order in full.
+`extract::read_form(request).await` reads a multipart body. Its file parts stream to temporary files before the
+route's dependencies run. `Form::required_file`, `Form::required_text`, `Form::file` and `Form::text` then read the
+parsed fields. A route reads query parameters with `QueryParam::<T>::required` or `optional`, which answer 422 at
+`["query", name]` for an absent or unparseable value.
 
 ## The typed startup state
 

@@ -11,3 +11,6 @@ pub const TEXT: &str = "text";
 
 /// The field carrying a read request's page size.
 pub const LIMIT: &str = "limit";
+
+/// The field carrying the client's own timestamp for a telemetry or voice request.
+pub const CLIENT_TS: &str = "client_ts";

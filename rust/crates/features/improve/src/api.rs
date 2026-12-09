@@ -10,9 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_agents::backend_pool;
-use charliebot_compat::request_body::{
-  self, BodyModel, Field, FieldType, flag_field, integer_field, optional_text_field_ref, text_field,
-};
+use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
@@ -25,62 +23,44 @@ use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::recovery;
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::LOG_TARGET;
 use crate::command::{self, ImproveLoopAlreadyRunningError, ImproveState, LoopStatus, Reservation};
 use crate::sequence::{self, LoopSpec, run_improve_sequence};
 use crate::wire;
 
-/// The `ImproveRequest` fields in the model's declaration order, which fixes the order of its 422 errors.
-const IMPROVE_FIELDS: &[Field] = &[
-  Field::required(wire::SESSION_ID, FieldType::String),
-  Field::required(wire::REPO_PATH_FIELD, FieldType::String),
-  Field::required(wire::BASE_BRANCH_FIELD, FieldType::String),
-  Field::optional(wire::BACKEND, FieldType::NullableString),
-  Field::optional(wire::ITERATIONS, FieldType::Integer),
-  Field::required(wire::GOAL, FieldType::String),
-  Field::optional(wire::PLAN, FieldType::NullableString),
-  Field::optional(wire::WORK_BRANCH, FieldType::NullableString),
-  Field::optional(wire::MERGE_BACK, FieldType::Boolean),
-];
-const IMPROVE_BODY: BodyModel = BodyModel::required(IMPROVE_FIELDS).forbid_extra();
-const IMPROVE_STOP_FIELDS: &[Field] = &[Field::required(wire::SESSION_ID, FieldType::String)];
-const IMPROVE_STOP_BODY: BodyModel = BodyModel::required(IMPROVE_STOP_FIELDS).forbid_extra();
+/// The iteration count a start request that names none runs.
+const DEFAULT_ITERATIONS: i64 = 3;
 
-/// The validated body of `POST /api/internal/improve`. An absent `iterations` reads as 3, an absent `merge_back` as
-/// false, and the other optional fields as `None`.
+fn default_iterations() -> i64 {
+  DEFAULT_ITERATIONS
+}
+
+/// The body of `POST /api/internal/improve`. An absent `iterations` runs `DEFAULT_ITERATIONS`, and an absent
+/// `merge_back` is false.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImproveRequest {
   session_id: String,
   repo_path: String,
   base_branch: String,
   backend: Option<String>,
+  #[serde(default = "default_iterations")]
   iterations: i64,
   goal: String,
   plan: Option<String>,
   work_branch: Option<String>,
+  #[serde(default)]
   merge_back: bool,
 }
 
-/// The iteration count a start request that names none runs.
-const DEFAULT_ITERATIONS: i64 = 3;
-
-/// The start body, read from the validated fields through the wire names.
-fn improve_request(fields: &Map<String, Value>) -> ImproveRequest {
-  ImproveRequest {
-    session_id: text_field(fields, wire::SESSION_ID),
-    repo_path: text_field(fields, wire::REPO_PATH_FIELD),
-    base_branch: text_field(fields, wire::BASE_BRANCH_FIELD),
-    backend: optional_text_field_ref(fields, wire::BACKEND).map(str::to_string),
-    iterations: match integer_field(fields, wire::ITERATIONS) {
-      Some(value) => i64::try_from(value).expect("a validated iterations fits i64"),
-      None => DEFAULT_ITERATIONS,
-    },
-    goal: text_field(fields, wire::GOAL),
-    plan: optional_text_field_ref(fields, wire::PLAN).map(str::to_string),
-    work_branch: optional_text_field_ref(fields, wire::WORK_BRANCH).map(str::to_string),
-    merge_back: flag_field(fields, wire::MERGE_BACK).unwrap_or(false),
-  }
+/// The body of `POST /api/internal/improve/stop`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImproveStopBody {
+  session_id: String,
 }
 
 /// The improve routes, mounted under the internal API paths.
@@ -113,18 +93,17 @@ async fn start_improve_loop(
   request: axum::http::Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
   if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
     return refusal;
   }
-  let fields = match body.declared_fields(&IMPROVE_BODY) {
-    Ok(fields) => fields,
+  let ValidatedJson(req) = match ValidatedJson::<ImproveRequest>::from_json(json) {
+    Ok(model) => model,
     Err(response) => return *response,
   };
-  let req = improve_request(&fields);
   match features.store.get_session(&req.session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
@@ -278,15 +257,15 @@ fn unix_seconds() -> u64 {
 
 async fn stop_improve(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let fields = match body.declared_fields(&IMPROVE_STOP_BODY) {
-    Ok(fields) => fields,
+  let ValidatedJson(model) = match ValidatedJson::<ImproveStopBody>::from_json(json) {
+    Ok(model) => model,
     Err(response) => return *response,
   };
-  let session_id = text_field(&fields, wire::SESSION_ID);
+  let session_id = model.session_id;
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),

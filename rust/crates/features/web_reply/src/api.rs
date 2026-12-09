@@ -11,14 +11,15 @@ use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::Request;
 use axum::response::Response;
-use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody, text_field};
+use charliebot_compat::choices;
+use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_compat::validation::{self, FieldError, Kind, Loc, Source};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller;
 use charliebot_registry::colleague_gate::{guard_agent_work, refuse_colleague_work};
 use charliebot_tasks::cold_read;
 use http::StatusCode;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::remaining_reminder;
@@ -28,11 +29,11 @@ use crate::status;
 /// `POST /api/internal/web/reply`: records the body's text as the session's web reply.
 pub async fn post_reply(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match ReplyRequest::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<ReplyBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -73,7 +74,7 @@ pub async fn get_dialog(
 ) -> Response {
   let session_id = match session_id_param(&query) {
     Ok(session_id) => session_id,
-    Err(error) => return validation::response(&[*error]),
+    Err(response) => return *response,
   };
   answer(dialog(&features, &session_id).await)
 }
@@ -81,11 +82,11 @@ pub async fn get_dialog(
 /// `POST /api/internal/web/status`: stores the items the body's JSON text names and answers the stored status.
 pub async fn post_status(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match SessionText::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -99,11 +100,11 @@ pub async fn post_status(State(features): State<Arc<FeatureContext>>, request: R
 /// it.
 pub async fn post_status_confirm(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match SessionId::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<SessionIdBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -116,11 +117,11 @@ pub async fn post_status_confirm(State(features): State<Arc<FeatureContext>>, re
 /// `POST /api/internal/web/status/unread`: returns the waiting items that have no matching cold-read event.
 pub async fn post_status_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match SessionText::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -130,11 +131,11 @@ pub async fn post_status_unread(State(features): State<Arc<FeatureContext>>, req
 /// `POST /api/internal/web/reply/unread`: returns whether the reply text has not been cold-read yet.
 pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match SessionText::validate(&body) {
+  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -167,11 +168,11 @@ pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, requ
 /// items of a status set, or the Remaining list. The event it writes is `cold_read_record::record`'s.
 pub async fn post_cold_read_check(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
-  let body = match request_body::read(&parts.headers, stream).await {
-    Ok(body) => body,
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
     Err(response) => return *response,
   };
-  let model = match ColdReadCheck::validate(&body) {
+  let model = match ColdReadCheckBody::validate(json) {
     Ok(model) => model,
     Err(response) => return *response,
   };
@@ -183,7 +184,7 @@ pub async fn post_cold_read_check(State(features): State<Arc<FeatureContext>>, r
     return refusal;
   }
   let run_id = identity.claims().map(|claims| claims.run_id.as_str());
-  answer(dispatch(&features, &model, run_id).await)
+  answer(dispatch(&features, model, run_id).await)
 }
 
 /// `GET /api/internal/web/status?session_id=`: the session's status and its waiting descendants. With the
@@ -194,7 +195,7 @@ pub async fn get_status(
 ) -> Response {
   let session_id = match session_id_param(&query) {
     Ok(session_id) => session_id,
-    Err(error) => return validation::response(&[*error]),
+    Err(response) => return *response,
   };
   if query.contains_key(remaining_reminder::REMINDER_FIELD) {
     return answer(status::read_status_with_reminder(&features, &session_id).await);
@@ -224,130 +225,91 @@ fn answer(result: Result<Value, WebReplyError>) -> Response {
 }
 
 /// The required `session_id` query parameter.
-fn session_id_param(query: &HashMap<String, String>) -> Result<String, Box<FieldError>> {
-  match query.get("session_id") {
-    Some(session_id) => Ok(session_id.clone()),
-    None => Err(Box::new(validation::missing(Source::Query, "session_id"))),
-  }
+fn session_id_param(query: &HashMap<String, String>) -> Result<String, Box<Response>> {
+  QueryParam::<String>::required(query, "session_id").map(|param| param.0)
 }
 
-/// The fields of `WebReplyRequest` in declaration order: the calling session's id, the reply text, and the optional
-/// reason for posting the text past the language check.
-const REPLY_FIELDS: &[Field] = &[
-  Field::required("session_id", FieldType::String),
-  Field::required("text", FieldType::String),
-  Field::optional("keep_language", FieldType::NullableString),
-];
-const REPLY_BODY: BodyModel = BodyModel::required(REPLY_FIELDS).forbid_extra();
+choices!(RecordedName = cold_read::RECORDED_NAMES);
 
-/// The fields of `WebStatusRequest`: the calling session's id and a text, both required strings.
-const SESSION_TEXT_FIELDS: &[Field] =
-  &[Field::required("session_id", FieldType::String), Field::required("text", FieldType::String)];
-const SESSION_TEXT_BODY: BodyModel = BodyModel::required(SESSION_TEXT_FIELDS).forbid_extra();
-
-/// The fields of `WebStatusConfirmRequest`: the calling session's id, a required string.
-const SESSION_ID_FIELDS: &[Field] = &[Field::required("session_id", FieldType::String)];
-const SESSION_ID_BODY: BodyModel = BodyModel::required(SESSION_ID_FIELDS).forbid_extra();
-
-/// The fields of one `ColdReadCheckRequest` in declaration order.
-const COLD_READ_CHECK_FIELDS: &[Field] = &[
-  Field::required("session_id", FieldType::String),
-  Field::required("name", FieldType::Literal(cold_read::RECORDED_NAMES)),
-  Field::required("backend", FieldType::String),
-  Field::optional("text", FieldType::NullableString),
-  Field::optional("item", FieldType::Dictionary),
-  Field::optional("findings", FieldType::StringList),
-  Field::optional("answer", FieldType::NullableString),
-];
-const COLD_READ_CHECK_BODY: BodyModel = BodyModel::required(COLD_READ_CHECK_FIELDS).forbid_extra();
-
-/// The validated body of one `cold_read_check` request.
-struct ColdReadCheck {
+/// The body of `POST /api/internal/web/reply`: the calling session's id, the reply text, and the optional reason for
+/// posting the text past the language check.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyBody {
   session_id: String,
+  text: String,
+  keep_language: Option<String>,
+}
+
+/// The body of `POST /api/internal/web/status` and `POST /api/internal/web/reply/unread`: the calling session's id and
+/// a text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionTextBody {
+  session_id: String,
+  text: String,
+}
+
+/// The body of `POST /api/internal/web/status/confirm`: the calling session's id.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionIdBody {
+  session_id: String,
+}
+
+/// The body of `POST /api/internal/web/cold-read-check`. The name picks the check, and the check decides which of the
+/// optional fields it carries.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColdReadCheckBody {
+  session_id: String,
+  #[serde(deserialize_with = "RecordedName::text")]
   name: String,
   backend: String,
   text: Option<String>,
-  item: Option<Value>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  item: Option<Map<String, Value>>,
+  #[serde(default, deserialize_with = "extract::non_null")]
   findings: Option<Vec<String>>,
   answer: Option<String>,
 }
 
-impl ColdReadCheck {
-  /// Validates the body against `COLD_READ_CHECK_BODY`, then refuses the fields the named check does not carry and
-  /// requires the fields it needs.
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let mut fields = body.declared_fields(&COLD_READ_CHECK_BODY)?;
-    let name = text_field(&fields, "name");
-    let (forbidden, required): (&[&str], &[&str]) = if name == cold_read::REPLY {
-      (&["item"], &["text", "findings"])
-    } else if name == cold_read::REMAINING {
-      (&["item", "findings"], &["text", "answer"])
-    } else {
-      (&["text", "findings"], &["item", "answer"])
+impl ColdReadCheckBody {
+  /// Validates the body's shape, then refuses the field the named check does not carry and requires the fields it
+  /// needs. The first failing field answers 422 at `["body", field]`.
+  fn validate(json: Option<Value>) -> Result<Self, Box<Response>> {
+    let ValidatedJson(body) = ValidatedJson::<Self>::from_json(json)?;
+    let (forbidden, required): (&[&str], &[&str]) = match body.name.as_str() {
+      cold_read::REPLY => (&["item"], &["text", "findings"]),
+      cold_read::REMAINING => (&["item", "findings"], &["text", "answer"]),
+      _ => (&["text", "findings"], &["item", "answer"]),
     };
-    let mut errors = Vec::new();
-    for field in forbidden {
-      if let Some(value) = fields.remove(*field) {
-        errors.push(FieldError {
-          loc: vec![Loc::Field("body".to_string()), Loc::Field((*field).to_string())],
-          input: value,
-          kind: Kind::ExtraForbidden,
-        });
-      }
+    if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
+      let message = "Extra inputs are not permitted".to_string();
+      return Err(extract::unprocessable("extra_forbidden", vec![json!("body"), json!(field)], message));
     }
-    for field in required {
-      if fields.get(*field).is_none_or(Value::is_null) {
-        errors.push(FieldError {
-          loc: vec![Loc::Field("body".to_string()), Loc::Field((*field).to_string())],
-          input: Value::Null,
-          kind: Kind::Missing,
-        });
-      }
+    if let Some(field) = required.iter().copied().find(|field| !body.carries(field)) {
+      let message = "Field required".to_string();
+      return Err(extract::unprocessable("missing", vec![json!("body"), json!(field)], message));
     }
-    if !errors.is_empty() {
-      return Err(Box::new(validation::response(&errors)));
-    }
-    let text = optional_string(&mut fields, "text");
-    let item = fields.remove("item");
-    let findings = match fields.remove("findings") {
-      Some(Value::Array(items)) => Some(
-        items
-          .into_iter()
-          .map(|item| match item {
-            Value::String(text) => text,
-            _ => unreachable!("a validated findings item is a string"),
-          })
-          .collect(),
-      ),
-      Some(Value::Null) | None => None,
-      Some(_) => unreachable!("a validated findings is a list"),
-    };
-    let answer = optional_string(&mut fields, "answer");
-    Ok(Self {
-      session_id: text_field(&fields, "session_id"),
-      name,
-      backend: text_field(&fields, "backend"),
-      text,
-      item,
-      findings,
-      answer,
-    })
+    Ok(body)
   }
-}
 
-/// The string a nullable-string field holds, or `None` when it is absent or null.
-fn optional_string(fields: &mut Map<String, Value>, name: &str) -> Option<String> {
-  match fields.remove(name) {
-    Some(Value::String(text)) => Some(text),
-    Some(Value::Null) | None => None,
-    Some(_) => unreachable!("a validated {name} is a string or null"),
+  /// Whether the body carries the optional field `field`.
+  fn carries(&self, field: &str) -> bool {
+    match field {
+      "text" => self.text.is_some(),
+      "item" => self.item.is_some(),
+      "findings" => self.findings.is_some(),
+      _ => self.answer.is_some(),
+    }
   }
 }
 
 /// Record the check the body names.
 async fn dispatch(
   features: &FeatureContext,
-  model: &ColdReadCheck,
+  model: ColdReadCheckBody,
   run_id: Option<&str>,
 ) -> Result<Value, WebReplyError> {
   match model.name.as_str() {
@@ -378,59 +340,12 @@ async fn dispatch(
         features,
         &model.session_id,
         name,
-        model.item.as_ref().expect("a validated item check carries its item"),
+        &Value::Object(model.item.expect("a validated item check carries its item")),
         &model.backend,
         model.answer.as_deref().expect("a validated item check carries its answer"),
       )
       .await
     }
-  }
-}
-
-/// The validated `WebReplyRequest`.
-struct ReplyRequest {
-  session_id: String,
-  text: String,
-  keep_language: Option<String>,
-}
-
-impl ReplyRequest {
-  /// Validates the body against `REPLY_BODY`, which forbids the keys the model does not declare.
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let mut fields = body.declared_fields(&REPLY_BODY)?;
-    let keep_language = match fields.remove("keep_language") {
-      Some(Value::String(reason)) => Some(reason),
-      Some(Value::Null) | None => None,
-      Some(_) => unreachable!("a validated keep_language is a string or null"),
-    };
-    Ok(Self { session_id: text_field(&fields, "session_id"), text: text_field(&fields, "text"), keep_language })
-  }
-}
-
-/// The validated `WebStatusRequest`.
-struct SessionText {
-  session_id: String,
-  text: String,
-}
-
-impl SessionText {
-  /// Validates the body against `SESSION_TEXT_BODY`, which forbids the keys the model does not declare.
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let fields = body.declared_fields(&SESSION_TEXT_BODY)?;
-    Ok(Self { session_id: text_field(&fields, "session_id"), text: text_field(&fields, "text") })
-  }
-}
-
-/// The validated `WebStatusConfirmRequest`.
-struct SessionId {
-  session_id: String,
-}
-
-impl SessionId {
-  /// Validates the body against `SESSION_ID_BODY`, which forbids the keys the model does not declare.
-  fn validate(body: &RequestBody) -> Result<Self, Box<Response>> {
-    let fields = body.declared_fields(&SESSION_ID_BODY)?;
-    Ok(Self { session_id: text_field(&fields, "session_id") })
   }
 }
 
@@ -480,36 +395,27 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_missing_and_a_mistyped_field_list_in_declaration_order() {
+  async fn a_missing_field_answers_422_at_its_loc() {
     let home = Home::new();
 
-    let (status, detail) = home.send(Method::POST, "/api/internal/web/reply", Some(json!({"text": 5}))).await;
+    let (status, detail) = home.send(Method::POST, "/api/internal/web/reply", Some(json!({"text": "x"}))).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
     assert_eq!(detail["detail"][0]["loc"], json!(["body", "session_id"]));
-    assert_eq!(detail["detail"][1]["type"], "string_type");
-    assert_eq!(detail["detail"][1]["loc"], json!(["body", "text"]));
   }
 
   #[tokio::test]
-  async fn extra_keys_are_reported_alongside_missing_and_mistyped_fields() {
+  async fn a_mistyped_field_answers_422_before_a_later_extra_key() {
     let home = Home::new();
     let body = json!({"text": 5, "extra": 1});
 
     for path in ["/api/internal/web/reply", "/api/internal/web/status"] {
       let (status, detail) = home.send(Method::POST, path, Some(body.clone())).await;
       assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
-      assert_eq!(
-        detail["detail"].as_array().unwrap().iter().map(|error| error["type"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["missing", "string_type", "extra_forbidden"],
-        "{path}"
-      );
-      assert_eq!(
-        detail["detail"].as_array().unwrap().iter().map(|error| error["loc"].clone()).collect::<Vec<_>>(),
-        [json!(["body", "session_id"]), json!(["body", "text"]), json!(["body", "extra"])],
-        "{path}"
-      );
+      assert_eq!(detail["detail"].as_array().unwrap().len(), 1, "{path}");
+      assert_eq!(detail["detail"][0]["type"], "value_error", "{path}");
+      assert_eq!(detail["detail"][0]["loc"], json!(["body", "text"]), "{path}");
     }
   }
 

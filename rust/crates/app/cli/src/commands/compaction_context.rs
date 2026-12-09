@@ -35,7 +35,6 @@ use charliebot_core::config;
 use charliebot_core::event_types::{ASSISTANT, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE};
 use charliebot_core::home;
 use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
-use charliebot_core::json_loads;
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root;
@@ -367,7 +366,7 @@ fn is_env_name(name: &str) -> bool {
 }
 
 fn decode_utf8(bytes: &[u8]) -> Result<String, String> {
-  std::str::from_utf8(bytes).map(str::to_string).map_err(|error| json_loads::utf8_error_text(bytes, &error))
+  std::str::from_utf8(bytes).map(str::to_string).map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------

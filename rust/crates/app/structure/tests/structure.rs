@@ -1067,9 +1067,9 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::pacific::ZONE`, the house time zone.",
   },
   OwnerRow { name: "pid_start", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::PID_START_FIELD`." },
-  OwnerRow { name: "NaN", owner: "infra/core", hint: "Use `charliebot_core::json_loads::NAN`." },
-  OwnerRow { name: "Infinity", owner: "infra/core", hint: "Use `charliebot_core::json_loads::INFINITY`." },
-  OwnerRow { name: "-Infinity", owner: "infra/core", hint: "Use `charliebot_core::json_loads::NEGATIVE_INFINITY`." },
+  OwnerRow { name: "NaN", owner: "infra/core", hint: "Use `charliebot_core::text_repr::NAN`." },
+  OwnerRow { name: "Infinity", owner: "infra/core", hint: "Use `charliebot_core::text_repr::INFINITY`." },
+  OwnerRow { name: "-Infinity", owner: "infra/core", hint: "Use `charliebot_core::text_repr::NEGATIVE_INFINITY`." },
   OwnerRow {
     name: "boot_recovery.json",
     owner: "infra/core",
@@ -1457,8 +1457,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "client_ts",
-    owner: "infra/compat",
-    hint: "Use `charliebot_compat::request_body::CLIENT_TS`; the diag telemetry body and the voice startup body both \
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::fields::CLIENT_TS`; the diag telemetry body and the voice startup body both \
            declare the browser's clock stamp.",
   },
   OwnerRow {
@@ -1550,12 +1550,6 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::headers::FORM_URLENCODED`; the CLI's Google token requests state it, and the \
            multipart form reader selects the urlencoded parser by it.",
-  },
-  OwnerRow {
-    name: "utf-8",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::json_loads::UTF8_CODEC`; the decode-error texts and the multipart form's charset \
-           default read it.",
   },
   OwnerRow {
     name: "read_point_id",
@@ -2325,16 +2319,14 @@ impl FunctionRecord {
 }
 
 /// The codec of a call by its callee path. A serde decoder or encoder is named through `serde_json` or `serde_yaml`,
-/// a text decoder through `json_loads`, and a bare name, or a method name, counts as the name alone.
+/// and a bare name, or a method name, counts as the name alone.
 fn codec_of_call(path: &[String]) -> Option<Codec> {
   let last = path.last()?.as_str();
   let serde = path.iter().any(|segment| segment == "serde_json" || segment == "serde_yaml");
-  let json_loads = path.iter().any(|segment| segment == "json_loads");
   let bare = path.len() == 1;
   match last {
     "lines" | "split_inclusive" | "split_terminator" | "read_until" => Some(Codec::Decode),
     "from_str" | "from_slice" | "from_reader" if serde || bare => Some(Codec::Decode),
-    "loads" | "loads_text" if json_loads || bare => Some(Codec::Decode),
     "json_dumps" => Some(Codec::Encode),
     _ if last.starts_with("to_") && serde => Some(Codec::Encode),
     _ => None,

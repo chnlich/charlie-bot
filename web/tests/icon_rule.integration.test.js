@@ -156,6 +156,10 @@ const EXCEPTIONS = [
     ['"caf\\u{e9} \\u{2014} \\u{4e2d}\\u{6587} \\u{1f600}",', TEST_DATA_REASON],
     ['"\\u{4e2d}<a href=\\"x\\">&\'\\u{1f600}\\\\', TEST_DATA_REASON],
   ]),
+  ...byFile('rust/crates/infra/compat/src/json_bytes.rs', [
+    ['utf16le_with_bom("{\\"a\\":\\"\\u{1F600}\\"}")', TEST_DATA_REASON],
+    ['"{\\"a\\":\\"\\u{1F600}\\"}".as_bytes()', TEST_DATA_REASON],
+  ]),
   ...byFile('rust/crates/infra/core/src/logline.rs', [
     ['\'\\u{1f600}\',', TEST_DATA_REASON],
   ]),

@@ -15,7 +15,7 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use charliebot_compat::routing::get_only;
-use charliebot_compat::{responses, validation};
+use charliebot_compat::{extract, responses};
 use charliebot_core::config::{CharlieBotConfig, PathsConfig, SectionModel};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths;
@@ -60,7 +60,7 @@ pub(crate) fn code_server_enabled(features: &FeatureContext) -> Result<TemplateV
 /// `open_code_server`: the port and the resolved folder, after the code-server on that port is listening.
 async fn open(State(features): State<Arc<FeatureContext>>, Query(query): Query<HashMap<String, String>>) -> Response {
   let Some(folder) = query.get("folder") else {
-    return validation::response(&[validation::missing(validation::Source::Query, "folder")]);
+    return *extract::missing_query("folder");
   };
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,

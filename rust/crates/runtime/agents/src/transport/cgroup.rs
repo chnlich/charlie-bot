@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cgfs::{Cgroup, EntryKind, Hierarchy, LeafSpec};
 use charliebot_core::cgroup::{
-  AGENTS_SLICE, OOM_SCORE_ADJ_FILE_NAME, PROCS_FILE_NAME, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT,
-  SESSION_CGROUP_OOM_SCORE_ADJ, SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir, session_cgroup_name,
-  session_cgroup_path, session_slice_dirs,
+  AGENTS_SLICE, CPU_WEIGHT_FILE_NAME, IO_WEIGHT_FILE_NAME, MEMORY_EVENTS_FILE_NAME, MEMORY_MAX_FILE_NAME,
+  MEMORY_SWAP_MAX_FILE_NAME, OOM_SCORE_ADJ_FILE_NAME, PIDS_MAX_FILE_NAME, PROCS_FILE_NAME,
+  SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT, SESSION_CGROUP_OOM_SCORE_ADJ,
+  SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir, session_cgroup_name, session_cgroup_path, session_slice_dirs,
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
 use charliebot_core::proc_identity;
@@ -76,9 +77,9 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
     io::Error::other(format!("session cgroup slice {AGENTS_SLICE} cannot hold {}: {error}", path.display()))
   })?;
   let limits = [
-    ("memory.max", (config.memory_max_mb * 1024 * 1024).to_string()),
-    ("memory.swap.max", (config.swap_max_mb * 1024 * 1024).to_string()),
-    ("pids.max", if config.tasks_max > 0 { config.tasks_max.to_string() } else { "max".to_string() }),
+    (MEMORY_MAX_FILE_NAME, (config.memory_max_mb * 1024 * 1024).to_string()),
+    (MEMORY_SWAP_MAX_FILE_NAME, (config.swap_max_mb * 1024 * 1024).to_string()),
+    (PIDS_MAX_FILE_NAME, if config.tasks_max > 0 { config.tasks_max.to_string() } else { "max".to_string() }),
   ];
   for (file, value) in limits {
     leaf.control(file)?.write(value).map_err(|error| {
@@ -90,8 +91,8 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
   }
   // `io.weight` names its target: `default` is the cgroup-wide weight the kernel divides per device.
   let weights = [
-    ("cpu.weight", config.enable_cpu_weight.then(|| SESSION_WEIGHT.to_string())),
-    ("io.weight", config.enable_io_weight.then(|| format!("default {SESSION_WEIGHT}"))),
+    (CPU_WEIGHT_FILE_NAME, config.enable_cpu_weight.then(|| SESSION_WEIGHT.to_string())),
+    (IO_WEIGHT_FILE_NAME, config.enable_io_weight.then(|| format!("default {SESSION_WEIGHT}"))),
   ];
   for (file, value) in weights {
     let Some(value) = value else { continue };
@@ -193,7 +194,7 @@ fn is_writable(path: &Path) -> bool {
 pub fn read_memory_events(cgroup_dir: &Path) -> Option<(u64, u64)> {
   let hierarchy = open_hierarchy(cgroup_dir).ok()?;
   let cgroup = hierarchy.root();
-  let events = cgroup.control("memory.events").ok()?.read_kv().ok()?;
+  let events = cgroup.control(MEMORY_EVENTS_FILE_NAME).ok()?.read_kv().ok()?;
   let mut max = None;
   let mut oom_kill = None;
   for (key, value) in events {

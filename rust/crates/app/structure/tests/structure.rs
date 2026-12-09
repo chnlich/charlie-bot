@@ -1099,6 +1099,21 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::OOM_SCORE_ADJ_FILE_NAME` or `SELF_OOM_SCORE_ADJ_PATH`.",
   },
+  OwnerRow { name: "cgroup.kill", owner: "infra/core", hint: "Use `charliebot_core::cgroup::KILL_FILE_NAME`." },
+  OwnerRow {
+    name: "memory.events",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::MEMORY_EVENTS_FILE_NAME`.",
+  },
+  OwnerRow { name: "memory.max", owner: "infra/core", hint: "Use `charliebot_core::cgroup::MEMORY_MAX_FILE_NAME`." },
+  OwnerRow {
+    name: "memory.swap.max",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::MEMORY_SWAP_MAX_FILE_NAME`.",
+  },
+  OwnerRow { name: "pids.max", owner: "infra/core", hint: "Use `charliebot_core::cgroup::PIDS_MAX_FILE_NAME`." },
+  OwnerRow { name: "cpu.weight", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CPU_WEIGHT_FILE_NAME`." },
+  OwnerRow { name: "io.weight", owner: "infra/core", hint: "Use `charliebot_core::cgroup::IO_WEIGHT_FILE_NAME`." },
   OwnerRow {
     name: "session_cgroup_created",
     owner: "infra/core",

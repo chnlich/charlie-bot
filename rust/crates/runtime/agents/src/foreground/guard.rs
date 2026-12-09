@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use charliebot_core::cgroup::PROCS_FILE_NAME;
+use charliebot_core::cgroup::{KILL_FILE_NAME, PROCS_FILE_NAME};
 use charliebot_core::proc_identity;
 use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
@@ -168,7 +168,7 @@ impl GuardHost for CgroupGuardHost {
   }
 
   fn kill_all(&mut self) -> io::Result<()> {
-    fs::write(self.file("cgroup.kill"), "1")
+    fs::write(self.file(KILL_FILE_NAME), "1")
   }
 
   fn populated(&self) -> io::Result<bool> {

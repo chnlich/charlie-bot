@@ -38,8 +38,9 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use charliebot_claude_code::claude_launch;
 use charliebot_cli_common::args::with_infer_long_args;
@@ -463,7 +464,7 @@ fn session_rule_files(run_dir: &Path) -> Result<Vec<String>, CliExit> {
   let path = session_dir.join(SESSION_RULES_FILE_NAME);
   let text = match std::fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(CliExit::usage(format!("could not read {}: {error}", path.display()))),
   };
   let session_base = session_dir.to_string_lossy().into_owned();
@@ -969,7 +970,7 @@ fn read_state(path: &Path) -> Result<BudgetState, CliExit> {
   match std::fs::read(path) {
     Ok(bytes) => serde_json::from_slice(&bytes)
       .map_err(|error| CliExit::usage(format!("could not read {}: {error}", path.display()))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BudgetState::default()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(BudgetState::default()),
     Err(error) => Err(CliExit::usage(format!("could not read {}: {error}", path.display()))),
   }
 }
@@ -984,7 +985,7 @@ fn lock_state(run_dir: &Path) -> Result<ExclusiveLock, CliExit> {
 macro_rules! hook_pattern {
   ($name:ident, $text:expr) => {
     fn $name() -> &'static Regex {
-      static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+      static PATTERN: OnceLock<Regex> = OnceLock::new();
       PATTERN.get_or_init(|| Regex::new($text).expect("the exemption pattern is valid"))
     }
   };

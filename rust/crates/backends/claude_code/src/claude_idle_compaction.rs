@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
+use charliebot_agents::launch_loop::ChildEnvPolicy;
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::model_id;
@@ -21,6 +23,7 @@ use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, json};
 use tokio::sync::watch;
+use tokio::sync::watch::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
@@ -77,7 +80,7 @@ struct Timer {
 /// A running compaction: its id, and its outcome once it ends (None while it runs).
 struct Running {
   id: u64,
-  done: watch::Receiver<Option<Result<(), String>>>,
+  done: Receiver<Option<Result<(), String>>>,
 }
 
 #[derive(Default)]
@@ -296,17 +299,14 @@ pub fn account_for_session(
   option: &BackendOption,
   account_label: Option<&str>,
   default_dir: &Path,
-) -> anyhow::Result<Option<charliebot_core::accounts::ClaudeAccount>> {
+) -> anyhow::Result<Option<ClaudeAccount>> {
   if let Some(account) = claude_accounts::account_by_label(cfg, account_label)? {
     return Ok(Some(account));
   }
   if claude_accounts::is_pooled(option, cfg) {
     return Ok(None);
   }
-  Ok(Some(charliebot_core::accounts::ClaudeAccount {
-    label: "default".to_string(),
-    config_dir: default_dir.to_string_lossy().into_owned(),
-  }))
+  Ok(Some(ClaudeAccount { label: "default".to_string(), config_dir: default_dir.to_string_lossy().into_owned() }))
 }
 
 /// Build the session's resumed Claude command and its selected-account environment.
@@ -314,7 +314,7 @@ pub fn build_idle_process(
   registry: Arc<Registry>,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  account: &charliebot_core::accounts::ClaudeAccount,
+  account: &ClaudeAccount,
   identity: IdleProcessIdentity,
   base_env: &Env,
 ) -> anyhow::Result<(Vec<String>, Env)> {
@@ -340,7 +340,7 @@ pub fn build_idle_process(
   let child_env = charliebot_agents::launch_loop::build_child_env(
     base_env,
     &registry,
-    charliebot_agents::launch_loop::ChildEnvPolicy::RegisteredEdits,
+    ChildEnvPolicy::RegisteredEdits,
     Some(&identity.session_id),
     &Env::new(),
   );
@@ -364,7 +364,7 @@ pub struct IdleRunOptions {
 /// Describe the idle event and model identity alongside the built command.
 pub fn idle_run_options(
   option: &BackendOption,
-  account: &charliebot_core::accounts::ClaudeAccount,
+  account: &ClaudeAccount,
   cwd: &Path,
   pre_tokens: Option<i64>,
   argv: Vec<String>,

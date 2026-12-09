@@ -47,9 +47,20 @@ const PRIOR_SWITCH_STOP: &str = "2025-01-01 00:00:01.000";
 const PRIOR_SWITCH_READBACK: &str = "2025-01-01 00:00:05.000";
 /// The preflight's choice of the target's `charliebot`, which a check run on its own makes in its shell before the
 /// check, as a switch does. Without it, each `$(helper ...)` subshell probes the binary's verbs again before its read:
-/// 15 runs of the binary for each read in place of one, which a one-second check wait does not hold on a loaded runner.
+/// 15 runs of the binary for each read in place of one, which an expiring check wait (`EXPIRING_WAIT_S`) does not
+/// hold on a loaded runner.
 const CHOOSE_HELPER: &str = "helper_binary";
 const PRIOR_SWITCH_END: &str = "2025-01-01 00:00:09.000";
+/// The check waits a test can shorten, by the variable that replaces each production wait.
+pub const PROBE_WAIT: &str = "CHARLIEBOT_SWITCH_PROBE_WAIT_S";
+pub const PROBE_CANCEL_WAIT: &str = "CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S";
+pub const DELEGATION_WAIT: &str = "CHARLIEBOT_SWITCH_DELEGATION_WAIT_S";
+/// The length of a check wait that a test lets run out. The steps inside the wait before the step that never ends
+/// must fit in it, and their curl and helper runs slow with the runner's load: on two cores beside eight busy loops,
+/// the archive's steps up to a follow-up run's stop took up to 1.1 s, and on a busy CI runner the delegate request,
+/// whose stand-in runs `git worktree add`, took over 1 s. A test whose check ends on an event keeps the production
+/// wait, so its check ends when the event comes.
+pub const EXPIRING_WAIT_S: u64 = 5;
 /// A prior switch that its caller's kill ended after the stop: its last line, and the server its pane launched after
 /// that line, as switch 7's log ended four seconds before its server launched.
 const KILLED_SWITCH_READBACK: &str = "2025-01-01 00:00:02.000";
@@ -782,13 +793,17 @@ switch_forward
     harness::run(&mut command)
   }
 
+  /// Sets `wait`, one of the check waits above, to [`EXPIRING_WAIT_S`] for the checks and switches this world runs.
+  pub fn expire_wait(&mut self, wait: &str) {
+    self.env.insert(wait.to_string(), EXPIRING_WAIT_S.to_string());
+  }
+
   /// The switch's probe turn, run in a shell against a stand-in server that answers with `behavior`. Returns the
-  /// turn's result and the requests the server served past the version probe. Both probe waits are one second.
+  /// turn's result and the requests the server served past the version probe. The probe waits are the production
+  /// waits unless the test shortened one with [`World::expire_wait`].
   pub fn probe_turn(&self, behavior: &[(&str, Value)]) -> (Run, Vec<String>) {
     let server = self.start_fake_server(behavior);
-    let mut env = self.check_env();
-    env.insert("CHARLIEBOT_SWITCH_PROBE_WAIT_S".to_string(), "1".to_string());
-    env.insert("CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S".to_string(), "1".to_string());
+    let env = self.check_env();
     let snippet = format!("source \"$1\" rust {} && {CHOOSE_HELPER} && probe_turn", step_target_sha());
     let mut command = harness::command("bash", &env);
     command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch());
@@ -799,7 +814,8 @@ switch_forward
   /// The switch's delegation check, run in a shell against a stand-in server that answers the delegate, task and
   /// archive routes with `behavior`. The check's REPO_ROOT is the runtime clone, so the worktree the server makes is
   /// a real worktree of it. Returns the check's result and the requests the server served past the version probe.
-  /// The delegation wait and the probe cancel wait are one second.
+  /// The delegation wait and the probe cancel wait are the production waits unless the test shortened one with
+  /// [`World::expire_wait`].
   pub fn delegation_check(&self, behavior: &[(&str, Value)]) -> (Run, Vec<String>) {
     let env = self.check_env();
     self.delegation_check_in(behavior, env)
@@ -827,13 +843,11 @@ switch_forward
   }
 
   /// The check on the runtime clone with `env`, against a stand-in server that answers with `behavior`.
-  fn delegation_check_in(&self, behavior: &[(&str, Value)], mut env: Env) -> (Run, Vec<String>) {
+  fn delegation_check_in(&self, behavior: &[(&str, Value)], env: Env) -> (Run, Vec<String>) {
     // The check runs on a runtime clone, whose HEAD is attached to its branch. The world's clone is left detached at
     // the old release's commit, so the check puts it on main first.
     self.git(&self.clone, &["checkout", "-q", "main"]);
     let server = self.start_fake_server(behavior);
-    env.insert("CHARLIEBOT_SWITCH_DELEGATION_WAIT_S".to_string(), "1".to_string());
-    env.insert("CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S".to_string(), "1".to_string());
     let snippet = format!(r#"source "$1" rust "$2" && {CHOOSE_HELPER} && REPO_ROOT="$3" && delegation_check"#);
     let mut command = harness::command("bash", &env);
     command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(&self.clone);

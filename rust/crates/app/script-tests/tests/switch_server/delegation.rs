@@ -1,8 +1,8 @@
 //! The switch's delegation check (delegation_check of scripts/switch-server.sh) runs for real against a stand-in
 //! server. That server answers the delegate, task and archive routes with the behavior each test gives. The check
 //! runs on the test's runtime clone, so the worktree the server makes is a real worktree of it. Each test can then
-//! hold the check to leaving no worktree and no branch behind. The delegation wait and the probe cancel wait are
-//! one second.
+//! hold the check to leaving no worktree and no branch behind. A test whose check ends on an event keeps the production
+//! waits; a test that lets a wait run out shortens that wait to [`EXPIRING_WAIT_S`].
 
 use std::fs;
 use std::path::PathBuf;
@@ -11,7 +11,10 @@ use charliebot_shell_harness::{self as harness, Run, Sandbox};
 use charliebot_store::metadata::TaskType;
 use serde_json::{Value, json};
 
-use super::world::{World, fake_charliebot, replace_charliebot, repo_switch, step_target_sha, write_behavior};
+use super::world::{
+  DELEGATION_WAIT, EXPIRING_WAIT_S, World, fake_charliebot, replace_charliebot, repo_switch, step_target_sha,
+  write_behavior,
+};
 
 const DELEGATE: &str = "POST /api/internal/delegate";
 const DELEGATION_CANCEL: &str = "POST /api/sessions/delegation-child/runs/task-run/cancel";
@@ -21,10 +24,8 @@ const DELEGATION_ARCHIVE: &str = "POST /api/sessions/delegation-session/archive"
 const LONG_LISTING_ENTRIES: usize = 2000;
 
 /// The switch to the new release: the old release started on a pane, the new release's stand-in `behavior`,
-/// and the switch run to the new release. The delegation wait is two seconds, so a check that never passes
-/// fails within the test.
+/// and the switch run to the new release.
 fn switch_to_new_release(world: &mut World, behavior: &[(&str, Value)]) -> Run {
-  world.env.insert("CHARLIEBOT_SWITCH_DELEGATION_WAIT_S".to_string(), "2".to_string());
   let pane = world.start_pane();
   world.start_server(&pane);
   let new_sha = world.new_sha.clone();
@@ -303,14 +304,15 @@ fn test_delegation_fails_when_the_run_succeeds_and_its_command_prints_nothing() 
 fn test_delegation_fails_when_the_running_task_first_command_prints_nothing() {
   // The run is still going, so the check waits for a command that passes. One that printed nothing never passes.
   let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
   let run =
     switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("ok-no-output"))]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
-    world.report(&run).contains(
-      "delegation: step run failed: run task-run did not end within 2s; its first tool result was command-no-output in "
-    ),
+    world.report(&run).contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; its first tool result was command-no-output in "
+    )),
     "{}",
     world.report(&run)
   );
@@ -379,7 +381,8 @@ fn test_delegation_refused_by_the_server_names_the_server_answer() {
 #[test]
 #[ignore = "integration"]
 fn test_delegation_times_out_then_stops_the_run_and_removes_its_worktree() {
-  let world = World::new();
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
 
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("running")),
@@ -389,7 +392,11 @@ fn test_delegation_times_out_then_stops_the_run_and_removes_its_worktree() {
   ]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stdout.contains("delegation: step run failed: run task-run did not end within 1s"), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s")),
+    "{}",
+    run.describe()
+  );
   assert!(calls.contains(&DELEGATION_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
@@ -434,13 +441,14 @@ fn test_switch_passes_the_delegation_on_the_first_command_while_the_run_still_ru
 fn test_switch_switches_back_when_the_first_tool_result_is_a_failed_command() {
   // A command that errored is not a pass, even though the run goes on. The check fails at its wait's end.
   let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
   let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("failed"))]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
-    world.report(&run).contains(
-      "delegation: step run failed: run task-run did not end within 2s; its first tool result was command-failed in "
-    ),
+    world.report(&run).contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; its first tool result was command-failed in "
+    )),
     "{}",
     world.report(&run)
   );
@@ -453,14 +461,15 @@ fn test_switch_switches_back_when_the_first_tool_result_is_a_failed_command() {
 fn test_switch_switches_back_when_the_first_tool_result_is_not_a_command() {
   // A first tool result from another tool is not a command, so the check does not pass on it either.
   let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
   let run =
     switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("not-command"))]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
-    world.report(&run).contains(
-      "delegation: step run failed: run task-run did not end within 2s; its first tool result was not-command in "
-    ),
+    world.report(&run).contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; its first tool result was not-command in "
+    )),
     "{}",
     world.report(&run)
   );
@@ -472,14 +481,15 @@ fn test_switch_switches_back_when_the_first_tool_result_is_not_a_command() {
 fn test_switch_switches_back_when_the_run_makes_no_tool_call_and_names_its_backend() {
   // A worker that never calls a tool leaves its log without a result, so the check names the backend whose log that is.
   let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
   let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("none"))]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
-    world.report(&run).contains(
-      "delegation: step run failed: run task-run did not end within 2s; backend fake-backend's event log holds no init \
-       cwd or no tool result"
-    ),
+    world.report(&run).contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; backend fake-backend's event \
+       log holds no init cwd or no tool result"
+    )),
     "{}",
     world.report(&run)
   );

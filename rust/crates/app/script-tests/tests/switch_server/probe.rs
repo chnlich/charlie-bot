@@ -1,6 +1,7 @@
 //! The switch's probe turn (probe_turn of scripts/switch-server.sh), run for real against a stand-in server that
 //! answers with the behavior each test gives. A test starts its own server, because the turn runs once per server:
-//! a second turn would find the session of the first. Both probe waits are one second.
+//! a second turn would find the session of the first. A test whose turn ends on an event keeps the production waits; a
+//! test that lets a wait run out shortens that wait to [`EXPIRING_WAIT_S`].
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::json;
 
-use super::world::World;
+use super::world::{EXPIRING_WAIT_S, PROBE_CANCEL_WAIT, PROBE_WAIT, World};
 use charliebot_shell_harness::Run;
 
 const PROBE_BOOTSTRAP: &str = "GET /api/sessions/probe-session/bootstrap";
@@ -60,7 +61,8 @@ fn test_probe_fails_at_once_when_the_run_fails_before_any_output() {
 #[test]
 #[ignore = "integration"]
 fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
-  let world = World::new();
+  let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
   let (run, calls) = world.probe_turn(&[("run_state", json!("running")), ("output", json!("none"))]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
@@ -71,7 +73,8 @@ fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
 #[test]
 #[ignore = "integration"]
 fn test_probe_fails_when_the_stop_does_not_settle_within_its_wait() {
-  let world = World::new();
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) =
     world.probe_turn(&[("run_state", json!("running")), ("output", json!("tool")), ("cancel", json!("hangs"))]);
   assert_eq!(run.code, 1, "{}", run.describe());
@@ -110,7 +113,8 @@ fn test_probe_archive_stops_the_follow_up_run_that_refuses_the_archive() {
 #[ignore = "integration"]
 fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
   // A follow-up run that the stop cannot end holds the archive: the probe fails and logs the run it waited for.
-  let world = World::new();
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("success")),
     ("output", json!("none")),
@@ -121,7 +125,10 @@ fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
   // The archive was refused once. The stop timed out, so there is no second archive.
   assert_eq!(calls.iter().filter(|call| **call == PROBE_ARCHIVE).count(), 1, "{calls:?}");
   assert!(
-    stage_line(&run, r"probe: run did not settle within 1s session=probe-session run=nudge-run elapsed=\d+s"),
+    stage_line(
+      &run,
+      &format!(r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=nudge-run elapsed=\d+s")
+    ),
     "{}",
     run.describe()
   );
@@ -145,9 +152,10 @@ fn test_probe_archive_does_not_cancel_an_empty_run_id() {
 #[ignore = "integration"]
 fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
   // A run listing that answers only after END reports the wait timeout, not the listing's timed-out status. The
-  // listing answers ten seconds after its request, so a turn that ends before then did not wait for the answer.
-  let world = World::new();
-  let listing_answer = Duration::from_secs(10);
+  // listing answers six waits after its request, so a turn that ends before then did not wait for the answer.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let listing_answer = Duration::from_secs(6 * EXPIRING_WAIT_S);
   let start = Instant::now();
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("success")),
@@ -159,7 +167,10 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
   assert!(elapsed < listing_answer, "the turn waited for the listing's answer: {elapsed:?}");
   assert!(calls.iter().any(|call| call.starts_with(SLOW_LISTING)), "{calls:?}");
   assert!(
-    stage_line(&run, r"probe: archive did not finish within 1s session=probe-session run=- elapsed=\d+s"),
+    stage_line(
+      &run,
+      &format!(r"probe: archive did not finish within {EXPIRING_WAIT_S}s session=probe-session run=- elapsed=\d+s")
+    ),
     "{}",
     run.describe()
   );
@@ -170,20 +181,25 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
 #[ignore = "integration"]
 fn test_probe_archive_names_the_run_when_its_listing_answers_after_the_wait() {
   // The wait ends while the run listing that follows the stop request is in flight. The probe reports the settle
-  // timeout with the run it waited for, as the clock check at the top of a pass does.
-  let world = World::new();
+  // timeout with the run it waited for, as the clock check at the top of a pass does. The listing answers six waits
+  // after its request, so the wait ends during it.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("running")),
     ("output", json!("message")),
     ("cancel", json!("hangs")),
-    ("archive_runs_delay", json!(2)),
+    ("archive_runs_delay", json!(6 * EXPIRING_WAIT_S)),
     ("archive_runs_delay_after", json!(1)),
   ]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.iter().filter(|call| **call == SLOW_LISTING).count(), 2, "{calls:?}");
   assert!(
-    stage_line(&run, r"probe: run did not settle within 1s session=probe-session run=probe-run elapsed=\d+s"),
+    stage_line(
+      &run,
+      &format!(r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=probe-run elapsed=\d+s")
+    ),
     "{}",
     run.describe()
   );

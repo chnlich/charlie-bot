@@ -111,7 +111,7 @@ server and CLI from `rust/` with the Rust toolchain (1.99), or install the relea
 a `main` commit:
 
 ```bash
-scripts/release.sh <full main commit>   # download, trial and install the release CI built; prints the switch command
+scripts/release.sh <full main commit>   # download and install the release CI built; prints the switch command
 ./scripts/setup.sh                      # provision $CHARLIEBOT_HOME (default ~/.charliebot), sync skills, seed repo-default cron tasks
 # fill in the access key in $CHARLIEBOT_HOME/credentials.yaml: charliebot.access_key
 ./scripts/start-server.sh               # start the release that $CHARLIEBOT_RELEASES_DIR/current names

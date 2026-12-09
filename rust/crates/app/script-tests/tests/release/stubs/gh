@@ -29,7 +29,8 @@ case "$1 $2" in
     ;;
   "run list")
     # The repository has two workflows named CI, so gh resolves only the file name: any other selector fails with the
-    # live gh's text for the shared name. A non-empty runs_error file is the failure of the query itself.
+    # live gh's text for the shared name. Each workflow file answers from its own file: runs for ci.yml, and
+    # integration_runs for integration.yml. A non-empty *_error file is the failure of that query itself.
     workflow=
     previous=
     for argument in "$@"; do
@@ -38,18 +39,38 @@ case "$1 $2" in
       fi
       previous="$argument"
     done
-    if [ "$workflow" != ci.yml ]; then
-      echo "could not resolve to a unique workflow; found: ci.yml pr-body.yml" >&2
-      exit 1
-    fi
-    if [ -s "$behavior/runs_error" ]; then
-      cat "$behavior/runs_error" >&2
-      exit 1
-    fi
-    emit "$(cat "$behavior/runs")"
+    case "$workflow" in
+      ci.yml)
+        if [ -s "$behavior/runs_error" ]; then
+          cat "$behavior/runs_error" >&2
+          exit 1
+        fi
+        emit "$(cat "$behavior/runs")"
+        ;;
+      integration.yml)
+        if [ -s "$behavior/integration_runs_error" ]; then
+          cat "$behavior/integration_runs_error" >&2
+          exit 1
+        fi
+        emit "$(cat "$behavior/integration_runs")"
+        ;;
+      *)
+        echo "could not resolve to a unique workflow; found: ci.yml integration.yml pr-body.yml" >&2
+        exit 1
+        ;;
+    esac
     ;;
   "run view")
-    emit "$(cat "$behavior/jobs-$3" 2> /dev/null || printf '{"jobs": []}\n')"
+    # A run that the test gave a view file answers that file; any other run answers its CI jobs.
+    if [ -f "$behavior/view-$3" ]; then
+      emit "$(cat "$behavior/view-$3")"
+    else
+      emit "$(cat "$behavior/jobs-$3" 2> /dev/null || printf '{"jobs": []}\n')"
+    fi
+    ;;
+  "run watch")
+    # The stub records each watched run id. The run's verdict comes from its view file.
+    printf '%s\n' "$3" >> "$behavior/watched"
     ;;
   "run download")
     test "$(cat "$behavior/download_ok")" = 1 || exit 1

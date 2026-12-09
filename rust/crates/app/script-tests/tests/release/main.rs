@@ -28,7 +28,7 @@ use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
 use release_lock::LockHolder;
 use serde_json::json;
-use world::World;
+use world::{SLUG, World};
 
 // ---- preflight refusals: exit 2 and nothing written ----------------------------------------------------------------
 
@@ -199,6 +199,123 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains(gh_error), "{}", run.describe());
   assert!(!run.stderr.contains("CI has no successful push run"), "{}", run.describe());
+}
+
+// ---- the Integration push run: green and absent pass, pending waits, red and cancelled refuse ----------------------
+
+/// The Integration push run of `head_sha` that `run list` prints, with `status` as gh reports it.
+fn integration_push_run(id: u64, head_sha: &str, status: &str) -> serde_json::Value {
+  json!({"databaseId": id, "event": "push", "headSha": head_sha, "status": status})
+}
+
+/// The view that `run view <id>` prints for a completed Integration run: its conclusion and its URL.
+fn integration_view(id: u64, conclusion: &str) -> String {
+  json!({"conclusion": conclusion, "url": format!("https://github.com/{SLUG}/actions/runs/{id}")}).to_string()
+}
+
+/// The run ids that the stub gh was asked to watch, in order.
+fn watched_runs(world: &World) -> Vec<String> {
+  match fs::read_to_string(world.bin().join("gh_behavior/watched")) {
+    Ok(text) => text.lines().map(str::to_string).collect(),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(error) => panic!("the stub gh's watch log: {error}"),
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_integration_green_push_run_passes_the_gate() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.integration_runs = json!([integration_push_run(17, &world.on_main, "completed")]).to_string();
+  behavior.views.insert("17".to_string(), integration_view(17, "success"));
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// No Integration push run stands for the commit: the other runs in the list belong to another commit and to another
+/// event, and the gate reads neither of them.
+#[test]
+#[ignore = "integration"]
+fn test_integration_absent_push_run_passes_the_gate() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.integration_runs = json!([
+    integration_push_run(18, &world.off_main, "completed"),
+    {"databaseId": 19, "event": "workflow_dispatch", "headSha": world.on_main, "status": "completed"},
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// A run still in progress is watched until it completes, and the release passes once it concluded success.
+#[test]
+#[ignore = "integration"]
+fn test_integration_pending_push_run_is_waited_for_and_passes_when_it_succeeds() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.integration_runs = json!([integration_push_run(17, &world.on_main, "in_progress")]).to_string();
+  behavior.views.insert("17".to_string(), integration_view(17, "success"));
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(watched_runs(&world), ["17"], "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_integration_red_push_run_refuses_the_release_and_names_its_url() {
+  preflight_refuses_an_integration_push_run_that_did_not_succeed("failure");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_integration_cancelled_push_run_refuses_the_release_and_names_its_url() {
+  preflight_refuses_an_integration_push_run_that_did_not_succeed("cancelled");
+}
+
+/// A completed Integration push run whose conclusion is not success refuses the release before anything is written.
+/// The message names the conclusion and the run's URL.
+fn preflight_refuses_an_integration_push_run_that_did_not_succeed(conclusion: &str) {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.integration_runs = json!([integration_push_run(17, &world.on_main, "completed")]).to_string();
+  behavior.views.insert("17".to_string(), integration_view(17, conclusion));
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let url = format!("https://github.com/{SLUG}/actions/runs/17");
+  assert!(run.stderr.contains(&format!("did not succeed: {conclusion} {url}")), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_integration_runs() {
+  let world = World::new();
+  let gh_error = "HTTP 502: Bad Gateway (https://api.github.com/repos/example/charlie-bot/actions/runs)";
+  let mut behavior = world.gh_defaults();
+  behavior.integration_runs_error = Some(gh_error.to_string());
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains(gh_error), "{}", run.describe());
+  assert!(!run.stderr.contains("did not succeed"), "{}", run.describe());
 }
 
 // ---- the host release lock -----------------------------------------------------------------------------------------

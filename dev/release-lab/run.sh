@@ -250,7 +250,12 @@ passthrough() {
 case "${1:-} ${2:-}" in
   'auth status') exit 0 ;;
   'repo view') printf 'release-lab/release-lab\n'; exit 0 ;;
-  'run list') printf '%s\n' "$run_id"; exit 0 ;;
+  'run list')
+    # The lab's build stands in for CI and has no Integration run, so the Integration query finds none.
+    case " $* " in
+      *" integration.yml "*) exit 0 ;;
+    esac
+    printf '%s\n' "$run_id"; exit 0 ;;
   'run view')
     if [ "${3:-}" = "$run_id" ]; then printf 'true\n'; else passthrough "$@"; fi
     ;;

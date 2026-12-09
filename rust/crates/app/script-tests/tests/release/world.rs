@@ -45,13 +45,18 @@ pub struct World {
   pub env: Env,
 }
 
-/// The stub gh's answers. `runs` is the JSON array `run list` prints, and each `jobs` entry is the JSON array that
-/// `run view <id>` wraps in `{"jobs": ...}`. `runs_error`, when set, is the stderr of a `run list` that fails.
+/// The stub gh's answers. `runs` is the JSON array `run list --workflow ci.yml` prints, and each `jobs` entry is the
+/// JSON array that `run view <id>` wraps in `{"jobs": ...}`. `runs_error`, when set, is the stderr of a ci.yml `run
+/// list` that fails. `integration_runs` and `integration_runs_error` answer the same query for integration.yml. Each
+/// `views` entry is the JSON object that `run view <id>` prints for that run, and a run without one answers its jobs.
 pub struct GhBehavior {
   pub auth: bool,
   pub runs: String,
   pub runs_error: Option<String>,
   pub jobs: BTreeMap<String, String>,
+  pub integration_runs: String,
+  pub integration_runs_error: Option<String>,
+  pub views: BTreeMap<String, String>,
   pub download_ok: bool,
   pub artifact_dir: PathBuf,
 }
@@ -67,9 +72,13 @@ impl World {
     let runtime = sandbox.dir("runtime");
     let home = sandbox.dir("home");
     harness::copy_file(&harness::repo_root().join("scripts/release.sh"), &scripts.join("release.sh"));
-    // release.sh sources the host release lock and caller gate from beside itself.
+    // release.sh sources the host release lock, the Integration gate and the caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     harness::copy_file(&harness::repo_root().join("scripts/release/lock.sh"), &scripts.join("release/lock.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release/integration-gate.sh"),
+      &scripts.join("release/integration-gate.sh"),
+    );
     harness::copy_file(&harness::repo_root().join("scripts/release/executor.sh"), &scripts.join("release/executor.sh"));
     // The units stage installs the commit's units, read from this repository's commit object.
     harness::copy_file(
@@ -153,6 +162,9 @@ impl World {
       .to_string(),
       runs_error: None,
       jobs,
+      integration_runs: "[]".to_string(),
+      integration_runs_error: None,
+      views: BTreeMap::new(),
       download_ok: true,
       artifact_dir: self.artifact.clone(),
     }
@@ -170,6 +182,14 @@ impl World {
     fs::write(dir.join("runs_error"), runs_error).expect("the run list error answer");
     for (id, jobs) in &behavior.jobs {
       fs::write(dir.join(format!("jobs-{id}")), format!("{{\"jobs\": {jobs}}}\n")).expect("a jobs answer");
+    }
+    fs::write(dir.join("integration_runs"), format!("{}\n", behavior.integration_runs))
+      .expect("the Integration run list answer");
+    let integration_runs_error = behavior.integration_runs_error.as_deref().map(|message| format!("{message}\n"));
+    fs::write(dir.join("integration_runs_error"), integration_runs_error.unwrap_or_default())
+      .expect("the Integration run list error answer");
+    for (id, view) in &behavior.views {
+      fs::write(dir.join(format!("view-{id}")), format!("{view}\n")).expect("a run view answer");
     }
     fs::write(dir.join("download_ok"), if behavior.download_ok { "1\n" } else { "0\n" }).expect("the download answer");
     fs::write(dir.join("artifact_dir"), format!("{}\n", behavior.artifact_dir.display()))

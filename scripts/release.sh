@@ -12,12 +12,18 @@
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
 #      release directory already exists, the user manager does not answer, gh is not authenticated for this repository,
-#      gh fails while it reads the CI runs, CI has no successful push run of both Rust jobs for the commit, or another
-#      release holds the host release lock.
+#      gh fails while it reads the CI or Integration runs, CI has no successful push run of both Rust jobs for the
+#      commit, the commit's Integration push run concluded other than success (the refusal names the conclusion and the
+#      run URL), or another release holds the host release lock.
 #   1  the caller gate refused, or a stage failed; the stage name and its log path are printed for a stage failure.
 #      A download, units or install failure installs nothing. A prune failure leaves the new release installed, and
 #      the prune log names the directory it failed on.
 #   0  the release is installed; the switch command is printed.
+#
+# The preflight reads the commit's CI runs before any stage. The ci.yml push run must have release-build and rust-test
+# green. This script does not wait for ci.yml, so a run still in progress refuses. The integration.yml push run is
+# checked by scripts/release/integration-gate.sh: a run still queued or in progress is waited for, and a run that
+# concluded other than success refuses the release. A commit with no Integration push run passes.
 #
 # The stages run in order:
 #   download   gh downloads the charliebot-server-<commit> artifact into a temporary directory outside the log
@@ -65,6 +71,8 @@ readonly KEPT_VERSIONS=10
 
 # The host release lock, defined once in scripts/release/lock.sh.
 . "$SCRIPT_DIR/release/lock.sh"
+# The Integration gate, defined once in scripts/release/integration-gate.sh.
+. "$SCRIPT_DIR/release/integration-gate.sh"
 if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
   echo "release.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
   exit 1
@@ -146,6 +154,15 @@ case $? in
   0) ;;
   1) refuse "CI has no successful push run of release-build and rust-test for $COMMIT" ;;
   3) refuse "gh could not read the CI runs for $COMMIT; gh's error is printed above" ;;
+esac
+
+# The commit's Integration push run, when one exists, must have concluded success. A run still going is waited for.
+INTEGRATION_VERDICT="$(integration_gate "$REPO_SLUG" "$COMMIT")"
+case $? in
+  0) ;;
+  1) refuse "the Integration push run for $COMMIT did not succeed: $INTEGRATION_VERDICT" ;;
+  3) refuse "gh failed on the Integration runs for $COMMIT; gh's error is printed above" ;;
+  *) refuse "the Integration gate stopped for $COMMIT with status $?" ;;
 esac
 
 RUN_DIR="$LOG_ROOT/${COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"

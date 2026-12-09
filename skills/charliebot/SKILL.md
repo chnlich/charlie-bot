@@ -350,7 +350,7 @@ One Claude login carries a five-hour and a weekly window, so a long master turn 
 
 - Server stdout logs are the only source for HTTP route-use events.
 - The server reloads prompt documents on each master run (`read_source_file` in `rust/crates/runtime/tasks/src/prompts/sources.rs` reads each file fresh). Static assets under `web/static` load on the next page load.
-- Each release is one commit on main. `scripts/release.sh` installs the server and CLI binaries that CI built for that commit when their sha256 checks pass. It also installs the commit's slice units. It keeps the newest installs and the live release. It runs no trial and no rehearsal: the checks live on the switch.
+- Each release is one commit on main. `scripts/release.sh` installs the server and CLI binaries that CI built for that commit when their sha256 checks pass. It refuses a commit whose Integration push run did not succeed, and it waits for an Integration run that is still in progress. It also installs the commit's slice units. It keeps the newest installs and the live release. It runs no trial and no rehearsal: the checks live on the switch.
 - The manager session responsible for a release runs `scripts/release.sh` and `scripts/switch-server.sh`.
 - A change is live when the commit of the live release contains it. This holds for server code and for files in the runtime checkout.
   Use `scripts/switch-server.sh rust <commit>` to switch the live Rust release.

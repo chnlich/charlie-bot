@@ -5,7 +5,7 @@
 //! matches skips the database. A moved database reads the rows at or above the stored max `time_updated`.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -111,7 +111,7 @@ fn file_state(path: &Path) -> anyhow::Result<String> {
   let wal_path = PathBuf::from(wal_path);
   let (wal_size, wal_mtime) = match fs::metadata(&wal_path) {
     Ok(wal) => (wal.len(), timefmt::file_time_ns(wal.mtime(), wal.mtime_nsec())),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => (0, 0),
+    Err(error) if error.kind() == ErrorKind::NotFound => (0, 0),
     Err(error) => return Err(error).with_context(|| format!("statting {}", wal_path.display())),
   };
   let (main_size, main_mtime) = (main.len(), timefmt::file_time_ns(main.mtime(), main.mtime_nsec()));

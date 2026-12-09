@@ -1,6 +1,6 @@
 //! OpenCode Go's quota account and the shared state its Auto member readings use.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -152,7 +152,7 @@ pub(crate) fn plan_windows(
   Ok(Some((windows.clone(), sampled)))
 }
 
-fn read_access_token(db: &std::path::Path) -> anyhow::Result<String> {
+fn read_access_token(db: &Path) -> anyhow::Result<String> {
   let connection = open_read_only(db).context("opening the OpenCode credential store read-only")?;
   let value = connection
     .query_row("select value from credential where active", [], |row| row.get::<_, String>(0))

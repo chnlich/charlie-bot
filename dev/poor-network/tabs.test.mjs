@@ -3,6 +3,7 @@
 // document; the step must go through the toggle, as a person does.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -562,4 +563,75 @@ test('a worker whose Network.enable is still pending at the browser close ends i
   } finally {
     console.warn = originalWarn;
   }
+});
+
+const TABS_URL = new URL('./tabs.mjs', import.meta.url).href;
+const CHILD_TIMEOUT_MS = 20000;
+
+// The child's script: a page whose ServiceWorker.enable rejects, a browser that answers every other call, and a Tabs
+// with the worker record on. It opens one tab, then waits, so the process ends by the rejection or by its own exit.
+const ENABLE_REFUSED_SCRIPT = `
+import { Tabs } from ${JSON.stringify(TABS_URL)};
+class ServiceWorkerEnableRefused extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ServiceWorkerEnableRefused';
+  }
+}
+const page = {
+  targetId: 'page-1',
+  sessionId: 'page-session',
+  send: async (method) => {
+    if (method === 'ServiceWorker.enable') {
+      throw new ServiceWorkerEnableRefused("'ServiceWorker.enable' refused by the synthetic page");
+    }
+    return {};
+  },
+};
+const browser = {
+  send: async () => ({}),
+  sendTo: async () => ({}),
+  onMessage: () => {},
+  newPage: async () => page,
+};
+const tabs = new Tabs({
+  browser,
+  assets: new Map(),
+  accessKey: 'k',
+  origin: 'https://front.test',
+  cdn: 'link',
+  enableWorkerTransferRecord: true,
+});
+await tabs.open('visible');
+await new Promise((resolve) => setTimeout(resolve, 50));
+`;
+
+// Runs `script` as an ES module in a child Node process. Resolves with its exit code, its signal and its stderr.
+function runChild(script) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: CHILD_TIMEOUT_MS,
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (code, signal) => resolve({ code, signal, stderr }));
+  });
+}
+
+// Tabs.open does not reject when ServiceWorker.enable fails: the catch in open re-throws inside a promise that nothing
+// awaits, so the failure is an unhandled rejection, and Node ends the process on one. This process cannot observe
+// that exit, so the child process opens the tab and reports how it ended.
+test('a failed ServiceWorker.enable fails the run, as an unhandled rejection in a child process', async () => {
+  const child = await runChild(ENABLE_REFUSED_SCRIPT);
+  assert.equal(child.signal, null, 'the child ends by its own exit, not by the timeout');
+  assert.notEqual(child.code, 0, 'the child exits non-zero, so the run fails');
+  assert.match(
+    child.stderr,
+    /ServiceWorkerEnableRefused: 'ServiceWorker\.enable' refused by the synthetic page/,
+    'stderr names the rejected error',
+  );
 });

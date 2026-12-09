@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::process::exit;
+use std::time::Duration;
 
 use charliebot_agents::foreground::call::{
   CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, is_guard_start_failure, run_call,
@@ -132,8 +133,8 @@ pub fn guard_main(args: &[OsString]) {
   let cli = parse::<GuardCli>(GUARD_SUBCOMMAND, args);
   let call_id = call_id_from_cgroup(&cli.cgroup).unwrap_or_else(|error| fail(&format!("foreground-guard: {error}")));
   let mut host = CgroupGuardHost::new(&cli.cgroup);
-  let deadline = std::time::Duration::from_secs(cli.deadline_secs);
-  let stop = std::time::Duration::from_secs(cli.stop_secs);
+  let deadline = Duration::from_secs(cli.deadline_secs);
+  let stop = Duration::from_secs(cli.stop_secs);
   if let Err(error) = run_guard(&mut host, call_id, cli.session_id.as_deref(), deadline, stop) {
     fail(&format!("foreground-guard: {error}"));
   }

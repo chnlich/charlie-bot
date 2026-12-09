@@ -7,6 +7,8 @@
 //! remaining entries; root-owned entries are reported for a manual `sudo rm`, never escalated.
 
 use std::ffi::OsString;
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -139,7 +141,7 @@ fn purge(entries: &[TrashEntry]) -> bool {
       Ok(()) => println!("deleted {}", entry.path.display()),
       Err(error) => {
         failed = true;
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
+        if error.kind() == ErrorKind::PermissionDenied {
           eprintln!(
             "PERMISSION DENIED: {} ({}); contains root-owned files — remove manually with: sudo rm -rf {}",
             entry.path.display(),
@@ -166,7 +168,7 @@ fn unix_seconds(moment: SystemTime) -> f64 {
   }
 }
 
-fn modified_seconds(metadata: &std::fs::Metadata) -> f64 {
+fn modified_seconds(metadata: &Metadata) -> f64 {
   metadata.modified().map(unix_seconds).unwrap_or(0.0)
 }
 

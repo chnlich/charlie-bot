@@ -4,6 +4,8 @@
 //! that both use; `land` already reaches `land_queue` for its subcommands, and a shared reader in either would make a
 //! module cycle.
 
+use std::env::VarError;
+
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 
@@ -12,7 +14,7 @@ use charliebot_core::run_token::RUN_TOKEN_ENV;
 pub(super) fn caller_run_token() -> Result<Option<String>, CliExit> {
   match std::env::var(RUN_TOKEN_ENV) {
     Ok(token) => Ok(Some(token)),
-    Err(std::env::VarError::NotPresent) => Ok(None),
+    Err(VarError::NotPresent) => Ok(None),
     Err(error) => Err(CliExit::error(format!("{RUN_TOKEN_ENV} is not valid text: {error}"))),
   }
 }

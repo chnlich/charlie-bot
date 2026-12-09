@@ -12,6 +12,7 @@ use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
 use crate::child_env::Env;
@@ -96,6 +97,12 @@ pub trait AccountProvider: Send + Sync {
   /// Whether the 5-hour window of this provider's logins takes the herd reservation.
   fn reserves_five_hour_headroom(&self) -> bool {
     false
+  }
+
+  /// The login label that a session's metadata records for this provider's runs, when the provider keeps one. The pool
+  /// keeps a session on that login while the option still lists it.
+  fn recorded_label(&self, _meta: &SessionMetadata) -> Option<String> {
+    None
   }
 
   /// The environment that launches a run under `label`.

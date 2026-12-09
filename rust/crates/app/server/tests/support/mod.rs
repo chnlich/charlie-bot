@@ -1,6 +1,6 @@
 //! The server process that the integration checks run: a server on its own CHARLIEBOT_HOME, with the config it reads, the
 //! listener it inherits and the log it writes. A check generates its home and writes its other files before it starts
-//! the server.
+//! the server. `chrome` is the headless Chrome that the browser checks drive against the server.
 
 use std::fs::{self, File};
 use std::net::{Ipv4Addr, TcpListener};
@@ -11,6 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+
+pub mod chrome;
 
 /// How long a server has to log `server_ready` after it starts.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);

@@ -118,7 +118,9 @@
   .accts { margin:8px 0 0 }
   .accts table.data { margin-top:6px }
   .foot { color:var(--mut); font-size:12px; margin-top:22px }
-  @media (max-width:760px) {
+  /* The tables stack up to 1024 px. Their unwrapped cells need about 1000 px, which the page's wrap cannot hold at the
+     Fold 8 Ultra's inner-screen widths (859 and 954 px). */
+  @media (max-width:1024px) {
     body { padding:18px 14px 30px }
     .heroCard .val { font-size:30px }
     .hero { grid-template-columns:1fr }

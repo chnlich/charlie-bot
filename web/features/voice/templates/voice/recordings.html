@@ -13,10 +13,10 @@
   .when .stamp { display:block; white-space:nowrap }
   .when .session { display:flex; align-items:baseline; gap:6px; min-width:0; margin-top:4px; font-weight:400 }
   /* In the table layout the title line stops 530 px short of the viewport width. Its nowrap width would otherwise set
-     the RECORDED column's minimum width and push the PLAYBACK column past the viewport at 859 and 954 px. The other
-     three columns need 441 px at their minimum, the RECORDED cell has 28 px of padding and the page 48 px of side
-     padding, which leaves 13 px of slack at 859 px. */
-  @media (min-width:821px) {
+     the RECORDED column's minimum width and push the PLAYBACK column past the viewport. The other three columns need
+     441 px at their minimum, the RECORDED cell has 28 px of padding and the page 48 px of side padding. The rule starts
+     at 1151 px, where the table layout starts: the stacked layout below shows each title across the whole row. */
+  @media (min-width:1151px) {
     .when .session { max-width:calc(100vw - 530px) }
   }
   .when .session a { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
@@ -44,7 +44,9 @@
      3.70:1, under the 4.5:1 floor for this 13 px text. The body muted tone draws 5.77:1 there. */
   .none { color:var(--mut) }
   .cap { color:var(--mut); font-size:12.5px; max-width:96ch; margin:12px 0 0 }
-  @media (max-width:820px) {
+  /* The table stacks up to 1150 px. Its unwrapped cells keep it 1115 px wide, and the page's wrap holds it only from
+     1150 px up. */
+  @media (max-width:1150px) {
     table.data, table.data tbody, table.data tr, table.data td { display:block; width:100% }
     thead { display:none }
     table.data td { border-bottom:1px solid var(--bd) }

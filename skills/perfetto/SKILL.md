@@ -47,12 +47,6 @@ Optional params:
 Pass one or more `trace=` params, each naming a trace file the way the `file-server` skill writes a
 file link.
 
-### Single trace
-
-```
-<base_url>/perfetto?trace=/absolute_filepath/<absolute-path>
-```
-
 ## Examples
 
 | Scenario | URL |

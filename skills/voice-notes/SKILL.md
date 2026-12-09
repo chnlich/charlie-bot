@@ -35,17 +35,14 @@ The command sends the whole clip through the online transcription backend. It us
 `voice.default_backend` from the profile's config. The backend's key comes from
 `credentials.yaml`. The transcript goes to stdout.
 
-When the command fails, report that to the user and do not guess the words.
-
-Purpose: a guessed transcript answers words the user never said.
+When the command fails, report that to the user and do not guess the words. A guessed transcript answers words the user
+never said.
 
 ## Slack specifics
 
-When Slack hosts the clip, download it with `charliebot slack download <url_private_download> --output <path>`.
-Purpose: the transcription step reads a local file, so the clip must be on disk first.
+When Slack hosts the clip, download it with `charliebot slack download <url_private_download> --output <path>`, because
+the transcription step reads a local file.
 
-Use the online transcription result.
-Purpose: Slack's `files.info` transcript can take minutes.
+Use the online transcription result. Slack's `files.info` transcript can take minutes.
 
-Before you quote voice content outside the thread, redact it.
-Purpose: voice content is PII.
+Redact voice content before you quote it outside the thread, because it is PII.

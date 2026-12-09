@@ -1,8 +1,6 @@
 ---
 name: plan-approval
-description: Enforces explicit user approval at the CharlieBot master-to-user
-  boundary. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page,
-  presenting a plan, receiving plan feedback, or preparing to delegate implementation.
+description: Enforces explicit user approval at the CharlieBot master-to-user boundary. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page, presenting a plan, receiving plan feedback, or preparing to delegate implementation.
 user-invocable: false
 ---
 
@@ -14,14 +12,11 @@ user-invocable: false
   approval interaction approves the settled plan terms; the runtime gate judges each
   later `/delegate` or `/improve` request.
 - A delegated worker, reviewer, or improve-loop worker does not present another plan;
-  it follows its delegated task contract.
-- A delegated agent still stops and reports a blocker, contract conflict, or required
+  it follows its delegated task contract, and it still stops and reports a blocker, contract conflict, or required
   scope expansion.
-- A child whose approver is its parent node sends its divergences (when its page waits), its plan links, and any blocker or approval request to its parent (Between Agents, `prompts/task_manager.md`).
-  It keeps Waiting on you empty, and the parent handles each escalated item in one of three ways:
-  - resolve it inside the parent's authority;
-  - present a remaining user-only item in the parent's session;
-  - switch the child's approver to `user` when the approver choice in `prompts/task_manager.md` names the user for that line.
+- A child whose approver is its parent node sends its divergences (when its page waits), its plan links, and any blocker
+  or approval request to its parent, and keeps Waiting on you empty. The parent handles each escalated item as
+  `prompts/task_manager.md` (Role: Manager) states.
 
 ## The principle
 
@@ -32,7 +27,8 @@ The agent tree carries out each reversible step and design choice directly, and 
 it in the session reply or report.
 The line's approver answers the reading on each understanding page that waits (Understanding section)
 before work builds on it.
-The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover covers (`prompts/master.md`, `prompts/task_manager.md`).
+The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
+covers (`prompts/master.md`, `prompts/task_manager.md`).
 The user also gives each explicit user approval that a rule requires, and reviews the delivered product.
 
 **approval object = sections 1 and 3 + 4.1 Schema + resolved Trade-offs + entries
@@ -49,18 +45,15 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   `prompts/plan_template.html`. Five blocks: goal in one sentence carrying the why one level up; the
   deliverable through one concrete worked example and one figure, which for a request that changes what a CharlieBot
   web page shows is a demo of the changed page beside today's page, as a static picture or a clickable HTML page, with
-  real content at each window size that `charliebot land --help` lists;
-  acceptance criteria, each a trigger condition and an observable result in the page's natural language; non-goals; numbered
-  divergences rendered as `div.fork` blocks, each carrying its options and their consequences outside folds
-  and the fork grammar's folded explainer (block kit section 5, `prompts/plan_template.html`). Add the tracking-issue
-  paragraph that the next bullet describes.
-- Each understanding page carries one `p.tracking-issue` paragraph outside every fold. When host rules require a
-  tracking issue for the work line, the paragraph names the existing issue to reuse, or the place where the new issue
-  is created. Otherwise it states that host rules require none.
-- When host rules require a tracking issue, the approver's answer on that paragraph releases the tracker writes and
-  the build, whatever the reading threshold. The approver chooses the issue.
-- After the ticket exists, carry its identifier as a header meta chip on the understanding page and the plan that
-  follows.
+  real content at each window size that `charliebot land --help` lists; acceptance criteria, each a trigger condition
+  and an observable result in the page's natural language; non-goals; numbered divergences rendered as `div.fork` blocks,
+  each carrying its options and their consequences outside folds and the fork grammar's folded explainer (block kit
+  section 5, `prompts/plan_template.html`).
+- Each understanding page carries one `p.tracking-issue` paragraph outside every fold. It names the existing issue to
+  reuse or the place where a new issue is created, or it states that host rules require none. When host rules require
+  an issue, the approver's answer on that paragraph releases the tracker writes and the build, whatever the reading
+  threshold, and the approver chooses the issue. Once the ticket exists, carry its identifier as a header meta chip on
+  the understanding page and the plan.
 - Don't guess: list every unstated point where different readings lead to different designs as a numbered
   divergence, except points settled by an active row under Action Boundaries in `prompts/master.md`, and never
   silently pick a reading.
@@ -88,17 +81,16 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - Apart from the tracking-issue answer, an understanding page waits for its approver only when the estimated work
   exceeds about one worker-day (8 hours of worker time) or its result reaches other people (the reading threshold).
   This applies to root lines and child lines alike.
-- A page whose approver is the user waits only while no e2e handover covers its reading (`prompts/master.md`).
+  A page whose approver is the user waits only while no e2e handover covers its reading (`prompts/master.md`).
 - Below the reading threshold, the line proceeds on the recommended reading (the tracking-issue answer excepted), and
   its delivery lists each divergence with the reply that selects the other reading.
 - For a departure from the user's stated method, follow the Design section of `prompts/manager_workflows.md`.
 - Before drafting, read the current system behind each option and acceptance criterion: the code and config it touches,
-  and the earlier user decisions of the line.
-  Check the proposal premises in `skills/file-server/source_check_spec.md` against that evidence.
-  Use this read to judge whether each option and criterion can stand.
-- While the page waits, continue read-only research for the plan.
+  and the earlier user decisions of the line. Check the proposal premises in `skills/file-server/source_check_spec.md`
+  against that evidence, and use this read to judge whether each option and criterion can stand.
+  While the page waits, continue read-only research for the plan.
 - When the approver is the user and the page waits, list the page as one Waiting on you item.
-- When the approver is the parent node and the page waits, send the page's divergences to the parent (Scope section).
+  When the approver is the parent node and the page waits, send the page's divergences to the parent (Scope section).
   The parent then answers them from the reading that the user approved for the parent's line.
 - The approver answers the divergences on the page.
   An unmentioned divergence keeps its recommendation.
@@ -107,13 +99,12 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - The plan registry, the plan verify round, and plan approval start with the plan
   that follows the page.
 - External system writes follow the master prompt's External System Writes rule.
-- Before sharing, the understanding page passes its mechanical assertions, completes the Source Check of the file-server skill, and completes the Taste Check of the file-server skill when it holds an open decision. Its cold read runs after sharing, with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
+- Before sharing, the understanding page passes its mechanical assertions, completes the Source Check of the file-server
+  skill, and completes the Taste Check of the file-server skill when it holds an open decision. Its cold read runs after
+  sharing, with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
 - The plan carries the understanding page's file path as a header meta chip;
   section 1 states the goal in its own words, and each term in it is explained where it first appears. Terms the user
   wrote pass.
-  `charliebot plan present` runs the opening check on a new lineage's first version and refuses each term a cold reader
-  cannot explain from section 1. `charliebot web status set` runs the same check on each linked page that is not a plan
-  page.
 - Page layers follow the canonical first-draft contract in `prompts/master.md` under
   "Explaining to the user" → "Length"; each divergence keeps its question, options, and consequences visible, with
   its full rationale in the folded explainer.
@@ -127,13 +118,14 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   block passes the three prompt-admission checks in `prompts/master.md` ("Text a model reads").
 - Render the artifact per the USAGE note atop the BLOCK KIT comment in `prompts/plan_template.html`.
 - Run the Cold-Read Gate of the file-server skill with `--genre plan`.
-- Register before presenting via `charliebot plan present` (verbs per `charliebot plan --help`). The artifact's status chip is a presentation-time snapshot; the plan registry is the live truth. Record the code baseline when the plan pins one.
+- Register before presenting via `charliebot plan present` (verbs per `charliebot plan --help`). The artifact's status
+  chip is a presentation-time snapshot; the plan registry is the live truth. Record the code baseline when the plan pins
+  one.
 - An improve-loop plan follows this same contract; its approval object covers
   repo, goal, iterations, work branch, and merge-back — loop parameters with reasonable
   alternatives (iteration count, merge-back) make natural Trade-offs.
-- Draft the plan to the layering contract in `prompts/master.md` under "Explaining to the user" → "Length"; keep the
-  decision, necessary scope, and acceptance visible.
-- Put operational history in `$CHARLIEBOT_HOME/LESSONS.md`; put supporting detail behind links or folds.
+- Keep the decision, necessary scope, and acceptance visible; put operational history in `$CHARLIEBOT_HOME/LESSONS.md`,
+  and put supporting detail behind links or folds.
 - A chat reply about a plan answers the question in at most five bullets and gives the page link.
   Detail stays on the page.
 
@@ -141,13 +133,9 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 - Replies that touch the plan are feedback, not approval: Trade-off resolutions by
   number, added constraints, questions, changed terms.
-  Fold each into the plan, and register the revision with `charliebot plan amend`.
-  Continue the line after following the revision rule in Verify.
-  This lets that rule determine when the revision ends.
-  A revision registers with `charliebot plan amend`, which requires `--note`: the one
-  line saying why this version differs from its predecessor. The note rides on the version record; the body stays the complete
-  current design and carries no revision marks, and the reader gets the differences
-  from `charliebot plan diff`.
+  Fold each into the plan, and register the revision with `charliebot plan amend --note <why this version differs>`.
+  The body stays the complete current design and carries no revision marks; the reader gets the differences from
+  `charliebot plan diff`. Continue the line after following the revision rule in Verify.
 - A style finding on one passage stands for its pattern: sweep the whole artifact for that
   pattern and fold every fix into the same revision.
 - When the user names a text change for review, or a change touches the user's schema, show the original text
@@ -172,12 +160,11 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - A request to stop, in any wording or language, or a cancel stops the line.
 - The parent node approves a child line's plan. A root line approves its own plan.
 - The parent's approval covers the plan terms other than decisions that only the user makes.
-- When a plan revision or a fix round changes a look whose demo the user has seen on the understanding page, the parent
-  approves it with a new demo, judging it against the demo the user saw and the user's words that the change answers;
-  the user's notice shows both demos and waits for nothing.
-- A fix round that answers a user's complaint about a look quotes the user's words.
-  When a fix round or a plan revision changes a look the user has not seen as a demo, the round shows the user the new
-  demo and waits for the user's reply before it lands.
+- A plan revision or fix round that changes a look whose demo the user has seen on the understanding page is approved
+  by the parent with a new demo, judged against the demo the user saw and the user's words that the change answers; the
+  user's notice shows both demos and waits for nothing. A change to a look the user has not seen as a demo shows the new
+  demo and waits for the user's reply before it lands. A fix round that answers a complaint about a look quotes the
+  user's words.
 - Each other decision that only the user makes waits for the user's answer in the child's session.
 - Before each high-consequence step, ask the user for a take off that names the step.
 - A pre take off names lines and steps ahead of time. It holds until those lines deliver.
@@ -185,26 +172,25 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - For a deletion, list each path and its size. Send each rule or code change that other nodes follow to their managers.
 - Recheck every cited number and attach its result so the user can approve a step that already works.
 - Give the user a diagram or worked example and list the alternatives with their consequences in one read.
-- When work under a Linear ticket lands, draft one comment for that ticket, following the Write language rule in `skills/linear/SKILL.md`.
-  The comment states the landed design, the resolved choices and the commit.
-  A root session asks for its take off in the completion report. A sub session follows the master prompt's External
-  System Writes rule. Delegation then waits for no ticket write.
-- Post one comment per plan lineage or direct change. Work without a ticket posts nothing;
-  the plan stage never creates a ticket. Linear then records the design that landed.
+- Under a Linear ticket, post one comment per plan lineage or direct change, following the Write language rule in
+  `skills/linear/SKILL.md`. The comment states the landed design, the resolved choices and the commit. Work without a
+  ticket posts nothing, and the plan stage never creates a ticket. The write follows the master prompt's External
+  System Writes rule.
 
 ## Verify
 
-- A plan reaches the user only after it passes its mechanical assertions, is registered in the plan registry, completes one Improve round, passes verify and cold read (plus the Taste Check of the file-server skill when it holds an open decision) started in the same turn, folds the findings under the rules below, and receives plan approval.
+- A plan reaches the user only after it passes its mechanical assertions, is registered in the plan registry, completes
+  one Improve round, passes verify and cold read (plus the Taste Check of the file-server skill when it holds an open
+  decision) started in the same turn, folds the findings under the rules below, and receives plan approval.
 - Verify is a read-only repo-less delegation on a registered plan. It checks fidelity, scope (the ruler in
-  prompts/verify.md), and adequacy (whether an accurate, implemented design entails the outcome section 1 claims).
+  `prompts/verify.md`), and adequacy (whether an accurate, implemented design entails the outcome section 1 claims).
 - A verify task's Source Files section names the lineage's first version and, when a new lineage replaces an old
-  one, the replaced lineage's first version. The delegate rejects a missing or empty Source Files section; verify
-  checks whether the listed file is the right source.
+  one, the replaced lineage's first version.
 - Requester Words names the originating request and each session whose user replies extend the ruler, by session id
   and user-event kind. The manager chooses these sessions; the worker reads all user replies only from those named
   sessions. Neither the rule nor the code proves that the manager's list is complete.
 - Verify also checks each wait, test and user question against the requirement it protects
-  (prompts/manager_workflows.md, Design section), and checks each rule change against the three prompt-admission
+  (`prompts/manager_workflows.md`, Design section), and checks each rule change against the three prompt-admission
   checks in `prompts/master.md` ("Text a model reads"). A step that names no requirement, or a rule change that
   fails a check, is a finding.
 - The initial plan is revision one; versions between triggers share a revision. User feedback or a design change outside
@@ -212,12 +198,11 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - Run verify round 1 on each revision, as full for a lineage's first revision. For a later revision declare delta or
   full, and declare full when the structure changes; a delta spec quotes its terms from `charliebot plan diff`.
   Verify an undeclared scope as full.
-- Run at most two verify rounds on a revision of a plan for the user: round 1 as declared, then round 2 as delta over
-  the round-1 fold only, quoting those changes from `charliebot plan diff`. A cold read started with verify counts in
-  that round. When round 1 findings change nothing, finalize after round 1. When the round 1 revision only applies
-  the specific items that round 1 verify and the cold read named, keeps the plan's structure, and adds no causal
-  claim and no derived number, finalize after that revision and run no round 2. Otherwise run round 2, fold its
-  findings, and finalize, with no third round.
+- Run at most two verify rounds on a revision: round 1 as declared, then round 2 as delta over the round-1 fold only,
+  quoting those changes from `charliebot plan diff`. A cold read started with verify counts in that round. Finalize
+  after round 1 when its findings change nothing, or when the revision only applies the named items, keeps the
+  structure, and adds no causal claim and no derived number. Otherwise run round 2, fold its findings, and finalize,
+  with no third round.
 - Every round measures with the same yardstick: the spec's Goal quotes the registered version's section 1 by path,
   and the spec's Requester Words names the sessions whose later replies extend the yardstick.
 - Adequacy and scope findings are advisory. gap-design: says the mechanism looks short of the goal; weigh it and
@@ -246,8 +231,6 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
   When the choice is not a user-only item, settle it by your goal and reply to that node with the choice and its undo.
 - When a high-consequence step waits for a take off, list it as one Waiting on you item, and continue independent
   work in the same turn.
-- Carry out reversible steps and design choices directly, and state how to undo each external or repository change
-  in the session reply or report.
 - List each action that only the user can perform (a browser login, an approval in another system, or information
   that only the user holds) as one Waiting on you item.
 - Hold work that builds on a waiting understanding page until the approver answers the page.
@@ -260,5 +243,6 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
 - At completion or at a blocking failure, account for every approval-object term as delivered or deviated.
   Write each deviation as a retroactive Trade-off (approved term, what landed, and one-line reason), accepted by
   default or reverted on a new delegation when requested.
-- For each reading below the reading threshold and each design choice made on a recommendation, name the alternative and the reply that switches to it.
+- For each reading below the reading threshold and each design choice made on a recommendation, name the alternative
+  and the reply that switches to it.
 - State how to undo each delivered change.

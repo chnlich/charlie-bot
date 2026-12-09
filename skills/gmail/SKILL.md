@@ -8,68 +8,26 @@ version: 1.1.0
 
 # Gmail
 
-Read and search Gmail messages using the Gmail API with a selected Google account. Readonly scope only.
+Read and search Gmail messages, threads, and labels through the Gmail API, with a selected Google account. Readonly scope
+only: this skill neither sends nor modifies mail.
 
-## Configuration
+## Configuration and Accounts
 
-The shared Google credential configuration is defined once in the **google-oauth** skill: `skills/google-oauth/SKILL.md`.
+The shared credential configuration, the account choice, and re-authorization are defined once in the **google-oauth**
+skill (Runtime Requests, Accounts, Add or Re-Authorize an Account). Send every request through
+`charliebot google request`, and pass `--account <name>` for a non-default account.
 
-## API Reference
+## Operations
 
-Send every Gmail API request through `charliebot google request`.
-The command mints the selected account's access token inside its own process, so the token never appears in a command, in the output or in a run record.
-The command prints the response body on stdout and exits 0 for an HTTP 2xx answer; another status exits 1.
+Base: `https://gmail.googleapis.com/gmail/v1/users/me`.
 
-### Choose the Account
-
-Choose the account using the **Accounts** section in the **google-oauth** skill.
-Pass `--account <name>` on every request, and omit `--account` for the default account.
-
-### List Messages
-
-```bash
-charliebot google request GET "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10"
-```
-
-With search query (Gmail search syntax):
-
-```bash
-charliebot google request GET "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from%3Aexample%40gmail.com&maxResults=10" --account <name>
-```
-
-### Read a Whole Time Window
-
-`messages.list` returns at most 500 messages per page: `maxResults` defaults to 100 and accepts up to 500.
-Its `resultSizeEstimate` estimates the total; it is not a count.
-Set the window in `q` with Gmail search syntax. To read the whole window, pass each response's `nextPageToken` as `pageToken` on the next request, with the same `q`, until a response has no `nextPageToken`.
-
-Source: Gmail API reference, `users.messages.list` (https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list).
-
-### Read a Message
-
-```bash
-charliebot google request GET "https://gmail.googleapis.com/gmail/v1/users/me/messages/MESSAGE_ID?format=full"
-```
-
-To extract readable text from the response:
-- The body is in `payload.body.data` (base64url-encoded) for simple messages.
-- For multipart messages, walk `payload.parts[]` and find the part with `mimeType: text/plain` (or `text/html` as fallback). The text is in `parts[].body.data`.
-- Decode base64url: `echo "$DATA" | tr '_-' '/+' | base64 -d`
-
-### Read a Thread
-
-```bash
-charliebot google request GET "https://gmail.googleapis.com/gmail/v1/users/me/threads/THREAD_ID?format=full"
-```
-
-Returns all messages in the thread.
-
-### List Labels
-
-```bash
-charliebot google request GET "https://gmail.googleapis.com/gmail/v1/users/me/labels"
-```
-
-## Bootstrap / Re-Authorization
-
-Choose an account in the **Accounts** section and follow **Add or Re-Authorize an Account** in the **google-oauth** skill: `skills/google-oauth/SKILL.md`.
+- List messages: `GET /messages?maxResults=10`. Put a Gmail search expression in `q`, such as `q=from:<sender address>`.
+- Read a whole time window: `messages.list` returns up to 500 messages per page, and the default is 100. Its
+  `resultSizeEstimate` is an estimate, not a count. Pass each response's `nextPageToken` as `pageToken`, with the same
+  `q`, until a response carries no `nextPageToken`.
+  Source: https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list.
+- Read a message: `GET /messages/{id}?format=full`. A simple message carries its body in `payload.body.data`. For a
+  multipart message, walk `payload.parts[]` for `text/plain` (fall back to `text/html`), and read `parts[].body.data`.
+  The data is base64url, so convert `_-` to `/+` before `base64 -d`.
+- Read a thread: `GET /threads/{id}?format=full`. It returns every message in the thread.
+- List labels: `GET /labels`.

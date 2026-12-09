@@ -14,7 +14,7 @@ When writing the `--goal-file` content for an improve loop:
 
 1. **Name worker skills** — list `improve-worker` and each relevant domain or infrastructure skill in the goal.
 2. **Order goals by importance** — list goals from most important to least important, numbered (1), (2), (3)... Workers may not reach later goals if earlier ones consume all iterations.
-3. **State goals, not methods** — say "close the performance gap" not "try fusing kernel X with Y". Workers decide their own approach.
+3. **State goals, not methods** — say "close the performance gap" not "try fusing kernel X with Y". Workers decide their own approach, and the goal directs them to measure and analyze before they guess.
 4. **Include reference numbers** — target and rough gap size, so workers can judge whether a change matters. Don't paste a precise measured baseline: the A/B protocol re-measures it every iteration, so a hard-coded number just goes stale.
 5. **Zero-progress outcome** — `improve-worker` defines the acceptable no-change outcome.
 6. **Point at existing working scripts** — if a benchmark/training script
@@ -48,15 +48,6 @@ For large "elephant" improvements, split planning from execution:
 - **Elephants first**: Order levers by impact/headroom, not ease. Multi-iteration levers are expected and normal.
 - **Plan is optional**: Small tasks can skip the planner and omit `--plan-file`, preserving the original thin-goal behavior.
 - **Re-steering**: Both `goal.md` and `plan.md` are re-read each iteration. The user can edit either mid-loop to steer subsequent workers.
-
-## What Makes a Good Goal Prompt
-
-1. **Context** — gives current state and target so workers understand where they stand
-2. **Prioritized goals** — numbered (1)-(N) with most important first
-3. **Delegation of method** — says *what* to achieve, not *how*
-4. **Analysis directive** — pushes workers to measure and analyze before guessing
-5. **Zero-progress escape hatch** — lets workers report "tried X, didn't work" without feeling forced to ship bad changes
-6. **Skill reference** — methodology lives in skills, not repeated in the prompt; keeps the goal clean
 
 ## Example Structure
 

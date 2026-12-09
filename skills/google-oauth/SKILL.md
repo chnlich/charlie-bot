@@ -90,24 +90,16 @@ When the `google` section sets `owner`, pass `--owner` with the person name of t
 
 `exchange-code` writes the token only when the consenting account has the given email address.
 
-Two consent errors mean that the OAuth client does not admit the account:
+Two consent errors mean that the OAuth client does not admit the account: `org_internal` (the client accepts only its
+organization's users), and `access_denied` with "The app is currently being tested" (the client is in Testing and the
+account is not a test user).
 
-- The error `org_internal`: the OAuth client accepts only users of its organization.
-- The error `access_denied` with "The app is currently being tested": the client is in Testing, and the account is not a test user.
-
-A client admits the account when one of these conditions is true:
-
-- Its project has the Internal user type, and the account belongs to the project's organization.
-- Its project has the External user type and the Production status. An unverified client shows a warning and admits at most 100 new users.
-- Its project has the Testing status and lists the account as a test user.
-
-A Google Workspace administrator can block a client for the accounts of the organization.
-When Google shows one of these errors, choose a Desktop-app client that admits the account.
-Put its `client_id` and `client_secret` into the `google_account_<name>` section.
-Then start again at step 1.
-Two OAuth clients can carry one app name, and the consent page shows that name.
-The name alone does not identify the client: compare the `client_id` values.
-In the report to the account owner, name the blocking client by its `client_id`.
+A client admits the account when its project has the Internal user type and the account belongs to the project's
+organization; or the External type with Production status (an unverified client admits at most 100 new users); or the
+Testing status with the account listed as a test user. A Workspace administrator can also block a client.
+When an error shows, choose a Desktop-app client that admits the account, put its `client_id` and `client_secret` into the
+`google_account_<name>` section, and start again at step 1. Two clients can share one app name, so compare the
+`client_id` values, and name the blocking client by its `client_id` in the report to the account owner.
 
 ## Bootstrap / Re-Authorization
 

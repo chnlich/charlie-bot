@@ -8,14 +8,11 @@ The codebase has a single user. Apply these principles:
 - **No defensive programming**: do not add guards for scenarios that cannot happen.
 - **Switch names**: name each on/off switch for the feature it turns on, as in `ENABLE_X` or `USE_X`. Give each
   switch a default value. A caller turns the feature off with the value 0 or false.
-- **New code in its own module**: when new code can stand as its own module, put it in that module. The key file that
-  uses it stays small and reaches the module through short calls. A key file is a large source file;
-  `dev/check-key-file-growth.sh` sets its size. CI runs that check: it fails a pull request whose diff adds more lines
-  to a key file than the check allows. An optimization is one case of this rule: keep it local to the component it
-  targets, independent of the global model structure. Put its switch inside that component. Put each optimization in
-  its own module or class, apart from the model logic. The model file keeps its pre-optimization form and reaches the
-  optimization through one-line calls. A component-local optimization keeps its speedup and the run working through
-  model edits elsewhere.
+- **New code in its own module**: put new code that can stand as its own module in that module. The key file that uses
+  it stays small and reaches the module through short calls. A key file is a large source file, and
+  `dev/check-key-file-growth.sh` sets its size: CI fails a pull request whose diff adds more lines to a key file than the
+  check allows. An optimization follows the same rule: it lives in its own module, keeps its switch inside the component
+  it targets, and the model file keeps its pre-optimization form, reaching the optimization through one-line calls.
 - **Superseded code**: delete it in the same change. A retry or a regenerated output overwrites its predecessor.
   Numbered artifacts compare distinct experiment legs.
 - **Known defects and stale docs**: when a change touches code with a known defect or a stale doc, fix that defect
@@ -58,9 +55,12 @@ The codebase has a single user. Apply these principles:
   - mechanism complexity, such as fallbacks, retries and multi-layer checks, stays outside this rule.
 - **Repo environment**: use the environment that the repo defines. When a toolchain is missing, escalate it and name
   the defect in the manifest.
-- **Recipes are executable**: submit, deploy, and recovery flows go through the repo's entry
-  point; a command sequence worth running twice becomes a script, and its preflight asserts
-  the mechanisms the task depends on (launcher, credentials, environment).
+- **Recipes are executable**: submit, deploy, and recovery flows go through the repo's entry point. A command sequence
+  worth running twice becomes one executable entry point in its owning repo, and its preflight asserts the mechanisms
+  the task depends on (launcher, credentials, environment), so one check covers the whole fault class. The second
+  execution of a prose step list raises its conversion into an entry point as a deliverable of its own: the task at hand
+  runs the steps as written, and the conversion reaches the user as a Trade-off in that task's plan or as a plan of its
+  own.
 - **含反斜杠内容经文件写入工具或带引号 heredoc 落盘**: LaTeX、正则表达式、Windows 路径这类内容
   用写入工具或 `cat > file <<'EOF'` 写入。`plan`、`understanding`、`sitrep`、`debug`、`explain`、
   `waiting` 页面交给 `charliebot artifact wrap` 组装。该命令支持范围外的独立完整 HTML 模板用文件写入工具
@@ -75,36 +75,28 @@ The codebase has a single user. Apply these principles:
     names the bounded form.
 
 ### Web UI Screenshots
-For any change that alters what a CharlieBot web page shows, use the reviewed `implement` workflow. If a quick-edit task
-would alter a page, report that it needs rerouting before editing.
-- Capture screenshots of the changed state before you commit.
-- Cover each state the change adds or alters, including open trays, menus and dialogs.
-- Capture each window size that `charliebot land --help` lists at device pixel ratio 1 and in the input mode that
-  dev/window-sizes.json gives that size (touch or desktop), filling each view with the longest real content that the
-  page shows in use and capturing the whole screen with every related change applied.
+A change that alters what a CharlieBot web page shows uses the reviewed `implement` workflow. A quick-edit task that
+would alter a page reports that it needs rerouting before it edits.
+- Capture screenshots of each changed state, including open trays, menus and dialogs, before you commit.
+- Capture each window size that `charliebot land --help` lists, at device pixel ratio 1, in the input mode that
+  `dev/window-sizes.json` gives that size (touch or desktop). Fill each view with the longest real content that the page
+  shows in use, and capture the whole screen with every related change applied.
 - Keep the screenshot files out of the commits.
-- For a landing through `charliebot land`, the PR body names the approved demo and each screenshot by file name, never
-  by a path. The directory that `--evidence-dir` names holds those files. The View line names the full URL (path and
-  query) that opens the changed state with real content.
-- For an improve round, follow `dev/improve/landing.md` Steps 5 and 9 for the screenshots' location, the pull request's
-  naming of them and their delivery to the user.
+- The landing PR body names the approved demo on a `Demo:` line and each screenshot by file name, never by a path. The
+  directory that `--evidence-dir` names holds those files. The `View:` line names the full URL (path and query) that
+  opens the changed state with real content.
+- An improve round follows `dev/improve/landing.md` Steps 5 and 9 for the screenshots' location, the PR's naming of
+  them, and their delivery to the user.
 
-When you review such a change, check each screenshot it names before you land it, wherever the landing keeps the file,
-judging it against the demo the change names (or for an improve round against the same round's before screenshot and
-direction file) and pass it only when it matches that reference and every region outside the change keeps room for its
-content.
-- Look for overlap with page content, clipping and missing controls in every state the screenshots show.
-- Report the landing as blocked instead of landing it when a screenshot is missing or shows one of these defects.
+When you review such a change, check each screenshot it names before you land it, against the demo the change names (or,
+for an improve round, the same round's before screenshot and direction file). Pass it only when it matches that reference
+and every region outside the change keeps room for its content. Look for overlap with page content, clipping, and missing
+controls in every state the screenshots show. Report the landing as blocked when a screenshot is missing or shows one of
+these defects.
 
-`charliebot land` refuses a landing whose diff changes what a CharlieBot page serves, or a page template under
-`prompts/`, unless its PR body names the approved demo on a `Demo:` line, a `View:` line, and a screenshot at each
-window size `charliebot land --help` lists, each by file name in the `--evidence-dir` directory. A `View:` line names
-the full URL, path and query, that opens the changed state with real content on the live server, such as
-`/diff?repo=~/workspace/charlie-bot&base=<sha>~1&head=<sha>` or `/?session=<id>`. A `/?session=<id>` view names a
-session the server knows. An improve round merges through
-`dev/improve/github-post.sh pr-merge`, which refuses a web page change whose evidence directory lacks a screenshot at
-each window size, whose PR body lacks its `View:` line, or whose review record shows no read of a screenshot the
-body names.
+`charliebot land` refuses a landing whose diff changes what a CharlieBot page serves, or a page template under `prompts/`,
+unless its PR body meets the requirements above. An improve round merges through `dev/improve/github-post.sh pr-merge`,
+which applies the same check to its evidence directory, `View:` line, and review record.
 
 After the release switch, compare each live screenshot that `scripts/switch-server.sh` prints for a commit with the demo
 before you report the change delivered. When the switch exits 7 with `not-visible` on a commit whose change only opens
@@ -140,13 +132,9 @@ Place local outputs by their required lifetime:
 Do not create entries directly in the home directory. Continue using existing entries there.
 
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
-its own there. That place is one directory per run, named for the task by content:
-
-    ~/scripts/<YYYYMMDD>_<slug>/
-
-By default, place every file you create on that host in `~/scripts/<YYYYMMDD>_<slug>/`, whatever produced it. When a
-host's storage rules assign large temporary artifacts to a data-disk task directory, place large temporary artifacts in
-that data-disk task directory and keep scripts and logs in `~/scripts/<YYYYMMDD>_<slug>/`.
+its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. Place every file you
+create on that host there, whatever produced it. When a host's storage rules assign large temporary artifacts to a
+data-disk task directory, the large artifacts go there, and scripts and logs stay in `~/scripts/<YYYYMMDD>_<slug>/`.
 
 A working directory carries only within one ssh one-shot, so each command creates that directory if absent and enters it
 before anything else.
@@ -155,4 +143,3 @@ before anything else.
 ## Text a model reads
 - **Text a model reads**: before you write text for a model, read the "Text a model reads"
   subsection of `~/workspace/charlie-bot/prompts/master.md`.
-

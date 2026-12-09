@@ -6,8 +6,8 @@ version: 1.1.0
 
 # File Server
 
-Share files and directories with the user by generating links to the CharlieBot file server. The
-server serves any file on the host filesystem.
+Share files and directories with the user by generating links to the CharlieBot file server. The server serves any file on
+the host filesystem.
 
 ## URL Format
 
@@ -15,170 +15,129 @@ server serves any file on the host filesystem.
 <base_url>/absolute_filepath/<absolute-path>
 ```
 
-Where `<base_url>` is the CharlieBot URL resolved from HOST MEMORY (look for the **CharlieBot URL**
-entry).
+`<base_url>` is the CharlieBot URL resolved from HOST MEMORY (the **CharlieBot URL** entry). The path after
+`/absolute_filepath/` is the absolute filesystem path with its leading `/` removed. This is the sole canonical prefix: the
+legacy `/files` and `/file` spellings are unmounted and answer 404, so never write or repair a link onto them. The file
+server sits behind the access key, so an unauthenticated browser navigation gets the unlock form, not the file.
 
-The path after `/absolute_filepath/` is the absolute filesystem path with its leading `/` removed.
-The prefix names what has to follow it, so a path that dropped its leading segments reads as wrong
-where it is written. This is the sole canonical prefix: the legacy `/files` and `/file` spellings
-are unmounted and answer 404, so never write or repair a link onto them. The file server sits
-behind the access key — an unauthenticated browser navigation gets the unlock form, not the file.
-
-Examples:
-
-| Filesystem path | URL |
-|---|---|
-| `/path/to/trace.json` | `<base_url>/absolute_filepath/path/to/trace.json` |
-| `/path/to/results/` | `<base_url>/absolute_filepath/path/to/results/` |
+A file path returns the file for download, with its MIME type detected. A directory path returns an HTML listing with
+clickable entries.
 
 ## Publish Lane
 
-Links that reach readers beyond the operator come from `charliebot publish <artifact-path>`: the
-command copies the file to `<publish.dir>/<token>/<basename>` and prints the published URL,
-`<publish.public_base_url>/<token>/<basename>`. The token is 22 random URL-safe characters, fresh
-per publish, so publishing the same file twice gives two links and overwrites nothing. The host
-serves the publish directory publicly, so anyone holding a link opens it, and a link cannot be
-guessed from the page name. Publishing refuses unless `<publish.dir>/index.html` exists: without
-it the host's static server would list the directory, and that listing would expose every link.
+Links that reach readers beyond the operator come from `charliebot publish <artifact-path>`. The command prints the
+published URL. Each publish gets a fresh 22-character random token, so a link cannot be guessed from the page name, and
+publishing the same file twice overwrites nothing. Publishing refuses unless the publish directory has an `index.html`,
+because without one the host's static server would list every link.
 
-A host can publish through an external program in place of the publish directory. `publish.command` holds the program's argv. `charliebot publish <artifact-path> [-- <lane options>]` runs that argv with the artifact's absolute path and the lane options appended. The program prints the reader URL as its one line of stdout and exits 0. `charliebot publish` prints that URL. When the program exits non-zero, `charliebot publish` exits 1 and shows the program's stderr. The host skill that installs the program documents its lane options. A host configures one lane: `publish.command`, or the pair `publish.dir` and `publish.public_base_url`.
+A host can publish through an external program instead: `publish.command` holds its argv. The program prints the reader URL
+as its one line of stdout and exits 0. When it exits non-zero, `charliebot publish` exits 1 and shows its stderr. The host
+skill that installs the program documents its lane options. A host configures one lane: `publish.command`, or the pair
+`publish.dir` and `publish.public_base_url`.
 
-Share external reader links only through `charliebot publish`. Slack, Discord, and Feishu replies with a file-server
-URL are refused with HTTP 422 naming the URL and publish command; those URLs remain for operator review and chat embeds.
-
-## Behavior
-
-- **File path**: returns the file for download (auto-detected MIME type)
-- **Directory path**: returns an HTML directory listing with clickable entries
+Share external reader links only through `charliebot publish`. Slack, Discord, and Feishu replies that carry a file-server
+URL are refused with HTTP 422, which names the URL and the publish command. Those URLs remain for operator review and chat
+embeds.
 
 ## When to Use
 
-Whenever you need to present a file to the user (logs, traces, checkpoints, images, configs, and so
-on), generate the URL instead of dumping file contents into chat. This is especially useful for:
-
-- Large files (traces, logs, pickles)
-- Binary files (images, model checkpoints)
-- Directories the user may want to browse
+Whenever you present a file to the user (logs, traces, checkpoints, images, configs, and so on), generate its URL instead of
+dumping its contents into chat. This matters most for large files (traces, logs, pickles), binary files (images, model
+checkpoints), and directories the user may want to browse.
 
 ## Rules
 
 1. Share a generated file link only after `charliebot files probe` confirms HTTP 200 for that exact URL.
-2. Present the link in markdown format: `[descriptive text](url)`
-3. **If the file is a Perfetto/Chrome trace** (`.json` trace from training/profiling, or a directory
-   of rank traces), ALWAYS also include a Perfetto viewer link alongside the file link. Read the
-   `perfetto` skill for how to construct the viewer URL.
-
-   Trace indicators: filename matches `trace_rank*.json` / `*trace*.json`, lives under a `trace/` or
-   `profile/` dir, or the user called it a "trace"/"profile"/"perf capture".
-4. Write a raw filesystem path as plain text, `path:line`, since the CharlieBot UI renders a markdown
-   link around a raw local path as a dead link. The form to wrap in `[descriptive text](url)` is a
-   file-server URL.
-5. An artifact shared beyond the operator (a Slack post, a group report) ships comment-disabled: the
-   comment tray belongs to the operator's own review flow.
+2. Present the link in markdown format: `[descriptive text](url)`.
+3. **If the file is a Perfetto/Chrome trace** (a `.json` trace from training or profiling, or a directory of rank traces),
+   always include a Perfetto viewer link alongside the file link. Read the `perfetto` skill for the viewer URL. A file
+   counts as a trace when its name matches `trace_rank*.json` or `*trace*.json`, when it lives under a `trace/` or
+   `profile/` directory, or when the user called it a trace, profile, or perf capture.
+4. Write a raw filesystem path as plain text, as `path:line`. The CharlieBot UI renders a markdown link around a raw local
+   path as a dead link. Wrap only a file-server URL in `[descriptive text](url)`.
+5. An artifact shared beyond the operator (a Slack post, a group report) ships comment-disabled. The comment tray belongs
+   to the operator's own review flow.
 
 ## HTML Artifacts
 
 Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 
-- Full document with doctype, html, body tags.
-- Self-contained: inline CSS/JS. External resources from `cdn.jsdelivr.net` or
-  `unpkg.com` only.
-- Self-explanatory: a reader with no prior conversation or project background understands the page
-  on its own, first read. The page's language follows the user's artifact-language preference; the
-  templates stay English.
-- Sandboxing: chat embeds render via srcdoc + sandbox attribute (no access to parent
-  window, cookies, or storage). The plan panel viewer runs same-origin without sandbox
-  because its in-frame comment tray requires same-origin; plan artifact content is
-  trusted master-authored output.
-- Aim for well-organized, visually polished pages that present information more densely
-  than markdown allows. Multiple artifacts per response are supported.
+- A full document with doctype, html, and body tags.
+- Self-contained: inline CSS and JS. External resources come only from `cdn.jsdelivr.net` or `unpkg.com`.
+- Self-explanatory: a reader with no prior conversation or project background understands the page on the first read. The
+  page's language follows the user's artifact-language preference; the templates stay English.
+- Sandboxing: chat embeds render through srcdoc with a sandbox attribute, which denies access to the parent window, cookies,
+  and storage. The plan panel viewer runs same-origin without a sandbox, because its in-frame comment tray needs
+  same-origin; plan artifact content is trusted master-authored output.
+- Visually polished, and denser than markdown. Several artifacts per response are supported.
 
 ### Cold-Read Gate
 
-Pages of every genre pass the cold-read gate: `plan`, `understanding`, `sitrep`, `debug`, `explain`, and `waiting`.
-The gate has two parts: the genre's mechanical assertions and one cold read of the final page.
-The PII scan keeps paths in workspace form and names people by role.
+Pages of every genre pass the cold-read gate: `plan`, `understanding`, `sitrep`, `debug`, `explain`, and `waiting` (a waiting
+page is the `prompts/web_reply.md` Form page). The gate has two parts: the genre's mechanical assertions, and one cold read
+of the final page. The PII scan keeps paths in workspace form and names people by role.
 
-A waiting page (`prompts/web_reply.md`, Form) has the genre `waiting`.
-
-Use `--assertions-only` for every check that runs before the page is final: during drafting, structural checks, height
-folding, and Source Check fixes. A broken page then stops before the user opens it:
-
-    charliebot artifact check <page-file> --genre <genre> --assertions-only
-
-When an assertion fails, fix the page and run the assertions again.
-Page sharing and plan registration run the same assertions. The status set that links a page runs the fork assertions of
-its genre and refuses a broken page.
-
-Run the cold read once, with `--trigger`, on the final page: after its assertions pass, and on bytes that no later
-change touches. The cold read of `charliebot web status set` reads the item together with its page and counts as the
-page's cold read; start no second cold read for the page. Each Waiting on you item then takes one cold read.
-
-The 2000 px page height is a soft target. A page over it reports `ok` with exit 0 and names its three tallest open
-blocks. Page height and measurement availability never block page sharing, plan registration, or `web status set`.
-Apply the canonical Length contract when a gloss contributes to an overage.
-
-The cold read is one model pass without context. It reads only the page and answers the eight questions in
-`prompts/cold_read.md`.
-
-Use the chat message that triggered the page. For a plan, use the understanding page's goal sentence verbatim; when
-there is no understanding page, use the originating request.
-
-Run the cold read after the Improve round and in the same turn as verify for a plan version. For other genres, run it
-before or in the same turn as sharing. A later `charliebot plan amend` that changes the bytes of a plan version starts
-that version's gate again: its assertions, then one cold read, unless the amend only answers cold-read findings.
-
-A manager's cold read runs in a child session. After the child returns its result, end the turn; its report wakes the
-manager. A worker's cold read runs in the foreground and prints the report. The report names the page path and SHA-256
-of the page bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
-
-When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against
-the current page.
-
-Revise the page when any signal below appears:
-
-- Answers 1, 2, or 3 differ from intent; answer 2 also signals when its epistemic state conflicts with page labels.
-- Answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger.
-- Answer 7 lists terms, or answer 8 says `NOT STATED` for any part of a page reporting a run.
-- On a plan or understanding page, answer 3 omits a decision requested from the reader.
-- Answer 3 contains `FOLDED` or `NO DEMO`, or omits an option shown on a visible option line.
-- An answer 5 re-read point names a `div.fork` decision fork in section 1, a jump between a fork and another section,
-  a run, its variables, or a difference between compared legs.
-
-Revise each genuine clarity gap and skip false positives on established project or domain terms. Revise the page in
-place. For a plan, register the revision with `charliebot plan amend`. When verify runs, combine the cold-read revisions
-and verify findings in one amend. Leave term-count tallies out of chat replies. A revision that answers cold-read
-findings closes with `--assertions-only` and starts no second cold read.
-
-The cold-reader instructions and the eight questions live in `prompts/cold_read.md`.
+- Run the assertions with `--assertions-only` for every check before the page is final (drafting, structure, height folding,
+  Source Check fixes), so a broken page stops before the user opens it:
+  `charliebot artifact check <page-file> --genre <genre> --assertions-only`. Fix the page and run the assertions again on failure.
+  Page sharing, plan registration, and the status set that links a page run the same assertions, and the status set also
+  runs the fork assertions of the page's genre.
+- Run the cold read once, with `--trigger`, on the final page, after its assertions pass and on bytes that no later change
+  touches. The cold read of `charliebot web status set` reads the item with its page and counts as that page's cold read,
+  so start no second cold read for it. Each Waiting on you item takes one cold read.
+- The cold read is one model pass without context. It reads only the page and answers the eight questions in
+  `prompts/cold_read.md`. Its trigger is the chat message that started the page. For a plan, use the understanding page's
+  goal sentence verbatim; without an understanding page, use the originating request.
+- Run the cold read after the Improve round, in the same turn as verify, for a plan version. For other genres, run it
+  before or in the same turn as sharing. A later `charliebot plan amend` that changes a plan version's bytes starts that
+  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
+- A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
+  A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
+  bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
+- The 2000 px page height is a soft target. A page over it reports `ok` with exit 0 and names its three tallest open blocks.
+  Height and measurement availability never block page sharing, plan registration, or `web status set`. Apply the canonical
+  Length contract when a gloss contributes to an overage.
+- Revise the page in place when a cold-read signal appears:
+  - answers 1, 2, or 3 differ from intent; answer 2 also signals when its epistemic state conflicts with the page labels;
+  - answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger;
+  - answer 7 lists a term, or answer 8 says `NOT STATED` for any part of a page that reports a run;
+  - on a plan or understanding page, answer 3 omits a decision that the reader is asked for;
+  - answer 3 contains `FOLDED` or `NO DEMO`, or omits an option shown on a visible option line;
+  - answer 5 names a re-read point that is a `div.fork` decision fork in section 1, a jump between a fork and another section,
+    a run, its variables, or a difference between compared legs.
+  Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
+  verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
+  findings closes with `--assertions-only` and starts no second cold read.
+- When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against the
+  current page.
 
 ### Source Check
 
-The Source Check covers every factual claim the user may rely on, including:
-- a cause;
-- a mechanism;
-- a derived number, a sum, a ratio, or a difference that the page computes;
-- a current system value, a count, a time, or a status that a system holds now.
-
-It also checks the proposal premises in `source_check_spec.md` for every option and acceptance criterion.
-
-The cold read judges readability, and the source check judges the facts.
+The Source Check covers every factual claim the user may rely on: a cause, a mechanism, a derived number (a sum, ratio, or
+difference the page computes), and a current system value, count, time, or status. It also checks the proposal premises in
+`source_check_spec.md` for every option and acceptance criterion. The cold read judges readability; the source check judges
+the facts.
 
 - A plan page takes the verify round of the plan-approval skill in place of this check.
-- An understanding page, a page with an open fork, or a page with a proposed option or acceptance criterion is shared
-  only after a separate read-only fact-check worker checks it and the page author folds the findings into the page.
-  Correct each claim or label it Open.
-  When a premise fails, drop or rewrite the option or acceptance criterion and check the rewritten premises
-  before sharing.
-- Any other page is shared at once; the same worker starts its check in the turn that shares it, and the author corrects
+- An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
+  separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or label it
+  Open. When a premise fails, drop or rewrite the option or criterion, and check the rewritten premises before sharing.
+- Any other page is shared at once. The same worker starts its check in the turn that shares it, and the author corrects
   the page in place.
 - `source_check_spec.md` in this skill's directory is the task spec for the fact-check worker.
 
 ### Taste Check
 
-Every page with an open decision (`div.fork` without `p.resolved` or class `resolved`) passes a dedicated read-only taste-match check before reaching the user.
-- Start the taste-match check in the same turn and in parallel with `verify`, `Source Check`, or the cold read.
+Every page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) passes a read-only taste-match
+check before it reaches the user.
+
+- Start the taste-match check in the same turn, in parallel with `verify`, the Source Check, or the cold read.
 - `taste_check_spec.md` in this skill's directory defines the worker contract (`Scope: taste-match`) for every page genre.
-- On a non-assertions-only page check of an open-fork page, the page checker dispatches the taste-match worker alongside the cold read automatically. A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. Pages whose cold read runs separately dispatch the same contract through read-only verify delegation before delivery.
-- A pure merge revision that adds or modifies no open decision reuses its lineage's taste-match check when that check is running or completed with a usable report.
-- The harness enforces two deterministic contracts: page assertions verify every cited choice-precedent identifier against the taste store (`taste-cited`), and the pre-delivery gate refuses replies, status updates, and publishes whose open decisions lack a completed taste-match verdict with every reported omission or settled precedent addressed.
+- The page checker dispatches the taste-match worker with the cold read on a non-assertions-only check of an open-fork page.
+  A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. A page
+  whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
+- A pure merge revision that adds or modifies no open decision reuses its lineage's taste-match check, when that check is
+  running or has completed with a usable report.
+- The harness enforces two deterministic contracts. Page assertions verify every cited choice-precedent identifier against
+  the taste store (`taste-cited`). The pre-delivery gate refuses replies, status updates, and publishes whose open decisions
+  lack a completed taste-match verdict, with every reported omission or settled precedent addressed.

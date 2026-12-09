@@ -11,11 +11,7 @@ The page is `{page}`. The draft hand-over message is `{message}`.
 
 ## Required Behavior
 
-The declared terms are every factual claim the page or draft hand-over message states, including:
-- each cause;
-- each mechanism;
-- each derived number, a sum, ratio, or difference computed by the page;
-- each current system value, a count, a time, or a status that a system holds at check time.
+The declared terms are every factual claim the page or draft hand-over message states: each cause, each mechanism, each derived number (a sum, ratio, or difference the page computes), and each current system value, count, time, or status at check time.
 
 The check verifies each claim against its evidence, verifies each cited source location, recomputes each derived number
 from its cited source, and reads each current system value back from the system that holds it.

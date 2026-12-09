@@ -9,13 +9,8 @@ description: >
 
 A language port rewrites a live service in another language.
 Traffic switches to the new version when it matches the old version.
-A port takes the time of its longest parallel dependency chain plus its serial tail.
-The serial tail has these steps:
-
-- catch-up with the old main line;
-- scale checks;
-- trial and rehearsal;
-- switch.
+A port takes the time of its longest parallel dependency chain plus its serial tail: the catch-up with the old main
+line, the scale checks, the trial and rehearsal, and the switch.
 
 Each rule below keeps work off the serial tail, or keeps a failure out of it.
 
@@ -46,7 +41,6 @@ Each rule below keeps work off the serial tail, or keeps a failure out of it.
 - In each port spec, name the new language's library for each library that the old code calls.
 
 A hand-written replacement passes parity and can run far slower than a tuned library.
-These rules keep the speed of the libraries that the old version calls.
 
 ## The old main line during the port
 

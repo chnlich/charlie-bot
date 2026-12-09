@@ -12,14 +12,11 @@ Read, create, update, and search issues in Linear using the Linear GraphQL API.
 
 - API endpoint: `https://api.linear.app/graphql`
 - Key: a Personal API Key, which the operator stores in the profile home's `credentials.yaml` under `linear.api_key`.
-- Send every Linear request through `charliebot linear request`, including a request that a script builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client.
-  The command is the one reader of the key, so the key stays out of session commands, output and run records.
+- Send every Linear request through `charliebot linear request`, including a request that a script builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client. The command is the one reader of the key, so the key stays out of session commands, output and run records.
 
 ## API Reference
 
-`charliebot linear request` sends one GraphQL request to Linear and prints Linear's JSON response.
-It reads the request body from stdin, or from the file that `--file <path>` names.
-The body is a JSON object with a string `query` and an optional `variables` object.
+`charliebot linear request` sends one GraphQL request and prints Linear's JSON response. It reads the body from stdin, or from the file that `--file <path>` names. The body is a JSON object with a string `query` and an optional `variables` object.
 
 ```sh
 charliebot linear request <<'JSON'
@@ -36,79 +33,29 @@ JSON
 
 Pipe the output to `jq` to format it.
 
-### Viewer (who am I)
+### Operations
 
-```graphql
-query { viewer { id name email } }
-```
+| Need | Operation |
+|---|---|
+| Who am I | `viewer { id name email }` |
+| Teams | `teams { nodes { id name key } }` |
+| List issues | `issues(filter: $filter, first: 50)` with nested filters, such as `{"team":{"key":{"eq":"TEAM_KEY"}}}`, `{"assignee":{"name":{"eq":"Name"}}}`, or `{"state":{"name":{"in":["Todo","In Progress"]}}}` |
+| One issue | `issue(id:)`, which accepts a UUID or a human identifier such as `ENG-123`; select `comments { nodes { body user { name } createdAt } }` for comments |
+| Semantic search | `searchIssues(term:, first: 20)` |
+| Structured search | `issues(filter:{or:[{title:{containsIgnoreCase:K}},{description:{containsIgnoreCase:K}}]})` |
+| Create issue | `issueCreate(input: IssueCreateInput!)` with `teamId`, `title`, `description` (Markdown), `priority`, `assigneeId` |
+| Update issue | `issueUpdate(id:, input:)` |
+| Add comment | `commentCreate(input: {issueId, body})` |
+| Projects | `projects(first: 50) { nodes { id name state { ... on ProjectState { name } } } }` |
+| Cycles | `team(id:) { cycles(first: 10, orderBy: createdAt) { nodes { id name startsAt endsAt } } }` |
 
-### List Teams
-
-```graphql
-query { teams { nodes { id name key } } }
-```
-
-### List Issues (with filters)
-
-```graphql
-query($filter: IssueFilter) {
-  issues(filter: $filter, first: 50) {
-    nodes {
-      id identifier title state { name } priority assignee { name } createdAt updatedAt
-    }
-  }
-}
-```
-
-Common filters:
-- By team: `{"team": {"key": {"eq": "TEAM_KEY"}}}`
-- By assignee: `{"assignee": {"name": {"eq": "Name"}}}`
-- By state: `{"state": {"name": {"in": ["Todo", "In Progress"]}}}`
-- Combined: nest multiple filters together
+Priority: 0=No priority, 1=Urgent, 2=High, 3=Medium, 4=Low.
 
 ### Read a Whole Connection
 
-Linear's pagination docs return 50 items by default when `first` is omitted and do not document an upper bound for `first`.
-Each connection response carries `pageInfo { hasNextPage endCursor }`.
-Request `pageInfo { hasNextPage endCursor }` in each connection's selection set.
-To read the whole result set, pass `pageInfo.endCursor` as `after` on the next request, with the same `filter`, and repeat while `pageInfo.hasNextPage` is true.
-
-Source: Linear developer docs, pagination (https://linear.app/developers/pagination).
-
-### Get Single Issue
-
-```graphql
-query($id: String!) {
-  issue(id: $id) {
-    id identifier title description state { name } priority
-    assignee { name } labels { nodes { name } }
-    comments { nodes { body user { name } createdAt } }
-  }
-}
-```
-
-You can also look up by identifier (e.g. "ENG-123"); `issue(id:)` accepts the
-human identifier and returns one issue:
-
-```graphql
-query {
-  issue(id: "ENG-123") {
-    id identifier title description state { name }
-  }
-}
-```
-
-### Search Issues
-
-```graphql
-query($term: String!) {
-  searchIssues(term: $term, first: 20) {
-    nodes {
-      id identifier title state { name } assignee { name } priority
-    }
-  }
-}
-```
+Linear returns 50 items when `first` is omitted, and it documents no upper bound for `first`. Request
+`pageInfo { hasNextPage endCursor }` in each connection. To read the whole result set, pass `pageInfo.endCursor` as
+`after` on the next request with the same `filter`, and repeat while `hasNextPage` is true.
 
 ### Two-path recall
 
@@ -121,83 +68,13 @@ answers "does an issue containing K exist"; an empty result is a usable negative
 A conclusion of "no matching issue" requires the structured path; present the
 deduplicated union of both paths.
 
-### Create Issue
+### Archived issues
 
-```graphql
-mutation($input: IssueCreateInput!) {
-  issueCreate(input: $input) {
-    success
-    issue { id identifier title url }
-  }
-}
-```
-
-Variables:
-```json
-{
-  "input": {
-    "teamId": "TEAM_UUID",
-    "title": "Issue title",
-    "description": "Markdown description",
-    "priority": 2,
-    "assigneeId": "USER_UUID"
-  }
-}
-```
-
-Priority: 0=No priority, 1=Urgent, 2=High, 3=Medium, 4=Low
-
-### Update Issue
-
-```graphql
-mutation($id: String!, $input: IssueUpdateInput!) {
-  issueUpdate(id: $id, input: $input) {
-    success
-    issue { id identifier title state { name } }
-  }
-}
-```
-
-### Add Comment
-
-```graphql
-mutation($input: CommentCreateInput!) {
-  commentCreate(input: $input) {
-    success
-    comment { id body }
-  }
-}
-```
-
-Variables: `{"input": {"issueId": "ISSUE_UUID", "body": "Comment text"}}`
-
-A mutation on an archived issue — one with a non-null `archivedAt` — fails with
+A mutation on an archived issue (one with a non-null `archivedAt`) fails with
 `Entity not found: Issue`, `commentCreate` included, while queries still return
-the issue. Before a write to an issue, read its `archivedAt`; when it is set,
+the issue. Before a write to an issue, read its `archivedAt`. When it is set,
 unarchive (`issueUnarchive`), make the write, then archive it again
 (`issueArchive`) so the issue ends in its original archive state.
-
-### List Projects
-
-```graphql
-query {
-  projects(first: 50) {
-    nodes { id name state { ... on ProjectState { name } } }
-  }
-}
-```
-
-### List Cycles
-
-```graphql
-query($teamId: String!) {
-  team(id: $teamId) {
-    cycles(first: 10, orderBy: createdAt) {
-      nodes { id name startsAt endsAt }
-    }
-  }
-}
-```
 
 ## Rules
 
@@ -206,12 +83,11 @@ query($teamId: String!) {
 - **Default assignee:** Use the host-configured default assignee if one is set (host-specific skill / MEMORY); otherwise leave unassigned and ask the user.
 - **Issue writes:** In a sub session (any session with a parent task, at any depth), issue creation, updates, and
   comment posts proceed directly and are reported with the issue identifier and link; issue and comment deletion
-  follows the deletion rule in External System Writes. In a root session (no parent task), show the draft and get user confirmation before
-  creating or updating issues. The canonical rule is External System Writes in
+  follows the deletion rule in External System Writes. In a root session (no parent task), show the draft and get user
+  confirmation before creating or updating issues. The canonical rule is External System Writes in
   `~/workspace/charlie-bot/prompts/master.md`.
 - **Feishu for documentation:** Create a Feishu document for a Linear issue when the user asks for one or when the issue's detail is meant for colleagues to read; otherwise the detail stays in the issue's session artifacts rather than in Linear comments or long descriptions. When a doc exists, each Linear issue maps to **one** Feishu document, subsequent updates append to the same Feishu doc never a new one, the Feishu doc title matches the Linear issue title, and the Feishu doc URL is linked in the Linear issue description.
-- **Default Feishu doc sharing:** When creating the Feishu doc associated with a Linear issue, set its public permission following the policy in the Feishu skill (skills/feishu/SKILL.md) after the user explicitly approves that permission write.
-- **Permission-write approval:** Any Feishu permission change for an associated Feishu doc, including the default `tenant_readable` setup for a new doc, still requires explicit user approval before sending the Feishu permission write.
+- **Default Feishu doc sharing:** When creating the Feishu doc associated with a Linear issue, set its public permission following the policy in the Feishu skill (skills/feishu/SKILL.md). Any Feishu permission change for that doc, including the default `tenant_readable` setup, needs explicit user approval before the permission write is sent.
 
 ## Content conventions
 

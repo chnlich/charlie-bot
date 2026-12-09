@@ -21,11 +21,7 @@ Give the reason in one sentence at most. Default to "do" statements. A link carr
 ## Requirement drafts
 
 Stay high level: include the broad goal, what already exists, and the open
-question. Detailed positioning goes to the project owner.
-
-## Linked docs
-
-Default to tenant-internal sharing when creating a doc linked to an issue.
+question. Detailed positioning goes to the project owner. A doc linked to an issue defaults to tenant-internal sharing.
 
 ## Ghost-written messages
 

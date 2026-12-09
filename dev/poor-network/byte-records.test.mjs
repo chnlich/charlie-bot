@@ -4,12 +4,12 @@
 // credential check, which the last tests read.
 
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import {
@@ -1107,25 +1107,6 @@ test('A3: a link that keeps no worker lists sends no ServiceWorker command, even
   assert.equal(chrome.sent.some(({ method }) => method === 'ServiceWorker.enable'), false);
 });
 
-// origin/main's dev/poor-network, the base that the flag-0 identity compares with. The A1 test reads it from
-// `.origin-main` at the repository root, where `git archive origin/main dev/poor-network | tar -x -C .origin-main`
-// writes it. origin/main keeps measureWindow private, so the copy the test makes exports it: that line is the only
-// change to the copy.
-const ORIGIN_MAIN_TREE = fileURLToPath(new URL('../../.origin-main/dev/poor-network', import.meta.url));
-
-async function originMainBench(t) {
-  if (!existsSync(ORIGIN_MAIN_TREE)) {
-    throw new Error(`A1 needs origin/main's dev/poor-network at ${ORIGIN_MAIN_TREE}; at the repository root run ` +
-      'git archive origin/main dev/poor-network | tar -x -C .origin-main');
-  }
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'worker-record-base-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  cpSync(ORIGIN_MAIN_TREE, dir, { recursive: true });
-  appendFileSync(path.join(dir, 'scenarios.mjs'), '\nexport { measureWindow };\n');
-  const load = (name) => import(pathToFileURL(path.join(dir, name)).href);
-  return { Tabs: (await load('tabs.mjs')).Tabs, measureWindow: (await load('scenarios.mjs')).measureWindow };
-}
-
 const CLOCK_START = 1000000;
 const TICK_MS = 7;
 const SENT_BYTES = 3000;
@@ -1174,43 +1155,60 @@ function repOf({ fixture: { tabs, tab }, measured }) {
   };
 }
 
-// Every leaf that differs between two values, as {at, base, current}.
-function leafDiffs(base, current, at = 'rep') {
-  if (typeof base !== 'object' || base === null || typeof current !== 'object' || current === null) {
-    return Object.is(base, current) ? [] : [{ at, base, current }];
+// The rep as text, so that equal reps give equal text: object keys sorted, array order kept, a string as JSON and every
+// other leaf by String, which keeps NaN, undefined and null apart.
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
   }
-  const keys = [...new Set([...Object.keys(base), ...Object.keys(current)])];
-  return keys.flatMap((key) => leafDiffs(base[key], current[key], `${at}.${key}`));
+  if (typeof value === 'object' && value !== null) {
+    const members = Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    return `{${members.join(',')}}`;
+  }
+  return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
-// Every string leaf of `value` that holds a `token=` value, by path.
-function tokenLeafPaths(value, at = 'rep') {
+// The SHA-256 of a rep's canonical text, in hex.
+function repDigest(rep) {
+  return createHash('sha256').update(canonicalJson(rep)).digest('hex');
+}
+
+// How many times `needle` occurs in the string leaves of `value`.
+function occurrencesIn(value, needle) {
   if (typeof value === 'string') {
-    return value.includes('token=') ? [at] : [];
+    return value.split(needle).length - 1;
   }
   if (typeof value !== 'object' || value === null) {
-    return [];
+    return 0;
   }
-  return Object.entries(value).flatMap(([key, child]) => tokenLeafPaths(child, `${at}.${key}`));
+  return Object.values(value).reduce((sum, child) => sum + occurrencesIn(child, needle), 0);
 }
 
-test('A1: at flag 0 the measured window equals origin/main\'s, but each token value reads REDACTED', async (t) => {
-  const base = await originMainBench(t);
-  const baseRep = repOf(await measureFixtureWindow(t, base, false, false));
-  const branchRep = repOf(await measureFixtureWindow(t, { Tabs, measureWindow }, false, false));
-  const diffs = leafDiffs(baseRep, branchRep);
-  assert.ok(diffs.length > 0, 'the fixture changes no token value, so the identity proves nothing');
-  for (const { at, base: before, current: after } of diffs) {
-    assert.equal(typeof before, 'string', `${at} differs and is not a URL`);
-    assert.ok(before.includes(`token=${SYNTHETIC_ACCESS_KEY}`), `${at} differs but holds no token value`);
-    assert.equal(
-      after,
-      before.replaceAll(`token=${SYNTHETIC_ACCESS_KEY}`, 'token=REDACTED'),
-      `${at} differs beyond its token value`,
-    );
-  }
-  assert.deepEqual(diffs.map(({ at }) => at), tokenLeafPaths(baseRep), 'the difference set is not the token values');
-  t.diagnostic(`difference set (${diffs.length}): ${diffs.map(({ at }) => at).join(', ')}`);
+// The A1 constants. Generated 2026-12-08 from origin/main at b236f87000. Its dev/poor-network, extracted with
+// `git archive b236f87000 dev/poor-network` into a scratch tree outside the repository, ran this file's A1 fixture
+// (measureFixtureWindow and repOf) with its scenarios.mjs exporting measureWindow, through
+// `dev/remote-run/run.sh node --test --test-name-pattern='A1 generate' dev/poor-network/byte-records.test.mjs`. The
+// generator is a scratch test and is not committed. It replaced each token value of that rep with the marker through
+// redactTokenQuery, the redaction the flag-0 output receives, and printed repDigest of the result and the number of
+// token values replaced.
+const A1_ORIGIN_MAIN_DIGEST = 'c949337294f81bde6607d30d53f0919d563d2f5e5e4c2e353bb1d3160cca0ec0';
+const A1_ORIGIN_MAIN_TOKEN_COUNT = 7;
+
+test('A1: at flag 0 the rep digests to origin/main\'s rep with each token value REDACTED', async (t) => {
+  const rep = repOf(await measureFixtureWindow(t, { Tabs, measureWindow }, false, false));
+  const digest = repDigest(rep);
+  const tokenCount = occurrencesIn(rep, 'token=REDACTED');
+  t.diagnostic(`flag-0 rep digest ${digest}, ${tokenCount} token values`);
+  assert.equal(
+    digest,
+    A1_ORIGIN_MAIN_DIGEST,
+    `A1 digest: flag-0 rep ${digest}, origin/main's rep ${A1_ORIGIN_MAIN_DIGEST}`,
+  );
+  assert.equal(
+    tokenCount,
+    A1_ORIGIN_MAIN_TOKEN_COUNT,
+    `A1 token count: flag-0 rep ${tokenCount}, origin/main's rep ${A1_ORIGIN_MAIN_TOKEN_COUNT}`,
+  );
 });
 
 test('A2: at flag 1 the window holds workerTransfers (six fields) and workerLifecycle (two)', async (t) => {

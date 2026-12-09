@@ -73,8 +73,8 @@ export function workerPathOf(initiator) {
   return 'other';
 }
 
-// The worker events of one browser-session message, as {versionId, event}. The versionId only tells a version's first
-// status from its later ones, so the caller drops it. Any other message gives none.
+// The worker events of one message from the first tab's page session, as {versionId, event}. The versionId only tells
+// a version's first status from its later ones, so the caller drops it. Any other message gives none.
 export function lifecycleOf(message) {
   if (message.method !== 'ServiceWorker.workerVersionUpdated') {
     return [];

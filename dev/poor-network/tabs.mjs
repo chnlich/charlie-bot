@@ -6,7 +6,7 @@
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
-import { lifecycleOf, workerPathOf } from './worker-records.mjs';
+import { ABORTED_ERROR, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
@@ -84,11 +84,8 @@ const SIDEBAR_PROBE_SOURCE = `(() => {
 // included. A load failure with this error says what the host did, not what the page did.
 export const NETWORK_CHANGED_ERROR = 'net::ERR_NETWORK_CHANGED';
 
-// The error text of a request that was aborted rather than failed: Chrome's ERR_ABORTED, and the entry
-// endReplacedRequests writes for a request its replaced document left, which starts with the same text. An aborted
-// request does not invalidate a held repetition, and a fail-fast wait does not end on it.
-const ABORTED_ERROR = 'net::ERR_ABORTED';
-
+// An aborted request (ABORTED_ERROR: Chrome's ERR_ABORTED, which endReplacedRequests also writes for a request its
+// replaced document left) does not invalidate a held repetition, and a fail-fast wait does not end on it.
 function isAborted(error) {
   return error.startsWith(ABORTED_ERROR);
 }

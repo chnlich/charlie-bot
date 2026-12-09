@@ -26,10 +26,11 @@ import {
   windowRecord,
 } from './byte-records.mjs';
 import { openDocumentPath } from './foryou.mjs';
+import { redactTokenText } from './netlog-redact.mjs';
 import { hostInterference } from './open.mjs';
 import { TASK_TREE_LOAD } from './profile.mjs';
 import { measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
-import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs, redactTokenQuery } from './tabs.mjs';
+import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
 import {
   LIFECYCLE_EVENTS,
   OFFLINE_SHELL_WARM_EVENT,
@@ -637,13 +638,13 @@ test('the serialized worker lists hold no token, session id, URL key, body, cred
   }
 });
 
-test('redactTokenQuery writes the value of each token parameter as REDACTED and keeps the rest of the URL', () => {
+test('redactTokenText writes the value of each token parameter as REDACTED and keeps the rest of the URL', () => {
   assert.equal(
-    redactTokenQuery(`wss://front.test/ws/sessions/${UUID}?token=${SYNTHETIC_ACCESS_KEY}`),
+    redactTokenText(`wss://front.test/ws/sessions/${UUID}?token=${SYNTHETIC_ACCESS_KEY}`),
     `wss://front.test/ws/sessions/${UUID}?token=REDACTED`,
   );
-  assert.equal(redactTokenQuery(`${PAGE_URL}&token=abc&v=2`), `${PAGE_URL}&token=REDACTED&v=2`);
-  assert.equal(redactTokenQuery(PAGE_URL), PAGE_URL);
+  assert.equal(redactTokenText(`${PAGE_URL}&token=abc&v=2`), `${PAGE_URL}&token=REDACTED&v=2`);
+  assert.equal(redactTokenText(PAGE_URL), PAGE_URL);
 });
 
 test('a stored trace request keeps the keys it had, so the worker tag and the failure time stay out of it', () => {
@@ -949,12 +950,12 @@ test('the readers of a stored trace read the URLs the new code writes', async ()
     `${ORIGIN}/api/x?${KEY_QUERY}`];
   for (const url of urls) {
     assert.equal(
-      shotIdleFilter.test(redactTokenQuery(url)),
+      shotIdleFilter.test(redactTokenText(url)),
       shotIdleFilter.test(url),
       `the filter reads ${url} differently once redacted`,
     );
   }
-  assert.equal(shotIdleFilter.test(redactTokenQuery(`${ORIGIN}/api/sessions/status?${KEY_QUERY}`)), true);
+  assert.equal(shotIdleFilter.test(redactTokenText(`${ORIGIN}/api/sessions/status?${KEY_QUERY}`)), true);
 });
 
 // foryou-shots.mjs keeps its idle filter unexported, so the check reads that regex literal from the module source.
@@ -1189,7 +1190,7 @@ function occurrencesIn(value, needle) {
 // (measureFixtureWindow and repOf) with its scenarios.mjs exporting measureWindow, through
 // `dev/remote-run/run.sh node --test --test-name-pattern='A1 generate' dev/poor-network/byte-records.test.mjs`. The
 // generator is a scratch test and is not committed. It replaced each token value of that rep with the marker through
-// redactTokenQuery, the redaction the flag-0 output receives, and printed repDigest of the result and the number of
+// redactTokenText, the redaction the flag-0 output receives, and printed repDigest of the result and the number of
 // token values replaced.
 const A1_ORIGIN_MAIN_DIGEST = 'c949337294f81bde6607d30d53f0919d563d2f5e5e4c2e353bb1d3160cca0ec0';
 const A1_ORIGIN_MAIN_TOKEN_COUNT = 7;

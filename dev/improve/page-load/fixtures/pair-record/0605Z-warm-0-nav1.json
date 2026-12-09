@@ -45,7 +45,7 @@
       {"sourceId":227,"href":"https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76","begin":5366073126,"requestType":"other","method":"GET"},
       {"sourceId":228,"href":"https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76","begin":5366073127,"requestType":"other","method":"GET"},
       {"sourceId":229,"href":"https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76","begin":5366073138,"requestType":"other","method":"GET"},
-      {"sourceId":231,"href":"https://localhost:8443/ws/sessions/70c3293d3a3bcc9a?cursor=8340d2b7ff6dc9ad&protocol=6b86b273ff34fce1&token=06619154c55a642b","begin":5366073188,"requestType":"other","method":"GET"},
+      {"sourceId":231,"href":"https://localhost:8443/ws/sessions/70c3293d3a3bcc9a?cursor=8340d2b7ff6dc9ad&protocol=6b86b273ff34fce1&token=REDACTED","begin":5366073188,"requestType":"other","method":"GET"},
       {"sourceId":238,"href":"https://localhost:8443/static/js/chat/file-links.js?v=7763d7c1f1716d76","begin":5366073211,"requestType":"other","method":"GET"},
       {"sourceId":241,"href":"https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76","begin":5366073219,"requestType":"other","method":"GET"},
       {"sourceId":242,"href":"https://localhost:8443/api/cron/tasks","begin":5366073232,"requestType":"other","method":"GET"},

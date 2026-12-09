@@ -6,6 +6,7 @@
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
+import { redactTokenText } from './netlog-redact.mjs';
 import { ABORTED_ERROR, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
 const POLL_MS = 25;
@@ -88,18 +89,6 @@ export const NETWORK_CHANGED_ERROR = 'net::ERR_NETWORK_CHANGED';
 // replaced document left) does not invalidate a held repetition, and a fail-fast wait does not end on it.
 function isAborted(error) {
   return error.startsWith(ABORTED_ERROR);
-}
-
-// The `token` query parameter of a URL: the web client appends it to a WebSocket URL (web/static/js/config.js), and its
-// value is the access key. Its name stays in the redacted URL, so the URL still shows where the value was.
-const TOKEN_QUERY = /([?&]token=)[^&#]*/g;
-
-// The URL with each `token` query value replaced by the marker `REDACTED`. The path and every other part of the URL
-// stay as they are, so a reader that matches the session id in a URL still matches it. Each URL a tab stores passes
-// through this function when the tab captures it, so no stored trace holds an access key. An absent URL stays absent,
-// as the base commit stored it; a value that is not a string still throws.
-export function redactTokenQuery(url) {
-  return url?.replace(TOKEN_QUERY, '$1REDACTED');
 }
 
 // The binding a measured page reports through: `window[PAGE_REPORT_BINDING](json)` hands the tab one JSON report. A
@@ -328,8 +317,8 @@ export class Tab {
     } catch (err) {
       const urlAfter = await this.evaluate('location.href').catch((readErr) => `unreadable: ${readErr.message}`);
       const evidence = {
-        urlBefore: redactTokenQuery(urlBefore),
-        urlAfter: redactTokenQuery(urlAfter),
+        urlBefore: redactTokenText(urlBefore),
+        urlAfter: redactTokenText(urlAfter),
         navigations: this.navigations.filter((nav) => nav.at >= sendStart),
         pageErrors: this.pageErrors.filter((error) => error.at >= sendStart),
         consoleLines: this.consoleLines.filter((line) => line.at >= sendStart),
@@ -513,7 +502,7 @@ export class Tab {
         const { requestId, request } = message.params;
         const initiatorUrl = message.params.initiator?.url ?? null;
         this.requests.set(requestId, {
-          url: redactTokenQuery(request.url),
+          url: redactTokenText(request.url),
           method: request.method ?? null,
           startAt: at,
           finishAt: null,
@@ -525,7 +514,7 @@ export class Tab {
           loaderId: message.params.loaderId ?? null,
           type: message.params.type ?? null,
           initiator: message.params.initiator?.type ?? null,
-          initiatorUrl: initiatorUrl === null ? null : redactTokenQuery(initiatorUrl),
+          initiatorUrl: initiatorUrl === null ? null : redactTokenText(initiatorUrl),
           path: workerPathOf(message.params.initiator),
           connectionId: null,
           fromServiceWorker: null,
@@ -546,7 +535,7 @@ export class Tab {
           // A response without a request entry keeps its URL, so the bytes it carries still name their route.
           this.unmatchedResponses.set(message.params.requestId, {
             type: message.params.type ?? null,
-            url: redactTokenQuery(message.params.response.url),
+            url: redactTokenText(message.params.response.url),
           });
         }
         return;
@@ -581,7 +570,7 @@ export class Tab {
         // The main frame's new document has committed: the requests of the document it replaces end with it.
         if (!message.params.frame.parentId) {
           this.endReplacedRequests(message.params.frame.loaderId);
-          this.navigations.push({ at, url: redactTokenQuery(message.params.frame.url) });
+          this.navigations.push({ at, url: redactTokenText(message.params.frame.url) });
         }
         return;
       }
@@ -596,7 +585,7 @@ export class Tab {
         return;
       }
       case 'Network.webSocketCreated':
-        this.sockets.push({ at, url: redactTokenQuery(message.params.url), requestId: message.params.requestId });
+        this.sockets.push({ at, url: redactTokenText(message.params.url), requestId: message.params.requestId });
         return;
       case 'Network.webSocketWillSendHandshakeRequest':
         this.handshakeSends.push({ at, requestId: message.params.requestId });

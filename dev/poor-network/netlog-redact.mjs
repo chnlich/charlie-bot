@@ -1,13 +1,13 @@
 // Redacts the access key from a Chrome network log. The key travels in URLs as the `token` query parameter, and
 // Chrome's log records each URL in full, so each `token` query value in the log's strings is replaced by REDACTED. The
-// parameter name, the path and every other part of a string stay as they are. The rule is the one tabs.mjs applies to
-// the URLs a tab stores (redactTokenQuery).
+// parameter name, the path and every other part of a string stay as they are. tabs.mjs applies the same parameter to a
+// single URL (redactTokenQuery). A log string can also hold a request line, so the value here ends at whitespace too.
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-// A `token` query value: from `?token=` or `&token=` to the next `&`, `#` or the end of the string.
-const TOKEN_QUERY = /([?&]token=)[^&#]*/g;
+// A `token` query value: from `?token=` or `&token=` to the next `&`, `#`, whitespace or the end of the string.
+const TOKEN_QUERY = /([?&]token=)[^&#\s]*/g;
 
 // Returns `value` with the token values of every string in it replaced. Objects and arrays are walked in place.
 function redactValue(value) {

@@ -108,6 +108,14 @@ test('an encoded token value is replaced whole', (t) => {
   assert.doesNotMatch(readText(file), /ab%2B|%3D/);
 });
 
+test('a token in a request line ends at the space, and the rest of the line stays', (t) => {
+  const line = 'GET /api/ws?session=s1&token=abc123 HTTP/1.1\r\nHost: front.test\r\n';
+  const file = writeFixture(scratchDir(t), 'netlog.json', { events: [{ params: { headers: [line] } }] });
+  redactNetLog(file);
+  const expected = 'GET /api/ws?session=s1&token=REDACTED HTTP/1.1\r\nHost: front.test\r\n';
+  assert.deepEqual(JSON.parse(readText(file)), { events: [{ params: { headers: [expected] } }] });
+});
+
 test('a log that is missing or cut short throws, and a cut-short log keeps its text', (t) => {
   const dir = scratchDir(t);
   assert.throws(() => redactNetLog(path.join(dir, 'absent.json')), { code: 'ENOENT' });

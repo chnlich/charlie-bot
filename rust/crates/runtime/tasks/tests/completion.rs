@@ -40,7 +40,8 @@ use process_guard::ProcessGroupGuard;
 
 const ACCESS_KEY: &str = "synthetic-access-key";
 
-/// Serializes the tests that install a test cgroup base or read the real one: the base is one process-wide slot.
+/// Serializes the tests in one test process that install a test cgroup base or read the real one: the base is one
+/// process-wide slot. The lock does not reach the other test processes that nextest runs beside this one.
 static CGROUP_BASE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Removes the empty session cgroup of a test that reads the real cgroup base, when the test ends, including when an
@@ -2346,7 +2347,11 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   let h = CompletionHarness::new();
   let caller = CallerIdentity::Operator { session_id: None };
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
-  let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
+  // The real cgroup base is shared by every test process on the host, and a task id is a hash of its request id. Other
+  // tests cancel a "worker" under a "manager" against that base, so a fixed request id would put this test's process in
+  // a cgroup their cancels empty. A fresh request id gives this test a cgroup no other test names.
+  let worker_request = format!("worker-{}", uuid::Uuid::new_v4());
+  let worker = h.base.create_task(&worker_request, Some(&manager.id), TaskProfile::Worker, "Worker").await;
   // The host's real session cgroup under the agents slice: the detached sleep is in its own process group, so no run
   // stop reaches it.
   let base = charliebot_core::cgroup::session_cgroup_base_dir();

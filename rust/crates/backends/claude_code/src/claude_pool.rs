@@ -2,7 +2,7 @@
 //! login's headroom in the reservation table while it lives, and records the login's rejections and refused
 //! authentications in the quota ledger. Every choice of login goes through this module.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::anyhow;
@@ -228,7 +228,7 @@ pub fn relay_destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  used: &std::collections::HashSet<String>,
+  used: &HashSet<String>,
   now: UtcDateTime,
   require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
@@ -242,7 +242,7 @@ pub fn raw_relay_destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  used: &std::collections::HashSet<String>,
+  used: &HashSet<String>,
   now: UtcDateTime,
   require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
@@ -253,7 +253,7 @@ fn destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  used: &std::collections::HashSet<String>,
+  used: &HashSet<String>,
   now: UtcDateTime,
   ignore_reservations: bool,
   require_measured: bool,

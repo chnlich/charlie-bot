@@ -5,11 +5,13 @@ use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
 use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, UsageSource};
+use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
 use crate::account_provider::DevinAccounts;
-use crate::{factory, options, usage_quota};
+use crate::factory::DevinFactory;
+use crate::options;
+use crate::usage_quota::{DevinQuotaAccount, DevinQuotaState, DevinUsageSource};
 
 /// The ledger's source value and the usage page's card title for devin's usage.
 pub const USAGE_SOURCE: &str = "Devin";
@@ -24,8 +26,8 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
-  let state = Arc::new(usage_quota::DevinQuotaState::default());
-  let account = Arc::new(usage_quota::DevinQuotaAccount::new(
+  let state = Arc::new(DevinQuotaState::default());
+  let account = Arc::new(DevinQuotaAccount::new(
     Arc::clone(&state),
     host.home.join(".local/share/devin/credentials.toml"),
     host.clone(),
@@ -42,7 +44,7 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
       resume_reloads_instructions: true,
     },
     option_model: options::option_model,
-    factory: Arc::new(factory::DevinFactory::new(host)),
+    factory: Arc::new(DevinFactory::new(host)),
     lifecycle: None,
     translate_fallback: false,
   })?;
@@ -52,10 +54,10 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
     name: USAGE_SOURCE,
     id_prefixes: &["devin-"],
     run_logs_only: true,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
-    implementation: Some(Arc::new(usage_quota::DevinUsageSource::new(account))),
+    implementation: Some(Arc::new(DevinUsageSource::new(account))),
   })?;
   registry.attribute_backend_type("devin", USAGE_SOURCE)
 }

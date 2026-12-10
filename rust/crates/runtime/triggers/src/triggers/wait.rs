@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::proc_identity::is_process_gone;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use futures_util::future::join_all;
@@ -165,7 +166,7 @@ impl TriggerManager {
             Ok::<usize, io::Error>(index)
           });
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => {
+        Err(error) if is_process_gone(&error) => {
           let finish = self.local_finished_label(&targets_by_pid[&target.pid], true).await;
           watch_failed |= finish.failed;
           finished.push(finish.label);

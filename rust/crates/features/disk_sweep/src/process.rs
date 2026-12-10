@@ -114,7 +114,7 @@ enum Probe {
 fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe {
   let process_uid = match proc_identity::process_dir_uid(process_dir) {
     Ok(uid) => uid,
-    Err(error) if process_gone(&error) => return Probe::Ended,
+    Err(error) if proc_identity::is_process_gone(&error) => return Probe::Ended,
     Err(_) => return Probe::Failed,
   };
   if process_uid != own_uid {
@@ -126,7 +126,7 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
   let exe = link_target(proc_identity::read_link_target(process_dir, proc_identity::EXE_LINK), &mut failures);
   let fds: Vec<PathBuf> = match proc_identity::read_fd_targets(process_dir) {
     Ok(targets) => targets.into_iter().filter_map(|target| link_target(target, &mut failures)).collect(),
-    Err(error) if process_gone(&error) => Vec::new(),
+    Err(error) if proc_identity::is_process_gone(&error) => Vec::new(),
     Err(error) => {
       failures.record(&error);
       Vec::new()
@@ -134,7 +134,7 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
   };
   let maps = match proc_identity::read_maps(process_dir) {
     Ok(contents) => Some(String::from_utf8_lossy(&contents).into_owned()),
-    Err(error) if process_gone(&error) => None,
+    Err(error) if proc_identity::is_process_gone(&error) => None,
     Err(error) => {
       failures.record(&error);
       None
@@ -142,7 +142,7 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
   };
   let cmdline = match proc_identity::read_cmdline(process_dir) {
     Ok(cmdline) => cmdline,
-    Err(error) if process_gone(&error) => Vec::new(),
+    Err(error) if proc_identity::is_process_gone(&error) => Vec::new(),
     Err(_) => {
       // The command line is not one of the withheld reads, so any failure to read it stops the run.
       failures.failed = true;
@@ -167,7 +167,7 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
     Some(errno) => match proc_identity::read_comm(process_dir) {
       Ok(comm) => Some(Unreadable::Withheld { comm: String::from_utf8_lossy(&comm).trim_end().to_string(), errno }),
       // A process that ended after the denial holds nothing and is not named.
-      Err(error) if process_gone(&error) => None,
+      Err(error) if proc_identity::is_process_gone(&error) => None,
       Err(_) => {
         failures.failed = true;
         None
@@ -185,7 +185,7 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
 fn link_target(target: io::Result<PathBuf>, failures: &mut ReadFailures) -> Option<PathBuf> {
   match target {
     Ok(target) => Some(target),
-    Err(error) if process_gone(&error) => None,
+    Err(error) if proc_identity::is_process_gone(&error) => None,
     Err(error) => {
       failures.record(&error);
       None
@@ -281,10 +281,6 @@ fn cmdline_paths(cmdline: &[u8], cwd: Option<&Path>, memo: &RealpathMemo) -> Vec
     }
   }
   memo.resolve_all(&raws)
-}
-
-fn process_gone(error: &std::io::Error) -> bool {
-  matches!(error.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH))
 }
 
 #[cfg(test)]

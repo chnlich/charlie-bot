@@ -104,11 +104,7 @@ fn parse_owner<'a>(name: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
 fn owner_has_ended(path: &Path, pid: u32, start: &str) -> bool {
   match proc_identity::try_read_pid_stat(pid) {
     Ok(stat) => stat.pid_start != start || stat.state == "Z",
-    Err(PidStatError::Unreadable(error))
-      if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) =>
-    {
-      true
-    }
+    Err(PidStatError::Unreadable(error)) if proc_identity::is_process_gone(&error) => true,
     Err(error) => panic!("read the owner (pid {pid}) of {}: {error}", path.display()),
   }
 }

@@ -4,7 +4,8 @@
 //! match a command line or an environment entry, and the leftover report names each process. The links and files that
 //! the open-path scans read (`cwd`, `root`, `exe`, the `fd` directory and `maps`) are read here as well. The process
 //! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries. The memory file
-//! (`mem`) is opened here too, and the held-call readback reads through the handle that it gets.
+//! (`mem`) is opened here too, and the held-call readback reads through the handle that it gets. The error that such a
+//! read gives once its process has ended is classified here as well (`is_process_gone`).
 
 use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
@@ -245,6 +246,12 @@ pub fn try_read_pid_stat(pid: u32) -> Result<ProcessStat, PidStatError> {
   Ok(ProcessStat { pid_start: fields.start_tick.to_string(), state: fields.state.to_string() })
 }
 
+/// Whether an I/O error from a read of a process's `/proc` entry, or from `pidfd_open` on its pid, says that the process
+/// has ended: the entry is missing (`NotFound`), or the kernel answers `ESRCH`. Every other error is a failure.
+pub fn is_process_gone(error: &io::Error) -> bool {
+  error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
 /// The host boot time from `/proc/stat`'s `btime` line.
 pub fn read_host_boot_time() -> io::Result<OffsetDateTime> {
   let seconds = i64::try_from(KernelStats::current().map_err(io::Error::other)?.btime)
@@ -373,5 +380,15 @@ mod tests {
   fn a_missing_identity_is_not_alive() {
     let boot = read_host_boot_time().unwrap();
     assert!(!is_run_alive(None, Some("1"), Some(boot), boot));
+  }
+
+  #[test]
+  fn a_read_error_says_a_process_is_gone_only_for_a_missing_entry_or_esrch() {
+    assert!(is_process_gone(&io::Error::from_raw_os_error(libc::ESRCH)), "ESRCH means the process exited");
+    assert!(is_process_gone(&io::Error::from(ErrorKind::NotFound)), "a missing entry means the process was reaped");
+    assert!(is_process_gone(&io::Error::from_raw_os_error(libc::ENOENT)), "ENOENT is a missing entry");
+    assert!(!is_process_gone(&io::Error::from_raw_os_error(libc::EACCES)), "a denied read is a failure");
+    assert!(!is_process_gone(&io::Error::from_raw_os_error(libc::EIO)), "an I/O error is a failure");
+    assert!(!is_process_gone(&io::Error::from(ErrorKind::PermissionDenied)), "a permission error is a failure");
   }
 }

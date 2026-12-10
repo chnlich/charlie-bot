@@ -101,6 +101,8 @@ fn env_for(case: &Case, round: Option<&str>) -> Env {
   }
   env.insert("HOME".to_string(), case.sandbox.root().display().to_string());
   env.insert("CARGO_LOG".to_string(), case.cargo_log.display().to_string());
+  // The bench lock is a scratch file, and the run lock lies beside it: a run takes no host lock.
+  env.insert("BENCH_LOCK_FILE".to_string(), case.sandbox.root().join("pn-runs/.bench.lock").display().to_string());
   env
 }
 

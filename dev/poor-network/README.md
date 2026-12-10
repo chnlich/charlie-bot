@@ -43,7 +43,7 @@ shows which binary ran.
 | `--open-conditions LIST` | Open cells: any of `link,held,reset,flaps,offline,release,release-offline,replied-offline`; default all. |
 | `--open-cpu-rate RATE` | Run every side's open cells at `RATE` instead of a derived rate (see CPU rate below). |
 | `--assets-dir DIR` | Where the CDN copies are kept (default `DIR/assets`). |
-| `--lock-wait SECONDS` | How long each take of the bench lock waits (default 7200, from `BENCH_LOCK_WAIT_SECONDS` in `lock.sh`). No improve caller passes it: `dev/improve/trial-side.sh` takes the lock itself, waiting `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900). The server-binary check that it runs before the lock is in the paragraph that begins "The bench's lock file" below. |
+| `--lock-wait SECONDS` | How long the run's wait for the run lock, and each take of the bench lock, waits (default 7200, from `BENCH_LOCK_WAIT_SECONDS` in `lock.sh`). No improve caller passes it: `dev/improve/trial-side.sh` takes the bench lock itself, waiting `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900). The server-binary check that it runs before the lock is in the paragraph that begins "The bench's lock file" below. |
 | `--seed-home DIR` | The view home that the run copies as its seed (default: the shared home under `~/improve/mock-home`). A run with a pinned home names it here; each side still checks the copy's content hash. |
 | `--detach` | Start a transient systemd user unit and return; the log is `DIR/pn-<id>.log`. |
 | `--seed-only` | Size the sessions on each side the run names, write each side's sizes to its JSON, and stop: no scenario, no store update, no report. |
@@ -53,9 +53,14 @@ Exit codes: 0 both sides measured; 1 a measurement or build failed (the side's J
 precondition failed and nothing started, the change does not apply to R, or the before commit predates 2ee8aab9ca, so
 the serve check refuses its CLI (the message names the commit's full sha); 4 a scenario the bench passed on the before
 side fails on the after side; 5 a segment's CPU probe failed the rate gate twice (the discarded segments stay in the
-side's `units[]`); 75 a take of the bench lock waited `--lock-wait` seconds without getting it.
+side's `units[]`); 75 the run's wait for the run lock, or a take of the bench lock, ran `--lock-wait` seconds without
+getting it.
 
-The bench holds the host's bench lock one step at a time: a preparation stage, or one measurement with the CPU probe
+A run takes the host's run lock before its builds and holds it to its end, so two poor-network runs never overlap,
+builds and trial servers included. The run lock excludes only another poor-network run. An improve side takes the bench
+lock alone, so it still runs between a run's steps.
+
+The bench holds the bench lock one step at a time: a preparation stage, or one measurement with the CPU probe
 that starts its segment inside the same step. After each step, when `/proc/locks` lists a process queued behind the
 lock, the bench gives the lock up, waits until that process has taken it, and queues again behind it (`step-gate.mjs`).
 A queued process fails the yield only when the lock has no holder for 60 s (`RELEASE_TAKE_MS`) while it stays queued:
@@ -67,8 +72,8 @@ has one attempt, so a pass over its cap fails the side. The lock descriptor is c
 hold the lock after it ends. Each side's trial tree is named by its invocation and side (`pn-<run id>-<side>`), so two
 invocations on one commit never share a tree.
 
-The bench's lock file is the one `lock.sh` names, under the account's home from the passwd entry, and no option chooses
-another. A trial replaces `HOME` for the bench it runs, so a lock named from `$HOME` would be a
+The bench's lock files are the ones `lock.sh` names, under the account's home from the passwd entry, and no option
+chooses another. A trial replaces `HOME` for the bench it runs, so a lock named from `$HOME` would be a
 private file that no other holder shares. The bench checks the served home against the mock home (`mock-home check`)
 after the trial starts and before its first take of the lock, so a mismatch fails at once and not after a lock wait.
 The remote-wake bench takes the same

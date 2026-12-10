@@ -39,7 +39,10 @@ Each take of the host's bench lock waits at most 15 minutes. A serve-trial side 
 15 minutes. If a wait expires, the timed-out side takes no measurement. The round reports no result from an incomplete
 pair, stops without opening a pull request and names the held bench lock in its stop reason. The next scheduled fire
 tries again.
-The poor-network bench exposes this limit through its `--lock-wait` contract; an improve round uses 900 seconds.
+A round does not run the poor-network bench, so the bench's `--lock-wait` is not the round's limit: the round's limit
+is `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900) in `dev/improve/trial-side.sh`. In the bench, `--lock-wait` bounds
+the wait for its run lock, which excludes another poor-network run, and each take of the bench lock, which orders the
+bench's steps against a side such as this one.
 
 ## Binaries
 

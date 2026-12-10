@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# The host's bench lock: every bench run on a host holds this one file while it measures, so two runs never measure side
-# by side. This file is the only place that names the file and calls flock on it.
+# The host's bench lock orders each bench step against the improve sides: a poor-network step, the remote-wake bench's
+# container run and each improve trial side that holds the lock hold this one file while they measure. The run lock
+# below excludes another poor-network run. This file is the only place that names either file and calls flock on it.
 #
-# The holders are the poor-network bench (bench.mjs, which takes the lock for one step at a time), the remote-wake bench's
-# container run (dev/remote-wake/lock.sh) and each improve trial side that holds the lock (dev/improve/trial-side.sh).
+# The holders of the bench lock are the poor-network bench (bench.mjs, which takes the lock for one step at a time), the
+# remote-wake bench's container run (dev/remote-wake/lock.sh) and each improve trial side that holds the lock
+# (dev/improve/trial-side.sh).
 #
 # A holder that owns its descriptor (bench.mjs) takes the lock with bench_lock_fd_take and releases it with
 # bench_lock_fd_release. It finds the waiters with bench_lock_waiter_pids and the holder with bench_lock_hold_pid. A
-# holder with a fixed hold (run.sh's callers, the improve sides) runs its command under bench_lock_within, which is the
-# same lock.
+# holder with a fixed hold (the improve sides) runs its command under bench_lock_within, which is the same lock. A
+# poor-network run holds the run lock, a second file, through bench_run_lock_run.
 #
 # A side attempt that cannot take the lock within its wait exits with BENCH_LOCK_TIMEOUT_EXIT, the status flock uses when
 # its wait runs out.
@@ -20,6 +22,9 @@
 # file: the tests' scratch lock.
 readonly BENCH_USER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
 readonly BENCH_LOCK_FILE="${BENCH_LOCK_FILE:-$BENCH_USER_HOME/pn-runs/.bench.lock}"
+# The run lock: one poor-network run holds it from its start to its end, so no two runs overlap. It lies beside the
+# bench lock, so a caller that moves BENCH_LOCK_FILE moves it too.
+readonly BENCH_RUN_LOCK_FILE="$(dirname "$BENCH_LOCK_FILE")/.bench-run.lock"
 # The bench's own wait. A holder with another wait passes it to bench_lock_within.
 readonly BENCH_LOCK_WAIT_SECONDS=7200
 # The status flock uses when the wait runs out.
@@ -38,6 +43,34 @@ bench_lock_within() {
 # bench_lock <command> [args...]: exec the command under the bench lock, waiting up to BENCH_LOCK_WAIT_SECONDS for it.
 bench_lock() {
   bench_lock_within "$BENCH_LOCK_WAIT_SECONDS" "$@"
+}
+
+# bench_run_lock_run <wait seconds> <command> [args...]: run the command under the run lock and return its status.
+# flock holds the lock in its own process. -o closes the lock's descriptor in the command, so a child the command
+# leaves running (a leftover Chrome, say) does not hold the run lock. flock forwards no signal, so this shell passes a
+# TERM, INT or HUP on to the command and returns only after the command has ended. A signal that arrives before the
+# command starts ends flock, so the command never starts. flock exits BENCH_LOCK_TIMEOUT_EXIT, without a message, when
+# the wait runs out.
+bench_run_lock_run() {
+  local wait_seconds=$1 signal flock_pid status=0
+  shift
+  mkdir -p "$(dirname "$BENCH_RUN_LOCK_FILE")" || return $?
+  # The subshell restores the default INT: a background job starts with it ignored, and the command must get it as a
+  # signal it can trap.
+  (trap - INT; exec flock -o -w "$wait_seconds" -E "$BENCH_LOCK_TIMEOUT_EXIT" "$BENCH_RUN_LOCK_FILE" "$@") &
+  flock_pid=$!
+  for signal in TERM INT HUP; do
+    # flock's only child is the command. With no child yet, flock itself gets the signal, and the command never starts.
+    trap "pkill -$signal -P $flock_pid || kill -$signal $flock_pid 2>/dev/null || :" "$signal"
+  done
+  # A signal interrupts wait, so the loop waits again until flock has exited and holds no lock.
+  while :; do
+    status=0
+    wait "$flock_pid" || status=$?
+    kill -0 "$flock_pid" 2>/dev/null || break
+  done
+  trap - TERM INT HUP
+  return "$status"
 }
 
 # bench_lock_hold <wait seconds>: hold the bench lock on this shell's file descriptor 9 until the shell exits, so every

@@ -46,10 +46,12 @@
 #                  round's pinned target cache; any other run must name DIR, and without it the run exits 2 before
 #                  it starts.
 #
-# The bench holds the host's bench lock one step at a time (bench.mjs, step-gate.mjs): it takes the lock for a
-# preparation stage, a probe or a measurement, gives it up after a step when another process is queued for it, and
-# takes it again behind that process. --lock-wait SECONDS is how long each take waits (default 7200; an improve round
-# passes 900). A side that cannot take the lock in time exits 75.
+# A run holds the host's run lock from its start to its end (lock.sh), so its builds, trial servers and steps run
+# with no other poor-network run on the host. Within a run, the bench holds the bench lock one step at a time
+# (bench.mjs, step-gate.mjs): it takes the lock for a preparation stage, a probe or a measurement, gives it up after a
+# step when another process is queued for it, and takes it again behind that process, so the improve sides interleave
+# between its steps. --lock-wait SECONDS is how long the run's wait for the run lock and each take of the bench lock
+# waits (default 7200). A run or a side that cannot take its lock in time exits 75.
 # --open-conditions LIST  the open scenario's cells: any of
 #                         link,held,reset,flaps,offline,release,release-offline,replied-offline (default
 #                         link,held,reset,flaps,offline,release). The reference cell always runs, since the CPU rate
@@ -74,7 +76,7 @@
 #
 # Exit: 0 both sides measured; 1 a measurement or build failed; 2 a precondition failed, nothing started, or the
 # change does not apply to R; 4 a scenario that passed on the before side fails on the after side; 5 a segment's CPU
-# probe failed the rate gate twice; 75 a side's wait for the lock ran out.
+# probe failed the rate gate twice; 75 the run's wait for the run lock, or a side's wait for the bench lock, ran out.
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -111,6 +113,10 @@ lock_wait=$BENCH_LOCK_WAIT_SECONDS
 open_rate_args=()
 seed_home=
 build_dir=
+# The arguments as the caller gave them, and the caller's directory: a run that takes the run lock runs this script
+# again with them from that directory, before the parse below shifts the arguments away.
+invocation_args=("$@")
+invocation_dir=$PWD
 
 usage() {
   # The header block runs from line 2 to the `set -euo pipefail` that ends it, so an added line never drops text.
@@ -241,6 +247,18 @@ if ((detach)); then
     bash -c "exec bash '$BENCH_DIR/run.sh' ${forwarded[*]@Q} > '$log' 2>&1" >/dev/null
   printf 'started transient unit pn-%s; log: %s\n' "$run_id" "$log"
   exit 0
+fi
+
+# The run lock: this run holds it from here to its end, so its builds, trial servers and steps run with no other run
+# on the host. This shell runs this script again under the lock, from the caller's directory with the marker set, and
+# exits with that copy's status, which is 75 when the wait runs out.
+if [[ -z ${POOR_NETWORK_RUN_LOCKED:-} ]]; then
+  echo "poor-network: waiting up to $lock_wait s for the run lock"
+  export POOR_NETWORK_RUN_LOCKED=1
+  cd "$invocation_dir"
+  status=0
+  bench_run_lock_run "$lock_wait" bash "$SCRIPT_DIR/run.sh" "${invocation_args[@]}" || status=$?
+  exit "$status"
 fi
 
 # The Chrome the bench drives. chrome-binary.mjs holds the rule for it, and the tests use the same rule. The trial

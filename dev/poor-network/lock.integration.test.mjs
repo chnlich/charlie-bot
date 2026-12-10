@@ -1,6 +1,7 @@
 // Tests of the poor-network runner and bench lock. Both sides use the bench tree's trial script, and each side attempt
-// takes the one file lock.sh names, so no caller option picks another file. The one option that skips the lock is an
-// improve-ux trial side's IMPROVE_TRIAL_USE_LOCK=0, which records the lock's holder instead.
+// takes the bench lock file lock.sh names, so no caller option picks another file; each run takes the run lock beside
+// it. The one option that skips the lock is an improve-ux trial side's IMPROVE_TRIAL_USE_LOCK=0, which records the
+// lock's holder instead.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -788,7 +789,12 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
       '--seed-home', seedDir,
     ];
     const runWith = (chromeBin, extraArgs = []) => spawnSync('bash', [...baseArgs, ...extraArgs], {
-      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, POOR_NETWORK_CHROME: chromeBin },
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        POOR_NETWORK_CHROME: chromeBin,
+        BENCH_LOCK_FILE: path.join(dir, 'pn-runs', '.bench.lock'),
+      },
       encoding: 'utf8',
     });
 
@@ -870,6 +876,7 @@ printf '{"side":"after","status":"seeded"}\\n' > "$out"
 const SEED_STUBS = {
   cargo: `#!/usr/bin/env bash
 args=" $* "
+[[ -z \${CARGO_LOG:-} ]] || printf '%s\\n' "$*" >> "$CARGO_LOG"
 target=target
 if [[ -n $CARGO_TARGET_DIR ]]; then
   target=$CARGO_TARGET_DIR
@@ -951,6 +958,8 @@ function seedRunFixture(dir) {
   fs.writeFileSync(path.join(pnDir, 'bench.mjs'), '// bench\n');
   fs.writeFileSync(path.join(repo, 'scripts', 'release', 'trial.sh'), SEED_TRIAL_STUB);
   fs.chmodSync(path.join(repo, 'scripts', 'release', 'trial.sh'), 0o755);
+  // The cargo stub writes the mock binary under rust/target, which a run's clean-tree check must not see.
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'rust/target/\n');
   git('init', '-q');
   git('add', '.');
   git('commit', '-q', '-m', 'seed fixture');
@@ -980,11 +989,13 @@ function seedRunFixture(dir) {
       path.join(pnDir, 'run.sh'), '--side', 'after', '--out-dir', outDir, '--build-dir', path.join(dir, 'build'),
       '--seed-home', seedDir,
     ],
+    // The bench lock is the scratch file, and the run lock lies beside it: no run here takes the host's locks.
     env: (extra = {}) => ({
       ...process.env,
       PATH: `${binDir}:${process.env.PATH}`,
       POOR_NETWORK_CHROME: path.join(binDir, 'chrome'),
       SIDE_LOG: sideLog,
+      BENCH_LOCK_FILE: path.join(dir, 'pn-runs', '.bench.lock'),
       ...extra,
     }),
   };
@@ -1090,6 +1101,97 @@ test('run.sh removes a side\'s scratch copy when TERM ends the run during the si
       // The side's processes outlive run.sh's TERM trap; this ends them with the run's group.
       try {
         process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') {
+          throw error;
+        }
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a run waits on the run lock and exits 75 while another run holds it', { timeout: 150000 }, async () => {
+  const dir = scratch('pn-run-lock-');
+  let holder;
+  let queued;
+  try {
+    const fixture = seedRunFixture(dir);
+    // The first run holds the run lock from its start to its end; the trial stub holds its side open.
+    holder = spawn('bash', fixture.runArgs, {
+      env: fixture.env({ SIDE_HOLD: '1' }),
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let holderOutput = '';
+    holder.stdout.on('data', (chunk) => { holderOutput += chunk; });
+    holder.stderr.on('data', (chunk) => { holderOutput += chunk; });
+    const deadline = Date.now() + 120000;
+    while (!(fs.existsSync(fixture.sideLog) && fs.readFileSync(fixture.sideLog, 'utf8').includes('content'))) {
+      assert.ok(holder.exitCode === null, `the first run exited before its side started:\n${holderOutput}`);
+      assert.ok(Date.now() < deadline, `the first run's side never started:\n${holderOutput}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    // The second run waits its --lock-wait and exits 75 at the lock: it builds nothing and starts no side.
+    const cargoLog = path.join(dir, 'cargo.log');
+    const second = spawnSync('bash', [...fixture.runArgs, '--lock-wait', '1'], {
+      env: fixture.env({ CARGO_LOG: cargoLog }),
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+    assert.equal(second.status, 75, `${second.stdout}\n${second.stderr}`);
+    assert.equal(fs.existsSync(cargoLog), false, 'the second run built before it took the run lock');
+    const sideLines = fs.readFileSync(fixture.sideLog, 'utf8').split('\n');
+    assert.equal(sideLines.filter((line) => line.startsWith('content ')).length, 1, 'the second run started a side');
+    assert.equal(fs.readdirSync(fixture.outDir).filter((name) => /^\d{8}T\d{6}Z$/.test(name)).length, 1);
+
+    // A TERM to a run still queued for the run lock ends it at once, while the holder keeps the lock: the run starts
+    // nothing, so it is not left to take the lock once the holder ends.
+    queued = spawn('bash', [...fixture.runArgs, '--lock-wait', '120'], {
+      env: fixture.env(),
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let queuedOutput = '';
+    queued.stdout.on('data', (chunk) => { queuedOutput += chunk; });
+    queued.stderr.on('data', (chunk) => { queuedOutput += chunk; });
+    const queuedDeadline = Date.now() + 30000;
+    while (!queuedOutput.includes('waiting up to')) {
+      assert.ok(Date.now() < queuedDeadline, `the second run never waited for the lock:\n${queuedOutput}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // The run's trap is set before its flock starts to wait; the pause lets flock queue.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    queued.kill('SIGTERM');
+    const [queuedCode] = await once(queued, 'exit', { signal: AbortSignal.timeout(30000) });
+    assert.equal(queuedCode, 143, queuedOutput);
+
+    // The run lock is a file of its own: an improve side takes the bench lock and runs beside the holding run.
+    const ran = path.join(dir, 'ran');
+    const side = improveSide(dir, ran, 5, 0);
+    assert.equal(side.status, 0, side.stderr);
+    assert.equal(fs.existsSync(ran), true, 'the improve side did not run beside the holding run');
+
+    // A TERM to the holding run's own pid reaches the run, which ends with its side's cleanup and releases the
+    // lock: the side the run left running (sleeping under the trial stub) holds no lock, so the next run takes it.
+    holder.kill('SIGTERM');
+    const [holderCode] = await once(holder, 'exit', { signal: AbortSignal.timeout(60000) });
+    assert.equal(holderCode, 143, holderOutput);
+    const released = spawnSync('bash', [...fixture.runArgs, '--seed-only', '--lock-wait', '5'], {
+      env: fixture.env(),
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+    assert.equal(released.status, 0, `${released.stdout}\n${released.stderr}`);
+  } finally {
+    // The run's side outlives run.sh's exit; this ends each run's processes with their group.
+    for (const run of [holder, queued]) {
+      if (!run) {
+        continue;
+      }
+      try {
+        process.kill(-run.pid, 'SIGKILL');
       } catch (error) {
         if (error.code !== 'ESRCH') {
           throw error;

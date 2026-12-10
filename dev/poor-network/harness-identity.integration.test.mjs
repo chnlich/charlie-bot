@@ -149,6 +149,8 @@ function runSide(tree) {
     PATH: `${bin}:${process.env.PATH}`,
     POOR_NETWORK_CHROME: chrome,
     CARGO_LOG: cargoLog,
+    // The bench lock is a scratch file, and the run lock lies beside it: the run takes no host lock.
+    BENCH_LOCK_FILE: path.join(sandbox, 'pn-runs', '.bench.lock'),
   };
   const run = spawnSync(
     'bash',

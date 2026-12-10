@@ -62,6 +62,7 @@ use crate::handoff::{self};
 use crate::kept_worktree_detach;
 use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_state::TaskFinishCallback;
+use crate::push_guard_env;
 use crate::run_error;
 use crate::spawner_backends;
 use crate::turn_merge;
@@ -556,7 +557,7 @@ impl TaskExecutionAdapter {
       || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").contains(&key)
   }
 
-  pub(crate) fn child_env(&self, session_id: &str, run_id: &str, agent: &str) -> StoreResult<Env> {
+  pub(crate) fn child_env(&self, session_id: &str, run_id: &str, agent: &str, run: &RunRecord) -> StoreResult<Env> {
     let key = self
       .features
       .credentials
@@ -576,25 +577,21 @@ impl TaskExecutionAdapter {
       &key,
     )
     .map_err(|error| StoreError::new(error.to_string()))?;
-    Ok(Env::from([
+    let home = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?.charliebot_home.clone();
+    let mut env = Env::from([
       (launch_loop::SESSION_ID_ENV.to_string(), session_id.to_string()),
       (
         SESSION_CGROUP_ENV.to_string(),
         session_cgroup_dir(&system_cgroup_base_dir(), session_id).to_string_lossy().into_owned(),
       ),
       (RUN_TOKEN_ENV.to_string(), token),
-      (
-        CHARLIEBOT_HOME_ENV.to_string(),
-        self
-          .features
-          .config
-          .get()
-          .map_err(|error| StoreError::new(error.to_string()))?
-          .charliebot_home
-          .to_string_lossy()
-          .into_owned(),
-      ),
-    ]))
+      (CHARLIEBOT_HOME_ENV.to_string(), home.to_string_lossy().into_owned()),
+    ]);
+    let inherited_count =
+      push_guard_env::inherited_config_count().map_err(|error| StoreError::new(error.to_string()))?;
+    push_guard_env::apply(&mut env, &home, run, inherited_count)
+      .map_err(|error| StoreError::new(format!("{error:#}")))?;
+    Ok(env)
   }
 }
 

@@ -13,13 +13,11 @@
 
 use std::path::Path;
 
-use charliebot_core::config::sessions_dir_in;
-use charliebot_core::credentials::load_credentials;
 use charliebot_core::run_kind::RunKind;
-use charliebot_core::run_token;
-use charliebot_store::layout;
-use charliebot_store::metadata::{TaskSpec, TaskType, read_session_metadata};
-use charliebot_store::run_records::{self, RunRecord};
+use charliebot_store::metadata::{TaskSpec, TaskType};
+use charliebot_store::run_records::RunRecord;
+
+use crate::caller_identity;
 
 /// Refuse a landing or merge call from a run that may not make it. A call that names its session (`call_session`) needs
 /// a token that binds that session; a call that names none acts on the token's own session.
@@ -27,25 +25,18 @@ pub fn refuse_caller(home: &Path, caller_run_token: Option<&str>, call_session: 
   let Some(token) = caller_run_token else {
     return Ok(());
   };
-  let key = load_credentials(home)?.require_access_key()?;
-  let claims = run_token::verify_run_token(token, &key)
-    .map_err(|error| anyhow::anyhow!("the run token of the landing call does not verify: {error}"))?;
+  let caller = caller_identity::verify(home, token)?;
   if let Some(session) = call_session {
     anyhow::ensure!(
-      claims.session_id == session,
+      caller.claims.session_id == session,
       "the run token names session {} but the landing call acts on session {session}",
-      claims.session_id
+      caller.claims.session_id
     );
   }
-  let session_dir = sessions_dir_in(home).join(&claims.session_id);
-  let path = layout::runs_dir(&session_dir).join(&claims.run_id).join(run_records::RUN_METADATA_NAME);
-  let caller = run_records::read_run_record_file(&path)
-    .map_err(|error| anyhow::anyhow!("reading the caller run record {}: {error}", path.display()))?;
-  if let Some(refusal) = landing_refusal(&caller) {
+  if let Some(refusal) = landing_refusal(&caller.run) {
     anyhow::bail!("{refusal}");
   }
-  let task = session_task(&session_dir)?;
-  if let Some(refusal) = implement_work_refusal(&caller, task.as_ref()) {
+  if let Some(refusal) = implement_work_refusal(&caller.run, caller.task.as_ref()) {
     anyhow::bail!("{refusal}");
   }
   Ok(())
@@ -84,16 +75,6 @@ pub(crate) fn implement_work_refusal(caller: &RunRecord, task: Option<&TaskSpec>
       caller.id
     )
   })
-}
-
-/// The task spec of a session. A session whose metadata is missing or unreadable is an error, because the caller check
-/// cannot tell whether the caller's task is an implement task.
-fn session_task(session_dir: &Path) -> anyhow::Result<Option<TaskSpec>> {
-  let path = layout::metadata_path(session_dir);
-  let meta = read_session_metadata(&path)
-    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?
-    .ok_or_else(|| anyhow::anyhow!("{} has no session metadata", path.display()))?;
-  Ok(meta.task)
 }
 
 #[cfg(test)]

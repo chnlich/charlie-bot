@@ -1,0 +1,333 @@
+//! The Git `pre-push` guard of a work run: which pushes a repository work run may make.
+//!
+//! The rule is the work-run push rule of `prompts/worker.md`: a work run pushes only its own task branch to `origin`,
+//! without force, and nothing else. A script-run task, a verify task and a cold-read task push nothing. A review run
+//! and a manager turn pass every ref: their scripts push `refs/notes/review` and land through `charliebot land`.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use charliebot_core::git::{REMOTE_NAME, ancestry_args};
+use charliebot_core::run_kind::RunKind;
+use charliebot_store::metadata::TaskType;
+
+use crate::caller_identity::CallerIdentity;
+
+/// One line of the hook's stdin: `<local ref> <local sha> <remote ref> <remote sha>`.
+struct PushLine<'a> {
+  local_ref: &'a str,
+  local_sha: &'a str,
+  remote_ref: &'a str,
+  remote_sha: &'a str,
+}
+
+/// The refusal of the push that `input` describes, or `None` when the push may run. `repo` is the directory the hook
+/// runs in, where the fast-forward check reads history.
+pub fn refusal(
+  caller: &CallerIdentity,
+  remote_name: &str,
+  input: &[u8],
+  repo: &Path,
+) -> anyhow::Result<Option<String>> {
+  if caller.run.kind != RunKind::Work {
+    return Ok(None);
+  }
+  let lines = push_lines(input)?;
+  if lines.is_empty() {
+    return Ok(None);
+  }
+  let task_type = caller.task.as_ref().and_then(|task| task.task_type);
+  match task_type {
+    Some(TaskType::ScriptRun) => {
+      return Ok(Some(format!(
+        "work run {} refuses every git push: a script-run task has no push step. Keep the checkout unpushed and report \
+         the result in the run.",
+        caller.run.id
+      )));
+    }
+    Some(task_type @ (TaskType::Verify | TaskType::ColdRead)) => {
+      return Ok(Some(format!(
+        "work run {} refuses every git push: a {} task has no push step. Report the result in the run; the review run or \
+         the manager lands any change.",
+        caller.run.id,
+        task_type.as_str()
+      )));
+    }
+    None | Some(TaskType::Implement) | Some(TaskType::QuickEdit) => {}
+  }
+  let Some(branch) = caller.run.branch_name.as_deref().filter(|branch| !branch.is_empty()) else {
+    return Ok(Some(format!(
+      "work run {} refuses every git push: its record names no task branch, so the guard cannot tell which branch the \
+       run may push.",
+      caller.run.id
+    )));
+  };
+  if remote_name != REMOTE_NAME {
+    return Ok(Some(format!(
+      "work run {} refuses to push to {remote_name}: a work run may push only its own task branch refs/heads/{branch} \
+       to {REMOTE_NAME}, without force. The review run lands the change through `charliebot land` or the project's \
+       merge entry.",
+      caller.run.id
+    )));
+  }
+  for line in &lines {
+    if is_zero_oid(line.local_sha) || line.local_ref == "(delete)" {
+      return Ok(Some(push_refusal(
+        &caller.run.id,
+        remote_name,
+        line.remote_ref,
+        branch,
+        "deleting a remote ref is not allowed",
+      )));
+    }
+    let own_branch = format!("refs/heads/{branch}");
+    if line.remote_ref != own_branch {
+      return Ok(Some(push_refusal(
+        &caller.run.id,
+        remote_name,
+        line.remote_ref,
+        branch,
+        "only the run's own task branch may be pushed",
+      )));
+    }
+    if !is_zero_oid(line.remote_sha) && !is_fast_forward(repo, line.remote_sha, line.local_sha)? {
+      return Ok(Some(push_refusal(
+        &caller.run.id,
+        remote_name,
+        line.remote_ref,
+        branch,
+        "the update is not a fast-forward, and force-pushing is not allowed; fetch the remote branch first",
+      )));
+    }
+  }
+  Ok(None)
+}
+
+/// The refusal of one refused ref line, naming the allowed push and the landing path.
+fn push_refusal(run_id: &str, remote_name: &str, remote_ref: &str, branch: &str, reason: &str) -> String {
+  format!(
+    "work run {run_id} refuses to push {remote_ref} to {remote_name}: {reason}. A work run may push only its own task \
+     branch refs/heads/{branch} to {REMOTE_NAME}, without force. The review run lands the change through \
+     `charliebot land` or the project's merge entry."
+  )
+}
+
+/// The non-empty stdin lines, each parsed into its four fields. A line of another shape is an error, because the guard
+/// cannot check it.
+fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
+  let text = std::str::from_utf8(input).map_err(|error| anyhow::anyhow!("the pre-push input is not UTF-8: {error}"))?;
+  let mut lines = Vec::new();
+  for line in text.lines() {
+    let line = line.trim_end_matches('\r');
+    if line.trim().is_empty() {
+      continue;
+    }
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let [local_ref, local_sha, remote_ref, remote_sha] = fields.as_slice() else {
+      anyhow::bail!("the pre-push input line {line:?} does not hold <local-ref> <local-sha> <remote-ref> <remote-sha>");
+    };
+    lines.push(PushLine { local_ref, local_sha, remote_ref, remote_sha });
+  }
+  Ok(lines)
+}
+
+/// Whether `oid` is the all-zero object name of a created or deleted ref, in the 40- or 64-hex-digit form.
+fn is_zero_oid(oid: &str) -> bool {
+  (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|byte| byte == b'0')
+}
+
+/// Whether `remote_sha` is reachable from `local_sha`, which makes the update a fast-forward. A commit the local
+/// repository lacks is not reachable, so the check refuses it.
+fn is_fast_forward(repo: &Path, remote_sha: &str, local_sha: &str) -> anyhow::Result<bool> {
+  let status = Command::new("git")
+    .args(ancestry_args(remote_sha, local_sha))
+    .current_dir(repo)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .status()
+    .map_err(|error| anyhow::anyhow!("running git merge-base --is-ancestor {remote_sha} {local_sha}: {error}"))?;
+  Ok(status.success())
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+  use std::path::{Path, PathBuf};
+
+  use charliebot_core::run_token::RunTokenClaims;
+  use serde_json::json;
+  use tempfile::TempDir;
+
+  use super::*;
+
+  const BRANCH: &str = "charliebot/task-1794400000-synthetic";
+
+  /// A repository with one commit on `main` and one commit on the task branch, so the task tip is ahead of `main`.
+  struct Repo {
+    _root: TempDir,
+    path: PathBuf,
+    main_sha: String,
+    task_sha: String,
+  }
+
+  fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+      .arg("-C")
+      .arg(dir)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .args(args)
+      .output()
+      .expect("git runs");
+    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+  }
+
+  fn repo() -> Repo {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let path = root.path().join("repo");
+    fs::create_dir(&path).unwrap();
+    git(&path, &["init", "-q", "-b", "main"]);
+    git(&path, &["config", "user.name", "Synthetic"]);
+    git(&path, &["config", "user.email", "synthetic@example.test"]);
+    fs::write(path.join("base.txt"), "base\n").unwrap();
+    git(&path, &["add", "base.txt"]);
+    git(&path, &["commit", "-q", "-m", "base"]);
+    let main_sha = git(&path, &["rev-parse", "HEAD"]);
+    git(&path, &["switch", "-q", "-c", BRANCH]);
+    fs::write(path.join("task.txt"), "task\n").unwrap();
+    git(&path, &["add", "task.txt"]);
+    git(&path, &["commit", "-q", "-m", "task"]);
+    let task_sha = git(&path, &["rev-parse", "HEAD"]);
+    Repo { _root: root, path, main_sha, task_sha }
+  }
+
+  fn caller(kind: &str, task_type: Option<&str>, branch_name: Option<&str>) -> CallerIdentity {
+    let run = serde_json::from_value(json!({
+      "id": "synthetic-run",
+      "session_id": "synthetic-session",
+      "kind": kind,
+      "repo_path": "/synthetic/repo",
+      "branch_name": branch_name,
+    }))
+    .expect("the run record parses");
+    let mut spec = json!({ "goal": "a synthetic goal", "task_type": task_type });
+    if task_type == Some("cold-read") {
+      spec["cold_read"] = json!({ "page_path": "synthetic.md", "genre": "readme", "trigger": "synthetic" });
+    }
+    let task = serde_json::from_value(spec).expect("the task spec parses");
+    CallerIdentity {
+      claims: RunTokenClaims {
+        session_id: "synthetic-session".to_string(),
+        run_id: "synthetic-run".to_string(),
+        agent: "worker".to_string(),
+      },
+      run,
+      task: Some(task),
+    }
+  }
+
+  fn line(local_ref: &str, local_sha: &str, remote_ref: &str, remote_sha: &str) -> String {
+    format!("{local_ref} {local_sha} {remote_ref} {remote_sha}\n")
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn an_implement_run_passes_only_its_own_branch_to_origin() {
+    let repo = repo();
+    let implement = caller("work", Some("implement"), Some(BRANCH));
+    let own = format!("refs/heads/{BRANCH}");
+    let zero = "0".repeat(40);
+
+    let first_push = line(&own, &repo.task_sha, &own, &zero);
+    assert_eq!(refusal(&implement, "origin", first_push.as_bytes(), &repo.path).unwrap(), None);
+
+    let fast_forward = line(&own, &repo.task_sha, &own, &repo.main_sha);
+    assert_eq!(refusal(&implement, "origin", fast_forward.as_bytes(), &repo.path).unwrap(), None);
+
+    for remote_ref in ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review", "refs/tags/v1"] {
+      let refused = line(&own, &repo.task_sha, remote_ref, &zero);
+      let message = refusal(&implement, "origin", refused.as_bytes(), &repo.path).unwrap().expect("the ref is refused");
+      assert!(message.contains(remote_ref), "{message}");
+      assert!(message.contains(&own), "{message}");
+      assert!(message.contains("charliebot land"), "{message}");
+    }
+
+    let deletion = line("(delete)", &zero, &own, &repo.task_sha);
+    assert!(refusal(&implement, "origin", deletion.as_bytes(), &repo.path).unwrap().is_some());
+
+    let other_remote = line(&own, &repo.task_sha, &own, &zero);
+    assert!(refusal(&implement, "upstream", other_remote.as_bytes(), &repo.path).unwrap().is_some());
+
+    let rewound = line(&own, &repo.main_sha, &own, &repo.task_sha);
+    let message =
+      refusal(&implement, "origin", rewound.as_bytes(), &repo.path).unwrap().expect("the rewind is refused");
+    assert!(message.contains("not a fast-forward"), "{message}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_quick_edit_run_and_a_run_without_a_task_type_push_their_own_branch() {
+    let repo = repo();
+    let own = format!("refs/heads/{BRANCH}");
+    let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
+    for task_type in [Some("quick-edit"), None] {
+      let caller = caller("work", task_type, Some(BRANCH));
+      assert_eq!(refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap(), None);
+    }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_script_run_and_every_other_task_type_refuse_every_push() {
+    let repo = repo();
+    let own = format!("refs/heads/{BRANCH}");
+    let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
+    for task_type in ["script-run", "verify", "cold-read"] {
+      let caller = caller("work", Some(task_type), Some(BRANCH));
+      let message = refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap().expect("the push is refused");
+      assert!(message.contains("refuses every git push"), "{message}");
+    }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_work_run_without_a_task_branch_refuses_every_push() {
+    let repo = repo();
+    let own = format!("refs/heads/{BRANCH}");
+    let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
+    let caller = caller("work", Some("implement"), None);
+    let message = refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap().expect("the push is refused");
+    assert!(message.contains("names no task branch"), "{message}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_review_run_and_an_empty_input_pass() {
+    let repo = repo();
+    let review = caller("review", Some("implement"), Some(BRANCH));
+    let notes = line("refs/notes/review", &repo.task_sha, "refs/notes/review", &"0".repeat(40));
+    assert_eq!(refusal(&review, "origin", notes.as_bytes(), &repo.path).unwrap(), None);
+    let implement = caller("work", Some("implement"), Some(BRANCH));
+    assert_eq!(refusal(&implement, "origin", b"", &repo.path).unwrap(), None);
+    assert_eq!(refusal(&implement, "origin", b"\n\n", &repo.path).unwrap(), None);
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn an_input_line_of_another_shape_is_an_error() {
+    let repo = repo();
+    let implement = caller("work", Some("implement"), Some(BRANCH));
+    let error = refusal(&implement, "origin", b"only-two fields\n", &repo.path).unwrap_err();
+    assert!(format!("{error:#}").contains("does not hold"), "{error:#}");
+  }
+
+  #[test]
+  fn a_zero_object_name_is_the_40_or_64_digit_form_only() {
+    assert!(is_zero_oid(&"0".repeat(40)));
+    assert!(is_zero_oid(&"0".repeat(64)));
+    assert!(!is_zero_oid(&"0".repeat(39)));
+    assert!(!is_zero_oid(&format!("{}1", "0".repeat(39))));
+  }
+}

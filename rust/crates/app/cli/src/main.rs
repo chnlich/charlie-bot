@@ -18,7 +18,7 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 42] = [
+const COMMANDS: [&str; 43] = [
   "artifact",
   "backend",
   "backup",
@@ -46,6 +46,7 @@ const COMMANDS: [&str; 42] = [
   "plan",
   "preflight-charlie-code",
   "publish",
+  "push-guard",
   "read-budget",
   "release-helper",
   "router",
@@ -64,7 +65,7 @@ const COMMANDS: [&str; 42] = [
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 3] = ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND];
+const INTERNAL_COMMANDS: [&str; 4] = ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard"];
 
 fn public_commands() -> impl Iterator<Item = &'static str> {
   COMMANDS.iter().copied().filter(|command| !INTERNAL_COMMANDS.contains(command))
@@ -151,6 +152,10 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "plan" => charliebot_artifacts::cli::plan::main(args, host),
     "preflight-charlie-code" => commands::preflight_charlie_code::main(args),
     "publish" => charliebot_artifacts::cli::publish::main(args, host),
+    "push-guard" => {
+      commands::push_guard::main(args);
+      Ok(())
+    }
     "read-budget" => commands::read_budget::main(args),
     "release-helper" => commands::release_helper::main(args),
     "router" => {

@@ -163,7 +163,7 @@ impl TaskExecutionAdapter {
       None,
       Arc::clone(&callbacks.persist_and_broadcast),
     );
-    let env = self.child_env(session_id, run_id, meta.name.as_str())?;
+    let env = self.child_env(session_id, run_id, meta.name.as_str(), run)?;
     queue
       .run_message(MasterTurnRequest {
         cfg: Arc::new(cfg.clone()),
@@ -350,7 +350,7 @@ impl TaskExecutionAdapter {
         task_description: prompt,
         cfg: Arc::new(cfg.clone()),
         backend_option: Some(option.clone()),
-        extra_env: self.child_env(session_id, run_id, meta.name.as_str())?,
+        extra_env: self.child_env(session_id, run_id, meta.name.as_str(), run)?,
         on_spawned: Some(on_spawned),
         instructions_content: Some(snapshot.instructions_text()),
         session_meta: Some(meta.clone()),

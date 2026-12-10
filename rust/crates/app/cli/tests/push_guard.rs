@@ -1,0 +1,434 @@
+//! The `charliebot push-guard` process tests. Each pushes from a real worktree through the wrapper hook into a bare
+//! origin, with a synthetic task's run token in the environment, and reads back the origin's refs.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType};
+use charliebot_tasks::push_guard_env::{HOOKS_DIR, write_hook};
+use serde_json::json;
+use tempfile::TempDir;
+
+const TASK_SESSION: &str = "0f4c2a8e-1b2c-4d3e-8f40-516273849501";
+const TASK_RUN: &str = "1a8b7c6d-1b2c-4d3e-8f40-516273849501";
+const TASK_BRANCH: &str = "charliebot/task-1794400001-1a8b7c6d";
+const ACCESS_KEY: &str = "test-key";
+const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
+
+/// Git isolated from the host's global and system configuration, so a host's hooks or signing never reach the test.
+fn git(dir: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(dir)
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .args(args)
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+}
+
+fn write_executable(path: &Path, text: &str) {
+  fs::create_dir_all(path.parent().expect("a hook has a parent directory")).expect("the hook directory is created");
+  fs::write(path, text).expect("the hook is written");
+  fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+}
+
+fn stderr(output: &Output) -> String {
+  String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// One synthetic task: a bare origin, a main checkout, a worktree on the task branch with one commit, and the
+/// profile home that holds the task's session, run record, credentials and wrapper hook.
+struct Venue {
+  root: TempDir,
+  origin: PathBuf,
+  repo: PathBuf,
+  worktree: PathBuf,
+  home: PathBuf,
+  token: String,
+}
+
+impl Venue {
+  fn new() -> Venue {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let origin = root.path().join("origin.git");
+    fs::create_dir_all(&origin).expect("the origin directory is created");
+    git(&origin, &["init", "-q", "--bare", "--initial-branch=main"]);
+
+    let repo = root.path().join("repo");
+    fs::create_dir(&repo).expect("the repository directory is created");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Synthetic"]);
+    git(&repo, &["config", "user.email", "synthetic@example.test"]);
+    fs::write(repo.join("base.txt"), "base\n").expect("the base file is written");
+    git(&repo, &["add", "base.txt"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["remote", "add", "origin", origin.to_str().expect("the origin path is UTF-8")]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+
+    let worktree = root.path().join("worktree");
+    git(&repo, &["worktree", "add", "-q", "-b", TASK_BRANCH, worktree.to_str().expect("the path is UTF-8"), "main"]);
+    fs::write(worktree.join("task.txt"), "task\n").expect("the task file is written");
+    git(&worktree, &["add", "task.txt"]);
+    git(&worktree, &["commit", "-q", "-m", "task"]);
+
+    let home = root.path().join("home");
+    let run_dir = home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(TASK_RUN);
+    fs::create_dir_all(&run_dir).expect("the run directory is created");
+    fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+      .expect("the credentials are written");
+    let token = run_token::sign_run_token(
+      &RunTokenClaims {
+        session_id: TASK_SESSION.to_string(),
+        run_id: TASK_RUN.to_string(),
+        agent: "worker".to_string(),
+      },
+      ACCESS_KEY,
+    )
+    .expect("the token signs");
+
+    let venue = Venue { root, origin, repo, worktree, home, token };
+    venue.set_task_type(TaskType::Implement);
+    venue.set_run_kind("work");
+    write_hook(&venue.hooks_dir(), Path::new(env!("CARGO_BIN_EXE_charliebot"))).expect("the wrapper is written");
+    venue
+  }
+
+  fn hooks_dir(&self) -> PathBuf {
+    self.home.join(HOOKS_DIR)
+  }
+
+  fn session_dir(&self) -> PathBuf {
+    self.home.join("sessions").join(TASK_SESSION)
+  }
+
+  fn run_dir(&self) -> PathBuf {
+    self.session_dir().join("data").join("runs").join(TASK_RUN)
+  }
+
+  fn set_task_type(&self, task_type: TaskType) {
+    let mut metadata = SessionMetadata::new(TASK_SESSION, "push guard task", TaskProfile::Worker);
+    metadata.task = Some(TaskSpec {
+      goal: "push guard task".to_string(),
+      repo_path: Some(self.repo.display().to_string()),
+      base_branch: Some("main".to_string()),
+      task_type: Some(task_type),
+      ..TaskSpec::default()
+    });
+    fs::write(self.session_dir().join("metadata.json"), metadata.to_json_string(&[], false))
+      .expect("the session metadata is written");
+  }
+
+  fn set_run_kind(&self, kind: &str) {
+    let run = json!({
+      "id": TASK_RUN,
+      "session_id": TASK_SESSION,
+      "kind": kind,
+      "repo_path": self.repo.display().to_string(),
+      "base_branch": "main",
+      "branch_name": TASK_BRANCH,
+      "worktree_path": self.worktree.display().to_string(),
+    });
+    fs::write(self.run_dir().join("metadata.json"), run.to_string()).expect("the run record is written");
+  }
+
+  fn worktree_sha(&self) -> String {
+    git(&self.worktree, &["rev-parse", "HEAD"])
+  }
+
+  /// A `git push` command that carries the run identity and the wrapper's `core.hooksPath` entry.
+  fn push_command(&self, remote: &str, refspec: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+      .arg("-C")
+      .arg(&self.worktree)
+      .arg("push")
+      .arg(remote)
+      .args(refspec)
+      .env("CHARLIEBOT_HOME", &self.home)
+      .env(RUN_TOKEN_ENV, &self.token)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .env("GIT_CONFIG_COUNT", "1")
+      .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+      .env("GIT_CONFIG_VALUE_0", self.hooks_dir());
+    command
+  }
+
+  fn push(&self, remote: &str, refspec: &[&str]) -> Output {
+    self.push_command(remote, refspec).output().expect("git push runs")
+  }
+
+  /// The origin's commit for `name`, or `None` when the bare repository has no such ref.
+  fn origin_ref(&self, name: &str) -> Option<String> {
+    let output = Command::new("git")
+      .args(["--git-dir"])
+      .arg(&self.origin)
+      .args(["rev-parse", "--verify", "--quiet"])
+      .arg(format!("refs/heads/{name}"))
+      .output()
+      .expect("git runs");
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_implement_run_pushes_its_own_branch_and_refuses_every_other_ref() {
+  let venue = Venue::new();
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let sha = venue.worktree_sha();
+
+  let output = venue.push("origin", &[&own]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(sha));
+
+  fs::write(venue.worktree.join("next.txt"), "next\n").expect("the next file is written");
+  git(&venue.worktree, &["add", "next.txt"]);
+  git(&venue.worktree, &["commit", "-q", "-m", "next"]);
+  let next = venue.worktree_sha();
+  let output = venue.push("origin", &[&own]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(next.clone()));
+
+  let main_before = venue.origin_ref("main");
+  for remote_ref in ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review"] {
+    let output = venue.push("origin", &[&format!("HEAD:{remote_ref}")]);
+    assert!(!output.status.success(), "{remote_ref} was pushed");
+    let message = stderr(&output);
+    assert!(message.contains("refuses to push"), "{message}");
+    assert!(message.contains(remote_ref), "{message}");
+    assert!(message.contains("charliebot land"), "{message}");
+  }
+
+  git(&venue.worktree, &["tag", "v1"]);
+  let output = venue.push("origin", &["refs/tags/v1"]);
+  assert!(!output.status.success(), "the tag was pushed");
+  assert!(stderr(&output).contains("refs/tags/v1"));
+
+  assert_eq!(venue.origin_ref("main"), main_before);
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(next));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_force_push_and_a_branch_delete_are_refused() {
+  let venue = Venue::new();
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  assert!(venue.push("origin", &[&own]).status.success());
+  let tip = venue.origin_ref(TASK_BRANCH).expect("the task branch is on origin");
+
+  git(&venue.worktree, &["reset", "-q", "--hard", "main"]);
+  let output = venue.push("origin", &["--force", &format!("HEAD:{own}")]);
+  assert!(!output.status.success(), "the force push was allowed");
+  assert!(stderr(&output).contains("not a fast-forward"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(tip.clone()));
+
+  let output = venue.push("origin", &[&format!(":{TASK_BRANCH}")]);
+  assert!(!output.status.success(), "the branch delete was allowed");
+  assert!(stderr(&output).contains("deleting"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(tip));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_push_to_another_remote_is_refused() {
+  let venue = Venue::new();
+  let other = venue.root.path().join("other.git");
+  fs::create_dir_all(&other).expect("the other origin is created");
+  git(&other, &["init", "-q", "--bare"]);
+  git(&venue.worktree, &["remote", "add", "upstream", other.to_str().expect("the path is UTF-8")]);
+
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let output = venue.push("upstream", &[&own]);
+  assert!(!output.status.success(), "the push to upstream was allowed");
+  assert!(stderr(&output).contains("upstream"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quick_edit_run_pushes_its_own_branch() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::QuickEdit);
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let output = venue.push("origin", &[&own]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(venue.worktree_sha()));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_script_run_refuses_every_push() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::ScriptRun);
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let output = venue.push("origin", &[&own]);
+  assert!(!output.status.success(), "the script-run push was allowed");
+  assert!(stderr(&output).contains("script-run"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_missing_or_invalid_run_token_refuses_the_push() {
+  let venue = Venue::new();
+  let own = format!("refs/heads/{TASK_BRANCH}");
+
+  let mut command = venue.push_command("origin", &[&own]);
+  command.env_remove(RUN_TOKEN_ENV);
+  let output = command.output().expect("git push runs");
+  assert!(!output.status.success(), "the push without a token was allowed");
+  assert!(stderr(&output).contains(RUN_TOKEN_ENV), "{}", stderr(&output));
+
+  let mut command = venue.push_command("origin", &[&own]);
+  command.env(RUN_TOKEN_ENV, "not-a-token");
+  let output = command.output().expect("git push runs");
+  assert!(!output.status.success(), "the push with an invalid token was allowed");
+  assert!(stderr(&output).contains("does not verify"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_original_pre_push_hook_receives_the_full_stdin() {
+  let venue = Venue::new();
+  let log = venue.root.path().join("hook-stdin.log");
+  write_executable(&venue.repo.join(".git/hooks/pre-push"), &format!("#!/bin/sh\ncat > {}\n", log.display()));
+
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let sha = venue.worktree_sha();
+  let output = venue.push("origin", &[&own]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(fs::read_to_string(&log).expect("the hook wrote its stdin"), format!("{own} {sha} {own} {ZERO_SHA}\n"));
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_original_hook_exit_code_and_hit_file_pass_through() {
+  let venue = Venue::new();
+  let hooks = venue.root.path().join("repo-hooks");
+  write_executable(
+    &hooks.join("pre-push"),
+    "#!/bin/sh\nprintf 'hit: kind=test\\n' > \"$CHARLIEBOT_CREDENTIAL_HIT_FILE\"\nexit 3\n",
+  );
+  git(&venue.repo, &["config", "core.hooksPath", hooks.to_str().expect("the path is UTF-8")]);
+
+  let hit = venue.root.path().join("credential-hit");
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let sha = venue.worktree_sha();
+  let mut command = Command::new(venue.hooks_dir().join("pre-push"));
+  command
+    .args(["origin", venue.origin.to_str().expect("the path is UTF-8")])
+    .current_dir(&venue.worktree)
+    .env("CHARLIEBOT_HOME", &venue.home)
+    .env(RUN_TOKEN_ENV, &venue.token)
+    .env("CHARLIEBOT_CREDENTIAL_HIT_FILE", &hit)
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_COUNT", "1")
+    .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+    .env("GIT_CONFIG_VALUE_0", venue.hooks_dir())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+  let mut child = command.spawn().expect("the wrapper runs");
+  child
+    .stdin
+    .take()
+    .expect("the wrapper's stdin is piped")
+    .write_all(format!("{own} {sha} {own} {ZERO_SHA}\n").as_bytes())
+    .expect("the ref line is written");
+  let output = child.wait_with_output().expect("the wrapper exits");
+  assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+  assert_eq!(fs::read_to_string(&hit).expect("the hit file is written"), "hit: kind=test\n");
+
+  let push = venue.push("origin", &[&own]);
+  assert!(!push.status.success(), "the push with a refusing hook was allowed");
+  assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_forwarded_hook_keeps_the_other_git_config_entries() {
+  let venue = Venue::new();
+  let hooks = venue.root.path().join("repo-hooks");
+  let log = venue.root.path().join("config.log");
+  write_executable(
+    &hooks.join("pre-push"),
+    &format!(
+      "#!/bin/sh\n{{ echo \"hooks=$(git config --get core.hooksPath)\"; echo \"name=$(git config --get user.name)\"; }} > {}\n",
+      log.display()
+    ),
+  );
+  git(&venue.repo, &["config", "core.hooksPath", hooks.to_str().expect("the path is UTF-8")]);
+
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let mut command = venue.push_command("origin", &[&own]);
+  command
+    .env("GIT_CONFIG_COUNT", "2")
+    .env("GIT_CONFIG_KEY_0", "user.name")
+    .env("GIT_CONFIG_VALUE_0", "Synthetic Pusher")
+    .env("GIT_CONFIG_KEY_1", "core.hooksPath")
+    .env("GIT_CONFIG_VALUE_1", venue.hooks_dir());
+  let output = command.output().expect("git push runs");
+  assert!(output.status.success(), "{}", stderr(&output));
+
+  let recorded = fs::read_to_string(&log).expect("the hook wrote its configuration");
+  assert!(recorded.contains(&format!("hooks={}", hooks.display())), "{recorded}");
+  assert!(recorded.contains("name=Synthetic Pusher"), "{recorded}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_run_is_not_injected_and_forwards_to_the_original_hook() {
+  let venue = Venue::new();
+  venue.set_run_kind("review");
+  let log = venue.root.path().join("review-hook.log");
+  write_executable(
+    &venue.repo.join(".git/hooks/pre-push"),
+    &format!(
+      "#!/bin/sh\n{{ echo \"path=$(git rev-parse --git-path hooks/pre-push)\"; echo 'stdin:'; cat; }} > {}\n",
+      log.display()
+    ),
+  );
+
+  let notes = "refs/notes/review";
+  let output = venue.push("origin", &[&format!("HEAD:{notes}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  let recorded = fs::read_to_string(&log).expect("the hook wrote its input");
+  let original = venue.repo.join(".git/hooks/pre-push");
+  assert!(recorded.contains(&format!("path={}", original.display())), "{recorded}");
+  assert!(recorded.contains(notes), "{recorded}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_repository_hook_path_that_names_the_wrapper_does_not_loop() {
+  let venue = Venue::new();
+  git(&venue.repo, &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")]);
+
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  let output = venue.push("origin", &[&own]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(TASK_BRANCH), Some(venue.worktree_sha()));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_push_leaves_the_repository_config_and_hooks_unchanged() {
+  let venue = Venue::new();
+  let config = venue.repo.join(".git/config");
+  let before = fs::read_to_string(&config).expect("the repository config is read");
+
+  let own = format!("refs/heads/{TASK_BRANCH}");
+  assert!(venue.push("origin", &[&own]).status.success());
+  assert_eq!(fs::read_to_string(&config).expect("the repository config is read"), before);
+  assert!(!venue.repo.join(".git/hooks/pre-push").exists());
+}

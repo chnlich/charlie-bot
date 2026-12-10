@@ -1,0 +1,394 @@
+// ---------------------------------------------------------------------------
+// The artifact-page comment tray, pressed with real pointer input at each window size in dev/window-sizes.json.
+// The page is the plan template with two pending comments and one option pick. Each test:
+// - hit-tests every control of the comment UI (the rail, the card column, the tray) in three tray states: the drafts
+//   and the pick, the editor open on card A, and the cards after both edits;
+// - presses Edit on card A: the textarea takes focus and holds the comment; the new text is typed, and Ctrl+Enter saves
+//   it; the card and the stored draft both hold the new text;
+// - presses Edit on card B, types, and saves by blur (a press on the tray header);
+// - presses × on card A: the card and its draft entry go;
+// - presses card B's body: the page scrolls its quote to the middle of the viewport.
+// The presses go through pointerClick (web/tests/lib/hit_test.js): a cover of the element refuses the press and names
+// the covering element. Below 900 px the tray is the bottom strip and its list folds, so the test opens the list first.
+// CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. CHARLIEBOT_TRAY_EDIT_SHOTS names a directory: each
+// window size saves the editing state there as editing-<width>x<height>.png.
+// ---------------------------------------------------------------------------
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const {iconTableScript} = require('./lib/static_sources');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {assertControlsReceivePointer, pointerClick} = require('./lib/hit_test');
+
+const WEB_DIR = path.join(__dirname, '..');
+const REPO_DIR = path.join(WEB_DIR, '..');
+const TEMPLATE_PATH = path.join(REPO_DIR, 'prompts', 'plan_template.html');
+const WINDOW_SIZES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'dev', 'window-sizes.json'), 'utf8'));
+const SHOTS_DIR = process.env.CHARLIEBOT_TRAY_EDIT_SHOTS;
+const OWNER = 'owner-session';
+const PAGE_PATH = `/sessions/${OWNER}/artifacts/plan_tray_edit.html`;
+const PAGE_READY = 'typeof window.__cbcPageForks === "function" && !!document.querySelector(".__cbc-tray")';
+// The rail is the right-hand column at this width and up; below it the tray is the bottom strip.
+const RAIL_SIDE_MIN_WIDTH = 900;
+// The roots of the comment UI's controls: the dock (the tray, the shortcuts and the composer sit in it), the card
+// column and the trigger. Every element under them is a candidate for the hit test.
+const COMMENT_UI = '.__cbc-ui';
+const EDIT_BUTTON = 'button.__cbc-tray-edit-btn';
+const WAIT_MS = 3000;
+const POLL_MS = 50;
+// The Ctrl modifier's bit in Input.dispatchKeyEvent.
+const CTRL = 2;
+
+const FIRST = 'first draft comment';
+const FIRST_EDITED = 'first comment, edited and saved with Ctrl+Enter';
+const SECOND = 'second draft comment';
+const SECOND_EDITED = 'second comment, edited and saved by a blur';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A second open question, after the template's last section. The pick leaves it open, so the tray shows Rest as
+// recommended, which it shows only while a question is open and a pick is made.
+const EXTRA_QUESTION = `    <section class="plan-section">
+      <h2><span class="n">7</span> Run order</h2>
+      <div class="fork">
+        <p class="q"><span class="fn">3</span> Which order should the steps run in?</p>
+        <ul>
+          <li>「first」: run the check before the change.
+          <li>「second」: run the change before the check.
+        </ul>
+        <p class="rec"><b>Recommendation:</b> 「first」, because the check guards the change.</p>
+      </div>
+    </section>
+`;
+
+// The server: the template with the script tags the server injects into an artifact page, the page's API and the
+// static scripts. A message post is recorded, so a test can show that it sent nothing.
+function serve(sent) {
+  const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const at = html.indexOf('  </main>');
+  if (at === -1) throw new Error('the template has no main element to add a question to');
+  const template = html.slice(0, at) + EXTRA_QUESTION + html.slice(at);
+  const tags = [
+    `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>`,
+    `<script>${iconTableScript()}</script>`,
+    '<script src="/static/js/icons.js"></script>',
+    '<script src="/static/js/comment_post.js"></script>',
+    '<script src="/static/features/artifacts/fork-counts.js"></script>',
+    '<script src="/static/features/artifacts/artifact-comments.js"></script>',
+  ].join('\n');
+  const page = template.replace('</body>', `${tags}\n</body>`);
+  const statics = {
+    '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
+    '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
+    '/static/features/artifacts/fork-counts.js':
+      path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
+    '/static/features/artifacts/artifact-comments.js':
+      path.join(WEB_DIR, 'features', 'artifacts', 'static', 'artifact-comments.js'),
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname.endsWith('/message')) {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        sent.push(JSON.parse(body));
+        res.writeHead(202, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({status: 'accepted'}));
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === PAGE_PATH) {
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+      res.end(page);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/sessions/')) {
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+      res.end(JSON.stringify({name: 'Owner session'}));
+      return;
+    }
+    if (req.method === 'GET' && statics[url.pathname]) {
+      res.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8'});
+      res.end(fs.readFileSync(statics[url.pathname], 'utf8'));
+      return;
+    }
+    res.writeHead(404, {'Content-Type': 'text/plain; charset=utf-8'});
+    res.end('not found');
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({server, base: `http://127.0.0.1:${server.address().port}`}));
+  });
+}
+
+// Opens the page at a window size, in the input mode that size names: a touch window takes taps.
+async function openPage(cdp, url, size) {
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const page = new Page(cdp, sessionId, targetId);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Emulation.setDeviceMetricsOverride',
+    {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false});
+  if (size.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+  await page.send('Page.navigate', {url});
+  await waitFor(page, PAGE_READY, 'the tray');
+  return page;
+}
+
+// Runs one check against the served plan page at a window size, then tears everything down. The check must send no
+// comment: nothing in these tests presses Send.
+async function withPlanPage(size, check) {
+  const sent = [];
+  const {server, base} = await serve(sent);
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-tray-chrome-'));
+  let chrome = null;
+  try {
+    chrome = await launchChrome(profileDir, null);
+    const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`, size);
+    await check(page);
+    assert.deepEqual(sent, [], 'no step sends a comment');
+  } finally {
+    if (chrome) stopChrome(chrome);
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+}
+
+async function waitFor(page, expression, what) {
+  const deadline = Date.now() + WAIT_MS;
+  while (!(await page.evaluate(expression))) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(POLL_MS);
+  }
+}
+
+// The stored draft's entries, read through the page's own draft loader, and the cards the tray shows.
+const DRAFT_ENTRIES = 'window.__cbcLoadDraft(location.pathname)';
+const CARD_COUNT = 'document.querySelectorAll(".__cbc-tray-item").length';
+const CARD_TEXTS = 'Array.from(document.querySelectorAll(".__cbc-tray-item-comment")).map((n) => n.textContent)';
+
+async function waitForPendingCount(page, count) {
+  const deadline = Date.now() + WAIT_MS;
+  let drafts;
+  let cards;
+  do {
+    drafts = await page.evaluate(`${DRAFT_ENTRIES}.length`);
+    cards = await page.evaluate(CARD_COUNT);
+    if (drafts === count && cards === count) return;
+    await sleep(POLL_MS);
+  } while (Date.now() < deadline);
+  throw new Error(`timed out waiting for ${count} pending entries: ${drafts} drafts and ${cards} cards`);
+}
+
+// Marks two consecutive body paragraphs of the template's second section, A and B. Their neighbourhood keeps both in
+// view at once. False when the page has fewer than three long body paragraphs.
+const MARK_ANCHORS = `(() => {
+  document.body.scrollTop = 0;
+  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
+    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
+  if (paragraphs.length < 3) return false;
+  paragraphs[1].setAttribute('data-test-anchor', 'A');
+  paragraphs[2].setAttribute('data-test-anchor', 'B');
+  return true;
+})()`;
+
+// Marks the tray card whose comment reads `text`, or whose editor holds `text` while it is open, so a press can name
+// the card. The mark is a test attribute; the page shows nothing new.
+const markCardInPage = (mark, text) => {
+  const item = Array.from(document.querySelectorAll('.__cbc-tray-item')).find((node) => {
+    const comment = node.querySelector('.__cbc-tray-item-comment');
+    const editor = node.querySelector('.__cbc-tray-edit');
+    return (comment && comment.textContent === text) || (editor && editor.value === text);
+  });
+  if (!item) return false;
+  item.setAttribute('data-test-card', mark);
+  return true;
+};
+
+// Returns the selector of the marked card.
+async function markCard(page, mark, text) {
+  const found = await page.evaluate(`(${markCardInPage})(${JSON.stringify(mark)}, ${JSON.stringify(text)})`);
+  assert.equal(found, true, `a card reads ${JSON.stringify(text)}`);
+  return `[data-test-card="${mark}"]`;
+}
+
+// The tray's list shows its cards only when it is open: the bottom strip folds the list to one line until it opens.
+async function openTrayList(page, touch) {
+  const shown = await page.evaluate(
+    '(() => { const list = document.querySelector(".__cbc-tray-list");\n' +
+    '  return !!list && list.getClientRects().length > 0; })()');
+  if (!shown) await pointerClick(page, '.__cbc-tray-expand', {touch});
+}
+
+async function addComment(page, anchor, text, touch) {
+  const before = await page.evaluate(`${DRAFT_ENTRIES}.length`);
+  await pointerClick(page, `[data-test-anchor="${anchor}"]`, {touch});
+  await waitFor(page, 'document.querySelector(".__cbc-popover textarea") !== null', 'the composer');
+  await pointerClick(page, '.__cbc-popover textarea', {touch});
+  await page.send('Input.insertText', {text});
+  assert.equal(await page.evaluate('document.querySelector(".__cbc-popover textarea").value'), text,
+    `the composer for anchor ${anchor} holds the comment`);
+  await pointerClick(page, '.__cbc-add', {touch});
+  await waitForPendingCount(page, before + 1);
+}
+
+async function pressCtrlEnter(page) {
+  const key = {key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: CTRL};
+  await page.send('Input.dispatchKeyEvent', {type: 'keyDown', ...key});
+  await page.send('Input.dispatchKeyEvent', {type: 'keyUp', ...key});
+}
+
+// The editor has taken focus and holds the comment its card showed.
+async function waitForEditorHolding(page, text) {
+  await waitFor(page, 'document.activeElement !== null && document.activeElement.classList.contains("__cbc-tray-edit")',
+    'the editor to take focus');
+  assert.equal(await page.evaluate('document.activeElement.value'), text, 'the focused editor holds the comment');
+}
+
+// The card shows the saved text, and the stored draft holds it.
+async function assertSaved(page, text) {
+  await waitFor(page, `${CARD_TEXTS}.includes(${JSON.stringify(text)})`, `the card to show ${JSON.stringify(text)}`);
+  const stored = `${DRAFT_ENTRIES}.some((entry) => entry.comment === ${JSON.stringify(text)})`;
+  assert.equal(await page.evaluate(stored), true, 'the stored draft holds the saved text');
+}
+
+async function saveEditorShot(page, size) {
+  if (!SHOTS_DIR) return;
+  fs.mkdirSync(SHOTS_DIR, {recursive: true});
+  const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+  fs.writeFileSync(path.join(SHOTS_DIR, `editing-${size.width}x${size.height}.png`), Buffer.from(data, 'base64'));
+}
+
+// The rail's empty corner: the top-left point of the dock's padding. A transparent dock passes pointer input there to
+// the page under it, so the dock is not among the elements at that point.
+const CORNER_HITS_DOCK = `(() => {
+  const box = document.querySelector(".__cbc-dock").getBoundingClientRect();
+  return document.elementsFromPoint(box.left + 2, box.top + 2).some((el) => el.classList.contains("__cbc-dock"));
+})()`;
+
+// The cards of comments in the column are placed by their anchors, and a card whose anchor is off screen is hidden,
+// as a user would not reach it. So the checks scroll the page to bring the anchors into view, and say so.
+const FRAME_WAIT_MS = 150;
+
+// Scrolls the page so the paragraph of anchor `mark` sits `top` px below the viewport's top edge.
+const SCROLL_ANCHOR_TO_TOP = `((mark, top) => {
+  const body = document.body;
+  const anchor = document.querySelector('[data-test-anchor="' + mark + '"]');
+  body.scrollTop += anchor.getBoundingClientRect().top - top;
+})`;
+
+// Whether the paragraph of anchor `mark` is inside the viewport.
+const ANCHOR_VISIBLE = (mark) => `(() => {
+  const r = document.querySelector('[data-test-anchor="${mark}"]').getBoundingClientRect();
+  return r.top >= 0 && r.bottom <= innerHeight;
+})()`;
+
+// The vertical centre of anchor `mark`'s paragraph in the viewport.
+const ANCHOR_CENTRE_Y = (mark) => `(() => {
+  const r = document.querySelector('[data-test-anchor="${mark}"]').getBoundingClientRect();
+  return (r.top + r.bottom) / 2;
+})()`;
+
+// The tray's controls the spec names must be among the controls a state checks: they stay clickable in every state.
+function assertNamed(checked, fragments, label) {
+  for (const fragment of fragments) {
+    assert.ok(checked.some((name) => name.includes(fragment)), `${label} checks ${fragment}`);
+  }
+}
+
+const SHORTCUT_BUTTONS = ['"Improve"', '"Shorten"', '"Verify"'];
+
+for (const size of WINDOW_SIZES) {
+  const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+  test(`tray Edit, ×, and card click work with real pointer input at ${label}`, async () => {
+    await withPlanPage(size, async (page) => {
+      const touch = Boolean(size.touch);
+      const side = size.width >= RAIL_SIDE_MIN_WIDTH;
+      // Brings the anchors A and B into view, A near the top, and opens the bottom strip's list when it folds.
+      const showAnchors = async () => {
+        await page.evaluate('document.body.scrollTop = 0');
+        await page.evaluate(`(${SCROLL_ANCHOR_TO_TOP})('A', 80)`);
+        await sleep(FRAME_WAIT_MS);
+        assert.equal(await page.evaluate(ANCHOR_VISIBLE('A')) && await page.evaluate(ANCHOR_VISIBLE('B')), true,
+          'both comment anchors are in view');
+        if (!side) await openTrayList(page, touch);
+      };
+
+      assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has three long body paragraphs');
+      await addComment(page, 'A', FIRST, touch);
+      await addComment(page, 'B', SECOND, touch);
+      await waitForPendingCount(page, 2);
+      await showAnchors();
+      const {checked: open} = await assertControlsReceivePointer(page, `${label}, drafts and the question open`,
+        {roots: COMMENT_UI});
+      assertNamed(open, ['__cbc-tray-send', '__cbc-tray-clear', ...SHORTCUT_BUTTONS],
+        `${label}, drafts and the question open`);
+      if (!side) assertNamed(open, ['__cbc-tray-expand'], `${label}, drafts and the question open`);
+      assert.equal(open.filter((name) => name.startsWith(EDIT_BUTTON)).length, 2,
+        `both comment cards hit-test their Edit button; checked: ${open.join(' | ')}`);
+
+      // The pick is pressed on the question below the anchors, which scrolls the page down; the cards then come back.
+      await pointerClick(page, '.fork .__cbc-pick', {touch});
+      await waitForPendingCount(page, 3);
+      await showAnchors();
+      const {checked: picked} = await assertControlsReceivePointer(page, `${label}, drafts and a pick`,
+        {roots: COMMENT_UI});
+      assert.equal(picked.filter((name) => name.startsWith(EDIT_BUTTON)).length, 2,
+        `both comment cards hit-test their Edit button after the pick; checked: ${picked.join(' | ')}`);
+      assertNamed(picked, ['Rest as recommended', '__cbc-tray-send', '__cbc-tray-clear', ...SHORTCUT_BUTTONS],
+        `${label}, drafts and a pick`);
+      assert.equal(await page.evaluate(CORNER_HITS_DOCK), false,
+        "the dock covers the rail's empty corner; its empty area must pass pointer input through");
+      // The pick's card is in the column when its question is in view, so the same check covers its ×.
+      await page.evaluate('document.querySelector(".fork .__cbc-pick").scrollIntoView({block: "center"})');
+      await sleep(FRAME_WAIT_MS);
+      await assertControlsReceivePointer(page, `${label}, drafts and the pick's question in view`, {roots: COMMENT_UI});
+      await showAnchors();
+
+      const editA = await markCard(page, 'A', FIRST);
+      await pointerClick(page, `${editA} .__cbc-tray-edit-btn`, {touch});
+      await waitForEditorHolding(page, FIRST);
+      await assertControlsReceivePointer(page, `${label}, editor open on card A`, {roots: COMMENT_UI});
+      await saveEditorShot(page, size);
+      await page.send('Input.insertText', {text: FIRST_EDITED});
+      await pressCtrlEnter(page);
+      await assertSaved(page, FIRST_EDITED);
+
+      const editB = await markCard(page, 'B', SECOND);
+      await pointerClick(page, `${editB} .__cbc-tray-edit-btn`, {touch});
+      await waitForEditorHolding(page, SECOND);
+      await page.send('Input.insertText', {text: SECOND_EDITED});
+      await pointerClick(page, '.__cbc-tray-header', {touch});
+      await assertSaved(page, SECOND_EDITED);
+      await assertControlsReceivePointer(page, `${label}, both cards edited`, {roots: COMMENT_UI});
+
+      const removeA = await markCard(page, 'A', FIRST_EDITED);
+      await pointerClick(page, `${removeA} .__cbc-tray-remove`, {touch});
+      await waitForPendingCount(page, 2);
+      assert.equal(await page.evaluate(`${CARD_TEXTS}.includes(${JSON.stringify(FIRST_EDITED)})`), false,
+        'card A is gone');
+
+      // Quote B is brought into the top band, still in view, so its card is reachable. A press scrolls the page up to
+      // the quote: it ends with the quote in the middle, or at the page's top when the quote is too near the top to
+      // reach the middle.
+      await page.evaluate(`(${SCROLL_ANCHOR_TO_TOP})('B', 40)`);
+      await sleep(FRAME_WAIT_MS);
+      assert.equal(await page.evaluate(ANCHOR_VISIBLE('B')), true, 'quote B is in view before the press');
+      const scrollBefore = await page.evaluate('document.body.scrollTop');
+      assert.ok(scrollBefore > 0, 'the page is scrolled before the press');
+      const cardB = await markCard(page, 'B', SECOND_EDITED);
+      await pointerClick(page, `${cardB} .__cbc-tray-item-quote`, {touch});
+      await waitFor(page, 'document.body.scrollTop === 0 || ' +
+        `Math.abs((${ANCHOR_CENTRE_Y('B')}) - innerHeight / 2) < innerHeight / 4`,
+      'quote B to come to the middle of the viewport, or the page to reach its top');
+      assert.ok(await page.evaluate('document.body.scrollTop') < scrollBefore, 'the press scrolled the page up');
+      await assertControlsReceivePointer(page, `${label}, after the card press`, {roots: COMMENT_UI});
+    });
+  });
+}

@@ -482,15 +482,22 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         'html{height:100%!important;overflow:hidden!important}' +
         'body{box-sizing:border-box!important;height:calc(100% - var(--cbc-rail-h))!important;min-height:0!important;' +
           'overflow-y:auto!important;margin-left:var(--cbc-body-ml)!important;margin-right:var(--cbc-body-mr)!important}' +
+        // The dock, the stack and the shortcut row are transparent boxes over the page and the card column, so they
+        // pass pointer input through: their empty areas and gaps reach whatever lies under them. Their panels and
+        // buttons take the input back (the stack's children, and the shortcut row's children).
         // The stack takes the bottom with an auto top margin. Its overflow then runs down, where the rail scrolls
         // to it; a flex-end justification would push the overflow above the rail, out of reach.
         '.' + GLOBAL_PREFIX + '-dock{position:fixed;z-index:2147483646;display:flex;flex-direction:column;' +
-          'box-sizing:border-box;overflow-y:auto}' +
+          'box-sizing:border-box;overflow-y:auto;pointer-events:none}' +
         '.' + GLOBAL_PREFIX + '-dock-side{top:0;right:0;bottom:0;width:' + RAIL_WIDTH + 'px;padding:' + RAIL_PADDING + 'px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom{left:0;right:0;bottom:0;max-height:60vh;padding:8px}' +
-        '.' + GLOBAL_PREFIX + '-stack{display:flex;flex-direction:column-reverse;gap:8px;min-width:0;margin-top:auto}' +
-        '.' + GLOBAL_PREFIX + '-stack>*{width:100%;box-sizing:border-box}' +
-        '.' + GLOBAL_PREFIX + '-shortcuts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
+        '.' + GLOBAL_PREFIX + '-stack{display:flex;flex-direction:column-reverse;gap:8px;min-width:0;margin-top:auto;' +
+          'pointer-events:none}' +
+        '.' + GLOBAL_PREFIX + '-stack>*{width:100%;box-sizing:border-box;pointer-events:auto}' +
+        '.' + GLOBAL_PREFIX + '-shortcuts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;' +
+          'pointer-events:none;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
+          'sans-serif}' +
+        '.' + GLOBAL_PREFIX + '-shortcuts>*{pointer-events:auto}' +
         '.' + GLOBAL_PREFIX + '-shortcut{border:1px solid #2ea043;border-radius:7px;padding:7px 10px;background:#238636;color:#fff;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-shortcut:hover:not(:disabled){background:#2ea043}' +
         '.' + GLOBAL_PREFIX + '-shortcut:disabled{cursor:not-allowed;opacity:.64;background:#30363d;border-color:#484f58;color:#c9d1d9}' +
@@ -1249,6 +1256,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
             saveDraft(pending, artifactPath);
           },
           refreshTray);
+      // The editor has made the card taller than the column measured. Read the geometry again and place the column, so
+      // the cards below move down past the editor rather than lie under it. A hidden column has no anchored cards.
+      readCardGeometry();
+      layoutColumn();
     }
 
     // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, or what the
@@ -1476,13 +1487,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // rects -- the reference anchor's and the column's own -- to measure displacement
     // rather than assume it, independent of card count.
     function measureCards() {
-      var y = window.scrollY || 0;
       anchoredCards.sort(function (a, b) {
         return (a.el.getBoundingClientRect().top) - (b.el.getBoundingClientRect().top);
       });
       // Anchor order becomes DOM order, so the list regime reads top-to-bottom in the
       // order the anchored regime would have placed them.
       for (var d = 0; d < anchoredCards.length; d++) gutter.appendChild(anchoredCards[d].card);
+      readCardGeometry();
+    }
+
+    // The anchors, heights and stacked tops of the anchored cards, read from their layout. It moves no card, so an open
+    // editor keeps its focus while the column is measured again.
+    function readCardGeometry() {
+      var y = window.scrollY || 0;
       // The band belongs to the layout, not to the scroll position: read it here, once,
       // so the scroll path's layout reads stay at two rects, independent of card count.
       bandHeight = gutter.clientHeight;

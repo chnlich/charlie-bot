@@ -17,7 +17,10 @@
 //
 // - with one pick made and one pending comment open, no floating control of the page layer (the tray, the shortcut
 //   buttons, the anchored comment cards, the comment trigger and the composer) covers a content box at any scroll
-//   position, at each viewport width, and every control stays inside the viewport.
+//   position, at each viewport width, and every control stays inside the viewport;
+// - at each window size in dev/window-sizes.json, with one pick and two pending comments, every comment-UI control and
+//   option pick receives pointer input at each scroll position, in the drafts state and with the editor open; page
+//   content that the expanded bottom sheet covers is exempt by the rule in web/tests/lib/hit_test.js.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // CHARLIEBOT_COVER_PAGE names the plan page the cover checks open, in place of the template.
@@ -33,6 +36,7 @@ const test = require('node:test');
 
 const {iconTable, iconTableScript} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {EXPANDED_SHEET, assertControlsReceivePointer, hitTestControls, pointerClick} = require('./lib/hit_test');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -142,6 +146,7 @@ async function openPage(cdp, url, viewport, ready) {
   if (viewport) {
     await page.send('Emulation.setDeviceMetricsOverride',
       {width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.scale || 1, mobile: false});
+    if (viewport.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
   }
   await page.send('Page.navigate', {url});
   const deadline = Date.now() + 15000;
@@ -920,4 +925,160 @@ if (TASK_A_SHOTS_PREFIX) {
       });
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// The comment UI's controls at each window size in dev/window-sizes.json, pressed with real pointer input. Each size
+// runs the template with one option pick and two pending comments. At each scroll position of the page, the hit test
+// (web/tests/lib/hit_test.js) must find every visible control of the comment UI, the option pick row included,
+// receiving pointer input at its centre. Two states are swept: the drafts and the pick, and the editor open on the
+// first card. At the narrow sizes the expanded bottom sheet is open, so the test also checks the sheet rule on the
+// page, with two probes under the sheet's first card.
+// ---------------------------------------------------------------------------
+const HIT_TEST_SIZES = require('../../dev/window-sizes.json');
+// The tray is the side rail from this width up; below it the tray is the bottom sheet, which folds to one line.
+const HIT_SIDE_RAIL_MIN_WIDTH = 900;
+const HIT_FIRST = 'first draft comment';
+const HIT_SECOND = 'second draft comment';
+
+// Marks the first two long body paragraphs as the comment anchors A and B. The marks are test attributes.
+const HIT_MARK_ANCHORS = `(() => {
+  document.body.scrollTop = 0;
+  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
+    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
+  if (paragraphs.length < 3) return false;
+  paragraphs[1].setAttribute('data-test-anchor', 'A');
+  paragraphs[2].setAttribute('data-test-anchor', 'B');
+  return true;
+})()`;
+
+const HIT_LIST_SHOWN = '(() => { const list = document.querySelector(".__cbc-tray-list");' +
+  ' return !!list && list.getClientRects().length > 0; })()';
+
+async function waitForSelector(page, selector) {
+  for (let waited = 0; !(await page.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`)); waited += 50) {
+    assert.ok(waited < 3000, `${selector} appears`);
+    await sleep(50);
+  }
+}
+
+// Types one comment on the anchor `mark` with real pointer input: a press on the anchor opens the composer, the text
+// is typed in, and a press on Add puts the comment in the tray.
+async function addPointerComment(page, mark, text, touch) {
+  await pointerClick(page, `[data-test-anchor="${mark}"]`, {touch});
+  await waitForSelector(page, '.__cbc-popover textarea');
+  await pointerClick(page, '.__cbc-popover textarea', {touch});
+  await page.send('Input.insertText', {text});
+  await pointerClick(page, '.__cbc-add', {touch});
+  await sleep(FRAME_WAIT_MS);
+}
+
+// The bottom sheet folds its list to one line; its Show list control opens the list, as a user opens it.
+async function openHitTestList(page, touch) {
+  if (!(await page.evaluate(HIT_LIST_SHOWN))) await pointerClick(page, '.__cbc-tray-expand', {touch});
+}
+
+// Counts each name in one scroll position's check: two cards' Edit buttons share a name and count twice.
+function tally(names) {
+  const counts = new Map();
+  for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
+  return counts;
+}
+
+// Keeps, for each name, the most copies seen at one scroll position.
+function keepMostCopies(into, counts) {
+  for (const [name, count] of counts) into.set(name, Math.max(into.get(name) || 0, count));
+}
+
+// Hit-tests the comment UI at each scroll position of the page: from the top in steps of a third of the viewport, and
+// down to the bottom. Returns, per control name, the most copies checked at one position.
+async function sweepCommentUi(page, label) {
+  const {end, step} = await page.evaluate(`({
+    end: Math.max(document.documentElement.scrollHeight - window.innerHeight,
+      document.body.scrollHeight - document.body.clientHeight),
+    step: Math.round(window.innerHeight / 3),
+  })`);
+  const positions = [];
+  for (let y = 0; y < end; y += step) positions.push(y);
+  positions.push(end);
+  const checked = new Map();
+  for (const y of positions) {
+    await page.evaluate(`(() => { window.scrollTo(0, ${y}); document.body.scrollTop = ${y}; return true; })()`);
+    await sleep(60);
+    const result = await assertControlsReceivePointer(page, `${label}, scrolled to ${y}px`, {roots: '.__cbc-ui'});
+    keepMostCopies(checked, tally(result.checked));
+  }
+  return checked;
+}
+
+// The number of controls whose name contains `fragment`.
+const countNamed = (counts, fragment) =>
+  [...counts].filter(([name]) => name.includes(fragment)).reduce((sum, [, copies]) => sum + copies, 0);
+// The option buttons of the pick row; the not-a-question button (button.__cbc-pick-naq) is not counted.
+const countPicks = (counts) =>
+  [...counts].filter(([name]) => /^button\.__cbc-pick( |$)/.test(name)).reduce((sum, [, copies]) => sum + copies, 0);
+
+// Puts a button at the centre of the expanded sheet's first card, as a fixed box so that no ancestor clips it. A
+// comment layer's control is a root the comment UI attaches to the body, so the button takes the layer class; without
+// it the button is page content.
+const PROBE_UNDER_SHEET = (id, commentLayer) => `(() => {
+  const card = document.querySelector(${JSON.stringify(EXPANDED_SHEET + ' .__cbc-tray-item')});
+  const r = card.getBoundingClientRect();
+  const button = document.createElement('button');
+  button.id = ${JSON.stringify(id)};
+  button.textContent = 'probe';
+  if (${commentLayer}) button.className = '__cbc-ui';
+  button.style.cssText = 'position:fixed;z-index:1;width:40px;height:20px;left:' + (r.left + r.width / 2 - 20) +
+    'px;top:' + (r.top + r.height / 2 - 10) + 'px';
+  document.body.appendChild(button);
+  return true;
+})()`;
+
+// The sheet rule of hit_test.js, on the page with the expanded sheet open: page content under the sheet is exempt, and
+// a comment layer's control under it still fails, with the sheet named as its cover.
+async function checkSheetRule(page, label) {
+  await page.evaluate(PROBE_UNDER_SHEET('hit-probe-page', false));
+  const content = await hitTestControls(page, {roots: '#hit-probe-page'});
+  await page.evaluate('document.getElementById("hit-probe-page").remove()');
+  assert.deepEqual(content.covered, [], `${label}: page content under the sheet is exempt`);
+  assert.equal(content.underSheet.length, 1, `${label}: the sheet covers the page probe`);
+  assert.match(content.underSheet[0].by, /__cbc-tray/, `${label}: the sheet's element covers the page probe`);
+
+  await page.evaluate(PROBE_UNDER_SHEET('hit-probe-layer', true));
+  const layer = await hitTestControls(page, {roots: '#hit-probe-layer'});
+  await page.evaluate('document.getElementById("hit-probe-layer").remove()');
+  assert.equal(layer.covered.length, 1, `${label}: a comment layer's control under the sheet is covered`);
+  assert.match(layer.covered[0].by, /__cbc-tray/, `${label}: the sheet covers the layer's control`);
+}
+
+for (const size of HIT_TEST_SIZES) {
+  const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+  test(`every comment-UI control and option pick receives pointer input at ${label}`, async () => {
+    await withPlanPage(async (page) => {
+      const touch = Boolean(size.touch);
+      const side = size.width >= HIT_SIDE_RAIL_MIN_WIDTH;
+      assert.equal(await page.evaluate(HIT_MARK_ANCHORS), true, 'the template has three long body paragraphs');
+      await addPointerComment(page, 'A', HIT_FIRST, touch);
+      await addPointerComment(page, 'B', HIT_SECOND, touch);
+      await pointerClick(page, '.fork .__cbc-pick', {touch});
+      await sleep(FRAME_WAIT_MS);
+      assert.equal(await page.evaluate(TRAY_ITEMS), 3, 'two comments and one pick are pending');
+      if (!side) await openHitTestList(page, touch);
+
+      const drafts = await sweepCommentUi(page, `${label}, drafts and a pick`);
+      assert.equal(countNamed(drafts, '__cbc-tray-edit-btn'), 2,
+        `both cards hit-test their Edit button; checked: ${[...drafts.keys()].join(' | ')}`);
+      assert.ok(countNamed(drafts, '__cbc-tray-send') > 0, 'Send hit-tests');
+      assert.ok(countPicks(drafts) > 0, 'the option pick row hit-tests at some scroll position');
+      if (!side) await checkSheetRule(page, `${label}, drafts and a pick`);
+
+      // The first card sits beside anchor A, so the page scrolls A into view before the press on its Edit button.
+      await page.evaluate(`document.querySelector('[data-test-anchor="A"]').scrollIntoView({block: 'center'})`);
+      await sleep(FRAME_WAIT_MS);
+      await pointerClick(page, '.__cbc-tray-item .__cbc-tray-edit-btn', {touch});
+      await waitForSelector(page, 'textarea.__cbc-tray-edit');
+      const editing = await sweepCommentUi(page, `${label}, editor open on the first card`);
+      assert.ok(countNamed(editing, 'textarea.__cbc-tray-edit') > 0, 'the open editor hit-tests');
+    }, {viewport: {width: size.width, height: size.height, touch: size.touch}});
+  });
 }

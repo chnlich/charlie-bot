@@ -17,7 +17,7 @@ use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::Registry;
 use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
-use charliebot_registry::usage::UsageSource;
+use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, UsageSource};
 use http::request::Parts;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -261,7 +261,7 @@ fn week_context(
     "share": percent(week_tot.total, tot.total),
     "fresh": compact(week_tot.in_fresh),
     "cache_write": compact(week_tot.cache_write),
-    "cache_read": compact(week_tot.cache_read),
+    (SNAPSHOT_CACHE_READ_TOKENS): compact(week_tot.cache_read),
     "unsplit": compact(week_tot.in_unsplit),
     "previous_total": compact(previous.total),
     "previous_output": compact(previous.output),

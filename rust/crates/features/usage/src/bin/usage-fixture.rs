@@ -8,7 +8,8 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_core::backend_types;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
 use charliebot_registry::usage::{
-  NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl,
+  NativeCacheRead, NativeInput, NativeScope, RecordKind, SNAPSHOT_CACHE_READ_TOKENS, UsageOps, UsageRecord,
+  UsageSource, UsageSourceImpl,
 };
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_usage_page::{LedgerRow, UsageLedger, capture_usage};
@@ -181,7 +182,7 @@ fn rows_value(rows: Vec<LedgerRow>, starts: BTreeMap<String, String>) -> Value {
         "model": row.model,
         "in_fresh": Value::from(row.in_fresh),
         "cache_write": Value::from(row.cache_write),
-        "cache_read": Value::from(row.cache_read),
+        (SNAPSHOT_CACHE_READ_TOKENS): Value::from(row.cache_read),
         "in_unsplit": Value::from(row.in_unsplit),
         "output": Value::from(row.output),
         "calls": row.calls,

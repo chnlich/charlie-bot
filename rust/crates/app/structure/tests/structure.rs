@@ -1910,6 +1910,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_registry::host_row::RowState::NeedsUser.id()`, the state word of a host row that asks the \
            user.",
   },
+  OwnerRow {
+    name: "cache_read",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::usage::SNAPSHOT_CACHE_READ_TOKENS` for the cache-read token category.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

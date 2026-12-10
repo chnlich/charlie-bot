@@ -18,8 +18,8 @@ Each fire of the failure-triage cron task starts one failure-triage batch.
 - Each open item is one signature that awaits Chao's answer. It carries the signature's latest verdict and its
   recommended action.
 - While any open item remains, the triage session keeps one Waiting on you item for all of them.
-- That item asks Chao for one reply, 「按推荐」, and links the page that lists each open item with its recommended
-  action.
+- That item asks Chao for one reply, 「按推荐」, and links the waiting page that lists each open item with its
+  recommended action.
 - A 「按推荐」 reply answers every open item on the linked page with that item's recommended action.
 - A per-item answer overrides the recommended action of the item it names.
 - On the first batch after this rule takes effect, move every existing open item and its recommended action onto the

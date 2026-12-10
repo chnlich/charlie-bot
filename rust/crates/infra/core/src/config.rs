@@ -10,11 +10,14 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Debug, Display, Formatter};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 use serde_yaml::{Mapping, Value};
 
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
@@ -176,7 +179,7 @@ pub struct ConfigSection {
 ///
 /// [`ConfigSection::of`] derives the section's parse and dump from this trait. A section that inspects its raw YAML
 /// before the model sees it, or keeps the raw YAML as its value, declares its own `parse` and `dump` instead.
-pub trait SectionModel: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static {
+pub trait SectionModel: Serialize + DeserializeOwned + Send + Sync + 'static {
   const KEY: &'static str;
 }
 
@@ -216,7 +219,7 @@ impl OptionFieldDefault {
       OptionFieldDefault::Required => None,
       OptionFieldDefault::Null => Some(serde_json::Value::Null),
       OptionFieldDefault::Bool(flag) => Some(serde_json::Value::Bool(flag)),
-      OptionFieldDefault::EmptyMap => Some(serde_json::Value::Object(serde_json::Map::new())),
+      OptionFieldDefault::EmptyMap => Some(serde_json::Value::Object(Map::new())),
     }
   }
 }
@@ -266,8 +269,8 @@ pub struct ConfigSchema {
 #[derive(Clone, Default)]
 pub struct Sections(BTreeMap<&'static str, SectionValue>);
 
-impl fmt::Debug for Sections {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Debug for Sections {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.debug_list().entries(self.0.keys()).finish()
   }
 }
@@ -276,8 +279,8 @@ impl fmt::Debug for Sections {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(pub String);
 
-impl fmt::Display for ConfigError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ConfigError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.write_str(&self.0)
   }
 }
@@ -414,7 +417,7 @@ fn default_switch_off() -> bool {
 /// The two session-weight switches of a parsed `config.yaml` as `(cpu, io)`. An absent switch reads as its
 /// `ServerConfig` default, the value the server starts with, so every reader of a home's switches goes through here.
 pub fn session_weight_switches(document: &serde_json::Value) -> Result<(bool, bool), serde_json::Error> {
-  let server = document.get(SERVER_KEY).cloned().unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+  let server = document.get(SERVER_KEY).cloned().unwrap_or_else(|| serde_json::Value::Object(Map::new()));
   let server: ServerConfig = serde_json::from_value(server)?;
   Ok((server.enable_session_cpu_weight, server.enable_session_io_weight))
 }
@@ -626,7 +629,7 @@ impl PoolConfig {
   pub fn dump_json(&self) -> serde_json::Value {
     let members: Vec<serde_json::Value> =
       self.members.iter().map(|member| serde_json::Value::String(member.backend.clone())).collect();
-    let mut object = serde_json::Map::new();
+    let mut object = Map::new();
     object.insert(OPTION_ID_KEY.to_string(), serde_json::Value::String(self.id.clone()));
     object.insert(OPTION_LABEL_KEY.to_string(), serde_json::Value::String(self.label.clone()));
     object.insert(POOL_RULE_KEY.to_string(), serde_json::Value::String(self.rule.key().to_string()));
@@ -882,7 +885,7 @@ impl BackendsConfig {
   pub fn dump_json(&self, options: Vec<serde_json::Value>) -> Result<serde_json::Value, serde_json::Error> {
     let routing = serde_json::to_value(&self.routing)?;
     let pools: Vec<serde_json::Value> = self.pools.iter().map(PoolConfig::dump_json).collect();
-    let calls: serde_json::Map<String, serde_json::Value> = CallClass::ALL
+    let calls: Map<String, serde_json::Value> = CallClass::ALL
       .iter()
       .map(|class| {
         let target = match self.calls.get(*class) {
@@ -893,7 +896,7 @@ impl BackendsConfig {
         (class.key().to_string(), target)
       })
       .collect();
-    let mut object = serde_json::Map::new();
+    let mut object = Map::new();
     object.insert(BACKENDS_ROUTING_KEY.to_string(), routing);
     object.insert(BACKENDS_OPTIONS_KEY.to_string(), serde_json::Value::Array(options));
     object.insert(BACKENDS_POOLS_KEY.to_string(), serde_json::Value::Array(pools));
@@ -1271,7 +1274,7 @@ pub fn read_yaml_document(path: &Path) -> Result<Value, ConfigError> {
   let path_text = paths::display(path);
   let text = match std::fs::read_to_string(path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Value::Null),
     Err(error) => return Err(ConfigError(format!("{path_text}: {error}"))),
   };
   serde_yaml::from_str(&text).map_err(|error| ConfigError(format!("{path_text}: {error}")))
@@ -1316,7 +1319,7 @@ fn default_paths() -> PathsConfig {
 }
 
 /// Deserialize one core section; an absent section takes `absent()`, the model's defaults.
-fn typed_section<T: serde::de::DeserializeOwned>(
+fn typed_section<T: DeserializeOwned>(
   config_path: &str,
   name: &str,
   value: Option<Value>,
@@ -1329,11 +1332,7 @@ fn typed_section<T: serde::de::DeserializeOwned>(
 }
 
 /// Deserialize `value` as the config key `name`; a failure names the key and the path inside it.
-fn deserialize_at<T: serde::de::DeserializeOwned>(
-  config_path: &str,
-  name: &str,
-  value: Value,
-) -> Result<T, ConfigError> {
+fn deserialize_at<T: DeserializeOwned>(config_path: &str, name: &str, value: Value) -> Result<T, ConfigError> {
   serde_path_to_error::deserialize(value).map_err(|error| {
     let location = error.path().to_string();
     let key = match location.as_str() {
@@ -1691,8 +1690,8 @@ pub fn yaml_key_repr(key: &Value) -> String {
 
 /// Convert a YAML mapping from an option's type fields to a JSON object. A JSON object key must be a string, and
 /// YAML tags and non-finite floats have no JSON form.
-pub fn yaml_mapping_to_json(mapping: &Mapping) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-  let mut object = serde_json::Map::new();
+pub fn yaml_mapping_to_json(mapping: &Mapping) -> Result<Map<String, serde_json::Value>, String> {
+  let mut object = Map::new();
   for (key, value) in mapping {
     let Some(key) = key.as_str() else {
       return Err(format!("a JSON object key must be a string, not {}", yaml_key_repr(key)));

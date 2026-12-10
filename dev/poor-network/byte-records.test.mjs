@@ -654,7 +654,7 @@ test('the install initiator names the function both installs call', () => {
   const worker = readFileSync(WORKER_SHELL, 'utf8');
   assert.match(worker, new RegExp(`async function ${INSTALL_INITIATOR}\\(`));
   const callers = [...worker.matchAll(new RegExp(`${INSTALL_INITIATOR}\\(`, 'g'))].length - 1;
-  assert.equal(callers, 2, `${INSTALL_INITIATOR} has ${callers} callers, not the two warmShell and storeOnDemandFiles`);
+  assert.equal(callers, 2, `${INSTALL_INITIATOR} has ${callers} callers, not fetchShellAnswer and storeOnDemandFiles`);
 });
 
 test('a transfer with no stack is no-stack, and a stack that names no table function is other', () => {

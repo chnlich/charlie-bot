@@ -688,3 +688,6 @@ body { overscroll-behavior: none; }
 /* The Status view's text column stops at 1562 px and centers in a wide window. 1562 px is the column at 1920 px, which is
    1920 less the 326 px sidebar and the panel's 32 px padding, so a window of 1920 px or narrower keeps its width. */
 #status-panel > * { max-width: 1562px; margin-left: auto; margin-right: auto; }
+
+/* e-github-acceptance-r3 case 2: a served page change, not for merge */
+.e-github-acceptance-r3-probe { display: none; }

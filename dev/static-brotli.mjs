@@ -23,6 +23,8 @@ const CHAT_STATIC_FILES = [
   'web/features/voice/static/voice-overlay.css',
   'web/features/voice/static/voice-backend-menu.js',
   'web/features/voice/static/voice-input.js',
+  'web/features/voice/static/voice-transport.js',
+  'web/features/voice/static/voice-overlay.js',
   'web/static/js/concurrency-badge.js',
 ];
 // A copy worth carrying shrinks the file by at least five percent: already-compressed forms (fonts)

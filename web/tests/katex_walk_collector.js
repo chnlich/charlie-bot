@@ -25,13 +25,16 @@ const {
 } = require('./stream_collector_common');
 const { buildStreamHarness } = require('./stream_render_harness');
 const { MARKED_URL } = require('./marked_renderer_harness');
+const { scriptParts } = require('./lib/static_sources');
 
 const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
 // The katex build the checkout's chat page serves: the two files
 // markdown-renderer.js downloads at the first message that carries math. The
 // walk under test is that module's walk, so the build reads from the same
 // module instead of a second pin here. No match is a loud preflight failure.
-const RENDERER_JS = fs.readFileSync(path.join(CHECKOUT, 'web', 'static', 'js', 'markdown-renderer.js'), 'utf8');
+const RENDERER_JS = scriptParts('markdown-renderer.js')
+  .map((part) => fs.readFileSync(path.join(CHECKOUT, 'web', 'static', 'js', part), 'utf8'))
+  .join('\n');
 const katexScript = /'(https:\/\/cdn\.jsdelivr\.net\/npm\/katex@[^']+\/dist\/katex\.min\.js)'/.exec(RENDERER_JS);
 const autoRenderScript =
     /'(https:\/\/cdn\.jsdelivr\.net\/npm\/katex@[^']+\/dist\/contrib\/auto-render\.min\.js)'/.exec(RENDERER_JS);
@@ -83,8 +86,9 @@ try {
   const domContext = dom.getInternalVMContext();
   vm.runInContext(fs.readFileSync(path.join(CHECKOUT, 'web/static/js/math-scanner.js'), 'utf8'), domContext,
       { filename: 'math-scanner.js' });
-  vm.runInContext(fs.readFileSync(path.join(CHECKOUT, 'web/static/js/markdown-renderer.js'), 'utf8'), domContext,
-      { filename: 'markdown-renderer.js' });
+  for (const part of scriptParts('markdown-renderer.js')) {
+    vm.runInContext(fs.readFileSync(path.join(CHECKOUT, 'web/static/js', part), 'utf8'), domContext, { filename: part });
+  }
   let pageWalks = 0;
   w.renderMathInElement = (el, opts) => {
     pageWalks += 1;

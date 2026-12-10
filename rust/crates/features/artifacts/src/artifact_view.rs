@@ -204,7 +204,7 @@ fn inject_artifact_ui(
   let mut encoded_session_id = String::with_capacity(session_id.len() + 2);
   text_repr::write_ascii_json_str(&mut encoded_session_id, session_id);
   let tags = format!(
-    "<script>{icon_script}</script>\n<script src={STATIC_URL_PREFIX}js/icons.js?v={comment_version}></script>\n<script>window.__cbcServerSessionId={};</script>\n<script src={STATIC_URL_PREFIX}js/comment_post.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/fork-counts.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments.js?v={artifact_version}></script>",
+    "<script>{icon_script}</script>\n<script src={STATIC_URL_PREFIX}js/icons.js?v={comment_version}></script>\n<script>window.__cbcServerSessionId={};</script>\n<script src={STATIC_URL_PREFIX}js/comment_post.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/fork-counts.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-blocks.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-tray.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-install.js?v={artifact_version}></script>",
     encoded_session_id
   );
   match html.rfind("</body>") {
@@ -277,7 +277,7 @@ mod tests {
   #[test]
   fn ui_injection_matches_the_splice_and_append_rules() {
     let icon_script = "window.CB_ICON_TABLE = {};\n";
-    let tags = "<script>window.CB_ICON_TABLE = {};\n</script>\n<script src=/static/js/icons.js?v=v1></script>\n<script>window.__cbcServerSessionId=\"S\";</script>\n<script src=/static/js/comment_post.js?v=v1></script>\n<script src=/static/features/artifacts/fork-counts.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments.js?v=v2></script>";
+    let tags = "<script>window.CB_ICON_TABLE = {};\n</script>\n<script src=/static/js/icons.js?v=v1></script>\n<script>window.__cbcServerSessionId=\"S\";</script>\n<script src=/static/js/comment_post.js?v=v1></script>\n<script src=/static/features/artifacts/fork-counts.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-blocks.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-tray.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-install.js?v=v2></script>";
     assert_eq!(
       inject_artifact_ui("<body>one</body>tail</body>", "S", "v1", "v2", icon_script),
       format!("<body>one</body>tail{tags}\n</body>")

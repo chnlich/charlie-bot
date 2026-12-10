@@ -7,7 +7,7 @@
 const vm = require('node:vm');
 const https = require('node:https');
 
-const { readStatic, runIconModule, FOR_YOU_RULE, loadScripts } = require('./lib/static_sources');
+const { runIconModule, FOR_YOU_RULE, loadScripts } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
 
 // Fetch the exact marked build the browser serves (web/templates/index.html).
@@ -85,8 +85,7 @@ async function loadRendererContext(hljs) {
   // The page's load order: math-scanner.js defines the mathSpan global the
   // renderer's math tokenizer reads.
   loadScripts(context, ['math-scanner.js']);
-  const src = readStatic('markdown-renderer.js');
-  vm.runInContext(src, context, { filename: 'markdown-renderer.js' });
+  loadScripts(context, ['markdown-renderer.js']);
   return context;
 }
 

@@ -15,7 +15,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const {readPackageStatic, loadScripts} = require('./lib/static_sources');
+const {readPackageStatic, readVoiceInputStatic, loadScripts} = require('./lib/static_sources');
 const {createElement, createClassList} = require('./lib/dom_vm');
 const {jsonResponse} = require('./lib/fetch_mock');
 const {
@@ -26,7 +26,7 @@ const {
 } = require('./session_context_stub');
 
 const VOICE_EVENTS_JS = readPackageStatic('features', 'voice', 'voice-events.js');
-const VOICE_INPUT_JS = readPackageStatic('features', 'voice', 'voice-input.js');
+const VOICE_INPUT_JS = readVoiceInputStatic();
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const flush = async () => { await tick(); await tick(); };

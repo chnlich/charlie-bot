@@ -616,10 +616,6 @@ video {
   visibility: visible;
 }
 
-.static {
-  position: static;
-}
-
 .sticky {
   position: sticky;
 }

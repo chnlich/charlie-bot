@@ -1,8 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const { readStatic, createVmContext } = require('./lib/static_sources');
+const { createVmContext, loadScripts } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
 
 // Load markdown-renderer.js on the shared renderer-context base, with a fake
@@ -18,8 +17,7 @@ function loadRenderer() {
     use: function(opts) { captured = opts.renderer; },
   };
   createVmContext(context, ['math-scanner.js']);
-  const src = readStatic('markdown-renderer.js');
-  vm.runInContext(src, context, { filename: 'markdown-renderer.js' });
+  loadScripts(context, ['markdown-renderer.js']);
   return { renderer: captured, context };
 }
 

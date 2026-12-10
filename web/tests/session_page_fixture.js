@@ -24,6 +24,7 @@ const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html')
 const MARKED_PATH = '/vendor/marked.min.js';
 const MATH_SCANNER_PATH = '/static/js/math-scanner.js';
 const MARKDOWN_RENDERER_PATH = '/static/js/markdown-renderer.js';
+const MARKDOWN_RENDER_PATH = '/static/js/markdown-render.js';
 const NAMESPACE_PATH = '/static/js/sidebar/namespace.js';
 const MODALS_PATH = '/static/js/sidebar/modals.js';
 const CRON_MODULE_PATH = '/features/cron/static/cron.js';
@@ -160,6 +161,7 @@ ${HLJS_STUB}
 <script src="${MARKED_PATH}"></script>
 <script src="${MATH_SCANNER_PATH}"></script>
 <script src="${MARKDOWN_RENDERER_PATH}"></script>
+<script src="${MARKDOWN_RENDER_PATH}"></script>
 <script src="${NAMESPACE_PATH}"></script>
 <script src="${MODALS_PATH}"></script>
 <script src="${USAGE_MODULE_PATH}"></script>

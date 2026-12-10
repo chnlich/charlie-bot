@@ -149,7 +149,12 @@ test('first click on the backend caret loads the menu before the recording modul
   assert.deepEqual(ran, ['toggleVoiceBackendMenu']);
   assert.deepEqual(scriptLoads, [{
     key: 'voice',
-    files: ['/static/features/voice/voice-backend-menu.js', '/static/features/voice/voice-input.js'],
+    files: [
+      '/static/features/voice/voice-backend-menu.js',
+      '/static/features/voice/voice-input.js',
+      '/static/features/voice/voice-transport.js',
+      '/static/features/voice/voice-overlay.js',
+    ],
   }]);
 });
 

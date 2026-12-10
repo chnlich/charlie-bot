@@ -16,7 +16,7 @@ let _extUsageRows = [];
 // (expanded). A missing or invalid value folds the strip to its summary line
 // and is never written back — only a user toggle writes. Any storage failure
 // silently degrades to the in-memory boolean (same guard shape as the
-// sessionStorage draft handling in artifact-comments.js).
+// sessionStorage draft handling in the artifact-comments scripts).
 // ---------------------------------------------------------------------------
 const EXT_USAGE_COLLAPSED_KEY = 'ext_usage_strip_collapsed_v1';
 let _extUsageCollapsed = false;

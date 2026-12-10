@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {iconTable, readPackageStatic, runIconModule} = require('./lib/static_sources');
+const {iconTable, readPackageStatic, readVoiceInputStatic, runIconModule} = require('./lib/static_sources');
 const {createElement} = require('./lib/dom_vm');
 
 // A row's check mark: the done icon's Lucide shapes, read from the icon table the page loads.
@@ -23,7 +23,7 @@ const caretGlyph = (caret) => {
 
 const VOICE_EVENTS_JS = readPackageStatic('features', 'voice', 'voice-events.js');
 const VOICE_BACKEND_MENU_JS = readPackageStatic('features', 'voice', 'voice-backend-menu.js');
-const VOICE_INPUT_JS = readPackageStatic('features', 'voice', 'voice-input.js');
+const VOICE_INPUT_JS = readVoiceInputStatic();
 
 const BACKENDS = [
   {id: 'batch', label: 'Batch backend', livePartials: false, unavailableReason: null},

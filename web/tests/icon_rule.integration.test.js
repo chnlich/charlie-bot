@@ -244,6 +244,8 @@ const EXCEPTIONS = [
   ...byFile('web/features/artifacts/static/artifact-comments.js', [
     ['NOT_A_QUESTION_ANSWER_PREFIX = NOT_A_QUESTION_LABEL + \' \' + String.fromCharCode(0x2192)', PROSE_REASON],
     ['return label ? \' \\u2192 \' + label : \'\';', PROSE_REASON],
+  ]),
+  ...byFile('web/features/artifacts/static/artifact-comments-blocks.js', [
     ['_HEAD_CHARS) head = head.slice(0, QUESTION_HEAD_CHARS) + \'\\u2026\';', PROSE_REASON],
     ['return heading ? heading + \' \\u203A \' + question : question;', BREADCRUMB_REASON],
     ['? context + \' \\u203A "\' + quote + \'"\'', BREADCRUMB_REASON],
@@ -265,11 +267,13 @@ const EXCEPTIONS = [
     ['lines.push(`   ▸ "${parts[0]}`);', CHAT_TEXT_REASON],
     ['lines.push(\'   ↳ suggested replacement:\');', CHAT_TEXT_REASON],
     ['lines.push(`   ↳ ${commentLines[0]}`);', CHAT_TEXT_REASON],
+  ]),
+  ...byFile('web/features/diff_view/static/diff_comments_editor.js', [
     ['return { text: \'Loading target session…\', loading: true };', PROSE_REASON],
     ['pickerLoading ? { text: \'Loading sessions…\', loading: true }', PROSE_REASON],
     ['const suffix = target ? ` → ${target.name}` : \'\';', PROSE_REASON],
   ]),
-  ...byFile('web/features/diff_view/static/diff_page.js', [
+  ...byFile('web/features/diff_view/static/diff_page_files.js', [
     ['-center gap-2">${cbIcon(\'loading\', 18, \'spinner\')}Loading…</div>`;', PROSE_REASON],
   ]),
   ...byFile('web/features/diff_view/templates/diff.html', [
@@ -298,7 +302,7 @@ const EXCEPTIONS = [
     ['button.title = \'Preparing microphone…\';', PROSE_REASON],
     ['button.setAttribute(\'aria-label\', \'Preparing microphone…\');', PROSE_REASON],
   ]),
-  ...byFile('web/static/js/chat/rendering.js', [
+  ...byFile('web/static/js/chat/rendering-messages.js', [
     ['+ \'<span id="\' + id + \'-short"> &hellip; <button type="button"\'', PROSE_REASON],
     ['msg.delivery_status = \'Sending…\';', PROSE_REASON],
   ]),
@@ -326,7 +330,7 @@ const EXCEPTIONS = [
   ...byFile('web/static/js/sidebar/filters.js', [
     ['renderSearchNote(\'Searching…\');', PROSE_REASON],
   ]),
-  ...byFile('web/static/js/sidebar/groups.js', [
+  ...byFile('web/static/js/sidebar/groups-render.js', [
     ['button.textContent = \'Loading…\';', PROSE_REASON],
   ]),
   ...byFile('web/static/js/sidebar/modals.js', [
@@ -344,8 +348,10 @@ const EXCEPTIONS = [
   ...byFile('web/static/js/sidebar/session-move.js', [
     ['heading.textContent = \'Move under…\';', PROSE_REASON],
   ]),
-  ...byFile('web/static/js/sidebar/session-view.js', [
+  ...byFile('web/static/js/sidebar/session-open.js', [
     ['abel.textContent = \'Opening \' + switchTargetName(sessionId) + \'…\';', PROSE_REASON],
+  ]),
+  ...byFile('web/static/js/sidebar/session-older.js', [
     ['sentinel.innerHTML = \'Loading older messages&hellip;\';', PROSE_REASON],
   ]),
   ...byFile('web/templates/events_viewer.html', [

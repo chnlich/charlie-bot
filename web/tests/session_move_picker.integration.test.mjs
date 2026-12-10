@@ -44,6 +44,7 @@ const PICKER_SCRIPTS = [
   'utils.js',
   'sidebar/namespace.js',
   'sidebar/groups.js',
+  'sidebar/groups-render.js',
   'sidebar/session-actions.js',
   'sidebar/session-move.js',
 ];

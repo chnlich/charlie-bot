@@ -1,0 +1,598 @@
+if (!framed || _hasPanelReviewMarker(window.location.hash)) {
+  (function() {
+    const {
+      normalizeKind, cleanText, rowsHolding, beforeOf, draftKey, QUESTION_HEAD_CHARS, previousHeading,
+      commentState, GLOBAL_PREFIX, artifactPath, isLayerNode, isCommentableBlock, ENTRY_KIND, rowForDraft,
+      resolveTargetSessionId, NO_SESSION_MESSAGE, sessionLabelOf, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH,
+      TRIGGER_STRIP, RAIL_PADDING, GUTTER_GAP, stackCards, isShortcutKind, clearDraft, QUOTE_CLOSERS,
+      NOT_A_QUESTION_ANSWER_PREFIX
+    } = window.__cbcArtifactParts;
+    function sectionTitle(block) {
+      var tag = (block.tagName || '').toLowerCase();
+      var section = tag === 'section' ? block : block.closest('section');
+      if (!section) return '';
+      var title = section.querySelector('h1,h2,h3,h4,h5,h6');
+      if (!title || title === block) return '';
+      if (block === section || (title.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        return cleanText(title, 200);
+      }
+      return '';
+    }
+
+    // The question segment of the locator names the fork (item) a commented line
+    // belongs to: `Q<n> "<question head>"`. It applies to a line inside a
+    // div.fork whose question line (p.q) carries a span.fn number, except the
+    // question line itself — its quote already carries the number.
+    function forkQuestionLabel(block) {
+      var fork = block.closest('.fork');
+      if (!fork) return '';
+      var question = fork.querySelector('.q');
+      if (!question || question === block) return '';
+      var fn = question.querySelector('.fn');
+      var number = fn ? cleanText(fn, 20) : '';
+      if (!number) return '';
+      var head = cleanText(question, 200);
+      if (head.indexOf(number) === 0) head = head.slice(number.length).trim();
+      if (head.length > QUESTION_HEAD_CHARS) head = head.slice(0, QUESTION_HEAD_CHARS) + '\u2026';
+      return 'Q' + number + ' "' + head + '"';
+    }
+
+    function contextFor(block) {
+      var tag = (block.tagName || '').toLowerCase();
+      var heading = tag === 'section' ? sectionTitle(block) || previousHeading(block)
+                                      : previousHeading(block) || sectionTitle(block);
+      var question = forkQuestionLabel(block);
+      if (!question) return heading;
+      return heading ? heading + ' \u203A ' + question : question;
+    }
+
+    function closePopover() {
+      if (commentState.popover && commentState.popover.parentNode) commentState.popover.parentNode.removeChild(commentState.popover);
+      commentState.popover = null;
+    }
+
+    function setPopoverError(node, message) {
+      var error = node.querySelector('.' + GLOBAL_PREFIX + '-error');
+      error.textContent = message;
+      error.style.display = 'block';
+    }
+
+    function buildCommentEntry(quote, context, comment, suffix) {
+      if (quote === '') {
+        return {reference: context, answer: comment};
+      }
+      var reference = context
+        ? context + ' \u203A "' + quote + '"'
+        : '"' + quote + '"';
+      // A quote spanning lines keeps its locator shape. The suffix rides the last
+      // quote line, right of the closing quote.
+      reference = reference.split('\n');
+      reference[reference.length - 1] += suffix || '';
+      return {reference: reference.join('\n'), answer: comment};
+    }
+
+    function resolveEntryDraft(entry, suffix) {
+      return buildCommentEntry(entry.quote, entry.context, entry.comment, suffix);
+    }
+    function collectCommentableBlocks() {
+      var blocks = [];
+      function walk(el) {
+        if (isLayerNode(el)) return;
+        if (isCommentableBlock(el)) blocks.push(el);
+        if (el.children) {
+          for (var i = 0; i < el.children.length; i++) {
+            walk(el.children[i]);
+          }
+        }
+      }
+      if (document.body && document.body.children) {
+        for (var i = 0; i < document.body.children.length; i++) {
+          walk(document.body.children[i]);
+        }
+      }
+      return blocks;
+    }
+    // The 0-based index of `el` among the page's rows with the same quote, top to
+    // bottom. The restore re-finds rows by quote alone and takes this index, so a
+    // draft on a repeated line re-anchors to its own row. A detached element reads
+    // as 0, the first row.
+    function sameQuoteOccurrence(el, quote) {
+      if (!el) return 0;
+      var rows = collectCommentableBlocks();
+      var index = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i] === el) return index;
+        if (cleanText(rows[i], 400) === quote) index++;
+      }
+      return 0;
+    }
+    function quoteRepeats(quote, row) {
+      var rows = collectCommentableBlocks();
+      return rows.indexOf(row) !== -1 && rowsHolding(quote, rows).length >= 2;
+    }
+    // The `before` value a draft stores for one entry. An attached row whose quote repeats has the
+    // words before it; an unattached draft keeps the value it stored; any other entry has none
+    // (undefined).
+    function beforeOfEntry(entry, quote) {
+      if (!entry.el) return entry.before;
+      return quoteRepeats(quote, entry.el) ? beforeOf(entry.el) : undefined;
+    }
+    function serializeDraft(entries) {
+      var out = [];
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i] || {};
+        var quote = String(entry.quote == null ? '' : entry.quote);
+        var item = {
+          kind: normalizeKind(entry.kind),
+          quote: quote,
+          context: String(entry.context == null ? '' : entry.context),
+          comment: String(entry.comment == null ? '' : entry.comment),
+          occurrence: entry.el ? sameQuoteOccurrence(entry.el, quote) : entry.occurrence,
+        };
+        var before = beforeOfEntry(entry, quote);
+        if (before !== undefined) item.before = before;
+        out.push(item);
+      }
+      return out;
+    }
+    function saveDraft(entries, absPath) {
+      var data = JSON.stringify(serializeDraft(entries));
+      try {
+        sessionStorage.setItem(draftKey(absPath), data);
+      } catch (e) {
+        // sessionStorage unavailable or quota exceeded — degrade silently
+      }
+    }
+    // The occurrence suffix still to disambiguate. After the fork label, m rows on
+    // the page share the locator's heading, question segment and quote. k counts
+    // them top to bottom from 1. One match, or an entry the page no longer holds,
+    // renders no suffix.
+    function occurrenceSuffix(entry) {
+      if (!entry.el || entry.quote === '') return '';
+      var rows = collectCommentableBlocks();
+      var k = 0;
+      var m = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (cleanText(rows[i], 400) !== entry.quote) continue;
+        if (contextFor(rows[i]) !== entry.context) continue;
+        m++;
+        if (rows[i] === entry.el) k = m;
+      }
+      if (m < 2 || !k) return '';
+      return ' (' + k + ' of ' + m + ')';
+    }
+
+    function buildBatchMessage(entries) {
+      var clickEntries = [];
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        clickEntries.push(resolveEntryDraft(entry, occurrenceSuffix(entry)));
+      }
+      return buildClickMessage('[Artifact comments \u00B7 ' + artifactPath + '] (' + entries.length + ')', clickEntries);
+    }
+    // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, or what the
+    // last send did. Null when Send is ready and no send has reported.
+    function trayStatusOf() {
+      if (!resolveTargetSessionId()) return {text: NO_SESSION_MESSAGE, error: true};
+      if (commentState.trayStage === 'sending') {
+        return {
+          text: 'Sending to ' + sessionLabelOf(commentState.sendTarget) +
+            '. A lost connection or a server restart is retried until the server answers.',
+          error: false,
+        };
+      }
+      if (commentState.trayNotice) {
+        // A send result names its target by the readable name, read now, so a name that arrives after the send
+        // click still replaces the bare id.
+        if (commentState.trayNotice.sent) {
+          var label = sessionLabelOf(commentState.trayNotice.sent.target);
+          return commentState.trayNotice.sent.dispatchError
+            ? {
+              text: 'Sent ' + commentState.trayNotice.sent.count + ' to ' + label + ', but the session did not start a run: ' +
+                commentState.trayNotice.sent.dispatchError,
+              error: true,
+            }
+            : {text: 'Sent ' + commentState.trayNotice.sent.count + ' to ' + label + '.', error: false};
+        }
+        return commentState.trayNotice;
+      }
+      if (commentState.pending.length === 0) {
+        return {text: 'Nothing to send. Pick an option or write a comment, then press Send.', error: false};
+      }
+      return null;
+    }
+    // The rail's side for the window: a right-hand column when the window is wide enough, else the bottom strip.
+    function railIsSide() {
+      return window.innerWidth >= RAIL_SIDE_MIN_WIDTH;
+    }
+    // Whether the device hovers, by the form the served app's other hover checks use (session-menus.js).
+    function deviceHovers() {
+      return window.matchMedia('(hover: hover)').matches;
+    }
+    // The body keeps the place its own CSS gives it. The margins go back to auto and the body is measured there; the
+    // reserved strip on the right then moves the body left only by the part of it that the strip would cover.
+    function placeBodyMargins(reserved) {
+      var style = document.documentElement.style;
+      style.setProperty('--cbc-body-ml', 'auto');
+      style.setProperty('--cbc-body-mr', 'auto');
+      var page = document.body.getBoundingClientRect();
+      var overlap = Math.max(0, page.right - (window.innerWidth - reserved));
+      style.setProperty('--cbc-body-ml', Math.max(0, page.left - overlap) + 'px');
+      style.setProperty('--cbc-body-mr', reserved + 'px');
+    }
+    // Places the rail for the window: its side class, the body's margins, and the gutter's column. Runs before the
+    // cards are built, because a card's height depends on its width.
+    function placeRail() {
+      var side = railIsSide();
+      commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-side', side);
+      commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
+      document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
+      placeBodyMargins((side ? RAIL_WIDTH : 0) + (deviceHovers() ? TRIGGER_STRIP : 0));
+      if (side) {
+        commentState.gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
+        commentState.gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';
+      }
+      return side;
+    }
+    // The bottom strip's height (the --cbc-rail-h property) is its controls' height, read once they are placed.
+    // The layout height, not offsetHeight: that rounds to whole pixels, and the body would then end a fraction of a
+    // pixel under the strip's top edge. A side rail has no strip, so the body keeps its full height.
+    function setRailHeight(side) {
+      document.documentElement.style.setProperty('--cbc-rail-h',
+        (side ? 0 : commentState.dock.getBoundingClientRect().height) + 'px');
+    }
+    // The column stops one gap above the controls. Read once the stack holds its final content.
+    function setGutterBottom() {
+      commentState.gutter.style.bottom = (window.innerHeight - commentState.dockStack.getBoundingClientRect().top + GUTTER_GAP) + 'px';
+    }
+    // Measured once per reflow: anchors in document space and card heights. Neither
+    // changes with scrolling, so they are read once, here. The scroll path reads two
+    // rects -- the reference anchor's and the column's own -- to measure displacement
+    // rather than assume it, independent of card count.
+    function measureCards() {
+      commentState.anchoredCards.sort(function (a, b) {
+        return (a.el.getBoundingClientRect().top) - (b.el.getBoundingClientRect().top);
+      });
+      // Anchor order becomes DOM order, so the list regime reads top-to-bottom in the
+      // order the anchored regime would have placed them.
+      for (var d = 0; d < commentState.anchoredCards.length; d++) commentState.gutter.appendChild(commentState.anchoredCards[d].card);
+      readCardGeometry();
+    }
+
+    // The anchors, heights and stacked tops of the anchored cards, read from their layout. It moves no card, so an open
+    // editor keeps its focus while the column is measured again.
+    function readCardGeometry() {
+      var y = window.scrollY || 0;
+      // The band belongs to the layout, not to the scroll position: read it here, once,
+      // so the scroll path's layout reads stay at two rects, independent of card count.
+      commentState.bandHeight = commentState.gutter.clientHeight;
+      var anchors = [], heights = [];
+      for (var i = 0; i < commentState.anchoredCards.length; i++) {
+        anchors.push(commentState.anchoredCards[i].el.getBoundingClientRect().top + y);
+        heights.push(commentState.anchoredCards[i].card.offsetHeight);
+      }
+      commentState.cardHeights = heights;
+      // The displacement between document space and the column is measured from a live
+      // anchor, not taken from window.scrollY. Whichever element actually scrolls the
+      // content -- documentElement, body, or a wrapper the artifact introduced -- this
+      // reads the real offset. One rect read per scroll instead of none, which buys
+      // correctness under any scroll container.
+      commentState.refEl = commentState.anchoredCards.length ? commentState.anchoredCards[0].el : null;
+      commentState.refDocTop = anchors.length ? anchors[0] : 0;
+      // The downward pass is translation invariant, so it can be done once in document
+      // space and shifted by the scroll position on every frame.
+      commentState.docTops = stackCards(anchors, heights, GUTTER_GAP);
+    }
+
+    // Pure: shift the document-space stack into the column and cap it from below.
+    // The last card's top is capped at band - its height. Each earlier card is capped
+    // at its successor's top minus gap minus its own height. Cascading upward keeps
+    // every pair apart and puts the last card wholly inside the column. There is no
+    // floor: an anchor scrolled above the viewport takes its card with it. Pinning
+    // the top card to 0 instead would push it into its neighbour.
+    function fitColumn(docTops, heights, gap, band, scrolled) {
+      var tops = [], i;
+      for (i = 0; i < docTops.length; i++) tops.push(docTops[i] - scrolled);
+      for (i = tops.length - 1; i >= 0; i--) {
+        var ceiling = (i === tops.length - 1) ? band - heights[i]
+                                             : tops[i + 1] - gap - heights[i];
+        if (tops[i] > ceiling) tops[i] = ceiling;
+      }
+      return tops;
+    }
+
+    // Two regimes, chosen by whether the cards fit the column at all.
+    function layoutColumn() {
+      if (!commentState.docTops || commentState.docTops.length === 0) return;
+      var L = commentState.bandHeight, total = 0, i;
+      for (i = 0; i < commentState.cardHeights.length; i++) total += commentState.cardHeights[i] + (i ? GUTTER_GAP : 0);
+      if (total > L) {
+        // More comment than column: anchoring cannot fit, so the column becomes a plain
+        // scrollable list in anchor order. Nothing is unreachable and the scroll path
+        // has no work to do — a list does not move with the page.
+        commentState.gutter.style.overflowY = 'auto';
+        for (i = 0; i < commentState.anchoredCards.length; i++) {
+          var st = commentState.anchoredCards[i].card.style;
+          st.position = 'static';
+          st.marginBottom = GUTTER_GAP + 'px';
+          st.top = '';
+        }
+        return;
+      }
+      commentState.gutter.style.overflowY = 'hidden';
+      // Displacement is measured between document space and THE COLUMN, not the viewport:
+      // the reference anchor's offset from the column's own top edge. The column can move
+      // by the window scrolling, body scrolling itself, a wrapper the artifact introduced,
+      // or a transformed containing block. Whatever moves it, this accounts for the move
+      // once and only once. Two rect reads per scroll, independent of card count.
+      var displaced = window.scrollY || 0;
+      if (commentState.refEl) {
+        displaced = commentState.refDocTop - (commentState.refEl.getBoundingClientRect().top - commentState.gutter.getBoundingClientRect().top);
+      }
+      var tops = fitColumn(commentState.docTops, commentState.cardHeights, GUTTER_GAP, L, displaced);
+      for (i = 0; i < commentState.anchoredCards.length; i++) {
+        var s2 = commentState.anchoredCards[i].card.style;
+        s2.position = 'absolute';
+        s2.marginBottom = '';
+        s2.top = tops[i] + 'px';
+      }
+    }
+    // The batch order: shortcut entries lead, then the entries with no anchor, each group in click order (the sort
+    // is stable). Anchored picks and block comments follow in document order, so each sits where the page puts it.
+    function batchRank(entry) {
+      if (isShortcutKind(entry.kind)) return 0;
+      return entry.el ? 2 : 1;
+    }
+
+    function batchOrder(entries) {
+      return entries.slice().sort(function(a, b) {
+        var rank = batchRank(a) - batchRank(b);
+        if (rank !== 0 || batchRank(a) !== 2) return rank;
+        var mask = a.el.compareDocumentPosition(b.el);
+        if (mask & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+        if (mask & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+        return 0;
+      });
+    }
+
+    // A failed send's reason may already end in its period, so the status line adds one only when the reason lacks it.
+    function endWithPeriod(text) {
+      return text.endsWith('.') ? text : text + '.';
+    }
+    // The block marker goes once no pending block comment still anchors to the block.
+    function unmarkBlockIfUnused(el) {
+      for (var i = 0; i < commentState.pending.length; i++) {
+        if (commentState.pending[i].kind === ENTRY_KIND.BLOCK && commentState.pending[i].el === el) return;
+      }
+      el.classList.remove(GLOBAL_PREFIX + '-marked');
+    }
+    // Takes the sent entries out of the pending list and records each sent pick on its question, which then holds
+    // its answer until a reload. Entries not in the batch stay.
+    function dropSent(batch) {
+      commentState.pending = commentState.pending.filter(function(entry) { return batch.indexOf(entry) === -1; });
+      for (var i = 0; i < batch.length; i++) {
+        var entry = batch[i];
+        if (entry.kind === ENTRY_KIND.PICK && entry.el) {
+          for (var j = 0; j < commentState.picks.length; j++) {
+            if (commentState.picks[j].fork === entry.el) commentState.picks[j].answered = entry.comment;
+          }
+        }
+        if (entry.kind === ENTRY_KIND.BLOCK && entry.el) unmarkBlockIfUnused(entry.el);
+      }
+      if (commentState.pending.length === 0) clearDraft(artifactPath);
+      else saveDraft(commentState.pending, artifactPath);
+    }
+    // ---- Option picks on the page's open questions ----
+    //
+    // The parser reads the grammar of the Rust checker's page_forks (artifact_check.rs).
+    // An open div.fork is not resolved (fork-counts.js), its question number is span.fn in a p.q, and its
+    // options are the li lines outside every details and every div.demo. Each option
+    // opens with its name in 「」.
+    // The shared fixture plan_template_forks.json pins this parser and the Rust one to one output.
+    function isPickMarker(el) {
+      return el.classList.contains('demo') || el.classList.contains('no-demo');
+    }
+
+    function collapseText(text) {
+      return String(text || '').replace(/\s+/g, ' ').trim();
+    }
+
+    // The option line's text without the demo and reason it may carry: they draw or explain the
+    // option and name none.
+    function optionLineText(el) {
+      var text = '';
+      for (var i = 0; i < el.childNodes.length; i++) {
+        var node = el.childNodes[i];
+        if (node.nodeType === 3) text += node.textContent;
+        else if (node.nodeType === 1 && !isPickMarker(node)) text += optionLineText(node);
+      }
+      return text;
+    }
+
+    function optionNameOf(text) {
+      var rest = text.replace(/^\s+/, '');
+      if (rest.charAt(0) !== '「') return null;
+      var close = rest.indexOf('」');
+      if (close === -1) return null;
+      var name = rest.slice(1, close).trim();
+      return name && rest.slice(close + 1).trim() ? name : null;
+    }
+
+    function quotedSpansOf(text) {
+      var spans = [];
+      var i = 0;
+      while (i < text.length) {
+        var closer = QUOTE_CLOSERS[text.charAt(i)];
+        if (!closer) {
+          i += 1;
+          continue;
+        }
+        var end = text.indexOf(closer, i + 1);
+        if (end === -1) break;
+        spans.push(text.slice(i + 1, end).trim());
+        i = end + 1;
+      }
+      return spans;
+    }
+
+    // True when a details lies between el and top (top null: among all ancestors). A fold holds the explainer of an
+    // item, never an option, so nothing inside one offers an option button, open or shut. The diff view opens the
+    // folds that changed, and an opened fold's derivation lines can read like option lines.
+    function insideDetailsBelow(el, top) {
+      for (var node = el.parentElement; node && node !== top; node = node.parentElement) {
+        if (node.tagName === 'DETAILS') return true;
+      }
+      return false;
+    }
+
+    function insideDemoBelow(el, top) {
+      for (var node = el.parentElement; node && node !== top; node = node.parentElement) {
+        if (node.classList.contains('demo')) return true;
+      }
+      return false;
+    }
+
+    function forkNumber(fork) {
+      var questions = fork.querySelectorAll('.q');
+      for (var i = 0; i < questions.length; i++) {
+        if (questions[i].tagName !== 'P') continue;
+        var spans = questions[i].querySelectorAll('.fn');
+        for (var j = 0; j < spans.length; j++) {
+          if (spans[j].tagName !== 'SPAN') continue;
+          var number = collapseText(spans[j].textContent);
+          if (number) return number;
+        }
+      }
+      return '';
+    }
+
+    function forkIsResolved(fork) {
+      return window.CbcForkCounts.isResolved(fork);
+    }
+
+    // One record per pickable open fork. The record holds the fork's number and its named options.
+    // Each option carries the line text and, once rendered, its button. The record also holds the
+    // index of the recommended option or -1.
+    function pageForkRecords() {
+      var records = [];
+      var blocks = document.querySelectorAll('.fork');
+      for (var i = 0; i < blocks.length; i++) {
+        var fork = blocks[i];
+        if (fork.tagName !== 'DIV' || forkIsResolved(fork) || insideDetailsBelow(fork, null)) continue;
+        var number = forkNumber(fork);
+        if (!number) continue;
+        var options = [];
+        var lines = fork.querySelectorAll('li');
+        for (var j = 0; j < lines.length; j++) {
+          if (insideDetailsBelow(lines[j], fork) || insideDemoBelow(lines[j], fork)) continue;
+          var text = collapseText(optionLineText(lines[j]));
+          var name = optionNameOf(text);
+          if (name) options.push({name: name, text: text, line: lines[j], button: null});
+        }
+        if (options.length < 2) continue;
+        var rec = -1;
+        var recLines = fork.querySelectorAll('.rec');
+        var recLine = null;
+        for (var k = 0; k < recLines.length; k++) {
+          if (recLines[k].tagName === 'P') {
+            recLine = recLines[k];
+            break;
+          }
+        }
+        if (recLine) {
+          var spans = quotedSpansOf(collapseText(recLine.textContent));
+          for (var s = 0; s < spans.length && rec === -1; s++) {
+            for (var o = 0; o < options.length; o++) {
+              if (options[o].name === spans[s]) {
+                rec = o;
+                break;
+              }
+            }
+          }
+        }
+        // answered: the option text of the pick that landed, or null until one does.
+        records.push({fork: fork, n: number, options: options, rec: rec, answered: null});
+      }
+      return records;
+    }
+
+    // A question holds at most one pick, and the pick is a pending entry: anchored to the question's block and
+    // carrying the option's text. A pick leaves the pending list when its message lands; its question then holds
+    // the answer until a reload.
+    function pickEntryOf(record) {
+      for (var i = 0; i < commentState.pending.length; i++) {
+        if (commentState.pending[i].kind === ENTRY_KIND.PICK && commentState.pending[i].el === record.fork) return commentState.pending[i];
+      }
+      return null;
+    }
+
+    function optionIndexOf(record, text) {
+      for (var i = 0; i < record.options.length; i++) {
+        if (record.options[i].text === text) return i;
+      }
+      return -1;
+    }
+
+    // True when a pick's answer is a not-a-question answer: the prefix, then the recommendation's
+    // full option line.
+    function answerIsNotAQuestion(comment) {
+      return String(comment == null ? '' : comment).indexOf(NOT_A_QUESTION_ANSWER_PREFIX) === 0;
+    }
+    // The pick record a restored pick entry belongs to: the question it names, with the option it
+    // carries — or the not-a-question answer, whose prefix names no option.
+    function pickRecordFor(entry) {
+      for (var i = 0; i < commentState.picks.length; i++) {
+        if (entry.context !== 'Q' + commentState.picks[i].n) continue;
+        if ((answerIsNotAQuestion(entry.comment) && commentState.picks[i].rec !== -1) || optionIndexOf(commentState.picks[i], entry.comment) !== -1) {
+          return commentState.picks[i];
+        }
+      }
+      return null;
+    }
+
+    function reanchorPending() {
+      var rows = collectCommentableBlocks();
+      for (var i = 0; i < commentState.pending.length; i++) {
+        var entry = commentState.pending[i];
+        if (entry.el) continue;
+        if (entry.kind === ENTRY_KIND.PICK) {
+          var record = pickRecordFor(entry);
+          if (record) entry.el = record.fork;
+          continue;
+        }
+        if (entry.quote === '') continue;
+        var row = rowForDraft(entry, rows);
+        if (!row) continue;
+        entry.el = row;
+        row.classList.add(GLOBAL_PREFIX + '-marked');
+      }
+    }
+    // The answer a not-a-question pick sends: the prefix, then the recommendation's full option line.
+    function notAQuestionAnswerOf(record) {
+      return NOT_A_QUESTION_ANSWER_PREFIX + record.options[record.rec].text;
+    }
+
+    function pickEntryWith(record, comment) {
+      return {
+        kind: ENTRY_KIND.PICK,
+        el: record.fork,
+        quote: '',
+        context: 'Q' + record.n,
+        comment: comment,
+        occurrence: 0,
+      };
+    }
+
+    function pickEntry(record, option) {
+      return pickEntryWith(record, option.text);
+    }
+
+    Object.assign(window.__cbcArtifactParts, {
+      buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
+      setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
+      measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
+      pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, pageForkRecords,
+      deviceHovers, readCardGeometry
+    });
+})();
+}

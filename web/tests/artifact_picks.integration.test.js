@@ -34,7 +34,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const {iconTable, iconTableScript} = require('./lib/static_sources');
+const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {EXPANDED_SHEET, assertControlsReceivePointer, hitTestControls, pointerClick} = require('./lib/hit_test');
 
@@ -83,7 +83,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     '<script src="/static/js/icons.js"></script>\n' +
     '<script src="/static/js/comment_post.js"></script>\n' +
     '<script src="/static/features/artifacts/fork-counts.js"></script>\n' +
-    '<script src="/static/features/artifacts/artifact-comments.js"></script>';
+    ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`).join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -103,8 +103,9 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
       '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
       '/static/features/artifacts/fork-counts.js':
         path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
-      '/static/features/artifacts/artifact-comments.js':
-        path.join(WEB_DIR, 'features', 'artifacts', 'static', 'artifact-comments.js'),
+      ...Object.fromEntries(ARTIFACT_COMMENTS_PARTS.map((name) => [
+        `/static/features/artifacts/${name}`, path.join(WEB_DIR, 'features', 'artifacts', 'static', name),
+      ])),
     };
     if (req.method === 'GET' && url.pathname === pagePath) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});

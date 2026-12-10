@@ -8,11 +8,11 @@
 const vm = require('node:vm');
 const {TextEncoder} = require('node:util');
 
-const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
+const { readPackageStatic, readArtifactCommentsParts, runIconModule, loadScripts } = require('./lib/static_sources');
 const { makeElement } = require('./artifact_comments_dom_stub');
 const { NoopObserver } = require('./lib/dom_vm');
 
-const ARTIFACT_COMMENTS_JS = readPackageStatic('features', 'artifacts', 'artifact-comments.js');
+const ARTIFACT_COMMENTS_PARTS = readArtifactCommentsParts();
 const FORK_COUNTS_JS = readPackageStatic('features', 'artifacts', 'fork-counts.js');
 
 function loadArtifactCommentsContext(opts = {}) {
@@ -111,7 +111,7 @@ function loadArtifactCommentsContext(opts = {}) {
   runIconModule(context);
   loadScripts(context, ['comment_post.js']);
   vm.runInContext(FORK_COUNTS_JS, context, {filename: 'fork-counts.js'});
-  vm.runInContext(ARTIFACT_COMMENTS_JS, context, {filename: 'artifact-comments.js'});
+  for (const part of ARTIFACT_COMMENTS_PARTS) vm.runInContext(part.source, context, {filename: part.name});
   return {context, window, head, body, documentElement, listeners};
 }
 

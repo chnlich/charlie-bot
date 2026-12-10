@@ -6,7 +6,9 @@ const { createClassList, createMatchMedia } = require('./lib/dom_vm');
 const { readPackageStatic, runIconModule } = require('./lib/static_sources');
 const {jsonResponse} = require('./lib/fetch_mock');
 
-const DIFF_PAGE_JS = readPackageStatic('features', 'diff_view', 'diff_page.js');
+// The page's script: diff_page.js, then the part diff_page_files.js the page loads after it.
+const DIFF_PAGE_JS = ['diff_page.js', 'diff_page_files.js']
+  .map((part) => readPackageStatic('features', 'diff_view', part)).join('\n');
 
 // The page's elements as diff.html declares them: the ids the script reads and the classes that show or hide them.
 const PAGE_ELEMENTS = {

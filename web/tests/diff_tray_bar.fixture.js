@@ -27,11 +27,13 @@ const INCLUDES = {
   'partials/concurrency_badge.html': '',
   'js/icons.js': readStatic('icons.js'),
   'diff_page.js': readPackageStatic('features', 'diff_view', 'diff_page.js'),
+  'diff_page_files.js': readPackageStatic('features', 'diff_view', 'diff_page_files.js'),
   'js/comment_post.js': readStatic('comment_post.js'),
   'js/release-notice.js': readStatic('release-notice.js'),
   'js/utils.js': readStatic('utils.js'),
   'diff_tray_bar.js': readPackageStatic('features', 'diff_view', 'diff_tray_bar.js'),
   'diff_comments.js': readPackageStatic('features', 'diff_view', 'diff_comments.js'),
+  'diff_comments_editor.js': readPackageStatic('features', 'diff_view', 'diff_comments_editor.js'),
 };
 
 // The template's Jinja tags go, and an icon call becomes an empty box of its size. The page's icon script draws the

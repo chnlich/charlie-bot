@@ -5,7 +5,9 @@ const vm = require('node:vm');
 const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
 const {jsonResponse} = require('./lib/fetch_mock');
 
-const DIFF_COMMENTS_JS = readPackageStatic('features', 'diff_view', 'diff_comments.js');
+// The page's script: diff_comments.js, then the part diff_comments_editor.js the page loads after it.
+const DIFF_COMMENTS_JS = ['diff_comments.js', 'diff_comments_editor.js']
+  .map((part) => readPackageStatic('features', 'diff_view', part)).join('\n');
 const DIFF_TRAY_BAR_JS = readPackageStatic('features', 'diff_view', 'diff_tray_bar.js');
 // The page loads utils.js before diff_comments.js, whose session picker reads expandSessionColumns there.
 

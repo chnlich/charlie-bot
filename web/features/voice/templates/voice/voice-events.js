@@ -69,7 +69,12 @@ function setVoiceButtonState(state) {
 function loadVoiceInput() {
   return Promise.all([
     loadPageStyles('voice', ['/static/features/voice/voice-overlay.css']),
-    loadPageScripts('voice', ['/static/features/voice/voice-backend-menu.js', '/static/features/voice/voice-input.js']),
+    loadPageScripts('voice', [
+      '/static/features/voice/voice-backend-menu.js',
+      '/static/features/voice/voice-input.js',
+      '/static/features/voice/voice-transport.js',
+      '/static/features/voice/voice-overlay.js',
+    ]),
   ]);
 }
 

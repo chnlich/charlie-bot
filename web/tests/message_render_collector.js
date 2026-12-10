@@ -21,6 +21,7 @@ const vm = require('node:vm');
 const { fetchUrl, HLJS_URL, worstPageCorpus, assistantTexts } = require('./stream_collector_common');
 const { buildRendererContext } = require('./renderer_vm_context');
 const { MARKED_URL } = require('./marked_renderer_harness');
+const { scriptParts } = require('./lib/static_sources');
 
 const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
 const PAGE_MESSAGES = 40;
@@ -47,7 +48,9 @@ async function loadContext(hljsSource) {
   // The checkout's page load order: math-scanner.js defines the mathSpan
   // global the renderer's math tokenizer reads.
   vm.runInContext(readJs('math-scanner.js'), context, { filename: 'math-scanner.js' });
-  vm.runInContext(readJs('markdown-renderer.js'), context, { filename: 'markdown-renderer.js' });
+  for (const part of scriptParts('markdown-renderer.js')) {
+    vm.runInContext(readJs(part), context, { filename: part });
+  }
   return context;
 }
 

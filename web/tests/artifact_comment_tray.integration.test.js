@@ -20,7 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const {iconTableScript} = require('./lib/static_sources');
+const {iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {assertControlsReceivePointer, pointerClick} = require('./lib/hit_test');
 
@@ -78,7 +78,7 @@ function serve(sent) {
     '<script src="/static/js/icons.js"></script>',
     '<script src="/static/js/comment_post.js"></script>',
     '<script src="/static/features/artifacts/fork-counts.js"></script>',
-    '<script src="/static/features/artifacts/artifact-comments.js"></script>',
+    ...ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`),
   ].join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
   const statics = {
@@ -86,8 +86,10 @@ function serve(sent) {
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
     '/static/features/artifacts/fork-counts.js':
       path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
-    '/static/features/artifacts/artifact-comments.js':
-      path.join(WEB_DIR, 'features', 'artifacts', 'static', 'artifact-comments.js'),
+    ...Object.fromEntries(ARTIFACT_COMMENTS_PARTS.map((name) => [
+      `/static/features/artifacts/${name}`,
+      path.join(WEB_DIR, 'features', 'artifacts', 'static', name),
+    ])),
   };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');

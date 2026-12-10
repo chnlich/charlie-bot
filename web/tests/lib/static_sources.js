@@ -34,6 +34,22 @@ function readPackageStatic(kind, name, ...parts) {
   return fs.readFileSync(fs.existsSync(included) ? included : path.join(packageRoot, 'static', ...parts), 'utf8');
 }
 
+// The voice input script's parts in load order. voice-events.js loads them one after another as plain scripts, so a
+// suite that runs the voice input in one vm context runs their concatenation.
+const VOICE_INPUT_PARTS = ['voice-input.js', 'voice-transport.js', 'voice-overlay.js'];
+function readVoiceInputStatic() {
+  return VOICE_INPUT_PARTS.map((part) => readPackageStatic('features', 'voice', part)).join('\n');
+}
+
+// The artifact comment tray's parts in load order. artifact_view.rs loads them one after another as plain scripts; a
+// suite runs each part into its vm context under the part's own name, as the page does.
+const ARTIFACT_COMMENTS_PARTS = [
+  'artifact-comments.js', 'artifact-comments-blocks.js', 'artifact-comments-tray.js', 'artifact-comments-install.js',
+];
+function readArtifactCommentsParts() {
+  return ARTIFACT_COMMENTS_PARTS.map((name) => ({name, source: readPackageStatic('features', 'artifacts', name)}));
+}
+
 // Script paths the chat page carries in document order, relative to web/static/js. The page includes each core
 // script into the document, so the vm harnesses derive their module lists from the include tags and a script
 // added to or reordered on the page cannot drift from what the harnesses load. The page's scripts are the tail
@@ -46,7 +62,7 @@ function indexScriptPaths() {
 }
 
 function scopedModules(prefix) {
-  const files = indexScriptPaths().filter((p) => p.startsWith(prefix));
+  const files = indexScriptPaths().filter((p) => p.startsWith(prefix) && !LATER_PARTS.has(p));
   if (files.length === 0) {
     throw new Error(`index.html loads no /static/js/${prefix} scripts — the harness module list is empty`);
   }
@@ -59,10 +75,33 @@ const UTILS_JS = readStatic('utils.js');
 // checks against this file.
 const FOR_YOU_RULE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'for_you_rule.json'), 'utf8'));
 
+// A module the page splits into parts. The page loads each part as its own script, in the order listed here, and the
+// suites that name the module by its old file name load every part in that order, as the single file did.
+const SPLIT_SCRIPTS = {
+  'chat/turn-engine.js': ['chat/turn-engine.js', 'chat/turn-engine-window.js', 'chat/turn-engine-api.js'],
+  'markdown-renderer.js': ['markdown-renderer.js', 'markdown-render.js'],
+  'chat/rendering.js': ['chat/rendering.js', 'chat/rendering-messages.js'],
+  'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/groups-render.js'],
+  'sidebar/session-view.js': [
+    'sidebar/session-view.js', 'sidebar/session-older.js', 'sidebar/session-open.js', 'sidebar/session-create.js',
+  ],
+};
+
+// The script names a loader runs for one name: the name's parts when it is split, else the name.
+function scriptParts(name) {
+  return SPLIT_SCRIPTS[name] || [name];
+}
+
+// The later parts of each split script. The page lists every part, and a list that named a part also runs the part
+// its head expands to, so the derived list names each split script once, by its head.
+const LATER_PARTS = new Set(Object.values(SPLIT_SCRIPTS).flatMap((parts) => parts.slice(1)));
+
 // Runs each named source into the context in list order, labelling stack traces with the name as its filename.
 // A name is relative to web/static/js, as readStatic takes it.
 function loadScripts(context, names) {
-  for (const name of names) vm.runInContext(readStatic(name), context, {filename: name});
+  for (const name of names) {
+    for (const part of scriptParts(name)) vm.runInContext(readStatic(part), context, {filename: part});
+  }
   return context;
 }
 
@@ -131,10 +170,14 @@ function runIconModule(context) {
 module.exports = {
   readStatic,
   readPackageStatic,
+  readVoiceInputStatic,
+  ARTIFACT_COMMENTS_PARTS,
+  readArtifactCommentsParts,
   indexScriptPaths,
   chatModules: () => scopedModules('chat/'),
   sidebarModules: () => scopedModules('sidebar/'),
   loadScripts,
+  scriptParts,
   createVmContext,
   runStaticModules,
   runIconModule,

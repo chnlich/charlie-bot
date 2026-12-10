@@ -1,6 +1,6 @@
 {% include 'partials/prologue.html' %}
   <title>Diff Viewer — CharlieBot@{{ hostname }}</title>
-  <link rel="stylesheet" href="/static/css/diff-tailwind.css?v={{ static_asset_version|urlencode }}">
+  <link rel="stylesheet" href="/static/css/tailwind.css?v={{ static_asset_version|urlencode }}">
   <link rel="stylesheet" href="/static/vendor/highlight-github-11.9.0.min.css">
   <script src="/static/vendor/highlight-11.9.0.min.js"></script>
   <script src="/static/vendor/diff-9.0.0.min.js"></script>
@@ -227,10 +227,12 @@
      next. #}
   <script>{{ icon_script(['comment', 'disclosure', 'expand-down', 'expand-up', 'loading']) }}{% include 'js/icons.js' %}</script>
   <script>{% include 'diff_page.js' %}</script>
+  <script>{% include 'diff_page_files.js' %}</script>
   <script>{% include 'js/comment_post.js' %}</script>
   <script>{% include 'js/release-notice.js' %}</script>
   <script>{% include 'js/utils.js' %}</script>
   <script>{% include 'diff_tray_bar.js' %}</script>
   <script>{% include 'diff_comments.js' %}</script>
+  <script>{% include 'diff_comments_editor.js' %}</script>
 </body>
 </html>

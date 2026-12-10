@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readPackageStatic, loadScripts} = require('./lib/static_sources');
+const {readPackageStatic, readVoiceInputStatic, loadScripts} = require('./lib/static_sources');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -379,7 +379,7 @@ function buildHarness({sessionId = 'session-a', micError = null} = {}) {
   vm.runInContext(readPackageStatic('features', 'voice', 'voice-events.js'), context, {filename: 'voice-events.js'});
   vm.runInContext(readPackageStatic('features', 'voice', 'voice-backend-menu.js'), context,
       {filename: 'voice-backend-menu.js'});
-  vm.runInContext(readPackageStatic('features', 'voice', 'voice-input.js'), context, {filename: 'voice-input.js'});
+  vm.runInContext(readVoiceInputStatic(), context, {filename: 'voice-input.js'});
 
   // Wrap the lock's open/close so tests can assert a path never engaged it
   // while the real counting behavior stays live for every other path.

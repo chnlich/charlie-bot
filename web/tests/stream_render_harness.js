@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { hljsStub } = require('./lib/sandbox_globals');
+const { scriptParts } = require('./lib/static_sources');
 
 // Fake marked for behavior tests: parse marks its input so frames stay
 // deterministic. The Renderer/use surface is what markdown-renderer.js touches
@@ -100,7 +101,9 @@ function buildStreamHarness(markedSource, options = {}) {
   // The checkout's page load order: math-scanner.js defines the mathSpan
   // global the renderer's math tokenizer reads.
   vm.runInContext(read('math-scanner.js'), context, { filename: 'math-scanner.js' });
-  vm.runInContext(read('markdown-renderer.js'), context, { filename: 'markdown-renderer.js' });
+  for (const part of scriptParts('markdown-renderer.js')) {
+    vm.runInContext(read(part), context, { filename: part });
+  }
   vm.runInContext(read('usage.js'), context, { filename: 'usage.js' });
 
   Object.defineProperty(context.document.getElementById('streaming-content'), 'innerHTML', {

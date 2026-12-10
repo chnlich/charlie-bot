@@ -232,8 +232,12 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
 }
 
-/// The required list is the job list of the pull_request workflows: a job added to one of them is required, and a
-/// required check no pull_request workflow runs is refused.
+/// The job that a pull_request-only workflow runs and no required check names: a status job that writes its own commit
+/// status, so no push run of it exists for the release gate to read.
+const PULL_REQUEST_ONLY_JOBS: [&str; 1] = ["screenshots-status"];
+
+/// The required list is the job list of the pull_request workflows, except the pull-request-only jobs: a job added to
+/// one of them is required, and a required check no pull_request workflow runs is refused.
 #[test]
 fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows");
@@ -248,6 +252,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     .into_iter()
     .filter(|workflow| workflow.events.iter().any(|event| event == "pull_request"))
     .flat_map(|workflow| workflow.jobs)
+    .filter(|job| !PULL_REQUEST_ONLY_JOBS.contains(&job.as_str()))
     .collect();
   jobs.sort();
   let mut required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
@@ -256,13 +261,20 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   assert_eq!(required.len(), 8);
   // A squash merge reaches main with no pull_request run, so each required check also runs on a push to main.
   let all = workflow_jobs(&workflows).expect("the workflows parse");
-  for name in &required {
-    let events: Vec<&str> = all
+  let events_of = |name: &str| -> Vec<&str> {
+    all
       .iter()
-      .filter(|workflow| workflow.jobs.contains(name))
+      .filter(|workflow| workflow.jobs.iter().any(|job| job == name))
       .flat_map(|workflow| workflow.events.iter().map(String::as_str))
-      .collect();
+      .collect()
+  };
+  for name in &required {
+    let events = events_of(name);
     assert!(events.contains(&"push") && events.contains(&"pull_request"), "{name} runs on {events:?}");
+  }
+  for name in PULL_REQUEST_ONLY_JOBS {
+    let events = events_of(name);
+    assert_eq!(events, ["pull_request"], "{name} runs on {events:?}");
   }
 }
 

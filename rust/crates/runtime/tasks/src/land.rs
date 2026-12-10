@@ -89,6 +89,7 @@ pub use record::{
   LandingRecord, NewFailure, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
   STATE_LANDED, STATE_LANDED_NO_CI, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING,
 };
+use review_gate::StatusRoute;
 pub use shared::LandOptions;
 pub(crate) use shared::TaskLanding;
 use shared::{
@@ -1091,9 +1092,13 @@ async fn hold_and_publish<R: LandRemote>(
       return Ok(end);
     }
     review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &base_ref, &round.sha).await?;
-    if let Some(token_command) = review_gate::status_token_command(ctx, lane.registry, lane.home)? {
-      push_task_branch(ctx, &ctx.branch_name).await?;
-      status_post::write_success(&token_command, &ctx.repo, &round.sha).await?;
+    match review_gate::status_route(ctx.origin_on_github, lane.registry, lane.home)? {
+      StatusRoute::Write(token_command) => {
+        push_task_branch(ctx, &ctx.branch_name).await?;
+        status_post::write_success(&token_command, &ctx.repo, &round.sha).await?;
+      }
+      StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
+      StatusRoute::NoGithub => {}
     }
     let landing_env = ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
     let publish = claim.publish_changes(&format!("refs/heads/{published}"), &tested_base, &round.sha);

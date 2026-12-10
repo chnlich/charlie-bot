@@ -7,10 +7,11 @@ use std::process::Command;
 
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_registry::Registry;
 use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::{layout, run_records};
 
-use super::review_gate::SCREENSHOTS_LANDING_ENV;
+use super::review_gate::{SCREENSHOTS_LANDING_ENV, StatusRoute, status_route};
 use super::status_post;
 use crate::land_queue::{Change, Pushed, Site};
 use crate::landing_caller::require_review_caller;
@@ -175,4 +176,40 @@ async fn screenshots_status_child() {
   let token_command = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
   let sha = std::env::var(STATUS_SHA_ENV).expect("the head sha is named");
   status_post::write_success_at(&base, &token_command, "owner/repo", &sha).await.expect("the status is written");
+}
+
+/// A home whose `config.yaml` names `command` as the App token command, or a home with no config for `None`.
+fn home_with_app_token_command(command: Option<&str>) -> tempfile::TempDir {
+  let home = tempfile::tempdir().unwrap();
+  if let Some(command) = command {
+    fs::write(home.path().join("config.yaml"), format!("github:\n  app_token_command: {command}\n")).unwrap();
+  }
+  home
+}
+
+/// A GitHub origin on a host that sets the App token command writes the status with that command.
+#[test]
+fn a_github_origin_with_the_token_command_writes_the_status() {
+  let home = home_with_app_token_command(Some("/synthetic/app-token"));
+  let route = status_route(true, &Registry::new(), home.path()).expect("the config loads");
+  assert_eq!(route, StatusRoute::Write("/synthetic/app-token".to_string()));
+}
+
+/// A GitHub origin on a host without the App token command writes no status, and the landing prints the line that
+/// names the setting.
+#[test]
+fn a_github_origin_without_the_token_command_prints_the_unset_line() {
+  let home = home_with_app_token_command(None);
+  let route = status_route(true, &Registry::new(), home.path()).expect("the config loads");
+  assert_eq!(route, StatusRoute::Unset);
+  let line = status_post::unset_line(&"d".repeat(40));
+  assert!(line.contains("github.app_token_command"), "{line}");
+}
+
+/// A landing whose origin is not GitHub names no commit status, so it prints no line, set or unset.
+#[test]
+fn a_non_github_origin_writes_no_status_and_prints_no_line() {
+  let home = home_with_app_token_command(None);
+  let route = status_route(false, &Registry::new(), home.path()).expect("the config loads");
+  assert_eq!(route, StatusRoute::NoGithub);
 }

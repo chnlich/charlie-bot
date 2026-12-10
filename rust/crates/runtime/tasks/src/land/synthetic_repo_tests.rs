@@ -1404,11 +1404,13 @@ const SESSION_SIGNAL: &str = "00000000-0000-4000-8000-000000000016";
 const SESSION_LANDED_REPEAT: &str = "00000000-0000-4000-8000-000000000017";
 const SESSION_WORKTREE_GONE: &str = "00000000-0000-4000-8000-000000000018";
 /// The environment that hands `queued_landing_child` its paths: the profile home, the queued sha, the remote's work
-/// clone, and the file the child writes its outcome to.
+/// clone, and the file the child writes its outcome to. A set `CHILD_ORIGIN_GITHUB_ENV` makes the child's origin
+/// GitHub, because the synthetic origin is a file URL.
 const CHILD_HOME_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_HOME";
 const CHILD_SHA_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_SHA";
 const CHILD_REMOTE_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_REMOTE";
 const CHILD_RESULT_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_RESULT";
+const CHILD_ORIGIN_GITHUB_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_ORIGIN_GITHUB";
 
 #[tokio::test]
 #[ignore = "integration"]
@@ -1846,7 +1848,10 @@ async fn queued_landing_child() {
   let sha = std::env::var(CHILD_SHA_ENV).expect("the child receives the queued sha");
   let remote_work = PathBuf::from(std::env::var_os(CHILD_REMOTE_ENV).expect("the child receives the remote's clone"));
   let result = PathBuf::from(std::env::var_os(CHILD_RESULT_ENV).expect("the child receives its result file"));
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  if std::env::var_os(CHILD_ORIGIN_GITHUB_ENV).is_some() {
+    ctx.origin_on_github = true;
+  }
   let remote = QueueRemote::new(&remote_work);
   let outcome = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
     Ok(QueueEnd::Record(record)) => format!("record {}", record.state),
@@ -1854,6 +1859,53 @@ async fn queued_landing_child() {
     Err(error) => format!("error: {error:#}"),
   };
   fs::write(&result, outcome).expect("the child writes its outcome");
+}
+
+/// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. Returns how the landing
+/// ended and what the child printed on stderr.
+fn github_landing_child(home: &Path, sha: &str, remote: &Path, result: &Path) -> (String, String) {
+  let output = Command::new(std::env::current_exe().expect("the test binary path reads"))
+    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
+    .env(CHILD_HOME_ENV, home)
+    .env(CHILD_SHA_ENV, sha)
+    .env(CHILD_REMOTE_ENV, remote)
+    .env(CHILD_RESULT_ENV, result)
+    .env(CHILD_ORIGIN_GITHUB_ENV, "1")
+    .output()
+    .expect("the child starts");
+  assert!(output.status.success(), "the child exits: {}", String::from_utf8_lossy(&output.stderr));
+  let outcome = fs::read_to_string(result).expect("the child wrote its outcome");
+  (outcome, String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// The landing route on a GitHub origin prints the status line when the host sets no App token command. When the host
+/// sets one, the route takes the write instead: a command that does not exist fails that write here, and the line is
+/// absent.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_github_landing_prints_the_status_line_only_without_the_app_token_command() {
+  let unset_root = tempfile::tempdir().expect("temporary directory is available");
+  let (unset_home, _, unset_sha) = queued_task(unset_root.path(), SESSION_SIGNAL).await;
+  let unset_remote = task_clone(unset_root.path(), "outside");
+  let (unset_outcome, unset_stderr) =
+    github_landing_child(&unset_home, &unset_sha, &unset_remote, &unset_root.path().join("result.txt"));
+  assert!(unset_outcome.starts_with("record "), "the unset landing ends with a record: {unset_outcome}");
+  let line = status_post::unset_line(&unset_sha);
+  assert!(unset_stderr.lines().any(|printed| printed == line), "the unset landing prints the line: {unset_stderr}");
+
+  let set_root = tempfile::tempdir().expect("temporary directory is available");
+  let (set_home, _, set_sha) = queued_task(set_root.path(), SESSION_SIGNAL).await;
+  let missing_command = set_root.path().join("no-such-app-token-command");
+  fs::write(set_home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", missing_command.display()))
+    .expect("the config is written");
+  let set_remote = task_clone(set_root.path(), "outside");
+  let (set_outcome, set_stderr) =
+    github_landing_child(&set_home, &set_sha, &set_remote, &set_root.path().join("result.txt"));
+  assert!(
+    set_outcome.starts_with("error:") && set_outcome.contains("the App token command"),
+    "the set landing takes the write, which the missing command fails: {set_outcome}"
+  );
+  assert!(!set_stderr.contains("was not written"), "the set landing prints no status line: {set_stderr}");
 }
 
 #[tokio::test]

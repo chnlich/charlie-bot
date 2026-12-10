@@ -33,6 +33,15 @@ pub(super) async fn write_success_at(api_base: &str, token_command: &str, repo: 
   post_success(api_base, &token, repo, sha).await
 }
 
+/// The line that a landing on a GitHub origin prints when the host sets no App token command. The landing then writes
+/// no status, so GitHub has none for `sha`, and the line names the setting that governs the write.
+pub fn unset_line(sha: &str) -> String {
+  format!(
+    "the {SCREENSHOTS_CONTEXT} status on {sha} was not written: github.app_token_command is unset on this host, so \
+     GitHub has no status for the commit"
+  )
+}
+
 /// The token that `command --write <repo>` prints. The command's stderr is not shown: it may name a credential.
 async fn mint_token(command: &str, repo: &str) -> anyhow::Result<String> {
   let output = tokio::time::timeout(

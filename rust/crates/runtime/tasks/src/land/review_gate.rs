@@ -1,8 +1,9 @@
 //! The screenshot step of a landing. The first call judges the web page change that the landing carries, and records the
 //! check's inputs in the landing record. The queued push judges the change again on the rebased head before it writes
 //! `main`. A landing then writes the `charliebot/screenshots` status on its head commit when its origin is GitHub and the
-//! host sets an App token command, because the gh gate reads that status only where the token command is set. A web page
-//! change needs the review run that lands it (`landing_caller::require_review_caller`).
+//! host sets an App token command, because the gh gate reads that status only where the token command is set. On a
+//! GitHub origin without the command, the landing prints `status_post::unset_line` instead. A web page change needs the
+//! review run that lands it (`landing_caller::require_review_caller`).
 
 use std::path::Path;
 
@@ -75,15 +76,26 @@ pub(super) async fn recheck_queued(
   Ok(())
 }
 
-/// The App token command that writes the landing's status, or `None` when the landing writes none. A status needs a
-/// GitHub origin, which names the head commit, and the host's App token command, which the gh gate needs to read it.
-pub(super) fn status_token_command(
-  ctx: &TaskLanding,
-  registry: &Registry,
-  home: &Path,
-) -> anyhow::Result<Option<String>> {
-  if !ctx.origin_on_github {
-    return Ok(None);
+/// Where the landing's `charliebot/screenshots` status goes. A status needs a GitHub origin, which names the head
+/// commit, and the host's App token command, which mints the write's token.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StatusRoute {
+  /// The origin is not GitHub, so the landing names no commit status.
+  NoGithub,
+  /// The origin is GitHub and the host sets no App token command: the landing writes no status.
+  Unset,
+  /// The landing writes the status with this App token command.
+  Write(String),
+}
+
+/// The status route of a landing. The origin decides whether a status applies; the host's config under `home` decides
+/// whether the landing writes it.
+pub(super) fn status_route(origin_on_github: bool, registry: &Registry, home: &Path) -> anyhow::Result<StatusRoute> {
+  if !origin_on_github {
+    return Ok(StatusRoute::NoGithub);
   }
-  Ok(registry.load_config(home)?.github.app_token_command)
+  Ok(match registry.load_config(home)?.github.app_token_command {
+    Some(command) => StatusRoute::Write(command),
+    None => StatusRoute::Unset,
+  })
 }

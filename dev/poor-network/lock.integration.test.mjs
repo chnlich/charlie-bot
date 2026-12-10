@@ -1,7 +1,7 @@
 // Tests of the poor-network runner and bench lock. Both sides use the bench tree's trial script, and each side attempt
-// takes the bench lock file lock.sh names, so no caller option picks another file; each run takes the run lock beside
-// it. The one option that skips the lock is an improve-ux trial side's IMPROVE_TRIAL_USE_LOCK=0, which records the
-// lock's holder instead.
+// takes the bench lock file lock.sh names. Each run takes the host's run lock; a test that runs one names a scratch run
+// lock (BENCH_RUN_LOCK_FILE) with its scratch bench lock, so the test never waits on a host run. The one option that
+// skips the lock is an improve-ux trial side's IMPROVE_TRIAL_USE_LOCK=0, which records the lock's holder instead.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -18,6 +18,7 @@ const LOCK = path.join(BENCH_DIR, 'lock.sh');
 const RUN = path.join(BENCH_DIR, 'run.sh');
 const IMPROVE_SIDE = path.join(DEV_DIR, 'improve', 'trial-side.sh');
 const LOCK_FILE = 'pn-runs/.bench.lock';
+const RUN_LOCK_FILE = 'pn-runs/.bench-run.lock';
 // The round direction the improve side tests name. Its marker root is this run's own /tmp/improve-<direction>.
 const DIRECTION = `trialsidetest_${process.pid}`;
 const MARKER_ROOT = `/tmp/improve-${DIRECTION}`;
@@ -27,17 +28,23 @@ function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-// The environment of a process under `home` that names no lock file: lock.sh resolves the bench lock itself.
+// The environment of a process under `home` that names no lock file: lock.sh resolves the bench lock and the run lock.
 function hostEnv(home) {
   const env = { ...process.env, HOME: home };
   delete env.BENCH_LOCK_FILE;
+  delete env.BENCH_RUN_LOCK_FILE;
   return env;
 }
 
-// The environment of a process under a scratch `home` whose bench lock is the scratch file, so the test never reaches
-// the host's lock.
+// The environment of a process under a scratch `home` whose bench lock and run lock are scratch files, so the test
+// never reaches the host's locks.
 function scratchEnv(home) {
-  return { ...process.env, HOME: home, BENCH_LOCK_FILE: path.join(home, LOCK_FILE) };
+  return {
+    ...process.env,
+    HOME: home,
+    BENCH_LOCK_FILE: path.join(home, LOCK_FILE),
+    BENCH_RUN_LOCK_FILE: path.join(home, RUN_LOCK_FILE),
+  };
 }
 
 // A variable of the lock module, read from a shell that sources the module under the given environment.
@@ -146,6 +153,22 @@ function attemptEvents(log) {
       return { kind, at: Number(at) };
     });
 }
+
+test('the run lock is the host file whatever bench lock a caller names', () => {
+  const home = scratch('pn-run-lock-path-');
+  try {
+    // A caller that moves the bench lock to a scratch file keeps the host's run lock: the run lock never lies beside a
+    // scratch bench lock.
+    const env = { ...process.env, HOME: home, BENCH_LOCK_FILE: path.join(home, LOCK_FILE) };
+    delete env.BENCH_RUN_LOCK_FILE;
+    assert.equal(
+      lockVariable(env, 'BENCH_RUN_LOCK_FILE'),
+      path.join(os.userInfo().homedir, RUN_LOCK_FILE),
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('the bench takes its lock under the user\'s passwd home, and only lock.sh names the file', () => {
   const home = scratch('pn-lock-home-');
@@ -794,6 +817,7 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
         PATH: `${binDir}:${process.env.PATH}`,
         POOR_NETWORK_CHROME: chromeBin,
         BENCH_LOCK_FILE: path.join(dir, 'pn-runs', '.bench.lock'),
+        BENCH_RUN_LOCK_FILE: path.join(dir, 'pn-runs', '.bench-run.lock'),
       },
       encoding: 'utf8',
     });
@@ -996,6 +1020,7 @@ function seedRunFixture(dir) {
       POOR_NETWORK_CHROME: path.join(binDir, 'chrome'),
       SIDE_LOG: sideLog,
       BENCH_LOCK_FILE: path.join(dir, 'pn-runs', '.bench.lock'),
+      BENCH_RUN_LOCK_FILE: path.join(dir, 'pn-runs', '.bench-run.lock'),
       ...extra,
     }),
   };
@@ -1141,6 +1166,11 @@ test('a run waits on the run lock and exits 75 while another run holds it', { ti
       timeout: 60000,
     });
     assert.equal(second.status, 75, `${second.stdout}\n${second.stderr}`);
+    assert.match(
+      `${second.stdout}${second.stderr}`,
+      /held by \d+ start=\d+ flock -o -w \d+ -E 75 \S+ bash /,
+      'the refused run does not name the run lock holder',
+    );
     assert.equal(fs.existsSync(cargoLog), false, 'the second run built before it took the run lock');
     const sideLines = fs.readFileSync(fixture.sideLog, 'utf8').split('\n');
     assert.equal(sideLines.filter((line) => line.startsWith('content ')).length, 1, 'the second run started a side');

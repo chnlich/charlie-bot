@@ -22,9 +22,10 @@
 # file: the tests' scratch lock.
 readonly BENCH_USER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
 readonly BENCH_LOCK_FILE="${BENCH_LOCK_FILE:-$BENCH_USER_HOME/pn-runs/.bench.lock}"
-# The run lock: one poor-network run holds it from its start to its end, so no two runs overlap. It lies beside the
-# bench lock, so a caller that moves BENCH_LOCK_FILE moves it too.
-readonly BENCH_RUN_LOCK_FILE="$(dirname "$BENCH_LOCK_FILE")/.bench-run.lock"
+# The run lock: one poor-network run holds it from its start to its end, so no two runs overlap. It is the host's file
+# whatever BENCH_LOCK_FILE names, so a caller that moves the bench lock to a scratch file keeps the host's run lock. A
+# test that runs a poor-network run names its own run lock here, next to its scratch bench lock.
+readonly BENCH_RUN_LOCK_FILE="${BENCH_RUN_LOCK_FILE:-$BENCH_USER_HOME/pn-runs/.bench-run.lock}"
 # The bench's own wait. A holder with another wait passes it to bench_lock_within.
 readonly BENCH_LOCK_WAIT_SECONDS=7200
 # The status flock uses when the wait runs out.
@@ -100,12 +101,13 @@ bench_lock_fd_release() {
   flock -u "$1"
 }
 
-# _bench_lock_dev_inode: print the bench lock file's device and inode as /proc/locks and fdinfo write them,
-# `<major>:<minor>:<inode>`, with the device numbers in hex. The lock file is read for its device and inode only.
+# _bench_lock_dev_inode [file]: print the device and inode of a lock file (the bench lock when no file is named) as
+# /proc/locks and fdinfo write them, `<major>:<minor>:<inode>`, with the device numbers in hex. The file is read for its
+# device and inode only.
 _bench_lock_dev_inode() {
-  local device inode major minor
-  device=$(stat -c '%D' -- "$BENCH_LOCK_FILE") || return $?
-  inode=$(stat -c '%i' -- "$BENCH_LOCK_FILE") || return $?
+  local file=${1:-$BENCH_LOCK_FILE} device inode major minor
+  device=$(stat -c '%D' -- "$file") || return $?
+  inode=$(stat -c '%i' -- "$file") || return $?
   # st_dev packs the major and minor the way glibc's makedev does; the kernel prints both in hex.
   device=$((16#$device))
   major=$(( ((device >> 8) & 0xfff) | ((device >> 32) & ~0xfff) ))
@@ -113,16 +115,17 @@ _bench_lock_dev_inode() {
   printf '%02x:%02x:%s\n' "$major" "$minor" "$inode"
 }
 
-# _bench_lock_entries: print `hold <pid>` and `wait <pid>` for each FLOCK entry on the bench lock's file in /proc/locks.
-# A blocked request is listed with `->` first, so its line names the waiter that has not taken the lock. The lock file is
-# read for its device and inode only; the lock is never taken or released here.
+# _bench_lock_entries [file]: print `hold <pid>` and `wait <pid>` for each FLOCK entry on a lock file's inode (the bench
+# lock when no file is named) in /proc/locks. A blocked request is listed with `->` first, so its line names the waiter
+# that has not taken the lock. The file is read for its device and inode only; the lock is never taken or released here.
 #
 # /proc/locks is read by one read call, through cat. A seq_file resumes its walk at a record index on each read call, so
 # a read loop over the file drops or repeats records when another process takes or releases a lock while the loop runs.
 _bench_lock_entries() {
-  [[ -e $BENCH_LOCK_FILE ]] || return 0
+  local file=${1:-$BENCH_LOCK_FILE}
+  [[ -e $file ]] || return 0
   local wanted snapshot _id kind rest state pid _advisory _mode device_inode
-  wanted=$(_bench_lock_dev_inode) || return $?
+  wanted=$(_bench_lock_dev_inode "$file") || return $?
   snapshot=$(cat /proc/locks) || return $?
   while read -r _id kind rest; do
     state=hold
@@ -177,35 +180,36 @@ bench_lock_waiter_pids() {
   return 0
 }
 
-# bench_lock_hold_pid: print a pid that /proc/locks lists as holding the bench lock, or nothing when free. The step gate
-# reads it while a process queued at its release waits, to tell a held lock from a free one.
+# bench_lock_hold_pid [file]: print a pid that /proc/locks lists as holding a lock file (the bench lock when no file is
+# named), or nothing when free. The step gate reads it while a process queued at its release waits, to tell a held lock
+# from a free one.
 bench_lock_hold_pid() {
-  local state pid holder_pid=''
+  local file=${1:-$BENCH_LOCK_FILE} state pid holder_pid=''
   while read -r state pid; do
     if [[ $state == hold ]]; then
       holder_pid=$pid
     fi
-  done < <(_bench_lock_entries) || return $?
+  done < <(_bench_lock_entries "$file") || return $?
   if [[ -n $holder_pid ]]; then
     printf '%s\n' "$holder_pid"
   fi
 }
 
-# bench_lock_holder: print the holder of the bench lock as `<pid> start=<ticks> <command line>`, or print nothing
-# when no process holds it. The holder is the process that opened the lock's descriptor, so it lives for the whole
-# hold. The flock helper that took the lock exits at once, and /proc/locks names that helper, so the helper is never
-# the holder; nor is a process that only inherited the descriptor. ticks is field 22 of /proc/<pid>/stat, the holder's
-# start time in clock ticks since boot: a live process at <pid> with another start time is a reused pid. A waiting
-# process is not the holder. The lock file is read for its device and inode only, and the lock is never taken or
-# released here.
+# bench_lock_holder [file]: print the holder of a lock file (the bench lock when no file is named) as
+# `<pid> start=<ticks> <command line>`, or print nothing when no process holds it. The holder is the process that opened
+# the lock's descriptor, so it lives for the whole hold. The flock helper that took the lock exits at once, and
+# /proc/locks names that helper, so the helper is never the holder; nor is a process that only inherited the descriptor.
+# ticks is field 22 of /proc/<pid>/stat, the holder's start time in clock ticks since boot: a live process at <pid> with
+# another start time is a reused pid. A waiting process is not the holder. The file is read for its device and inode
+# only, and the lock is never taken or released here.
 bench_lock_holder() {
-  local cand ppid ticks cmdline dev_inode
+  local file=${1:-$BENCH_LOCK_FILE} cand ppid ticks cmdline dev_inode
   local best='' best_ticks=0 holder_pid=''
   local -a candidates=()
   local -A started=() parent=()
-  holder_pid=$(bench_lock_hold_pid) || return $?
+  holder_pid=$(bench_lock_hold_pid "$file") || return $?
   [[ -n $holder_pid ]] || return 0
-  dev_inode=$(_bench_lock_dev_inode) || return $?
+  dev_inode=$(_bench_lock_dev_inode "$file") || return $?
   mapfile -t candidates < <(_bench_lock_fd_holders "$dev_inode")
   for cand in "${candidates[@]}"; do
     # A candidate that exits during the scan no longer holds the lock, so it is not named.
@@ -228,10 +232,10 @@ bench_lock_holder() {
   done
   if [[ -z $best ]]; then
     # The fdinfo scan takes about a second; a lock released during the scan is now free, not unreadable.
-    holder_pid=$(bench_lock_hold_pid) || return $?
+    holder_pid=$(bench_lock_hold_pid "$file") || return $?
     [[ -n $holder_pid ]] || return 0
     printf 'bench lock: /proc/locks lists pid %s as the holder, but no process holds the descriptor of %s\n' \
-      "$holder_pid" "$BENCH_LOCK_FILE" >&2
+      "$holder_pid" "$file" >&2
     return 1
   fi
   if ! cmdline=$(exec 2>/dev/null; tr '\0' ' ' <"/proc/$best/cmdline"); then

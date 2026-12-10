@@ -57,8 +57,11 @@ side's `units[]`); 75 the run's wait for the run lock, or a take of the bench lo
 getting it.
 
 A run takes the host's run lock before its builds and holds it to its end, so two poor-network runs never overlap,
-builds and trial servers included. The run lock excludes only another poor-network run. An improve side takes the bench
-lock alone, so it still runs between a run's steps.
+builds and trial servers included. The run lock is `pn-runs/.bench-run.lock` under the user's passwd home, wherever the
+bench lock is, so a run with a scratch bench lock still takes the host's run lock. A test that runs a poor-network run
+names its scratch run lock with `BENCH_RUN_LOCK_FILE`. A run whose wait runs out while another run holds the lock exits
+75 and names the holder. The run lock excludes only another poor-network run. An improve side takes the bench lock
+alone, so it still runs between a run's steps.
 
 The bench holds the bench lock one step at a time: a preparation stage, or one measurement with the CPU probe
 that starts its segment inside the same step. After each step, when `/proc/locks` lists a process queued behind the

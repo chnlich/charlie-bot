@@ -65,10 +65,12 @@ function childEnv({ home, chrome }) {
 function runShUntilChrome(env) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-resolve-'));
   try {
+    // The run takes its run lock before the Chrome lookup, so the lock is a scratch file: the test takes no host lock.
+    const runEnv = { ...env, BENCH_RUN_LOCK_FILE: path.join(work, 'pn-runs', '.bench-run.lock') };
     return spawnSync('bash', [
       path.join(HERE, 'run.sh'), '--side', 'after', '--out-dir', path.join(work, 'out'),
       '--build-dir', path.join(work, 'build'),
-    ], { env, encoding: 'utf8', timeout: BOUND_MS });
+    ], { env: runEnv, encoding: 'utf8', timeout: BOUND_MS });
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

@@ -437,7 +437,7 @@ pub fn format_report(
     ColdReadOutcome::AllFailed => lines.push(format!("every model failed ({} tried)", attempts.len())),
     ColdReadOutcome::Answered { backend_id, answer } => {
       lines.push(format!("backend {backend_id}"));
-      lines.extend(cold_read_reread::judge(answer).lines);
+      lines.extend(cold_read_reread::judge(answer).lines());
       lines.push(answer.to_string());
     }
   }

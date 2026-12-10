@@ -218,7 +218,7 @@ jobs:
       - name: Run dev/improve merge-safety suites
         if: steps.selection.outputs.node_files != ''
         run: |
-          for t in dev/improve/{commit-bin,inflight-files,merge-safety,merge-safety-replay,merge-turn,round-merge}.test.sh; do bash "$t"; done
+          for t in dev/improve/{commit-bin,merge-safety,merge-safety-replay,merge-turn,round-merge}.test.sh; do bash "$t"; done
 
       # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.

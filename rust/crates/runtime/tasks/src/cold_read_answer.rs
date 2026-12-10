@@ -15,6 +15,13 @@
 /// finding reading for the same question conflicts, so the answer is refused. An answer that leaves a question without
 /// a reading is refused too, except that a one-question answer's unnumbered lines are its reading.
 pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
+  findings_of(&parse_readings(answer, question_count)?, answer)
+}
+
+/// The readings of each question of an answer with `question_count` questions, in question order. Each reading holds
+/// its lines joined by newlines, `none` readings included, so a caller that judges the raw lines sees every one.
+/// An answer that leaves a question without a reading is refused.
+pub fn parse_readings(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
   let mut readings: Vec<Vec<String>> = vec![Vec::new(); question_count];
   let mut active = None;
   for line in answer.lines() {
@@ -41,10 +48,14 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
     readings.iter().all(|question| !question.is_empty()),
     "cold-read answer must answer all {question_count} numbered questions; raw answer:\n{answer}"
   );
+  Ok(readings)
+}
 
-  let mut questions = Vec::with_capacity(question_count);
-  let numbered_readings = readings.into_iter().enumerate();
-  for (index, question) in numbered_readings {
+/// The findings of each question, in question order, from the readings `parse_readings` gives for `answer`. A reading
+/// that says none reports nothing; a none reading beside a finding of the same question conflicts and is refused.
+pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec<Vec<String>>> {
+  let mut questions = Vec::with_capacity(readings.len());
+  for (index, question) in readings.iter().enumerate() {
     let mut question_findings = Vec::new();
     let mut none_count = 0;
     for reading in question {
@@ -123,7 +134,7 @@ const VERDICT_END: [char; 11] = ['\n', '.', '!', '?', '。', '！', '？', ';', 
 /// Whether a reading's verdict is none. The verdict is the first clause of the reading's first line, or the clause
 /// after a label colon, as in `引用：无` and `Quoted phrases: None.`. Text after the verdict explains it and does not
 /// change it.
-fn is_none_verdict(text: &str) -> bool {
+pub fn is_none_verdict(text: &str) -> bool {
   let clause = verdict_clause(text);
   if is_none_word(clause) {
     return true;

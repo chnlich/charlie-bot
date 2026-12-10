@@ -106,10 +106,16 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
   verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
   findings other than a failure at the cold-read gate closes with `--assertions-only` and starts no second cold read.
-- A cold read whose answer 5 lists three or more re-read points fails the cold-read gate. Revise the page, and the revised
-  bytes take one more cold read, up to eight tries in all. After the eighth failure, hand the page back to your approver
-  with the last FAIL line. When a child session runs the cold read, register or share the page only after a child's report
-  shows a cold read with no FAIL line.
+- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. A cold read
+  whose answer 5 lists three or more points fails the cold-read gate. Revise the page, and the revised bytes take one more
+  cold read, up to eight tries in all. After the eighth failure, hand the page back to your approver with the last FAIL line.
+- A reader-format fault is not a page failure. The gate cannot read an answer whose question 5 is neither `none` nor a list,
+  whose `none` sits beside a list, or that the parser refuses: a question with no reading, or a `none` beside a finding of
+  the same question. The foreground check reads again, up to three reads in all,
+  then exits with an error that starts `cold-read reader fault`: the page got no verdict, so run the check again. A child's
+  cold read takes its next backend, and its report names each fault as a failed attempt. Neither path prints a FAIL line.
+- Register or share a page only after its cold read shows an answer: the report's `backend` line and its `re-read points`
+  line, with no FAIL line. A report of every model failed is no answer.
 - When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against the
   current page.
 

@@ -435,7 +435,6 @@ An open pull request claims its files, whichever checkout holds its branch.
 A worktree claims the paths of its unmerged commits since its merge base, and its uncommitted and untracked paths, while a task's record names it and that task is open, or while a process runs in the worktree.
 A worktree that no record names keeps its claim while its branch has a commit ahead of origin/main, or while one of its changed, uncommitted or untracked paths changed within the window that `inflight-files.sh` names, because operator work carries no record; otherwise it names no path.
 A worktree whose owning task is closed and whose branch has no open pull request names no path, whether its branch landed or not; the worktree stays on disk.
-A branch whose head has a merged pull request names no committed path, unless one of its commits is later than that merge; its worktree's uncommitted paths keep the worktree's own rule.
 A task owns a worktree when the task store names its path, a run record under `data/runs/` or a task record under `threads/`, and the owning session's event history, not a run's end, decides whether that task is open.
 A clone holds one checkout, so its claim is the work of the branch that checkout carries: the paths of the checked-out branch's unmerged commits since its merge base and the clone's uncommitted and untracked paths are claimed while that direction's round runs — the runner's own round state, or a process in the clone, is the live signal — and a branch that the checkout does not carry claims no path; the branch stays in the clone, and its open pull request, when one exists, is already on the list through the pull-request source.
 A clone or record that cannot be read stops the list with an error naming the condition.
@@ -838,7 +837,7 @@ Write one final message at the end of the round.
 It names:
 
 - the topic;
-- each dropped claim from `"$IMPROVE_LAUNCH_DIR/inflight-files-notices.txt"`: a worktree with its newest change time, or a branch with its merged pull request and merge time;
+- each dropped worktree and its newest change time from `"$IMPROVE_LAUNCH_DIR/inflight-files-notices.txt"`;
 - each claim that the claim check passed, with its branch, and each claim marked `absent-on-origin-main` that the round passed, as Step 3 requires;
 - the kit revision, which the round reads from `IMPROVE_KIT_REVISION`;
 - the pull-request link;

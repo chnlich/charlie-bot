@@ -670,9 +670,9 @@ if (( inflight_status != 0 )); then
   cat -- "$inflight_stderr" >&2
   fail 1 "cannot list the in-flight files on this host: inflight-files exited $inflight_status"
 fi
-if ! sed -n '/^inflight-files: dropped the claim of /p' "$inflight_stderr" >"$payload/inflight-files-notices.txt"; then
+if ! sed -n '/^inflight-files: dropped worktree /p' "$inflight_stderr" >"$payload/inflight-files-notices.txt"; then
   cat -- "$inflight_stderr" >&2
-  fail 1 'cannot collect dropped claim notices'
+  fail 1 'cannot collect dropped worktree notices'
 fi
 cat -- "$inflight_stderr" >&2
 

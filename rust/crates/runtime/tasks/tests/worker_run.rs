@@ -3612,6 +3612,10 @@ fn answer_script(text: &str) -> String {
   format!("printf '%s\\n' '{}'", event.replace('\'', r"'\''"))
 }
 
+/// A cold-read answer that answers all eight questions with no re-read point, so the gate reads it and passes the page.
+const READABLE_COLD_READ: &str =
+  "(1) answered.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(6) Yes.\n(7) none\n(8) none";
+
 /// Delegate one cold read of `page` under `manager_id`. Returns the child's session id and its first run's id.
 async fn delegate_cold_read(stack: &Stack, manager_id: &str, page: &Path) -> anyhow::Result<(String, String)> {
   let (status, response) = post_delegate(&routes::routes(&stack.features), cold_read_body(manager_id, page)).await?;
@@ -3725,7 +3729,7 @@ async fn cold_read_report_carries_the_fail_line_at_three_re_read_points() -> any
 async fn cold_read_empty_answer_counts_as_a_failed_run() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let scripts = Scripts::new(vec![answer_script(""), answer_script("(1) answered.")]);
+  let scripts = Scripts::new(vec![answer_script(""), answer_script(READABLE_COLD_READ)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   delegate_cold_read(&stack, &manager.id, &page).await?;
@@ -3740,6 +3744,38 @@ async fn cold_read_empty_answer_counts_as_a_failed_run() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A reader whose question 5 is prose is a reader fault: its run is a failed attempt that names the fault, the next
+/// backend reads the page, and the report carries no FAIL line.
+#[tokio::test]
+#[ignore = "integration"]
+async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let page = write_sitrep(dir.path())?;
+  let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let readable = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let scripts = Scripts::new(vec![answer_script(fault), answer_script(readable)]);
+  let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+
+  let report = last_child_report(&stack, &manager.id)?;
+  assert_eq!(report["outcome"], "completed");
+  let summary = text(&report, "summary")?;
+  let lines = summary.lines().collect::<Vec<_>>();
+  assert!(
+    lines.contains(
+      &"attempt alpha failed: reader fault: answer 5 is not a list: The page used two terms I had to look up."
+    ),
+    "{summary}"
+  );
+  assert!(lines.contains(&"backend beta"), "{summary}");
+  assert!(lines.contains(&"re-read points: 0"), "{summary}");
+  assert!(!summary.contains("FAIL"), "{summary}");
+  assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);
+  Ok(())
+}
+
 /// The retry passes the failed run's backend as tried, so the selection skips it and the next pool member takes the
 /// work. There is no spy on the selection's tried list. Here the selection is called with the same lists, and the
 /// retry's run is checked.
@@ -3748,7 +3784,7 @@ async fn cold_read_empty_answer_counts_as_a_failed_run() -> anyhow::Result<()> {
 async fn cold_read_retry_selects_the_next_backend_with_the_tried_list() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script("(1) answered.")]);
+  let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script(READABLE_COLD_READ)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;

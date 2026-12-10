@@ -3,6 +3,7 @@
 use super::model::*;
 use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
+use crate::cold_read_reread::{self, Judgment};
 use crate::handoff::HandoffSource;
 use crate::review;
 use crate::spawner_backends;
@@ -188,14 +189,16 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
-    if durable_outcome == RunOutcomeKind::Success.as_str() {
-      let events_log = store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
-      if let Some(answer) = read_worker_summary_file(&events_log).await? {
-        return self.complete_cold_read(meta, run, &answer).await;
-      }
-    }
     let error = if durable_outcome == RunOutcomeKind::Success.as_str() {
-      "empty final answer".to_string()
+      let events_log = store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+      match read_worker_summary_file(&events_log).await? {
+        // A reader fault is a failed attempt, so the next backend reads the page and no verdict is reported.
+        Some(answer) => match cold_read_reread::judge(&answer) {
+          Judgment::ReaderFault(reason) => format!("reader fault: {reason}"),
+          Judgment::Read { .. } => return self.complete_cold_read(meta, run, &answer).await,
+        },
+        None => "empty final answer".to_string(),
+      }
     } else {
       self.cold_read_attempt_error(session_id, run).await?
     };

@@ -24,7 +24,7 @@ use charliebot_store::metadata::{
   TaskProfile, TaskType,
 };
 use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_reread;
+use charliebot_tasks::cold_read_reread::{self, Judgment, READER_FAULT_TRIES};
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -226,7 +226,7 @@ fn check_with_host(
     return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }));
   }
   let trigger = args.trigger.as_deref().expect("a check that runs the cold read requires --trigger");
-  let result = match run_probe(&runtime, host, artifact, trigger) {
+  let result = match read_until_readable(|| run_probe(&runtime, host, artifact, trigger)) {
     Ok(result) => result,
     Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
   };
@@ -243,7 +243,7 @@ fn check_with_host(
     },
   ));
   stdout.push('\n');
-  let gate_failed = result.answer.as_deref().is_some_and(|answer| cold_read_reread::judge(answer).failed);
+  let gate_failed = result.answer.as_deref().is_some_and(|answer| cold_read_reread::judge(answer).failed());
   let exit = if result.backend_id.is_some() && !gate_failed { 0 } else { 1 };
   Ok(CheckOutcome::Done(CheckOutput { stdout, exit }))
 }
@@ -369,6 +369,26 @@ struct ProbeResult {
   backend_id: Option<String>,
   answer: Option<String>,
   page_sha256: String,
+}
+
+/// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times. A reader fault is a fault of
+/// the reader's format, so it is read again and never fails the page. After the last read it is an error that names the
+/// fault; the page gets no verdict then.
+fn read_until_readable(mut read: impl FnMut() -> Result<ProbeResult, CliExit>) -> Result<ProbeResult, CliExit> {
+  let mut tries = 0;
+  loop {
+    tries += 1;
+    let probe = read()?;
+    let reason = match probe.answer.as_deref().map(cold_read_reread::judge) {
+      Some(Judgment::ReaderFault(reason)) => reason,
+      _ => return Ok(probe),
+    };
+    if tries == READER_FAULT_TRIES {
+      return Err(CliExit::error(format!(
+        "cold-read reader fault after {tries} reads: {reason}; the page got no verdict, so run the check again"
+      )));
+    }
+  }
 }
 
 /// The page text and the eight questions to the light backends in rotation order.
@@ -637,6 +657,76 @@ mod tests {
     let exit = check(&args, &lazy_host).err().expect("the check reaches the host");
     assert_eq!(exit.code, 1);
     assert!(exit.body["error"].as_str().unwrap().contains("the host was composed"), "{}", exit.body);
+  }
+
+  /// A read whose answer is `answer`, answered by beta.
+  fn canned_read(answer: &str) -> ProbeResult {
+    ProbeResult {
+      attempts: Vec::new(),
+      backend_id: Some("beta".to_string()),
+      answer: Some(answer.to_string()),
+      page_sha256: "digest".to_string(),
+    }
+  }
+
+  /// A cold-read answer whose question 5 is `question_5`, and whose other seven questions are answered.
+  fn answer_with_question_5(question_5: &str) -> String {
+    [
+      "(1) The page is a plan.",
+      "(2) confirmed.",
+      "(3) none",
+      "(4) none",
+      question_5,
+      "(6) Yes.",
+      "(7) none",
+      "(8) none",
+    ]
+    .join("\n")
+  }
+
+  #[test]
+  fn a_reader_fault_is_read_again_and_a_readable_answer_ends_the_check() {
+    let fault = answer_with_question_5("(5) The page used two terms I had to look up.");
+    let readable = answer_with_question_5("(5) none");
+    let mut answers = vec![fault.clone(), fault, readable.clone()].into_iter();
+    let mut reads = 0;
+    let probe = read_until_readable(|| {
+      reads += 1;
+      Ok(canned_read(&answers.next().expect("one answer per read")))
+    })
+    .expect("the third read reads");
+    assert_eq!(reads, 3);
+    assert_eq!(probe.answer.as_deref(), Some(readable.as_str()));
+  }
+
+  #[test]
+  fn reader_faults_on_every_read_end_the_check_with_an_error_that_names_the_fault() {
+    let fault = answer_with_question_5("(5) The page used two terms I had to look up.");
+    let mut reads = 0;
+    let exit = read_until_readable(|| {
+      reads += 1;
+      Ok(canned_read(&fault))
+    })
+    .err()
+    .expect("the last reader fault ends the check");
+    assert_eq!(reads, READER_FAULT_TRIES);
+    assert_eq!(exit.code, 1);
+    let error = exit.body["error"].as_str().unwrap();
+    assert!(error.starts_with("cold-read reader fault after 3 reads: answer 5 is not a list"), "{error}");
+    assert!(!error.contains("FAIL"), "a reader fault is never a page FAIL: {error}");
+  }
+
+  #[test]
+  fn a_page_with_three_re_read_points_is_its_verdict_and_is_read_once() {
+    let three_points = answer_with_question_5("(5) - a\n- b\n- c");
+    let mut reads = 0;
+    let probe = read_until_readable(|| {
+      reads += 1;
+      Ok(canned_read(&three_points))
+    })
+    .expect("a readable answer reads");
+    assert_eq!(reads, 1);
+    assert!(cold_read_reread::judge(probe.answer.as_deref().unwrap()).failed());
   }
 
   /// A manager session's profile, so the check reads the session as a manager's and starts its checks.

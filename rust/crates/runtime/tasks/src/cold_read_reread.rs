@@ -1,6 +1,6 @@
-//! The re-read gate of a page's cold read. Question 5 of the eight-question read lists the points the reader had to
-//! re-read to follow the page, and three or more of them fail the page. An answer the gate cannot read is a reader-format
-//! fault: it is read again, and it never fails the page.
+//! The re-read count of a page's cold read. Question 5 of the eight-question read lists the points the reader had to
+//! re-read to follow the page. The count is advisory: the cold-read report prints it with its points, and no count fails
+//! the page. An answer the reader cannot read is a reader-format fault: it is read again, and it never fails the page.
 //!
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges
 //! question 5 and renders the judgment lines that the cold-read report carries.
@@ -11,8 +11,6 @@ use crate::cold_read_answer::{findings_of, is_none_verdict, parse_readings};
 const PAGE_QUESTION_COUNT: usize = 8;
 /// The index of question 5, which lists the re-read points.
 const REREAD_QUESTION_INDEX: usize = 4;
-/// The number of re-read points at which the page check fails.
-pub const REREAD_LIMIT: usize = 3;
 /// The cold reads that a page check makes before a reader fault ends it with an error. A reader fault is read again, so
 /// a reader that keeps breaking the format cannot hold the check.
 pub const READER_FAULT_TRIES: usize = 3;
@@ -34,21 +32,10 @@ enum Line {
 }
 
 impl Judgment {
-  /// Whether the page check fails on this answer: its re-read points reach `REREAD_LIMIT`.
-  pub fn failed(&self) -> bool {
-    matches!(self, Judgment::Read { points } if *points >= REREAD_LIMIT)
-  }
-
-  /// The judgment lines of the cold-read report. A reader fault carries no `FAIL:` line.
+  /// The judgment lines of the cold-read report: the re-read count, or the reader fault's reason.
   pub fn lines(&self) -> Vec<String> {
     match self {
-      Judgment::Read { points } => {
-        let mut lines = vec![format!("re-read points: {points}")];
-        if self.failed() {
-          lines.push(format!("FAIL: re-read points: {points}, three or more"));
-        }
-        lines
-      }
+      Judgment::Read { points } => vec![format!("re-read points: {points}")],
       Judgment::ReaderFault(reason) => vec![format!("reader fault: {reason}")],
     }
   }
@@ -125,42 +112,35 @@ mod tests {
   }
 
   #[test]
-  fn none_and_two_points_pass() {
-    let none = judge(&page_answer("(5) none"));
-    assert!(!none.failed());
-    assert_eq!(none.lines(), ["re-read points: 0"]);
+  fn none_and_two_points_are_counted() {
+    assert_eq!(judge(&page_answer("(5) none")).lines(), ["re-read points: 0"]);
 
     let two = judge(&page_answer("(5) - the fork in section 2\n- the run's variables"));
-    assert!(!two.failed());
     assert_eq!(two.lines(), ["re-read points: 2"]);
   }
 
   #[test]
   fn a_list_under_a_heading_counts_its_points_and_the_heading_is_no_point() {
     let two = judge(&page_answer("(5)\nRe-read points:\n- the fork in section 2\n- the run's variables"));
-    assert!(!two.failed());
     assert_eq!(two.lines(), ["re-read points: 2"]);
 
     let three = judge(&page_answer("(5) Points I had to re-read:\n- a\n- b\n- c"));
-    assert!(three.failed());
-    assert_eq!(three.lines(), ["re-read points: 3", "FAIL: re-read points: 3, three or more"]);
+    assert_eq!(three.lines(), ["re-read points: 3"]);
   }
 
   #[test]
-  fn a_bare_list_counts_its_points_and_three_fail() {
+  fn a_bare_list_counts_its_points_at_any_count() {
     let three = judge(&page_answer("(5) - first point\n- second point\n- third point"));
-    assert!(three.failed());
-    assert_eq!(three.lines(), ["re-read points: 3", "FAIL: re-read points: 3, three or more"]);
+    assert_eq!(three.lines(), ["re-read points: 3"]);
 
     let five = judge(&page_answer("(5)\n- a\n- b\n- c\n- d\n- e"));
-    assert!(five.failed());
-    assert_eq!(five.lines()[1], "FAIL: re-read points: 5, three or more");
+    assert!(matches!(five, Judgment::Read { points: 5 }));
+    assert_eq!(five.lines(), ["re-read points: 5"]);
   }
 
   #[test]
-  fn unreadable_prose_is_a_reader_fault_and_never_a_page_failure() {
+  fn unreadable_prose_is_a_reader_fault() {
     let prose = judge(&page_answer("(5) The page used two terms I had to look up in the sections before it."));
-    assert!(!prose.failed());
     assert!(matches!(prose, Judgment::ReaderFault(_)));
     assert_eq!(
       prose.lines(),
@@ -168,31 +148,26 @@ mod tests {
     );
 
     let empty = judge(&page_answer("(5)"));
-    assert!(!empty.failed());
     assert_eq!(empty.lines(), ["reader fault: answer 5 is not a list: it lists no point"]);
   }
 
   #[test]
   fn a_none_beside_a_list_and_a_heading_without_a_point_are_reader_faults() {
     let none_and_list = judge(&page_answer("(5) none\n- a\n- b\n- c"));
-    assert!(!none_and_list.failed());
     assert_eq!(none_and_list.lines(), ["reader fault: answer 5 says none beside a list"]);
 
     let heading_only = judge(&page_answer("(5)\nRe-read points:"));
-    assert!(!heading_only.failed());
     assert_eq!(heading_only.lines(), ["reader fault: answer 5 is not a list: it lists no point"]);
   }
 
   #[test]
   fn an_answer_missing_question_5_or_6_is_a_reader_fault_with_the_parser_message() {
     let without_5 = judge(&page_answer(""));
-    assert!(!without_5.failed());
     assert!(matches!(without_5, Judgment::ReaderFault(_)));
     assert!(without_5.lines()[0].starts_with("reader fault: cold-read answer must answer all 8 numbered questions"));
 
     let without_6 = "(1) The page is a plan.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(7) none\n(8) none";
     let judgment = judge(without_6);
-    assert!(!judgment.failed());
     assert!(judgment.lines()[0].starts_with("reader fault: cold-read answer must answer all 8 numbered questions"));
   }
 }

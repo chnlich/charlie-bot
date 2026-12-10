@@ -3702,14 +3702,14 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
   Ok(())
 }
 
-/// A reader that lists three re-read points fails the cold-read gate. The child still completes, and its report carries
-/// the FAIL line that the manager reads before it shares the page.
+/// A reader that lists five re-read points does not fail the cold read. The child completes, and its report carries the
+/// count with its points and no FAIL line.
 #[tokio::test]
 #[ignore = "integration"]
-async fn cold_read_report_carries_the_fail_line_at_three_re_read_points() -> anyhow::Result<()> {
+async fn cold_read_report_counts_five_re_read_points_and_carries_no_fail_line() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n- fourth point\n- fifth point\n(6) sixth.\n(7) seventh.\n(8) eighth.";
   let scripts = Scripts::new(vec![answer_script(answers)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3719,7 +3719,8 @@ async fn cold_read_report_carries_the_fail_line_at_three_re_read_points() -> any
   let report = last_child_report(&stack, &manager.id)?;
   assert_eq!(report["outcome"], "completed");
   let summary = text(&report, "summary")?;
-  assert!(summary.contains("\nre-read points: 3\nFAIL: re-read points: 3, three or more\n"), "{summary}");
+  assert!(summary.contains("\nre-read points: 5\n"), "{summary}");
+  assert!(!summary.contains("FAIL"), "{summary}");
   Ok(())
 }
 

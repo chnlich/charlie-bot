@@ -80,8 +80,8 @@ of the final page. The PII scan keeps paths in workspace form and names people b
 - A page reaches the user only after its genre's assertions pass: page sharing, plan registration and the status set run them
   (the status set also runs the fork assertions); where the assertion names a line, a failed assertion is reported with that
   line, and the page is revised and checked again.
-- The final page passes the cold-read gate once, unless a failure at the cold-read gate requires another read: after its
-  assertions pass, on bytes that no later change touches, with `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
+- The final page passes the cold-read gate once: after its assertions pass, on bytes that no later change touches, with
+  `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
   with its page and counts as that page's cold read, so start no second cold read for it. Each Waiting on you item takes
   one cold read.
 - The cold read is one model pass without context. It reads only the page and answers the eight questions in
@@ -89,8 +89,7 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   goal sentence verbatim; without an understanding page, use the originating request.
 - Run the cold read after the Improve round, in the same turn as verify, for a plan version. For other genres, run it
   before or in the same turn as sharing. A later `charliebot plan amend` that changes a plan version's bytes starts that
-  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings other than a
-  failure at the cold-read gate.
+  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
 - A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
   A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
   bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
@@ -105,17 +104,17 @@ of the final page. The PII scan keeps paths in workspace form and names people b
     a run, its variables, or a difference between compared legs.
   Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
   verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
-  findings other than a failure at the cold-read gate closes with `--assertions-only` and starts no second cold read.
-- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. A cold read
-  whose answer 5 lists three or more points fails the cold-read gate. Revise the page, and the revised bytes take one more
-  cold read, up to eight tries in all. After the eighth failure, hand the page back to your approver with the last FAIL line.
+  findings closes with `--assertions-only` and starts no second cold read.
+- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. The count of
+  its points is advisory: the check prints the count with its points and exits 0 for any count. No count fails the page or
+  starts another cold read; each point is read as a signal under the rules above.
 - A reader-format fault is not a page failure. The gate cannot read an answer whose question 5 is neither `none` nor a list,
   whose `none` sits beside a list, or that the parser refuses: a question with no reading, or a `none` beside a finding of
   the same question. The foreground check reads again, up to three reads in all,
   then exits with an error that starts `cold-read reader fault`: the page got no verdict, so run the check again. A child's
-  cold read takes its next backend, and its report names each fault as a failed attempt. Neither path prints a FAIL line.
+  cold read takes its next backend, and its report names each fault as a failed attempt.
 - Register or share a page only after its cold read shows an answer: the report's `backend` line and its `re-read points`
-  line, with no FAIL line. A report of every model failed is no answer.
+  line. A report of every model failed is no answer.
 - When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against the
   current page.
 

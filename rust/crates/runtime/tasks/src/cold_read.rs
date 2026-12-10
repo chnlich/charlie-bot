@@ -421,8 +421,7 @@ pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> any
 }
 
 /// The cold-read report body: the page and its sha256, one `attempt` line per failed run in order, then the answering
-/// backend, the cold-read gate's judgment lines (`cold_read_reread::judge`) and its verbatim answer, or the all-failed
-/// trailer.
+/// backend, the re-read count lines (`cold_read_reread::judge`) and its verbatim answer, or the all-failed trailer.
 pub fn format_report(
   page_path: &str,
   page_sha256: &str,

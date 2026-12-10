@@ -243,8 +243,7 @@ fn check_with_host(
     },
   ));
   stdout.push('\n');
-  let gate_failed = result.answer.as_deref().is_some_and(|answer| cold_read_reread::judge(answer).failed());
-  let exit = if result.backend_id.is_some() && !gate_failed { 0 } else { 1 };
+  let exit = if result.backend_id.is_some() { 0 } else { 1 };
   Ok(CheckOutcome::Done(CheckOutput { stdout, exit }))
 }
 
@@ -717,16 +716,16 @@ mod tests {
   }
 
   #[test]
-  fn a_page_with_three_re_read_points_is_its_verdict_and_is_read_once() {
-    let three_points = answer_with_question_5("(5) - a\n- b\n- c");
+  fn a_page_with_five_re_read_points_is_read_once_and_its_count_is_advisory() {
+    let five_points = answer_with_question_5("(5) - a\n- b\n- c\n- d\n- e");
     let mut reads = 0;
     let probe = read_until_readable(|| {
       reads += 1;
-      Ok(canned_read(&three_points))
+      Ok(canned_read(&five_points))
     })
     .expect("a readable answer reads");
     assert_eq!(reads, 1);
-    assert!(cold_read_reread::judge(probe.answer.as_deref().unwrap()).failed());
+    assert_eq!(cold_read_reread::judge(probe.answer.as_deref().unwrap()).lines(), ["re-read points: 5"]);
   }
 
   /// A manager session's profile, so the check reads the session as a manager's and starts its checks.

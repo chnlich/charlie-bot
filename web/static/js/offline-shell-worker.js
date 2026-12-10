@@ -45,10 +45,12 @@ const RELOAD_PAST_SHELL_PARAM = 'reloading';
 const WAIT_CAP_MS = 400;
 // The page's user-waiting requests take the link before the shell and the on-demand files (installFetch). An install
 // in flight is aborted when the page reports a request start, and runs again once the page has been quiet for
-// PAGE_QUIET_MS after its last request's end. No cap ends that wait: nothing in the page waits for an install, so a
-// request that stays in flight through a long blackout holds the install for as long as it lasts, and an install
-// started inside the blackout would otherwise compete with the page's own requests at the restore. A request whose
-// client has gone ends at the gate's check (endRequestsOfGoneClients), since its client cannot send the end.
+// PAGE_QUIET_MS after its last request's end. No cap ends that wait: the page waits for no install, and a navigation
+// that misses the shell during a warm waits for that warm (answerWhenWarmed), so a request that stays in flight through
+// a long blackout holds the install, and that navigation, for as long as it lasts. An install started inside the
+// blackout would otherwise compete with the page's own requests at the restore. A request whose client has gone ends
+// at the gate's check (endRequestsOfGoneClients), since its client cannot send the end; the navigation's wait runs
+// that check before it waits.
 const ENABLE_PAGE_PRIORITY = true;
 const PAGE_QUIET_MS = 1000;
 
@@ -133,9 +135,6 @@ async function shellIsStale() {
   return flag !== undefined && (await flag.text()) === WORKER_CONFIG.version;
 }
 
-// The navigation's shell: the stored one, or the network's full page on the first load (no shell stored
-// yet). A worker that just started can match before the cache's disk index has settled, while the same
-// cache answers a moment later, so a miss re-reads twice before it falls back to the network.
 // The network page of a navigation a stale flag sends online. A network failure, or no answer by the deadline, leaves
 // the stored shell to answer, as the offline open needs.
 async function fetchStaleNavigation(request) {
@@ -159,6 +158,10 @@ function responseMatchesRequestVersion(url, response) {
   return version === null || response.headers.get('X-Asset-Version') === version;
 }
 
+// The navigation's shell: the stored one, or the network's full page on the first load (no shell stored yet). A worker
+// that just started can match before the cache's disk index has settled, while the same cache answers a moment later,
+// so a miss re-reads twice before it falls back to the network. A miss while a warm is in flight waits for that warm
+// instead (answerWhenWarmed), so the warm's own fetch is the only download of the shell.
 async function answerShell(request) {
   // A stale shell answers no online navigation while the network page can be had.
   if (await shellIsStale()) {
@@ -169,9 +172,25 @@ async function answerShell(request) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const shell = await cache.match(SHELL_KEY);
     if (shell) return shell;
+    if (shellWarms.size > 0) return answerWhenWarmed(cache);
     if (attempt < 2) await waitCap(WAIT_CAP_MS);
   }
   return fetch(request);
+}
+
+// A navigation that misses the shell while a warm is in flight waits for the warms in flight, then answers from the
+// stored shell. The wait has no timeout: it ends when the warm does. The pass before the wait ends the requests of
+// clients that have gone, so an install parked behind such a request opens the gate. A warm's 401 answers with a copy
+// of that 401 response; a warm's error fails the navigation with that error. Neither makes a second network fetch.
+async function answerWhenWarmed(cache) {
+  const warms = [...shellWarms];
+  await endRequestsOfGoneClients();
+  const results = await Promise.all(warms);
+  const unauthorized = results.find((result) => result.unauthorized);
+  if (unauthorized) return unauthorized.unauthorized.clone();
+  const shell = await cache.match(SHELL_KEY);
+  if (shell === undefined) throw new Error('the warm stored no shell for the navigation');
+  return shell;
 }
 
 // A same-origin file of the shell: the stored file, or an ETag-backed network answer that the next open can reuse.
@@ -524,11 +543,22 @@ function shellStaticRefs(html) {
 // It is cleared when the warm that waits on it ends, after the shell is stored or the warm has failed.
 let shellFetch = null;
 
+// The warms in flight. Each settles once its shell is stored, its 401 is known, or its error is known; a navigation
+// that misses the shell waits for them (answerWhenWarmed).
+const shellWarms = new Set();
+
+function trackWarm(warm) {
+  shellWarms.add(warm);
+  const settle = () => shellWarms.delete(warm);
+  warm.then(settle, settle);
+  return warm;
+}
+
 // The shell's network answer, read once for every warm that waits on the fetch: its status, and for an ok answer its
-// text and ETag.
+// text and ETag. A failed answer keeps its response, which a 401 hands to the navigation that waits for the warm.
 async function fetchShellAnswer() {
   const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
-  if (!response.ok) return {status: response.status, ok: false};
+  if (!response.ok) return {status: response.status, ok: false, response};
   return {status: response.status, ok: true, html: await response.text(), etag: response.headers.get('ETag')};
 }
 
@@ -550,7 +580,7 @@ async function warmShell(onDemand = []) {
 
 // The warm's own work once the shell's answer is in: its files, the prune of the file cache, and the shell's store.
 async function storeWarmedShell(cache, answer, onDemand) {
-  if (answer.status === 401) return shellUnauthorized();
+  if (answer.status === 401) return shellUnauthorized(answer.response);
   if (!answer.ok) throw new Error('shell fetch failed: ' + answer.status);
   const html = answer.html;
   const refs = shellStaticRefs(html);
@@ -568,7 +598,7 @@ async function storeWarmedShell(cache, answer, onDemand) {
       if (error.name === 'TypeError') continue;
       throw error;
     }
-    if (file.status === 401) return shellUnauthorized();
+    if (file.status === 401) return shellUnauthorized(file);
     if (!file.ok) throw new Error('shell file fetch failed: ' + ref + ' ' + file.status);
     if (file.headers.get('ETag')) fetchedFiles.push([ref, file]);
   }
@@ -586,10 +616,11 @@ async function storeWarmedShell(cache, answer, onDemand) {
   return {stored: true};
 }
 
-// A 401 drops the stored copies.
-async function shellUnauthorized() {
+// A 401 drops the stored copies. The warm stores no shell; its response is the 401 that a navigation waiting for the
+// warm answers with, and the warm's reply carries only the flags.
+async function shellUnauthorized(response) {
   await dropCopies();
-  return {stored: false};
+  return {stored: false, unauthorized: response};
 }
 
 // Stores the page's on-demand files: the same-origin files a view or panel loads when it is first used. Each is stored
@@ -660,12 +691,14 @@ self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (!WORKER_CONFIG.enabled) return;
   if (data.type === 'warm') {
-    const warming = warmShell(data.files).then(async (result) => {
+    const warming = trackWarm(warmShell(data.files)).then(async (result) => {
       if (result.stored) await storePageCopies(data.copies);
       return result;
     });
     // The version names the release whose shell this worker holds, so the page can tell a worker of another release.
-    const reply = (result) => replyTo(event, {...result, version: WORKER_CONFIG.version, fetchHolds: {...fetchHolds}});
+    // A response cannot be posted, so the reply drops the 401 response that the navigation keeps.
+    const reply = ({unauthorized, ...result}) => replyTo(event,
+        {...result, version: WORKER_CONFIG.version, fetchHolds: {...fetchHolds}});
     event.waitUntil(warming.then(reply, (error) => reply({stored: false, error: String(error)})));
   } else if (data.type === 'stale-shell') {
     event.waitUntil(markShellStale(data.pageVersion).then(

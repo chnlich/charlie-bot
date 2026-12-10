@@ -258,6 +258,82 @@ test('a navigation with no stored shell fetches the network after the settle', a
   assert.equal(await nav.response.text(), '<html>network</html>');
 });
 
+test('a navigation that misses the shell while a warm is in flight waits for the warm, then answers from the shell',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const network = deferred();
+      h.state.network = (req) => (req.url === SHELL_URL
+        ? network.promise.then(() => new Response('<html>warmed</html>', {status: 200, headers: {ETag: '"shell"'}}))
+        : new Response('unexpected', {status: 500}));
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      let answered = false;
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'})).then((nav) => {
+        answered = true;
+        return nav;
+      });
+      await flush();
+      t.mock.timers.tick(60000);
+      await flush();
+      assert.equal(answered, false, 'the navigation waits for the warm, with no timeout');
+      assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
+          'the navigation sends no fetch while the warm is in flight');
+      network.release();
+      await warming;
+      const nav = await pending;
+      assert.equal(await nav.response.text(), '<html>warmed</html>', 'the navigation answers from the stored shell');
+      assert.equal(channel.replies[0].stored, true);
+      assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
+          'the warm\'s fetch is the only one');
+    });
+
+test('a navigation that misses the shell while a warm fails takes the warm\'s error and makes no fetch of its own',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const network = deferred();
+      h.state.network = (req) => (req.url === SHELL_URL
+        ? network.promise.then(() => new Response('no', {status: 503}))
+        : new Response('unexpected', {status: 500}));
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      const failed = assert.rejects(answer(h, request(SHELL_URL, {mode: 'navigate'})), /shell fetch failed: 503/);
+      await flush();
+      network.release();
+      await warming;
+      await failed;
+      assert.match(channel.replies[0].error, /503/);
+      assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
+          'the navigation makes no second fetch after the warm fails');
+    });
+
+test('a navigation that misses the shell while a warm is answered 401 gets a copy of that 401, not a network error',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const network = deferred();
+      h.state.network = (req) => (req.url === SHELL_URL
+        ? network.promise.then(() => new Response('unauthorized page', {status: 401, headers: {'X-Test': 'kept'}}))
+        : new Response('unexpected', {status: 500}));
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'}));
+      await flush();
+      network.release();
+      await warming;
+      const nav = await pending;
+      assert.equal(nav.response.status, 401);
+      assert.equal(nav.response.headers.get('X-Test'), 'kept', 'the copy keeps the 401 response\'s headers');
+      assert.equal(await nav.response.text(), 'unauthorized page', 'the copy keeps the 401 response\'s body');
+      assert.equal(channel.replies[0].stored, false);
+      assert.equal('unauthorized' in channel.replies[0], false, 'the reply carries the flags only, not the response');
+      assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1);
+    });
+
 test('a warm that finds the shell stored fetches nothing and reports the shell it has', async () => {
   const h = harness();
   h.state.network = async (req) => (req.url === SHELL_URL
@@ -1226,6 +1302,33 @@ test('a client that has gone ends only its own request: the in-flight request of
       fetches[0].finish();
       await warming;
       assert.equal(channel.replies[0].stored, true);
+    });
+
+test('a navigation that misses the shell opens the gate for an install parked behind a gone client\'s request',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const fetches = heldShellFetches(h);
+      const closed = 'client-closed';
+      h.liveClients.add(closed);
+      h.fire('message', {data: {type: 'page-request-start', id: 'p1'}, source: {id: closed}});
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      assert.equal(fetches.length, 0, 'the install parks in the gate behind the request its client left open');
+      h.liveClients.delete(closed);
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'}));
+      await flush();
+      assert.equal(fetches.length, 0, 'the gate stays shut until the quiet gap after the gone client\'s request');
+      t.mock.timers.tick(PAGE_QUIET_MS);
+      await flush();
+      assert.equal(fetches.length, 1, 'the install runs: the navigation\'s check ended the gone client\'s request');
+      fetches[0].finish();
+      await warming;
+      const nav = await pending;
+      assert.equal(await nav.response.text(), '<html>shell</html>', 'the navigation is answered from the stored shell');
+      assert.equal(channel.replies[0].stored, true);
+      assert.equal(channel.replies[0].fetchHolds.count, 1, 'the wait the gone client\'s request imposed is counted');
     });
 
 // A reload past the stored shell carries the reload parameter; the worker leaves that navigation to the network, so

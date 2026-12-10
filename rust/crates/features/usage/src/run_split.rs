@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::capture::{
   RUN_MARKERS, backend_source, last_result, run_id, run_metadata, run_session_ids, sorted_ids, text_value,
-  usage_counts, usage_object,
+  thread_row_model, usage_counts, usage_object,
 };
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
@@ -90,6 +90,12 @@ pub(crate) fn claude_run_records(
     return Ok(RunSplit::Other);
   };
   if source.name != CLAUDE_CODE_SOURCE {
+    return Ok(RunSplit::Other);
+  }
+  // The split covers the Claude models the page prices per call. A run of another model that a Claude Code backend
+  // routes (DeepSeek, GLM, Gemini) keeps its row whole: its log's per-call counts do not add up to its result, and
+  // the page prices its row without a per-call split.
+  if !thread_row_model(metadata, config, registry, backend)?.starts_with("claude-") {
     return Ok(RunSplit::Other);
   }
   let id = run_id(path)?;

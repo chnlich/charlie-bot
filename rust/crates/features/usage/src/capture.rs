@@ -780,7 +780,7 @@ fn run_logs_only(option: &BackendOption, registry: &Registry) -> anyhow::Result<
   Ok(registry.usage_source_for(&option.backend_type)?.is_some_and(|source| source.run_logs_only))
 }
 
-fn thread_row_model(
+pub(crate) fn thread_row_model(
   metadata: &Map<String, Value>,
   config: &CharlieBotConfig,
   registry: &Registry,

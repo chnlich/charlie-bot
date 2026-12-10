@@ -87,7 +87,7 @@ fn test_a_view_the_live_server_does_not_resolve_fails_its_capture_before_any_pic
 
   assert_eq!(run.code, 7, "{}", world.report(&run));
   assert!(run.stdout.contains(&format!("live screenshot: commit {short}: ")), "{}", world.report(&run));
-  assert!(run.stdout.contains("View line \"/?session=5f1c0d2e\""), "{}", world.report(&run));
+  assert!(run.stdout.contains("View line \"View: /?session=5f1c0d2e\""), "{}", world.report(&run));
   assert!(captures.is_empty(), "a view that does not resolve is not captured: {}", world.report(&run));
   assert!(run.stdout.contains(&format!("live capture stage: commit {short} failed: ")), "{}", world.report(&run));
 }
@@ -731,7 +731,7 @@ fn test_a_view_the_live_server_does_not_know_exits_7_through_the_switch_and_stay
   let current = fs::read_link(world.releases.join("current")).expect("current names a release");
   assert_eq!(current, Path::new(&target), "the new release stays switched: {}", world.report(&run));
   assert!(run.stdout.contains(&format!("live screenshot: commit {short}: ")), "{}", world.report(&run));
-  assert!(run.stdout.contains("View line `/?session=5f1c0d2e`"), "{}", world.report(&run));
+  assert!(run.stdout.contains("View line `View: /?session=5f1c0d2e`"), "{}", world.report(&run));
   assert!(run.stdout.contains("live capture stage failed"), "{}", world.report(&run));
   assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }

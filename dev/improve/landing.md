@@ -107,15 +107,16 @@ Input profile rule below.
 ### The View session
 
 A `/?session=<id>` View line opens on the live server after the release switch, so its session must be one that the
-live server knows. The launcher reads the live server's task tree, including archived rows, when the round launches and
-writes the sessions the tree lists to `live-sessions.tsv` in the round's launch directory. The tree lists the sessions
-that `charliebot land` resolves for a View line, so both checks judge "known" alike (dev/improve/live-sessions.sh). The
-runner keeps a copy beside the other merge facts in the round's evidence directory. That record is the only source of
-a View session: a round picks a session with long real content from it, by the session's name, and names the session's
-id in the View line. A web page
-PR whose View line names a session that the record does not list is refused at `pr-create` and at `pr-merge`, and so is
-a web page PR that names a session when the record is missing. A View line that names no session is not checked against
-the record.
+live server knows, unless the line carries the `View (not-found):` marker that the Web UI Screenshots rule in
+`prompts/task_base.md` defines; a marked line's session must be one that the live server does not know. The launcher
+reads the live server's task tree, including archived rows, when the round launches and writes the sessions the tree
+lists to `live-sessions.tsv` in the round's launch directory. The tree lists the sessions that `charliebot land`
+resolves for a View line, so both checks judge "known" alike (dev/improve/live-sessions.sh). The runner keeps a copy
+beside the other merge facts in the round's evidence directory. That record is the source of each View session that
+the round names as known: a round picks a session with long real content from it, by the session's name, and names the
+session's id in the View line. A marked line names an id that the record does not list. A web page PR whose View line
+does not judge as its marker says against the record is refused at `pr-create` and at `pr-merge`, and so is a web page
+PR that names a session when the record is missing. A View line that names no session is not checked against the record.
 
 ### The shared mock home
 

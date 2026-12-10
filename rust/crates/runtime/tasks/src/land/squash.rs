@@ -157,7 +157,7 @@ async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &
   }
   let views = view_trailers(commits, text);
   if !views.is_empty() {
-    let lines: Vec<String> = views.iter().map(|view| format!("View: {view}")).collect();
+    let lines: Vec<String> = views.iter().map(ToString::to_string).collect();
     paragraphs.push(lines.join("\n"));
   }
   let tree = match &squash.merged_tree {
@@ -197,9 +197,9 @@ async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &
 }
 
 /// The `View:` values the squashed commits carry, each once, leaving out a value the title or body already carries.
-fn view_trailers(commits: &[CommitMessage], text: &ResolvedPrText) -> Vec<String> {
+fn view_trailers(commits: &[CommitMessage], text: &ResolvedPrText) -> Vec<web_screenshots::ViewLine> {
   let carried = web_screenshots::view_lines_of_message(&format!("{}\n{}", text.title, text.body));
-  let mut views: Vec<String> = Vec::new();
+  let mut views: Vec<web_screenshots::ViewLine> = Vec::new();
   let oldest_first = commits.iter().rev();
   for commit in oldest_first {
     for view in web_screenshots::view_lines_of_message(&commit.body) {

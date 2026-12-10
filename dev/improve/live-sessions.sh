@@ -4,7 +4,7 @@
 # The launcher (remote-launch.sh) writes the record on the agent-box side, the one host that reaches the live server. It
 # walks the server's task tree, including archived rows, with `charliebot session tree` and keeps each session the walk
 # lists. The walk lists the sessions that `GET /api/sessions/<id>` answers 2xx for, the route that
-# `charliebot screenshots resolve "/?session=<id>"` and `charliebot land` read, so both judge "known" alike. The walk
+# `charliebot screenshots resolve` and `charliebot land` read, so both judge "known" alike. The walk
 # makes one tree call per page of the roots and one per parent with children, and no call per session. The runner keeps
 # a copy in the round's evidence directory with the other merge facts, and pr-create and pr-merge read it. No round path
 # reaches the live server.
@@ -105,38 +105,12 @@ live_sessions_record() {
   printf '%s' "$content" > "$out" || return 1
 }
 
-# live_sessions_read_at <file>: print the read time that the record's first line names.
-live_sessions_read_at() {
-  local header
-  header=$(head -n 1 -- "$1") || return 1
-  if [[ $header != $'read_at\t'* ]]; then
-    printf 'the live sessions record %s does not open with its read time\n' "$1" >&2
-    return 1
-  fi
-  printf '%s\n' "${header#*$'\t'}"
-}
-
-# live_sessions_knows <file> <id>: exit 0 when the record lists <id> as a session the live server knows.
-live_sessions_knows() {
-  awk -F '\t' -v id="$2" 'NR > 1 && $1 == id { found = 1 } END { exit !found }' "$1"
-}
-
-# live_session_views <body file>: print the session id that each `View:` line of a PR body names, in the order the body
-# names them. A session is the `session` query of a `/?` view, the first one the line carries, as the land check
-# reads it. A line that names no session prints nothing.
-live_session_views() {
-  local view pair id
-  local -a pairs
-  while IFS= read -r view; do
-    [[ $view == '/?'* ]] || continue
-    IFS='&' read -ra pairs <<<"${view#'/?'}"
-    for pair in "${pairs[@]}"; do
-      [[ $pair == session=* ]] || continue
-      id=${pair#session=}
-      if [[ -n $id ]]; then printf '%s\n' "$id"; fi
-      break
-    done
-  done < <(sed -n 's/^View:[[:space:]]*//p' -- "$1" | sed 's/[[:space:]]*$//')
+# live_session_view_lines <body file>: print each View line of a PR body that may name a session, as written and
+# trimmed, in the order the body names them. A line may name a session when it carries the not-found marker or a
+# `session=` query, empty or not. `charliebot screenshots resolve` judges each printed line (live_sessions_check), so
+# an empty or repeated session is refused there as the land check refuses it.
+live_session_view_lines() {
+  sed -n -e '/^View (not-found):/p' -e '/^View:.*session=/p' -- "$1" | sed 's/[[:space:]]*$//'
 }
 
 # live_sessions_web_change <changed paths file> <base rev> <head rev>: exit 0 and print `web` when a changed path alters
@@ -160,28 +134,25 @@ live_sessions_web_change() {
 
 # live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev>: exit 0 when the PR may go
 # on. A PR whose View lines name no session passes. A PR that names a session passes unless its changed paths alter a
-# web page. A web page PR needs the record: it stops when the record is missing, and it is refused for each session the
-# record does not list, with the session and the record's read time named. The callers print the outcome of the
-# refusal.
+# web page. A web page PR needs the record: it stops when the record is missing. Each View line that may name a session
+# is then judged by `charliebot screenshots resolve --record`, the check the landing shares: an unmarked line needs a
+# session the record lists, and a line with the not-found marker needs one it does not list. A refusal names the line,
+# the session and the record's read time. The callers print the outcome of the refusal.
 live_sessions_check() {
-  local body=$1 record=$2 changed=$3 base=$4 head=$5 web id read_at
-  local -a ids
-  mapfile -t ids < <(live_session_views "$body")
-  (( ${#ids[@]} > 0 )) || return 0
+  local body=$1 record=$2 changed=$3 base=$4 head=$5 web line judged
+  local -a lines
+  mapfile -t lines < <(live_session_view_lines "$body")
+  (( ${#lines[@]} > 0 )) || return 0
   web=$(live_sessions_web_change "$changed" "$base" "$head") || return 2
   [[ -n $web ]] || return 0
   if [[ ! -r $record ]]; then
-    printf 'the PR changes a web page and its View line names session %s, but the round has no live sessions record' \
-      "${ids[0]}" >&2
+    printf 'the PR changes a web page and its View line names a session, but the round has no live sessions record' >&2
     printf ' (%s).\n' "$record" >&2
     return 1
   fi
-  read_at=$(live_sessions_read_at "$record") || return 1
-  for id in "${ids[@]}"; do
-    if ! live_sessions_knows "$record" "$id"; then
-      printf 'the PR changes a web page and its View line names session %s, which the live server did not know' \
-        "$id" >&2
-      printf ' at %s (the launch record).\n' "$read_at" >&2
+  for line in "${lines[@]}"; do
+    if ! judged=$(charliebot screenshots resolve --record "$record" "$line" 2>&1); then
+      printf 'the PR changes a web page and its View line is refused: %s\n' "$judged" >&2
       return 1
     fi
   done

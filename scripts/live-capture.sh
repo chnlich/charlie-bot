@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The live capture stage: capture the live page of each `View:` trailer that a commit in OLD..NEW carries, at every
+# The live capture stage: capture the live page of each `View:` or `View (not-found):` trailer that a commit in OLD..NEW
+# carries, at every
 # window size, then have the `judge` backend check each commit's screenshots. The release switch runs this stage once
 # its new release serves, and a rerun runs it against the server that runs now. The stage stops, starts and moves
 # nothing, so the server keeps serving while it runs.
@@ -56,11 +57,13 @@ commit_failed() {
   [[ " $FAILED_SHORTS " == *" $1 "* ]]
 }
 
-# commit_view_lines SHA: each non-empty `View:` trailer value of commit SHA, one per line.
+# commit_view_lines SHA: each non-empty View trailer of commit SHA as written and trimmed, one per line: `View: <URL>`,
+# or `View (not-found): <URL>` for a session the live server must not know.
 commit_view_lines() {
   local message views view
   message="$(git -C "$REPO_ROOT" log -1 --format=%B "$1")" || return 1
-  views="$(printf '%s\n' "$message" | sed -n 's/^View:[[:space:]]*//p' | sed 's/[[:space:]]*$//')" || return 1
+  views="$(printf '%s\n' "$message" \
+    | sed -n -E 's/^(View( \(not-found\))?:)[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1 \3/p')" || return 1
   while IFS= read -r view; do
     [ -n "$view" ] || continue
     printf '%s\n' "$view"
@@ -88,16 +91,18 @@ view_slug() {
   printf '%s-%s' "$prefix" "$hash"
 }
 
-# capture_commit SHORT VIEWS: the PNG of each view at each window size, from the server on 127.0.0.1. A view the live
-# server does not resolve is refused before any picture of it is taken. A capture that fails leaves no PNG.
+# capture_commit SHORT LINES: the PNG of each View line's URL at each window size, from the server on 127.0.0.1. A View
+# line the live server does not resolve as its marker says is refused before any picture of it is taken. A capture
+# that fails leaves no PNG.
 capture_commit() {
-  local short=$1 views=$2 view resolved size width height dir path err
+  local short=$1 lines=$2 line view resolved size width height dir path err
   dir="$STAGE_DIR/$short"
   mkdir -p "$dir" || die "cannot create $dir"
   rm -f "$dir/task.md" "$dir/answer.txt" "$dir/judge.stderr" "$dir/events.ndjson"
-  while IFS= read -r view; do
-    [ -n "$view" ] || continue
-    if ! resolved="$(CHARLIEBOT_HOME="$HOME_DIR" "$BIN" screenshots resolve "$view" 2>&1)"; then
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    view=${line#*: }
+    if ! resolved="$(CHARLIEBOT_HOME="$HOME_DIR" "$BIN" screenshots resolve "$line" 2>&1)"; then
       resolved="${resolved//$'\n'/ }"
       log "live screenshot: commit $short: $resolved"
       fail_commit "$short" "$resolved"
@@ -117,7 +122,7 @@ capture_commit() {
         fail_commit "$short" "view $view size $width×$height: ${err:-exit status non-zero}"
       fi
     done
-  done <<< "$views"
+  done <<< "$lines"
 }
 
 # write_live_view_task PROMPT SHA SHORT DIR VIEWS SIZES: write `task.md` inside DIR for the `judge` call, carrying the
@@ -216,11 +221,16 @@ check_live_view_verdicts() {
   [ "$failed" -eq 0 ]
 }
 
-# judge_commit SHA SHORT VIEWS: the `judge` backend checks the commit's screenshots, with the caller's run token unset
-# so the home's access key authenticates the run. A judge failure or a verdict that fails the commit is recorded.
+# judge_commit SHA SHORT LINES: the `judge` backend checks the commit's screenshots, with the caller's run token unset
+# so the home's access key authenticates the run. A judge failure or a verdict that fails the commit is recorded. The
+# judge reads each View line's URL, without its prefix.
 judge_commit() {
-  local sha=$1 short=$2 views=$3 dir err
+  local sha=$1 short=$2 lines=$3 dir err line views=""
   dir="$STAGE_DIR/$short"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    views+="${line#*: }"$'\n'
+  done <<< "$lines"
   if ! write_live_view_task "$PROMPT" "$sha" "$short" "$dir" "$views" "$SIZES"; then
     log "live view check: commit $short: failed to write task file in $dir"
     fail_commit "$short" "cannot write its task file in $dir"

@@ -263,7 +263,7 @@ fn a_web_page_change_with_a_screenshot_of_the_wrong_height_exits_1() {
 fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   let home = tempfile::tempdir().expect("a temporary profile home");
   // The stand-in knows session `known` only, and returns each request's header lines, which carry the credential.
-  let (port, server) = stand_in::serve(2, |path| if path == "/api/sessions/known" { 200 } else { 404 });
+  let (port, server) = stand_in::serve(4, |path| if path == "/api/sessions/known" { 200 } else { 404 });
   fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
   fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
     .expect("the credentials are written");
@@ -277,12 +277,17 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
       .expect("charliebot screenshots resolve runs")
   };
 
-  let known = resolve("/?session=known");
-  let unknown = resolve("/?session=unknown");
+  let known = resolve("View: /?session=known");
+  let unknown = resolve("View: /?session=unknown");
+  let marked_unknown = resolve("View (not-found): /?session=unknown");
+  let marked_known = resolve("View (not-found): /?session=known");
 
   assert_eq!(known.status.code(), Some(0), "{}", text(&known));
   assert_eq!(unknown.status.code(), Some(1), "{}", text(&unknown));
-  assert!(text(&unknown).contains("the live server does not know session unknown"), "{}", text(&unknown));
+  assert!(text(&unknown).contains("session unknown is not one"), "{}", text(&unknown));
+  assert_eq!(marked_unknown.status.code(), Some(0), "{}", text(&marked_unknown));
+  assert_eq!(marked_known.status.code(), Some(1), "{}", text(&marked_known));
+  assert!(text(&marked_known).contains("View (not-found)"), "{}", text(&marked_known));
   for request in server.join().expect("the stand-in server finishes") {
     assert!(request.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer test-key")), "{request:?}");
   }

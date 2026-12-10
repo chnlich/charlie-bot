@@ -890,8 +890,8 @@ fn a_web_page_change_naming_a_session_the_live_server_does_not_know_is_refused_b
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("must name a view on the live server"), "stderr: {stderr}");
-  assert!(stderr.contains("does not know session unknown"), "stderr: {stderr}");
+  assert!(stderr.contains("must name a session that the live server knows"), "stderr: {stderr}");
+  assert!(stderr.contains("session unknown is not one"), "stderr: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
 }
@@ -905,7 +905,6 @@ fn a_commit_message_view_with_an_empty_session_id_is_refused_before_the_push() {
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("must name a view on the live server"), "stderr: {stderr}");
   assert!(stderr.contains("is not a session id"), "stderr: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
@@ -921,10 +920,40 @@ fn a_commit_message_view_naming_a_session_the_live_server_does_not_know_is_refus
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("must name a view on the live server"), "stderr: {stderr}");
-  assert!(stderr.contains("does not know session unknown"), "stderr: {stderr}");
+  assert!(stderr.contains("must name a session that the live server knows"), "stderr: {stderr}");
+  assert!(stderr.contains("session unknown is not one"), "stderr: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_message_marked_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker() {
+  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View (not-found): /?session=unknown");
+  venue.live_server_knows(&["tray"]);
+
+  let output = venue.land_output();
+
+  assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
+  assert!(
+    landed.lines().any(|line| line == "View (not-found): /?session=unknown"),
+    "the landed commit carries the marked View trailer: {landed}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refused_before_the_push() {
+  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View (not-found): /?session=tray");
+  venue.live_server_knows(&["tray"]);
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("View (not-found)"), "stderr: {stderr}");
+  assert!(!venue.origin_has_task_branch());
 }
 
 #[test]

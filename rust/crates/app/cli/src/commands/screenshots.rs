@@ -56,11 +56,16 @@ enum ScreenshotsCommand {
   },
   /// Print each CSS window size, one `WIDTHxHEIGHT` per line.
   Sizes,
-  /// Pass when the live server resolves the View line's view: a `/?session=<id>` view names a session it knows, and
-  /// any other view answers 2xx.
+  /// Pass when the live server resolves the View line: a `/?session=<id>` view names a session the server's known
+  /// state matches, and any other view answers 2xx. With --record, a session view is judged by the sessions that record
+  /// lists, and the server is not asked.
   Resolve {
-    /// The View line's URL path, such as `/?session=<id>` or `/plans`.
+    /// The View line as a PR body writes it: `View: <URL>`, or `View (not-found): <URL>` for a session the server does
+    /// not know.
     view: String,
+    /// The live sessions record (`live-sessions.tsv`) that judges a session view in place of the live server.
+    #[arg(long, value_name = "FILE")]
+    record: Option<PathBuf>,
   },
 }
 
@@ -76,8 +81,16 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       }
       Ok(())
     }
-    ScreenshotsCommand::Resolve { view } => web_screenshots::check_view_resolves(&view, &web_screenshots::live_status)
-      .map_err(|error| CliExit::error(format!("{error:#}"))),
+    ScreenshotsCommand::Resolve { view, record } => {
+      let line = web_screenshots::ViewLine::parse(view.trim()).ok_or_else(|| {
+        CliExit::error(format!("`{view}` is not a View line: write `View: <URL>` or `View (not-found): <URL>`"))
+      })?;
+      let judged = match record {
+        Some(record) => web_screenshots::check_view_in_record(&line, &record),
+        None => web_screenshots::check_view_resolves(&line, &web_screenshots::live_status),
+      };
+      judged.map_err(|error| CliExit::error(format!("{error:#}")))
+    }
   }
 }
 

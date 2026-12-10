@@ -84,7 +84,8 @@ would alter a page reports that it needs rerouting before it edits.
 - Keep the screenshot files out of the commits.
 - The landing PR body names the approved demo on a `Demo:` line and each screenshot by file name, never by a path. The
   directory that `--evidence-dir` names holds those files. The `View:` line names the full URL (path and query) that
-  opens the changed state with real content.
+  opens the changed state with real content. A changed state that appears only for a session the live server does not
+  know is named by a `View (not-found): <URL>` line instead, and the landing then requires that session to be unknown.
 - An improve round follows `dev/improve/landing.md` Steps 5 and 9 for the screenshots' location, the PR's naming of
   them, and their delivery to the user.
 

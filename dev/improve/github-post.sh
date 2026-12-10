@@ -23,8 +23,9 @@
 # so branch updates use the REST endpoint. A merge goes through pr-merge, which
 # refuses a draft pull request, a diff a live claim newly conflicts with (dev/improve/claim-check.sh), a web page change
 # whose evidence directory fails the screenshot check, whose body lacks a full-URL View line, or whose View value
-# does not start with `/`, and carries the View lines into the squash commit message. A web page change whose View line
-# names a session that the round's live sessions record does not list is refused too (dev/improve/live-sessions.sh).
+# does not start with `/`, and carries the View lines (`View:` or `View (not-found):`) into the squash commit message. A
+# web page change whose View line names a session that the round's live sessions record does not judge as its marker
+# says is refused too (dev/improve/live-sessions.sh).
 # pr-merge also runs the main-movement gate (dev/improve/main-movement.sh) on every call before any wait, and again
 # right before the merge request: it refuses a merge when origin/main holds a commit that the head lacks and that
 # changes a file the pull request changes, with exit 77 and nothing merged.
@@ -760,14 +761,15 @@ case "$subcommand" in
         printf 'Cannot read the title of PR %s; nothing was merged.\n' "$pr_selector" >&2
         exit 2
       }
-      sed -n 's/^View:[[:space:]]*//p' "$tmp_dir/pr-body" > "$tmp_dir/views"
+      sed -n -E 's/^(View( \(not-found\))?:)[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1 \3/p' "$tmp_dir/pr-body" \
+        > "$tmp_dir/views"
       if [[ ! -s "$tmp_dir/views" ]]; then
         printf 'PR %s changes a web page, so its body must carry a `View: <URL>` line naming the full URL, path and query, that opens the changed state; nothing was merged.\n' \
           "$pr_selector" >&2
         exit 2
       fi
       while IFS= read -r view; do
-        if [[ "$view" != /* ]]; then
+        if [[ "${view#*: }" != /* ]]; then
           printf 'PR %s changes a web page, so each `View: <URL>` line naming the full URL, path and query, that opens the changed state must start with `/`; nothing was merged.\n' \
             "$pr_selector" >&2
           exit 2
@@ -775,7 +777,11 @@ case "$subcommand" in
       done < "$tmp_dir/views"
       # The View lines move to the message's end, so the squash commit carries each exactly once, as a trailer
       # block; a duplicate line would capture the live page twice at the release switch.
-      { sed '/^View:/d' "$tmp_dir/pr-body"; printf '\n'; sed 's/^/View: /' "$tmp_dir/views"; } > "$tmp_dir/merge-body"
+      {
+        sed -E '/^View( \(not-found\))?:/d' "$tmp_dir/pr-body"
+        printf '\n'
+        cat "$tmp_dir/views"
+      } > "$tmp_dir/merge-body"
       check_string title "$pr_title"
       check_text body "$tmp_dir/merge-body"
       merge_args+=(--subject "$pr_title" --body-file "$tmp_dir/merge-body")

@@ -32,6 +32,7 @@ command -v charliebot >/dev/null || { echo "preflight: charliebot is not on PATH
 [ -r "$accept" ] || { echo "preflight: accept.py $accept is not readable" >&2; exit 1; }
 charliebot usage rebuild-runs --help >/dev/null
 charliebot usage restore-runs --help >/dev/null
+charliebot usage backfill-1h --help >/dev/null
 if [ -e "$work" ]; then
   if [ ! -d "$work" ] || [ -n "$(ls -A "$work")" ]; then
     echo "preflight: work dir $work exists and is not an empty directory" >&2
@@ -47,6 +48,12 @@ expected="$work/accept-expected.txt"
 echo "== copy the ledger: the pre-rebuild copy and the copy to rebuild"
 sqlite3 "$src" ".backup '$pre'"
 sqlite3 "$src" ".backup '$rebuild'"
+
+# The 1-hour cache writes come from the transcripts still on disk, before the rebuild, as the switch does. Both copies
+# take the backfill, so the two-way comparison below sees the rebuild and nothing else.
+echo "== backfill-1h on both copies: the 1-hour cache writes the transcripts still hold"
+charliebot usage backfill-1h --ledger "$pre"
+charliebot usage backfill-1h --ledger "$rebuild"
 
 echo "== accept.py on the pre-rebuild copy: the expected figures"
 python3 -I "$accept" "$pre" | tee "$expected"

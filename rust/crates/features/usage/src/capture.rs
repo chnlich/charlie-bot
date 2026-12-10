@@ -198,8 +198,7 @@ pub fn capture_runs(
     }
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
-    run_split::retire_split_run(ledger, &path, &records)?;
-    written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
+    written += run_split::record_run_file(ledger, host, &path, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
 }

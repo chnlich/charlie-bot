@@ -21,8 +21,8 @@ pub struct RunRebuild {
 
 /// Rebuilds this host's run records from their raw logs under the current capture rules: native run rows get their
 /// token counts rewritten, and Claude Code runs the ledger counts whole are split into per-call rows. The `named` runs
-/// stay whole. Every origin is read before any row is written, so a missing, unreadable or non-adding run fails the
-/// rebuild and leaves the ledger as it was.
+/// stay whole. Every origin is read before any row is written, and both writes share one transaction, so a missing,
+/// unreadable or non-adding run fails the rebuild and leaves the ledger as it was.
 pub fn rebuild_run_records(
   ledger: &mut UsageLedger,
   host: &str,
@@ -30,9 +30,22 @@ pub fn rebuild_run_records(
   registry: &Registry,
   named: &[String],
 ) -> anyhow::Result<RunRebuild> {
-  let rewritten = rewrite_native_runs(ledger, host, config, registry)?;
-  let split = run_split::split_claude_runs(ledger, host, config, registry, named)?;
-  Ok(RunRebuild { rewritten, split })
+  ledger.conn().execute_batch("BEGIN IMMEDIATE")?;
+  let rebuilt = (|| -> anyhow::Result<RunRebuild> {
+    let rewritten = rewrite_native_runs(ledger, host, config, registry)?;
+    let split = run_split::split_claude_runs(ledger, host, config, registry, named)?;
+    Ok(RunRebuild { rewritten, split })
+  })();
+  match rebuilt {
+    Ok(rebuild) => {
+      ledger.conn().execute_batch("COMMIT")?;
+      Ok(rebuild)
+    }
+    Err(error) => {
+      ledger.conn().execute_batch("ROLLBACK")?;
+      Err(error)
+    }
+  }
 }
 
 /// Recomputes the native run records from their raw logs and rewrites the token counts of each row. The row's identity

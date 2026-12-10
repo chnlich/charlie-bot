@@ -1313,6 +1313,46 @@ fn rebuild_run_records_recomputes_a_row_from_its_raw_run_and_refuses_a_missing_o
   assert_eq!(row(&rows, "charlie-bot", "swe-2").in_fresh.int(), 3_971_522, "a failed rebuild writes nothing");
 }
 
+/// A Claude Code run whose one message holds 30 input tokens while its result says 31.
+const CLAUDE_MISMATCH: &str = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 30, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 4}}}
+{"type": "result", "usage": {"input_tokens": 31, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 4}}
+"#;
+
+/// A rebuild that meets a Claude Code run which does not add up writes no row, not even the native row it would
+/// rewrite first. The mismatched run is kept whole at capture, so the ledger holds it, then its mark is removed.
+#[test]
+fn a_rebuild_that_meets_a_run_that_does_not_add_up_writes_no_row() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("devin-swe2", "devin", "vendor/swe-2"));
+  write_run(&home, "s1", "r1", "devin-swe2", Some("vendor/swe-2"), None, DEVIN_RUN);
+  write_run(
+    &home,
+    "s1",
+    "r2",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_MISMATCH.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  mark_keep_whole(&ledger, &["r2".to_string()]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  let stale = Connection::open(&ledger_path).unwrap();
+  stale.execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", []).unwrap();
+  stale.execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r2'", []).unwrap();
+  drop(stale);
+
+  let error = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap_err();
+  assert!(format!("{error:#}").contains("run r2 does not split"), "{error:#}");
+  let conn = Connection::open(&ledger_path).unwrap();
+  let in_fresh: i64 =
+    conn.query_row("SELECT in_fresh FROM usage WHERE record_id = 'run:r1'", [], |row| row.get(0)).unwrap();
+  assert_eq!(in_fresh, 3_971_522, "the native row is not rewritten when the rebuild fails");
+  assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2"]);
+}
+
 // Result snapshots from the same Antigravity conversation, in run order: fresh input, cache read, output.
 const CONVERSATION_SNAPSHOTS: [[i64; 3]; 21] = [
   [54025, 301170, 10227],

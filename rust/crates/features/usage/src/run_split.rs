@@ -138,12 +138,35 @@ pub(crate) fn claude_call_records(
   claude_run_records(&keep, path, &whole, metadata, backend, config, registry)
 }
 
-/// Retires the whole `run:` row of a run that the capture now records as per-call rows, so the calls replace it.
-pub(crate) fn retire_split_run(ledger: &UsageLedger, path: &Path, records: &[StoredRecord]) -> anyhow::Result<()> {
-  if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
-    retire_whole_run(ledger.conn(), run_id(path)?, &clock_stamp())?;
+/// Writes one run file's records. A whole `run:` row that the records replace is retired in the same savepoint as
+/// their writes, so its backup and its per-call rows commit or roll back together.
+pub(crate) fn record_run_file(
+  ledger: &mut UsageLedger,
+  host: &str,
+  path: &Path,
+  path_text: &str,
+  sig: &str,
+  records: &[StoredRecord],
+  captured_at: &str,
+) -> anyhow::Result<usize> {
+  ledger.conn().execute_batch("SAVEPOINT retire_run")?;
+  let result = (|| -> anyhow::Result<usize> {
+    if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
+      retire_whole_run(ledger.conn(), run_id(path)?, captured_at)?;
+    }
+    ledger.record_stored_file(host, path_text, sig, records, captured_at)
+  })();
+  match result {
+    Ok(written) => {
+      ledger.conn().execute_batch("RELEASE retire_run")?;
+      Ok(written)
+    }
+    Err(error) => {
+      ledger.conn().execute_batch("ROLLBACK TO retire_run")?;
+      ledger.conn().execute_batch("RELEASE retire_run")?;
+      Err(error)
+    }
   }
-  Ok(())
 }
 
 /// Replaces a whole `run:` row with the rows it held: its usage row goes first, so the aggregate trigger subtracts it
@@ -198,8 +221,8 @@ pub struct SplitReport {
 }
 
 /// Rebuilds the per-call rows of every Claude Code run the ledger counts whole. Every run is read and checked before
-/// the ledger is written: a run that does not add up fails the whole rebuild, which names each such run and leaves the
-/// ledger unchanged. The writes happen in one transaction.
+/// the ledger is written: a run that does not add up fails the whole rebuild, which names each such run. The caller
+/// holds the transaction the writes join.
 pub fn split_claude_runs(
   ledger: &UsageLedger,
   host: &str,
@@ -234,24 +257,15 @@ pub fn split_claude_runs(
     }
   }
   if !errors.is_empty() {
-    bail!("{} run(s) do not split; the ledger is unchanged:\n{}", errors.len(), errors.join("\n"));
+    bail!("{} run(s) do not split:\n{}", errors.len(), errors.join("\n"));
   }
   let stamp = clock_stamp();
   let conn = ledger.conn();
-  conn.execute_batch("BEGIN IMMEDIATE")?;
-  let written = (|| -> anyhow::Result<()> {
-    mark_keep_whole_at(conn, named, &stamp)?;
-    for (run, origin, records) in &replacements {
-      retire_whole_run(conn, run, &stamp)?;
-      ledger.write_records(host, origin, records, &stamp)?;
-    }
-    Ok(())
-  })();
-  if let Err(error) = written {
-    conn.execute_batch("ROLLBACK")?;
-    return Err(error);
+  mark_keep_whole_at(conn, named, &stamp)?;
+  for (run, origin, records) in &replacements {
+    retire_whole_run(conn, run, &stamp)?;
+    ledger.write_records(host, origin, records, &stamp)?;
   }
-  conn.execute_batch("COMMIT")?;
   Ok(SplitReport {
     split: replacements.into_iter().map(|(run, _, _)| run).collect(),
     kept_named: named.to_vec(),

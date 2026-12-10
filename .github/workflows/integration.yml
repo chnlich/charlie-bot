@@ -107,6 +107,16 @@ jobs:
             systemd-run --user --scope --quiet --collect -- \
             node ../dev/integration-selection/run-rust.mjs
 
+      # The test step is skipped when the selection names no Rust test, so the upload waits for the filter too.
+      - name: Upload JUnit report
+        if: always() && steps.selection.outputs.rust_filter != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-integration-junit
+          path: rust/target/nextest/integration/junit.xml
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Check for leaked script-test processes
         if: always()
         run: dev/check-leaked-script-test-processes.sh
@@ -151,6 +161,11 @@ jobs:
           chrome=$(command -v google-chrome)
           echo "path=$chrome" >> "$GITHUB_OUTPUT"
 
+      # The node --test runs below write their JUnit reports here; the job's last step uploads them.
+      - name: Create the node test report directory
+        if: steps.selection.outputs.node_files != ''
+        run: mkdir -p "$RUNNER_TEMP/node-junit"
+
       - name: Run selected node integration tests
         if: steps.selection.outputs.node_files != ''
         env:
@@ -158,7 +173,10 @@ jobs:
           CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
         run: |
           read -r -a files <<< "$NODE_INTEGRATION_FILES"
-          timeout 780 node --test "${files[@]}"
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/selected.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            "${files[@]}"
 
       # The poor-network suites that drive Chrome are not integration files, so the selection does not name them. Each
       # stops at load when POOR_NETWORK_CHROME names no binary, so the step ends at once and does not hang.
@@ -166,7 +184,11 @@ jobs:
         if: steps.selection.outputs.node_files != ''
         env:
           POOR_NETWORK_CHROME: ${{ steps.chrome.outputs.path }}
-        run: timeout 780 node --test dev/poor-network/open.test.mjs dev/poor-network/scenarios.test.mjs
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/poor-network-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/poor-network/open.test.mjs dev/poor-network/scenarios.test.mjs
 
       # foryou and tabs drive no browser, and their tests run over the 0.1 s unit gate, so they run here. step-gate also
       # drives no browser. Its name does not end in .integration.test.mjs, so the selection does not name it, and no
@@ -174,14 +196,20 @@ jobs:
       - name: Run poor-network suites without a browser
         if: steps.selection.outputs.node_files != ''
         run: |
-          timeout 780 node --test dev/poor-network/foryou.test.mjs dev/poor-network/tabs.test.mjs \
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/poor-network-no-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/poor-network/foryou.test.mjs dev/poor-network/tabs.test.mjs \
             dev/poor-network/step-gate.test.mjs
 
       # The kit's suites that drive no browser run over the 0.1 s unit gate, so they run here, as foryou and tabs do.
       - name: Run dev/improve suites without a browser
         if: steps.selection.outputs.node_files != ''
         run: |
-          timeout 780 node --test dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/improve-no-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
             dev/improve/side-outside-round.test.mjs dev/improve/ux-click-target.test.mjs \
             dev/improve/page-load/page-load.test.mjs dev/improve/page-load/perf-side.test.mjs
 
@@ -211,4 +239,17 @@ jobs:
       # The browser files stop at load without IMPROVE_BROWSER, so a run without the pinned Chrome fails here by name.
       - name: Run the dev/improve browser suites
         if: steps.selection.outputs.node_files != ''
-        run: timeout 780 node --test dev/improve/ux-input-profile-browser.test.mjs dev/improve/ux-shot-browser.test.mjs
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/improve-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/improve/ux-input-profile-browser.test.mjs dev/improve/ux-shot-browser.test.mjs
+
+      - name: Upload JUnit reports
+        if: always() && steps.selection.outputs.node_files != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-integration-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error

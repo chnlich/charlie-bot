@@ -5,9 +5,10 @@
 //! the type sits in the foundation both sides already depend on. `UtcDateTime::parse` reads the form the store writes,
 //! and `instant_of_stamp` reads the wider ISO 8601 grammar a session file may carry.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use time::error::Parse;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
@@ -24,17 +25,17 @@ impl UtcDateTime {
   }
 
   /// Parse an ISO 8601 datetime; treat an offset-less value as UTC.
-  pub fn parse(value: &str) -> Result<Self, time::error::Parse> {
+  pub fn parse(value: &str) -> Result<Self, Parse> {
     let normalized = value.replace(' ', "T");
     let time_part = normalized.split_once('T').map_or("", |(_, time)| time);
     let has_offset = time_part.contains('+') || time_part.contains('-');
     let with_utc = if normalized.ends_with('Z') || has_offset { normalized } else { format!("{normalized}Z") };
-    OffsetDateTime::parse(&with_utc, &Rfc3339).map(|datetime| Self(datetime.to_offset(time::UtcOffset::UTC)))
+    OffsetDateTime::parse(&with_utc, &Rfc3339).map(|datetime| Self(datetime.to_offset(UtcOffset::UTC)))
   }
 
   /// Render the UTC datetime with microsecond precision.
   pub fn to_str(self) -> String {
-    let value = self.0.to_offset(time::UtcOffset::UTC);
+    let value = self.0.to_offset(UtcOffset::UTC);
     let base = format!(
       "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
       value.year(),
@@ -62,7 +63,7 @@ impl UtcDateTime {
 impl From<OffsetDateTime> for UtcDateTime {
   /// Wrap one instant, normalized to UTC as the stored form is.
   fn from(value: OffsetDateTime) -> Self {
-    Self(value.to_offset(time::UtcOffset::UTC))
+    Self(value.to_offset(UtcOffset::UTC))
   }
 }
 
@@ -85,8 +86,8 @@ impl<'de> Deserialize<'de> for UtcDateTime {
   }
 }
 
-impl fmt::Display for UtcDateTime {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for UtcDateTime {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.write_str(&self.to_str())
   }
 }

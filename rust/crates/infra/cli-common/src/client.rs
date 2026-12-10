@@ -6,7 +6,8 @@
 //! Otherwise the CLI reports `outcome_unknown`. An explicit server rejection (status >= 400) carries the
 //! response's `detail`, the version-skew `hint`, and the command's status-to-exit-code mapping.
 
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::headers::CONTENT_TYPE;
@@ -29,20 +30,20 @@ pub trait Clock {
 
 /// The process clock: a monotonic instant and a real thread sleep.
 pub struct WallClock {
-  start: std::sync::OnceLock<std::time::Instant>,
+  start: OnceLock<Instant>,
 }
 
 impl WallClock {
   /// The process clock with no start yet. The first read anchors the scale.
   fn new() -> Self {
-    Self { start: std::sync::OnceLock::new() }
+    Self { start: OnceLock::new() }
   }
 }
 
 impl Clock for WallClock {
   fn now(&self) -> f64 {
     // The first read anchors the scale. The loop only ever reads differences.
-    self.start.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    self.start.get_or_init(Instant::now).elapsed().as_secs_f64()
   }
 
   fn sleep(&mut self, seconds: f64) {

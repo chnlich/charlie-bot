@@ -184,7 +184,8 @@
       this.forYouPanelSlots = new Map();
       // The For-you rows before the first screen (the bootstrap's older_for_you), oldest first. They sit outside
       // `entries`: Everything projects the store alone, so these rows never show there. For you shows them above the
-      // store's rows until an older page brings the same message into the store (prependMessages).
+      // store's rows until an older page brings the same message into the store (prependMessages). A head reply
+      // carries its round end as a separator row after it, so its round's button group pairs as the store's do.
       this.forYouHead = [];
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;
@@ -1323,7 +1324,7 @@
         if (forYouRules.isWorker()) children.push(forYouRules.summaryCard());
         else children.push(this.forYouEmptyNode());
       }
-      const roundEnds = forYouRules.roundButtonRows(this.entries);
+      const roundEnds = forYouRules.roundButtonRows(this.forYouHead.concat(this.entries));
       for (const entry of shown) {
         children.push(this.forYouEntryNode(entry));
         const roundEnd = roundEnds.get(entry);

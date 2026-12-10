@@ -17,7 +17,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var UI_CLASS = GLOBAL_PREFIX + '-ui';
     var HIDE_DELAY_MS = 300;
     var TRIGGER_SIZE = 34;
-    // The strip the body leaves at its right edge for the comment trigger, which sits in it, never over text.
+    // The strip the body leaves at its right edge on a device that hovers, for the comment trigger, which sits in it
+    // and appears only on hover. A touch device keeps the full width.
     var TRIGGER_STRIP = 40;
     // The rail: where every control of the layer sits. A window at least RAIL_SIDE_MIN_WIDTH wide gives it a
     // right-hand column of RAIL_WIDTH; a narrower one gives it the bottom strip.
@@ -703,6 +704,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // The trigger is centred in the strip the body leaves at its right edge, level with the top of its block.
     // The strip is outside the body's box, so the trigger covers no page content.
     function positionTrigger(block) {
+      // A device that does not hover has no strip for the trigger, so it shows none there.
+      if (!deviceHovers()) return;
       var btn = ensureTrigger();
       var rect = block.getBoundingClientRect();
       var page = document.body.getBoundingClientRect();
@@ -1373,6 +1376,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return window.innerWidth >= RAIL_SIDE_MIN_WIDTH;
     }
 
+    // Whether the device hovers, by the form the served app's other hover checks use (session-menus.js).
+    function deviceHovers() {
+      return window.matchMedia('(hover: hover)').matches;
+    }
+
     // Places the rail for the window: its side class, the body's margins, and the gutter's column. Runs before the
     // cards are built, because a card's height depends on its width.
     function placeRail() {
@@ -1380,7 +1388,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       dock.classList.toggle(GLOBAL_PREFIX + '-dock-side', side);
       dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
       document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
-      placeBodyMargins((side ? RAIL_WIDTH : 0) + TRIGGER_STRIP);
+      placeBodyMargins((side ? RAIL_WIDTH : 0) + (deviceHovers() ? TRIGGER_STRIP : 0));
       if (side) {
         gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';

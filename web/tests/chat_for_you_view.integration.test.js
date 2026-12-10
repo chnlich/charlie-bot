@@ -1098,6 +1098,26 @@ test('older For-you rows show above the store rows and stay out of Everything', 
   assert.deepEqual(rowsOf(rig.root), rowsOf(plain.root), 'Everything shows the store alone');
 });
 
+// The bootstrap sends an older reply with the separator that closes its round. The reply draws its round's button group
+// at first load, from the head alone, and the separator itself shows no row.
+test('an older head reply carries its round end, and its button group draws at first load', () => {
+  const head = [
+    eMsg('user', 'h1', 'older question'),
+    eMsg('web_reply', 'hr1', 'older reply'),
+    eMsg('separator', 'hs1', '', {thinking_seconds: 4, event_index: 701}),
+  ];
+  const rig = forYouRig(fixture(), {forYouHead: head});
+  assert.deepEqual(rowsOf(rig.root), ['user', 'web_reply', ...FIXTURE_ROWS]);
+
+  const group = roundGroupFor(rig.root, 701);
+  assert.ok(group, 'the older reply draws its round group at first load');
+  assert.equal(replyOfGroup(group).dataset.messageId, 'hr1', 'the group rides the older reply');
+  assert.equal(buttonsOf(group).length, 5);
+  const plain = forYouRig(fixture());
+  assert.equal(rig.root.querySelectorAll('.round-buttons').length,
+    plain.root.querySelectorAll('.round-buttons').length + 1, 'the head round adds one group');
+});
+
 // A stored first screen from before older_for_you carries no field, and the page passes the field as undefined. The view
 // paints the rows the copy holds, the same as an empty head.
 test('a copy with no older_for_you field paints the rows it holds, as an empty head', () => {

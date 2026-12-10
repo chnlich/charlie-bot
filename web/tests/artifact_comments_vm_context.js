@@ -35,6 +35,11 @@ function loadArtifactCommentsContext(opts = {}) {
     getComputedStyle(el) {
       return {display: el.display || 'block'};
     },
+    // The one media query the layer reads is the hover check. A device hovers unless a test names a touch device.
+    matchMedia(query) {
+      if (query !== '(hover: hover)') throw new Error(`the harness has no answer for the media query ${query}`);
+      return {matches: opts.hover !== false, media: query};
+    },
   };
   // Every tray refresh reflows the rail on the next frame. A synchronous frame keeps that callback on the same tick
   // as the triggering call.

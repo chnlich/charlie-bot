@@ -17,6 +17,7 @@ use fancy_regex::Regex;
 use serde::Serialize;
 
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
+use crate::fork_question;
 use crate::fork_resolved;
 use crate::height_report;
 use crate::page_dom::{Child, Element, descendants, element_text, find, parse_dom};
@@ -1067,6 +1068,9 @@ fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
         false,
         format!("fork #{index} (section {section}) has {} option line outside folds (2 required)", lines.len()),
       ));
+    }
+    for detail in fork_question::one_question_breaks(&context.nodes, fork, &lines) {
+      failures.push(outcome(FORK_OPTIONS, false, format!("fork #{index} (section {section}) {detail}")));
     }
     if let Some(&recommendation) = find(&context.nodes, fork, "p", &["rec"]).first() {
       let text = str_methods::collapse_whitespace(&element_text(&context.nodes, recommendation));
@@ -2137,12 +2141,21 @@ mod tests {
       let chrome_text = chrome.to_string_lossy().into_owned();
       let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_root()).unwrap();
       // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state and head-text
-      // assertions, so those outcomes have no recorded counterpart.
+      // assertions, so they have no recorded counterpart. Both sides skip style-verbatim: the fixture's style is old.
       let mut actual = outcomes
         .iter()
         .filter(|outcome| {
-          ![FORK_COUNTS, FORK_OPTIONS, FORK_DEMOS, SCHEMA_DROPPED, NON_GOALS_LINE, ADDED_STATE, HEAD_TEXT]
-            .contains(&outcome.name.as_str())
+          ![
+            FORK_COUNTS,
+            FORK_OPTIONS,
+            FORK_DEMOS,
+            SCHEMA_DROPPED,
+            NON_GOALS_LINE,
+            ADDED_STATE,
+            HEAD_TEXT,
+            STYLE_VERBATIM,
+          ]
+          .contains(&outcome.name.as_str())
         })
         .map(outcome_value)
         .collect::<Vec<_>>();
@@ -2150,6 +2163,7 @@ mod tests {
         compare_height_only(outcome);
       }
       let mut expected: Vec<Value> = serde_json::from_value(case["outcomes"].clone()).unwrap();
+      expected.retain(|outcome| outcome["name"].as_str() != Some(STYLE_VERBATIM));
       for outcome in &mut expected {
         let detail = outcome["detail"].as_str().expect("each outcome has detail");
         outcome["detail"] =
@@ -2459,7 +2473,13 @@ mod tests {
     let body = ONE_VISIBLE_OPTION_AND_ONE_IN_A_PLAIN_DETAILS.replacen("<details>", "<details open>", 1);
     let page = fork_page("Ship the fix.", &body);
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
-    assert!(outcomes[0].passed, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 1, "{outcomes:#?}");
+    assert!(!outcomes[0].passed);
+    assert!(
+      outcomes[0].detail.ends_with("has option lines in 2 lists (1 and 1 lines); one fork holds one question"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   /// A plan page whose open fork holds `body` and sits inside a `details` opened with the `details_start` tag.

@@ -179,7 +179,9 @@ async function withPlanPage(check, {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
-    chrome = await launchChrome(profileDir, null);
+    // The desktop input profile: the page reads a hovering pointer, as a desktop window does at every width here.
+    const {INPUT_BROWSER_ARGS} = await import('../../dev/improve/ux-input-profile.mjs');
+    chrome = await launchChrome(profileDir, null, INPUT_BROWSER_ARGS);
     const page = await openPage(chrome.cdp, `${base}${url}`, viewport, ready);
     await check(inFrame ? inPanelFrame(page) : page, sent);
   } finally {

@@ -35,6 +35,7 @@ function loadArtifactCommentsScript(pathname, framed = false, opts = {}) {
     pathname,
     hash: opts.hash,
     innerWidth: opts.innerWidth,
+    hover: opts.hover,
     setTimeout: opts.setTimeout,
     clearTimeout: opts.clearTimeout,
     framed,
@@ -940,6 +941,41 @@ test('a narrow window moves the page left only by the part that the right strip 
   assert.equal(documentElement.style['--cbc-body-ml'], '0px',
     'the page moves left by its free margin (82 px) and no further');
   assert.equal(documentElement.style['--cbc-body-mr'], '360px', 'the strip keeps its full width');
+});
+
+// The strip holds the comment trigger, which appears only on hover. A touch device reserves none, so its page keeps
+// the full width; a device that hovers keeps the strip.
+test('a touch device gives the page its full width, and a hovering device keeps the trigger strip', async () => {
+  const touchBlock = makeBlock('touch section');
+  touchBlock.getBoundingClientRect = () => ({left: 0, top: 200, right: 375, bottom: 250, width: 375, height: 50});
+  const touch = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [touchBlock],
+    innerWidth: 411,
+    hover: false,
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  touch.body.getBoundingClientRect = () => ({left: 0, top: 0, right: 411, bottom: 700, width: 411, height: 700});
+  fireResize(touch.listeners);
+  await flushPromises(3);
+  assert.equal(touch.documentElement.style['--cbc-body-mr'], '0px', 'a touch device reserves no strip');
+  const touchMouseover = touch.listeners.find((l) => l.target === 'document' && l.type === 'mouseover').handler;
+  touchMouseover({target: touchBlock});
+  const touchTrigger = findChildByClass(touch.body, '__cbc-trigger');
+  assert.ok(!touchTrigger || touchTrigger.style.display !== 'flex', 'a touch device shows no trigger');
+
+  const hoverBlock = makeBlock('hover section');
+  hoverBlock.getBoundingClientRect = () => ({left: 0, top: 200, right: 375, bottom: 250, width: 375, height: 50});
+  const hover = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [hoverBlock],
+    innerWidth: 411,
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  hover.body.getBoundingClientRect = () => ({left: 0, top: 0, right: 411, bottom: 700, width: 411, height: 700});
+  fireResize(hover.listeners);
+  await flushPromises(3);
+  assert.equal(hover.documentElement.style['--cbc-body-mr'], '40px', 'a hovering device keeps the 40 px strip');
 });
 
 test('the comment trigger sits in the strip beside the page, level with its block', () => {

@@ -102,9 +102,10 @@ function items(entries) {
 }
 
 // The round-end message whose button group each completed round's last reply
-// carries in its bubble, keyed by the reply's store entry. A round still
-// running has no end event, so its reply carries no group. A run-end round is
-// nobody's to rate or explain, so its reply carries none either.
+// carries in its bubble, keyed by the reply's entry. The entries are the head
+// rows followed by the store's rows, in order. A round still running has no
+// end event, so its reply carries no group. A run-end round is nobody's to
+// rate or explain, so its reply carries none either.
 function roundButtonRows(entries) {
   const rows = new Map();
   if (isWorker()) return rows;

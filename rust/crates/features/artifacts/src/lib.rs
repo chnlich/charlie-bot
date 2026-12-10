@@ -9,6 +9,7 @@ mod assertion_outcome;
 mod assertion_run;
 pub mod cli;
 mod entry;
+mod fork_question;
 mod fork_resolved;
 mod headless_render;
 mod height_report;

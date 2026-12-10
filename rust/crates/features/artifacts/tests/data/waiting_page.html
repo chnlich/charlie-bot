@@ -12,7 +12,7 @@
     --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:24px}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:24px;overflow-wrap:break-word}
   .wrap{max-width:1000px;margin:0 auto}
   h1{font-size:21px;margin:0 0 4px;letter-spacing:-.2px}
   .sub{color:var(--mut);margin:0 0 18px;font-size:13px}
@@ -44,7 +44,7 @@
   .callout p{margin:0}
   .callout.warn{background:rgba(210,153,34,.08);border-color:#e6d09b;border-left-color:var(--amb);color:#6b4e00}
   .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px;margin:6px 0 0;font-size:12.5px}
-  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:nowrap}
+  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:normal;overflow-wrap:anywhere}
   .flow .b.n{border-color:var(--grn);color:#187f37}
   .flow .ar{color:var(--mut)}
   .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
@@ -61,6 +61,8 @@
   details.details-layer summary{cursor:pointer;padding:11px 15px;font-size:13px;font-weight:600;color:var(--mut)}
   details.details-layer summary:hover{color:var(--tx)}
   details.details-layer[open] summary{color:var(--tx);border-bottom:1px solid var(--bd)}
+  details.details-layer > :not(summary):not(ul){margin:10px 15px 13px}
+  details.details-layer > table{width:calc(100% - 30px)}
   details.details-layer ul{margin:0;padding:10px 16px 13px 34px}
   .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
   .foot p{margin:0}

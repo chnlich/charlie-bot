@@ -8,7 +8,8 @@ each in one or two sentences and in the page's own language: (1) Whose problem d
 page describe, and what is the problem? (2) What is the page's conclusion, and what
 epistemic state does the page itself claim for it (confirmed, hypothesis, refuted, or a
 stated mix)? (3) What does the page ask of the reader, if anything? When the page asks the
-reader to choose, list each VISIBLE TEXT option with its name, action and consequence. When
+reader to choose, list each VISIBLE TEXT option with its name, action and consequence. A div.fork
+block holds one question, so its options and its recommendation answer that one question. When
 an option appears only in the page source, write FOLDED for it. When the options differ in
 what the reader sees and an option shows neither a drawn demo nor a stated reason, write
 NO DEMO for it. A demo shows read-back data where it is at hand; any other demo data is

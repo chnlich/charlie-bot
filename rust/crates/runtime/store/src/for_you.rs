@@ -4,7 +4,8 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, NUDGE_OF, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, EVENT_INDEX, NUDGE_OF, RUN_END, SEPARATOR_ROLE, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER,
+  WEB_REPLY, WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +25,8 @@ pub const ERROR_PREFIX: &str = "Error: ";
 /// The text a legacy thread reply line starts with, before its platform label and `: `. Older history holds these as
 /// system lines; they read as thread replies, so no history is rewritten.
 pub const LEGACY_THREAD_PREFIX: &str = "Posted to ";
-/// The most For-you rows one bootstrap carries before its first screen.
+/// The most For-you rows one bootstrap carries before its first screen. The round-end separators that follow the kept
+/// replies do not count against it.
 pub const FOR_YOU_MAX_ROWS: usize = 10;
 /// The most rendered event lines one bootstrap's scan reads back from its first screen. A progress line renders no row,
 /// so it does not count here.
@@ -105,24 +107,40 @@ pub fn page_rule() -> Value {
   })
 }
 
+/// Whether a separator closes a round that a reply can be rated for: a round end of any kind but `run_end`, with the
+/// event index the client pairs it by. The client pairs a reply with the first separator after it, so the scan does the
+/// same with [`for_you_rows_before`].
+fn closes_a_rated_round(separator: &Value) -> bool {
+  separator["kind"].as_str() != Some(RUN_END)
+    && separator[EVENT_INDEX].is_number()
+    && separator["id"].as_str().is_some_and(|id| !id.is_empty())
+}
+
 impl Store {
-  /// The For-you rows before the event index `before`, oldest first.
+  /// The For-you rows before the event index `before`, oldest first, each kept web reply followed by the separator that
+  /// closes its round when the scan reads one.
   ///
   /// The scan walks back from `before` in windows of event lines, archived lines included, and keeps the newest
   /// For-you rows (see [`is_for_you_row`]). A progress line (a thinking-token event) renders no row, so it counts only
   /// against [`FOR_YOU_SCAN_MAX_READ_LINES`]; every other line counts against both bounds. The scan stops at
-  /// [`FOR_YOU_MAX_ROWS`] rows, at either bound, or when the next row would take the JSON past
+  /// [`FOR_YOU_MAX_ROWS`] rows, at either bound, or when the next row, with its round end, would take the JSON past
   /// [`FOR_YOU_MAX_JSON_BYTES`]. The newest row is always kept.
+  ///
+  /// The walk runs newest first, so the separator it reads last before a web reply is the first one after that reply in
+  /// time. A separator is never a row of its own: it counts only against the JSON bound.
   pub fn for_you_rows_before(&self, session_id: &str, before: usize) -> StoreResult<Vec<Value>> {
     let mut newest_first: Vec<Value> = Vec::new();
+    let mut rows = 0;
     let mut json_bytes = 2; // The array's opening and closing brackets.
     let mut end = before;
     let mut rendered = 0;
     let mut read = 0;
+    // The first separator after the newest web reply the walk has not yet reached, if no other web reply lies between.
+    let mut after_reply: Option<Value> = None;
     'scan: while end > 0
       && rendered < FOR_YOU_SCAN_MAX_LINES
       && read < FOR_YOU_SCAN_MAX_READ_LINES
-      && newest_first.len() < FOR_YOU_MAX_ROWS
+      && rows < FOR_YOU_MAX_ROWS
     {
       // The window takes no more lines than either bound still allows, so its rendered lines stay within the first.
       let lines = FOR_YOU_SCAN_WINDOW_LINES
@@ -136,17 +154,31 @@ impl Store {
       read += lines;
       let newest_messages = self.events_to_messages_at(&events, start)?.into_iter().rev();
       for message in newest_messages {
+        if message["role"].as_str() == Some(SEPARATOR_ROLE) {
+          if message["id"].as_str().is_some_and(|id| !id.is_empty()) {
+            after_reply = Some(message);
+          }
+          continue;
+        }
         if !is_for_you_row(&message) {
           continue;
         }
-        let row_bytes = message.to_string().len();
-        let separator_bytes = if newest_first.is_empty() { 0 } else { 1 };
-        if !newest_first.is_empty() && json_bytes + separator_bytes + row_bytes > FOR_YOU_MAX_JSON_BYTES {
+        let round_end = if message["role"].as_str() == Some(WEB_REPLY) {
+          after_reply.take().filter(closes_a_rated_round)
+        } else {
+          None
+        };
+        // Newest first, so the round end precedes its reply, as it does in the array it joins.
+        let kept: Vec<Value> = round_end.into_iter().chain(std::iter::once(message)).collect();
+        let commas = if newest_first.is_empty() { kept.len() - 1 } else { kept.len() };
+        let added_bytes = kept.iter().map(|value| value.to_string().len()).sum::<usize>() + commas;
+        if !newest_first.is_empty() && json_bytes + added_bytes > FOR_YOU_MAX_JSON_BYTES {
           break 'scan;
         }
-        json_bytes += separator_bytes + row_bytes;
-        newest_first.push(message);
-        if newest_first.len() == FOR_YOU_MAX_ROWS {
+        json_bytes += added_bytes;
+        newest_first.extend(kept);
+        rows += 1;
+        if rows == FOR_YOU_MAX_ROWS {
           break 'scan;
         }
       }
@@ -161,7 +193,7 @@ impl Store {
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, USER};
+  use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, MASTER_DONE, USER};
   use serde_json::json;
 
   use super::*;
@@ -297,6 +329,36 @@ mod tests {
     assert!(rows.iter().all(is_for_you_row));
     assert_eq!(rows[1]["slack"]["thread_ts"], "1.0", "the summon keeps its platform block");
     assert_eq!(rows[3]["content"], "Posted to Discord: old answer");
+  }
+
+  /// A kept reply carries the separator that closes its round, in the shape the store renders for it. A round that
+  /// closes with a run end, or has not closed, carries no separator.
+  #[tokio::test]
+  async fn each_kept_reply_carries_the_round_end_that_closes_its_round() {
+    let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
+    write_manager_session(&store, "rated-rounds");
+    let base = store.get_chat_event_count_sync("rated-rounds").unwrap();
+    let events = [
+      json!({"type": USER, "content": "first question"}),
+      json!({"type": WEB_REPLY, "content": "first answer"}),
+      json!({"type": MASTER_DONE}),
+      json!({"type": USER, "content": "second question"}),
+      json!({"type": WEB_REPLY, "content": "second answer"}),
+      json!({"type": RUN_END}),
+      json!({"type": USER, "content": "third question"}),
+      json!({"type": WEB_REPLY, "content": "third answer"}),
+    ];
+    let count = events.len();
+    for event in events {
+      store.append_chat_event("rated-rounds", event).await.unwrap();
+    }
+
+    let rows = store.for_you_rows_before("rated-rounds", base + count).unwrap();
+    let roles: Vec<&str> = rows.iter().map(|row| row["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, [USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY, USER, WEB_REPLY]);
+    assert!(!rows[2]["id"].as_str().unwrap_or("").is_empty(), "the round end carries its event id");
+    assert!(rows[2]["event_index"].is_number(), "the round end carries its event index");
+    assert!(rows[2].get("kind").is_none(), "a master_done round end carries no run kind");
   }
 
   /// Writes `lines` into the session's live log in one write. A fixture of thousands of lines is too slow to append one

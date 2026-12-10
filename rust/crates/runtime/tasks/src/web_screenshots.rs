@@ -634,7 +634,7 @@ mod tests {
   #[test]
   fn a_view_that_names_no_session_is_refused_without_a_probe() {
     let probe_refused = |path: &str| -> anyhow::Result<u16> { bail!("the view was probed at {path}") };
-    for view in ["View: /?session=", "View: /?session=a/../b"] {
+    for view in ["View: /?session=", "View: /?session", "View: /?session=a/../b"] {
       let refusal = check_view_resolves(&line(view), &probe_refused).unwrap_err().to_string();
       assert!(refusal.contains("is not a session id"), "{refusal}");
     }

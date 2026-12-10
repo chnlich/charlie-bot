@@ -761,7 +761,7 @@ case "$subcommand" in
         printf 'Cannot read the title of PR %s; nothing was merged.\n' "$pr_selector" >&2
         exit 2
       }
-      sed -n -E 's/^(View( \(not-found\))?:)[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1 \3/p' "$tmp_dir/pr-body" \
+      sed -n -E 's/^(View( \(not-found\))?:)[[:space:]]*(.*[^[:space:]]|)[[:space:]]*$/\1 \3/p' "$tmp_dir/pr-body" \
         > "$tmp_dir/views"
       if [[ ! -s "$tmp_dir/views" ]]; then
         printf 'PR %s changes a web page, so its body must carry a `View: <URL>` line naming the full URL, path and query, that opens the changed state; nothing was merged.\n' \

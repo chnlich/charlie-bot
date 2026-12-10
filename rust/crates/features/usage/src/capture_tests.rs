@@ -2589,6 +2589,28 @@ fn a_claude_code_run_without_a_transcript_captures_one_row_per_call() {
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
 }
 
+/// A run of a model other than Claude, which a Claude Code backend routes, keeps its row whole even when its per-call
+/// counts do not add up to its result. The split covers the Claude models, so the capture does not fail on this run.
+#[test]
+fn a_non_claude_run_routed_by_claude_code_stays_whole_and_its_mismatch_does_not_fail_a_capture() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/deepseek-flash"),
+    Some("native-1"),
+    CLAUDE_MISMATCH.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["run:r1"]);
+}
+
 /// A run marked to stay whole is one `run:` row through a capture. Once its mark is removed, a rebuild splits it.
 #[test]
 fn a_run_kept_whole_stays_one_row_until_its_mark_is_removed_and_a_rebuild_splits_it() {

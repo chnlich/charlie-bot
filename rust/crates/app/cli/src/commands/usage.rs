@@ -47,6 +47,7 @@ enum UsageVerb {
     ledger: Option<PathBuf>,
   },
   /// Fill the 1-hour cache-write split of Claude transcript rows from their transcripts
+  #[command(name = "backfill-1h")]
   Backfill1h {
     /// The ledger to fill; defaults to the profile home's usage/ledger.sqlite3
     #[arg(long)]

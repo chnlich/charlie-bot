@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use reqwest::Client;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::wire::{Method, TransportError, WireRequest, WireResponse};
@@ -19,7 +20,7 @@ pub fn send_http(request: &WireRequest) -> Result<WireResponse, TransportError> 
 
 async fn send_async(request: &WireRequest) -> Result<WireResponse, TransportError> {
   ensure_crypto_provider();
-  let client = reqwest::Client::builder()
+  let client = Client::builder()
     // The base URL is the config-owned internal server on loopback, so the proxy environment
     // does not apply.
     .no_proxy()

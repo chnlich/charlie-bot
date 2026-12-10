@@ -2,7 +2,7 @@
 //! CLI's remote launcher each open their own connection, so no process depends on a master that another one owns.
 
 use std::fs::DirBuilder;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -41,7 +41,7 @@ pub fn ensure_control_dir(dir: &Path) -> io::Result<()> {
   }
   match DirBuilder::new().mode(0o700).create(dir) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+    Err(error) if error.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
     Err(error) => Err(error),
   }
 }

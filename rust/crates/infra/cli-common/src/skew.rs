@@ -1,8 +1,9 @@
 //! The version-skew hint: compare the running server's SHA with the repo's, and tell the caller to restart.
 
 use charliebot_core::git;
-use charliebot_core::repo_root;
+use charliebot_core::repo_root::{self, RepoRoot};
 use charliebot_core::text_repr::string_field;
+use serde_json::Value;
 
 use crate::timeouts;
 use crate::wire::{Method, TransportError, WireRequest, WireResponse};
@@ -66,7 +67,7 @@ fn best_effort_server_version(
   if response.status >= 400 {
     return (None, None);
   }
-  match serde_json::from_slice::<serde_json::Value>(&response.body) {
+  match serde_json::from_slice::<Value>(&response.body) {
     Ok(info) => (string_field(&info, SHA_FIELD), string_field(&info, STARTED_AT_FIELD)),
     Err(_) => (None, None),
   }
@@ -76,7 +77,7 @@ fn best_effort_server_version(
 /// `CHARLIEBOT_REPO_ROOT` names, under `git::SHA_TIMEOUT`. A missing variable or a failed
 /// read yields no local SHA and so no hint.
 fn local_repo_head_sha() -> Option<String> {
-  let root = repo_root::RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).ok()?;
+  let root = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).ok()?;
   git::head_sha(root.path(), git::SHA_TIMEOUT)
 }
 

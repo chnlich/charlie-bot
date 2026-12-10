@@ -3,14 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use reqwest::Proxy;
+use reqwest::{Client, Proxy, Url};
 
 pub use crate::transport::{ClientError, Settings};
 pub use charliebot_core::tls::ensure_crypto_provider;
 
 /// The process's shared client, built from the process environment on first use, and dropped by
 /// [`close_shared_client`] at shutdown.
-static SHARED: Mutex<Option<reqwest::Client>> = Mutex::new(None);
+static SHARED: Mutex<Option<Client>> = Mutex::new(None);
 
 /// Which outbound client [`client_with`] builds. The two policies differ in the proxy variables they read, the trust
 /// roots they verify certificates against, and whether they follow redirects.
@@ -29,21 +29,21 @@ pub enum Policy<'a> {
 }
 
 /// The shared client with `settings`: [`Policy::Shared`].
-pub fn client(settings: &Settings) -> Result<reqwest::Client, ClientError> {
+pub fn client(settings: &Settings) -> Result<Client, ClientError> {
   client_with(Policy::Shared(settings))
 }
 
 /// The outbound client that `policy` names.
-pub fn client_with(policy: Policy<'_>) -> Result<reqwest::Client, ClientError> {
+pub fn client_with(policy: Policy<'_>) -> Result<Client, ClientError> {
   match policy {
     Policy::Shared(settings) => {
       let tls = crate::transport::tls_config(settings.cert_file.as_deref())?;
       let proxy_settings = crate::transport::proxy_settings(settings)?;
       let mut builder =
-        reqwest::Client::builder().use_preconfigured_tls(tls).no_proxy().redirect(reqwest::redirect::Policy::none());
+        Client::builder().use_preconfigured_tls(tls).no_proxy().redirect(reqwest::redirect::Policy::none());
       if let Some(proxy_settings) = proxy_settings {
         let proxy_settings = Arc::new(proxy_settings);
-        builder = builder.proxy(Proxy::custom(move |url: &reqwest::Url| {
+        builder = builder.proxy(Proxy::custom(move |url: &Url| {
           proxy_settings.should_proxy_http_url(url).then(|| proxy_settings.url.clone())
         }));
       }
@@ -54,14 +54,14 @@ pub fn client_with(policy: Policy<'_>) -> Result<reqwest::Client, ClientError> {
       ensure_crypto_provider();
       let redirect =
         if follow_redirects { reqwest::redirect::Policy::default() } else { reqwest::redirect::Policy::none() };
-      Ok(reqwest::Client::builder().redirect(redirect).build()?)
+      Ok(Client::builder().redirect(redirect).build()?)
     }
   }
 }
 
 /// A clone of the shared client, built on the first call. A clone shares the connection pool, so a holder that keeps
 /// one past [`close_shared_client`] keeps its connections open.
-pub fn shared_client() -> Result<reqwest::Client, ClientError> {
+pub fn shared_client() -> Result<Client, ClientError> {
   let mut shared = SHARED.lock().expect("the shared client lock is never poisoned");
   if let Some(existing) = shared.as_ref() {
     return Ok(existing.clone());

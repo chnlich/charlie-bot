@@ -11,7 +11,7 @@
 //! | An incoming message exceeds `max_size` | `sent 1009 (message too big) frame with {size} bytes exceeds limit of {max_size} bytes; no close frame received` |
 //! | A keepalive ping receives no pong before `ping_timeout` | `sent 1011 (internal error) keepalive ping timeout; no close frame received` |
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::future::pending;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -20,10 +20,12 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures_util::{SinkExt, Stream, StreamExt};
-use http::Uri;
+use http::{Response, Uri};
+use reqwest::Url;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -37,6 +39,7 @@ use tokio_tungstenite::tungstenite::protocol::{
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub use crate::http_client::Settings;
+use crate::transport::ProxySettings;
 
 /// The client defaults used when a call site omits an option.
 pub const WEBSOCKETS_16_DEFAULTS: Options = Options {
@@ -91,8 +94,8 @@ pub enum Error {
   ConnectionClosed { received: Option<CloseFrame>, sent: Option<CloseFrame>, received_then_sent: Option<bool> },
 }
 
-impl fmt::Display for Error {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Error {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       Error::InvalidUri(uri, message) => write!(formatter, "{uri} isn't a valid URI: {message}"),
       Error::InvalidProxy(proxy, message) => write!(formatter, "{proxy} isn't a valid proxy: {message}"),
@@ -118,8 +121,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl fmt::Display for CloseFrame {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for CloseFrame {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     let explanation = match self.code {
       1000 => "OK",
       1001 => "going away",
@@ -149,7 +152,7 @@ impl fmt::Display for CloseFrame {
 
 /// The sending half of a WebSocket connection.
 pub struct Sender {
-  commands: mpsc::UnboundedSender<Command>,
+  commands: UnboundedSender<Command>,
   abort: AbortHandle,
 }
 
@@ -218,7 +221,7 @@ enum Scheme {
 
 impl Scheme {
   /// The scheme `url` names. Any other scheme is an error, reported against `original`.
-  fn from_url(url: &reqwest::Url, original: &str) -> Result<Self, Error> {
+  fn from_url(url: &Url, original: &str) -> Result<Self, Error> {
     match url.scheme() {
       "ws" => Ok(Scheme::Ws),
       "wss" => Ok(Scheme::Wss),
@@ -242,7 +245,7 @@ impl Scheme {
 ///
 /// The handshake omits `User-Agent` and offers no `permessage-deflate`.
 pub async fn connect(url: &str, options: &Options, settings: &Settings) -> Result<(Sender, Receiver), Error> {
-  let target = reqwest::Url::parse(url).map_err(|error| Error::InvalidUri(url.to_string(), error.to_string()))?;
+  let target = Url::parse(url).map_err(|error| Error::InvalidUri(url.to_string(), error.to_string()))?;
   let scheme = Scheme::from_url(&target, url)?;
   let host = target
     .host_str()
@@ -278,14 +281,14 @@ trait AsyncIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncIo for T {}
 
 async fn connect_opening_handshake(
-  target: reqwest::Url,
+  target: Url,
   host: String,
   port: u16,
-  proxy: Option<crate::transport::ProxySettings>,
+  proxy: Option<ProxySettings>,
   max_size: Option<usize>,
   settings: &Settings,
   scheme: Scheme,
-) -> Result<(WebSocket, http::Response<Option<Vec<u8>>>), Error> {
+) -> Result<(WebSocket, Response<Option<Vec<u8>>>), Error> {
   let tls = if scheme == Scheme::Wss || proxy.as_ref().is_some_and(|proxy| proxy.url.scheme() == "https") {
     Some(TlsConnector::from(Arc::new(
       crate::transport::tls_config(settings.cert_file.as_deref())
@@ -325,7 +328,7 @@ async fn connect_direct(
 }
 
 async fn connect_via_proxy(
-  proxy: crate::transport::ProxySettings,
+  proxy: ProxySettings,
   host: &str,
   port: u16,
   tls: Option<&TlsConnector>,
@@ -366,7 +369,7 @@ async fn connect_via_proxy(
 
 async fn connect_tunnel(
   stream: &mut Box<dyn AsyncIo>,
-  proxy: &reqwest::Url,
+  proxy: &Url,
   host: &str,
   port: u16,
   scheme: Scheme,
@@ -474,7 +477,7 @@ struct KeepaliveState {
 async fn drive(
   mut socket: WebSocket,
   options: Options,
-  mut commands: mpsc::UnboundedReceiver<Command>,
+  mut commands: UnboundedReceiver<Command>,
   messages: mpsc::Sender<Result<Message, Error>>,
 ) {
   let mut close = CloseState::default();

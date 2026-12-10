@@ -15,7 +15,10 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::REDACTED;
 use charliebot_core::headers::{AUTHORIZATION, CONTENT_TYPE, bearer_value};
 use clap::Args;
+use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::{Client, Method, Url};
 use serde_json::json;
+use tokio::runtime::{Builder, Runtime};
 
 use crate::exit::{self, CliExit};
 
@@ -69,8 +72,8 @@ impl RequestArgs {
       if name.is_empty()
         || value.contains(['\r', '\n'])
         || name.contains(['\r', '\n'])
-        || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
-        || reqwest::header::HeaderValue::from_str(value).is_err()
+        || HeaderName::from_bytes(name.as_bytes()).is_err()
+        || HeaderValue::from_str(value).is_err()
       {
         return Err(CliExit::usage("each --header must be one NAME:VALUE line"));
       }
@@ -90,7 +93,7 @@ impl RequestArgs {
 /// One request ready for the transport.
 #[derive(Debug, Clone)]
 pub struct Request {
-  method: reqwest::Method,
+  method: Method,
   url: String,
   headers: Vec<(String, String)>,
   body: Option<Vec<u8>>,
@@ -98,7 +101,7 @@ pub struct Request {
 
 impl Request {
   /// One request with no header and no body.
-  pub fn new(method: reqwest::Method, url: impl Into<String>) -> Request {
+  pub fn new(method: Method, url: impl Into<String>) -> Request {
     Request { method, url: url.into(), headers: Vec::new(), body: None }
   }
 
@@ -136,17 +139,15 @@ pub fn send(request: &Request, redactions: &[&str]) -> Result<Response, CliExit>
 
 /// The HTTP client and runtime of one command operation.
 pub struct HttpClient {
-  client: reqwest::Client,
-  runtime: tokio::runtime::Runtime,
+  client: Client,
+  runtime: Runtime,
 }
 
 impl HttpClient {
   /// The transport for one high-level command operation.
   pub fn new() -> Result<HttpClient, CliExit> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .map_err(|error| transport_failure(&error.to_string(), &[]))?;
+    let runtime =
+      Builder::new_current_thread().enable_all().build().map_err(|error| transport_failure(&error.to_string(), &[]))?;
     let client = runtime
       .block_on(async {
         // curl without `-L` does not follow a redirect, and the command replaced curl in the skills.
@@ -246,14 +247,14 @@ pub fn redact_bytes(body: &[u8], redactions: &[&str]) -> Vec<u8> {
   body
 }
 
-fn parse_method(method: &str) -> Result<reqwest::Method, CliExit> {
+fn parse_method(method: &str) -> Result<Method, CliExit> {
   let upper = method.to_ascii_uppercase();
-  reqwest::Method::from_bytes(upper.as_bytes()).map_err(|_| CliExit::usage("METHOD must be an HTTP method name"))
+  Method::from_bytes(upper.as_bytes()).map_err(|_| CliExit::usage("METHOD must be an HTTP method name"))
 }
 
 fn parse_url(url: &str) -> Result<String, CliExit> {
   let invalid = || CliExit::usage("URL must be an absolute http or https URL");
-  let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
+  let parsed = Url::parse(url).map_err(|_| invalid())?;
   if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
     return Err(invalid());
   }

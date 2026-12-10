@@ -2031,6 +2031,7 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
     fix_rounds: 0,
     new_failures: None,
     screenshot_check: None,
+    error: None,
   };
   fs::write(stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
@@ -2071,6 +2072,7 @@ fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sh
     fix_rounds: 0,
     new_failures: None,
     screenshot_check: None,
+    error: None,
   };
   fs::write(stack.store().session_dir(session_id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
   Ok(())

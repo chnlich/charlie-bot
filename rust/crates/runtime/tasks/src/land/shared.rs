@@ -6,7 +6,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use charliebot_core::git::remote_ref;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
@@ -201,10 +200,11 @@ pub(crate) struct ResolvedPrText {
   pub(super) body: String,
 }
 
-/// The non-merge commits the task branch holds ahead of the published base, newest first, each as its subject and body.
-/// A merge carries no work of its own, so the title and body rules and the squash message count the work commits only.
-pub(super) async fn commits_ahead(worktree: &Path, published_base: &str) -> anyhow::Result<Vec<CommitMessage>> {
-  let range = format!("{}..HEAD", remote_ref(published_base));
+/// The non-merge commits the task branch holds ahead of `base`, a revision (a main sha or its remote-tracking ref), newest
+/// first, each as its subject and body. A merge carries no work of its own, so the title and body rules and the squash
+/// message count the work commits only.
+pub(super) async fn commits_ahead(worktree: &Path, base: &str) -> anyhow::Result<Vec<CommitMessage>> {
+  let range = format!("{base}..HEAD");
   let (ok, out, err) =
     git::git_stdout(worktree, &["log", "--no-merges", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log")
       .await;

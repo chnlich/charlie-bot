@@ -63,20 +63,22 @@ impl TasteCheck {
 /// completed check may name a page from before its current fork list. The store path parses only these event types; a
 /// CLI caller reads the session's files.
 pub fn session_events(store: Option<&Store>, home: &Path, session_id: &str) -> anyhow::Result<Vec<Value>> {
+  session_events_of(store, home, session_id, &[event_types::TASK_DELEGATED, event_types::CHILD_REPORT])
+}
+
+/// The events of the named types in the session, in the session's order. The store path reads only those types; a CLI
+/// caller reads the session's files.
+pub fn session_events_of(
+  store: Option<&Store>,
+  home: &Path,
+  session_id: &str,
+  types: &[&str],
+) -> anyhow::Result<Vec<Value>> {
   let events: Vec<Value> = match store {
-    Some(store) => store
-      .chat_facts_of_types_sync(session_id, &[event_types::TASK_DELEGATED, event_types::CHILD_REPORT])?
-      .iter()
-      .map(ChatEvent::to_value)
-      .collect(),
+    Some(store) => store.chat_facts_of_types_sync(session_id, types)?.iter().map(ChatEvent::to_value).collect(),
     None => charliebot_store::session_history::read_session_history(&sessions_dir_in(home).join(session_id))?
       .iter()
-      .filter(|event| {
-        matches!(
-          event.get("type").and_then(ChatEvent::as_str),
-          Some(event_types::TASK_DELEGATED | event_types::CHILD_REPORT)
-        )
-      })
+      .filter(|event| event.get("type").and_then(ChatEvent::as_str).is_some_and(|kind| types.contains(&kind)))
       .map(ChatEvent::to_value)
       .collect(),
   };

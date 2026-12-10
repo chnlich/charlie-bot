@@ -28,7 +28,8 @@ const LOCK_FILENAME: &str = "rows.lock";
 /// turn of every open manager with an instructions-changed note, because the segment enters the hashed prompt blocks.
 pub const INDEX_HEADER: &str = "Taste index: the user's choice precedents. Full rows: `charliebot taste query --domain <domain>`.\n\
 Before you recommend an option to the user or make a choice yourself in a listed domain, read that domain's rows.\n\
-Follow a row whose situation matches, and name its id beside the recommendation or in the reply.\n\
+Follow a row whose situation matches, and name its id with its gloss (Naming in `prompts/master.md`) \
+beside the recommendation or in the reply.\n\
 When the situation differs, state the difference.\n\
 The approval boundary of each step stays as Action Boundaries in `prompts/master.md` set it.";
 

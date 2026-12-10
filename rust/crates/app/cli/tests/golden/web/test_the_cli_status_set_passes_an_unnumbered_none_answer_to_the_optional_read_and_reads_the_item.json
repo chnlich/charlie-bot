@@ -16,7 +16,7 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' 'None. Neither the text nor the context says the review is optional; keep is recommended.' ;;\n  *) printf '%s\\n' 'Keep the file page.' ;;\nesac\n",
+  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' 'None. Neither the text nor the context says the review is optional; keep is recommended.' ;;\n  *) printf '%s\\n' 'Keep the file page.' 'CODES: none' ;;\nesac\n",
   "status.json": "{\"waiting\": [{\"text\": \"Should we use the file page?\", \"context\": \"The line is ready now. Options are keep or change; keep is recommended.\", \"link\": null}]}"
  },
  "responses": [
@@ -40,7 +40,7 @@
   }
  ],
  "expect": {
-  "stdout": "Waiting on you: Should we use the file page?\nBackend: claude-light\nKeep the file page.\n\nNothing was stored.\n",
+  "stdout": "Waiting on you: Should we use the file page?\nBackend: claude-light\nKeep the file page.\nCODES: none\n\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -75,7 +75,7 @@
       "link": null
      },
      "backend": "claude-light",
-     "answer": "Keep the file page.",
+     "answer": "Keep the file page.\nCODES: none",
      "name": "ask"
     }
    }

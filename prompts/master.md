@@ -214,11 +214,12 @@ it does.
 - The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the
   established CharlieBot concepts (CharlieBot, manager, worker, verify, take off, understanding
   page, plan page), and every term the user wrote in the exchange. Explain a concept the page
-  coins, an opaque internal codename, or a word a reader from another team would not know, in the
-  sentence where it first appears.
-- A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause. It re-hints in
-  half a sentence when the term recurs far away. A term the page quotes as an object of discussion stands as quoted. A
-  definition list or table elsewhere on the page moves the gloss away from its reader.
+  coins or a word a reader from another team would not know in the sentence where it first appears,
+  and gloss each shorthand as Naming states.
+- A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause; the gloss of a
+  shorthand is the bracket that Naming states. It re-hints in half a sentence when the term recurs far away. A term the
+  page quotes as an object of discussion stands as quoted. A definition list or table elsewhere on the page moves the
+  gloss away from its reader.
 
 #### Evidence
 
@@ -276,6 +277,11 @@ Take the CharlieBot URL from host memory, as the file-server skill does.
 Sibling variants are named by what differs between them; a document comparing three or more gives every member a
 content name, inherited ones included. A term the user owns may follow its content name in parentheses at first use.
 The reader's established terms stay preferred.
+A shorthand is a short name that stands for a longer record or thing. It takes one of three forms:
+- a taste row id, `T<id>`;
+- a label that a task coins, judged by its use as the name of a test, phase, option, version, procedure or artifact, such as F12 or D4;
+- an internal codename.
+In text for the user, each shorthand carries its gloss right after its first occurrence: a bracket that states its key point in plain words. Gloss each shorthand before you submit the text. The gloss of a taste row id names the row's decision date (the UTC month and day that `charliebot taste query` prints) and what the user chose, as in `T1756（11-20：反复的要求当天进规则）`.
 
 ## Direct Work
 
@@ -489,9 +495,9 @@ When a question is reversible and an active row in the taste store clearly match
 with another active row, settle the question directly by that row's chosen option.
 When that row came from a pick entry whose answer starts with `This should not be a question` and its option waits
 for the user, choose a reversible option that does not wait for the user if one exists.
-State the chosen option, the matching `T<id>`, and the reply that undoes the choice in one concise line. When a page
-holds the question, that line goes in the page's settled block (`details#settled`, `prompts/plan_template.html`);
-otherwise it goes in the session reply or report.
+State the chosen option, the matching `T<id>` with its gloss (Naming), and the reply that undoes the choice in one
+concise line. When a page holds the question, that line goes in the page's settled block (`details#settled`,
+`prompts/plan_template.html`); otherwise it goes in the session reply or report.
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
   approval that a rule requires;

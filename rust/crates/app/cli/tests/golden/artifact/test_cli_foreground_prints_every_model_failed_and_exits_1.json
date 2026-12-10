@@ -18,6 +18,7 @@
     "page.html": "{file:prompts/sitrep_template.html}",
     "repo/prompts/sitrep_template.html": "{file:prompts/sitrep_template.html}",
     "repo/prompts/cold_read.md": "{file:prompts/cold_read.md}",
+    "repo/prompts/master.md": "{file:prompts/master.md}",
     "user/": ""
   },
   "executables": {

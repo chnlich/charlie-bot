@@ -86,6 +86,7 @@ pub struct CheckRecord<'a> {
   pub digest: &'a str,
   pub findings: Option<&'a [String]>,
   pub run: Option<(&'a str, usize)>,
+  pub link: Option<&'a str>,
 }
 
 /// Record one `cold_read_check` event and name its check.
@@ -105,6 +106,9 @@ pub async fn record(features: &FeatureContext, session_id: &str, record: CheckRe
   if let Some((run_id, reply_index)) = record.run {
     event.insert(RUN_ID.to_string(), json!(run_id));
     event.insert("reply_index".to_string(), json!(reply_index));
+  }
+  if let Some(link) = record.link {
+    event.insert("link".to_string(), json!(link));
   }
   features.store.persist_and_broadcast(session_id, Value::Object(event)).await?;
   tracing::info!(

@@ -118,7 +118,7 @@ async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_chang
     cold_read::ASK,
     &changed,
     "synthetic-haiku",
-    "The revised layout is ready.\nKIND: takeoff",
+    "The revised layout is ready.\nKIND: takeoff\nCODES: none",
   )
   .await
   .expect("the changed item cold read records");
@@ -233,9 +233,16 @@ async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
     "link": home.decision_link(),
     "kind": "takeoff",
   });
-  record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.\nKIND: takeoff")
-    .await
-    .expect("the rewritten item cold read records");
+  record_item_check(
+    &home.features,
+    &sid,
+    cold_read::ASK,
+    &rewritten,
+    "synthetic-haiku",
+    "Deploy now.\nKIND: takeoff\nCODES: none",
+  )
+  .await
+  .expect("the rewritten item cold read records");
   check_kept_item(&home, &sid, "Pick a layout").await;
   set_status(&home.features, &sid, &json!({"waiting": [rewritten, waiting_item(&home, "Pick a layout")]}).to_string())
     .await

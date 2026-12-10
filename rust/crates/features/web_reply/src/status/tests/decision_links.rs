@@ -49,11 +49,11 @@ async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre_and_t
   ] {
     let page = session_artifact(&home, &sid, name);
     let item = linked_item(&format!("Decide with {name}"), &file_link(&page));
-    record_ask(&home, &sid, &item, "The page holds the decision.\nKIND: takeoff").await;
+    record_ask(&home, &sid, &item, "The page holds the decision.\nKIND: takeoff\nCODES: none").await;
     items.push(item);
   }
   let card = linked_item("Send the drafted reply", &format!("/?session={sid}#draft-d1"));
-  record_ask(&home, &sid, &card, "The card sends the draft.\nKIND: takeoff").await;
+  record_ask(&home, &sid, &card, "The card sends the draft.\nKIND: takeoff\nCODES: none").await;
   items.push(card);
 
   let response = set_status(&home.features, &sid, &json!({"waiting": items}).to_string())

@@ -4,6 +4,7 @@
 //! status field of each session.
 
 mod api;
+mod ask_rounds;
 pub mod audit;
 pub mod cli;
 mod cli_requests;
@@ -21,6 +22,7 @@ mod plan_links;
 pub mod remaining_reminder;
 mod reply;
 mod reply_history;
+mod reply_rounds;
 mod reply_shared;
 pub mod route_paths;
 mod shorthand_gloss;
@@ -134,7 +136,7 @@ mod tests {
           "name": "ask",
           "item": item.clone(),
           "backend": "haiku",
-          "answer": "Deploy.\nKIND: takeoff",
+          "answer": "Deploy.\nKIND: takeoff\nCODES: none",
         })),
       )
       .await;
@@ -172,7 +174,7 @@ mod tests {
     assert_eq!(ask_checks.len(), 1);
     assert_eq!(ask_checks[0]["name"], "ask");
     assert_eq!(ask_checks[0]["backend"], "haiku");
-    assert_eq!(ask_checks[0]["answer"], "Deploy.\nKIND: takeoff");
+    assert_eq!(ask_checks[0]["answer"], "Deploy.\nKIND: takeoff\nCODES: none");
   }
 
   #[tokio::test]
@@ -244,14 +246,14 @@ mod tests {
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": plain_text})))
       .await;
-    assert_eq!((status, body), (StatusCode::OK, json!({"unread": true, "code_findings": []})));
+    assert_eq!((status, body), (StatusCode::OK, json!({"unread": true, "code_findings": [], "round": 1})));
 
     let (status, body) =
       home.send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": plain_text}))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["posted"], json!(true));
 
-    // 2. Reply with bare commit hash is sent back with finding naming it, then posts on second submission
+    // 2. Reply with bare commit hash is refused by the code check, which records no read: the reply is still unread
     let bare_hash_text = "已合并 a6799847a 修复状态折叠。";
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
@@ -262,13 +264,13 @@ mod tests {
     assert_eq!(code_findings.len(), 1);
     assert!(code_findings[0].as_str().unwrap().contains("a6799847a"));
 
-    // First attempt to post directly without prior check is refused with 422
+    // First attempt to post directly without a model read is refused with 422
     let (status, _) = home
       .send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": bare_hash_text})))
       .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // Record check
+    // A model read that lists no codes is recorded
     let (status, body) = home
       .send(
         Method::POST,
@@ -277,23 +279,24 @@ mod tests {
           "session_id": sid,
           "name": "reply",
           "text": bare_hash_text,
-          "backend": "code-assertions",
-          "findings": code_findings,
+          "backend": "probe",
+          "answer": "(1) CODES: none\n(2) none",
+          "findings": [],
         })),
       )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["reply_sha256"].as_str().unwrap().len(), 64);
 
-    // Second call to unread returns unread: false with remaining findings
+    // Second call to unread returns unread: false, and the code check adds its finding at the post
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["unread"], json!(false));
-    assert_eq!(body["remaining_findings"].as_array().unwrap().len(), 1);
+    assert_eq!(body["remaining_findings"], json!([]));
 
-    // Second submission posts and records remaining findings on the web_reply event
+    // Second submission posts and records the code finding on the web_reply event
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": bare_hash_text})))
       .await;
@@ -361,7 +364,7 @@ mod tests {
           "name": "ask",
           "item": item.clone(),
           "backend": "haiku",
-          "answer": "Deploy.\nKIND: takeoff",
+          "answer": "Deploy.\nKIND: takeoff\nCODES: none",
         })),
       )
       .await;

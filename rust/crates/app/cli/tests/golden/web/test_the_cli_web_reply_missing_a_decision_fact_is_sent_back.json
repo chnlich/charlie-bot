@@ -15,7 +15,7 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none'\n",
+  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none'\n",
   "reply.md": "建议部署方案 A。回复「B」则改为等待。"
  },
  "responses": [
@@ -23,7 +23,8 @@
    "status": 200,
    "body": {
     "unread": true,
-    "code_findings": []
+    "code_findings": [],
+    "round": 1
    }
   },
   {
@@ -34,7 +35,7 @@
   }
  ],
  "expect": {
-  "stdout": "FAIL: The cost of waiting under option B is not stated\nNothing was posted.\n",
+  "stdout": "FAIL: The cost of waiting under option B is not stated\nNothing was posted.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -68,7 +69,7 @@
      "findings": [
       "The cost of waiting under option B is not stated"
      ],
-     "answer": "(1) none\n(2) none\n(3) The cost of waiting under option B is not stated.\n(4) none\n(5) none",
+     "answer": "(1) CODES: none\n(2) none\n(3) The cost of waiting under option B is not stated.\n(4) none\n(5) none",
      "name": "reply"
     }
    }

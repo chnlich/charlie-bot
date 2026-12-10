@@ -29,6 +29,10 @@ pub trait TasteHooks: Send + Sync {
   /// The `shorthand-glossed` refusal for the HTML page at `page`, or `None` when it passes.
   fn check_shorthand_page(&self, page: &Path, home: &Path) -> anyhow::Result<Option<String>>;
 
+  /// The library ids that `texts` cite, each as `T<id>`, for those the library holds. A model cannot see the library,
+  /// so the shorthand rule names these ids for it.
+  fn library_ids_in(&self, texts: &[&str], home: &Path) -> anyhow::Result<BTreeSet<String>>;
+
   /// Starts the taste-match check of `page` in the calling session, or reuses a live or completed one that already
   /// covers the page's open forks. Returns the line that reports which.
   fn spawn_taste_check(

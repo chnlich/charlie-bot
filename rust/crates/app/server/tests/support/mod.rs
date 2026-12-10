@@ -17,9 +17,12 @@ pub mod chrome;
 /// How long a server has to log `server_ready` after it starts.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn config_text(port: u16) -> String {
+/// The `backends` section of a check that names no backend of its own: one Claude option, which opens new sessions.
+pub const DEFAULT_BACKENDS: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
+
+fn config_text(port: u16, backends: &str) -> String {
   format!(
-    "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  session_swap_max_mb: 0\n  session_tasks_max: 0\n  min_free_disk_gib: 0\n  enable_local_work_guard: false\nbackends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n"
+    "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  session_swap_max_mb: 0\n  session_tasks_max: 0\n  min_free_disk_gib: 0\n  enable_local_work_guard: false\n{backends}"
   )
 }
 
@@ -31,7 +34,8 @@ pub struct Server {
 
 impl Server {
   /// Starts `server_bin` with `home` as its CHARLIEBOT_HOME, `root` as HOME and `repo_root` as its repository, plus the
-  /// variables in `env`. It writes the config for `home` and logs to `log`, and returns once the log holds `server_ready`.
+  /// variables in `env`. It writes the config for `home` with the default backends and logs to `log`, and returns once
+  /// the log holds `server_ready`.
   pub fn start(
     root: &Path,
     home: &Path,
@@ -40,10 +44,24 @@ impl Server {
     repo_root: &Path,
     env: &[(&str, &str)],
   ) -> Self {
+    Self::start_with_backends(root, home, log, server_bin, repo_root, env, DEFAULT_BACKENDS)
+  }
+
+  /// [`Server::start`] with the `backends` section that the config names, so a check can give the CLI a probe backend
+  /// that the server reads too.
+  pub fn start_with_backends(
+    root: &Path,
+    home: &Path,
+    log: &Path,
+    server_bin: &Path,
+    repo_root: &Path,
+    env: &[(&str, &str)],
+    backends: &str,
+  ) -> Self {
     // The server serves the listener this test binds, so the port is held from the pick until the server takes it.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
     let port = listener.local_addr().expect("the listener has an address").port();
-    fs::write(home.join("config.yaml"), config_text(port)).expect("the config is written");
+    fs::write(home.join("config.yaml"), config_text(port, backends)).expect("the config is written");
     let log_file = File::create(log).expect("the server log is created");
     let mut command = Command::new(server_bin);
     command

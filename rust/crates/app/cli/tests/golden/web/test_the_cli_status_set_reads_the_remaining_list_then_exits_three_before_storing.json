@@ -46,7 +46,7 @@
   }
  ],
  "expect": {
-  "stdout": "Remaining:\nBackend: claude-light\nYes. The list shows the change.\n\nNothing was stored.\n",
+  "stdout": "Remaining:\nBackend: claude-light\nYes. The list shows the change.\n\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [

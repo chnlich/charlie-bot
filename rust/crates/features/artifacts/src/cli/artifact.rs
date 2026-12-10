@@ -25,6 +25,8 @@ use charliebot_store::metadata::{
 };
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_reread::{self, Judgment, READER_FAULT_TRIES};
+use charliebot_tasks::cold_read_shorthand;
+use charliebot_tasks::page_read;
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -230,6 +232,7 @@ fn check_with_host(
     Ok(result) => result,
     Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
   };
+  record_page_read(host, artifact, &result)?;
   stdout.push_str(&cold_read::format_report(
     &paths::display(artifact),
     &result.page_sha256,
@@ -403,12 +406,41 @@ fn run_probe(
   let page_sha256 = cold_read::page_sha256(&page_bytes);
   let page_text =
     String::from_utf8(page_bytes).map_err(|error| CliExit::error(format!("the artifact is not UTF-8: {error}")))?;
-  let prompt =
-    cold_read::probe_input(&page_text, &questions, trigger).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let rule = cold_read_shorthand::page_rule(&host.registry, &host.cfg.charliebot_home, &host.repo_root, &page_text)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let prompt = cold_read::probe_input(&page_text, &rule, &questions, trigger)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let probe = runtime
     .block_on(cold_read::run_probe(host, &prompt, &system_prompt))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok(ProbeResult { attempts: probe.attempts, backend_id: probe.backend_id, answer: probe.answer, page_sha256 })
+}
+
+/// Records the foreground read of `artifact` in the session that holds the page, through the cold-read route, which holds
+/// the share of a page whose one read lists a code. A probe that no backend answered has no read to record, and a page
+/// outside every session has no session to hold one.
+fn record_page_read(host: &CliHost, artifact: &Path, probe: &ProbeResult) -> Result<(), CliExit> {
+  let (Some(backend), Some(answer)) = (&probe.backend_id, &probe.answer) else {
+    return Ok(());
+  };
+  let owner = page_read::owning_session(&host.cfg.charliebot_home, artifact)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let Some(session_id) = owner else {
+    return Ok(());
+  };
+  client::post(
+    page_read::COLD_READ_CHECK_PATH,
+    json!({
+      (SESSION_ID): session_id,
+      "name": cold_read::PAGE,
+      "backend": backend,
+      "page": paths::display(artifact),
+      "answer": answer,
+    }),
+    None,
+    &[],
+  )?;
+  Ok(())
 }
 
 #[cfg(test)]
@@ -465,6 +497,10 @@ mod tests {
 
     fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
+    }
+
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+      Ok(std::collections::BTreeSet::new())
     }
 
     fn spawn_taste_check(

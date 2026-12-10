@@ -40,7 +40,7 @@ use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 
-use charliebot_tasks::{cold_read, completion, handoff, routes, spawner_backends, task_sessions};
+use charliebot_tasks::{cold_read, cold_read_shorthand, completion, handoff, routes, spawner_backends, task_sessions};
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body, init_repo_with_origin,
@@ -1603,7 +1603,7 @@ async fn a_pinned_delegation_never_calls_the_router() -> anyhow::Result<()> {
 async fn a_cold_read_delegation_never_calls_the_router() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let scripts = Scripts::new(vec![answer_script("(1) answered.")]);
+  let scripts = Scripts::new(vec![answer_script("(1) answered.\n(7) CODES: none")]);
   let stack = cold_read_stack(&scripts, &["fake", "fake2"], &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
@@ -3614,7 +3614,7 @@ fn answer_script(text: &str) -> String {
 
 /// A cold-read answer that answers all eight questions with no re-read point, so the gate reads it and passes the page.
 const READABLE_COLD_READ: &str =
-  "(1) answered.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(6) Yes.\n(7) none\n(8) none";
+  "(1) answered.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(6) Yes.\n(7) CODES: none\n(8) none";
 
 /// Delegate one cold read of `page` under `manager_id`. Returns the child's session id and its first run's id.
 async fn delegate_cold_read(stack: &Stack, manager_id: &str, page: &Path) -> anyhow::Result<(String, String)> {
@@ -3645,11 +3645,13 @@ fn repo_checkout() -> anyhow::Result<&'static Path> {
 #[ignore = "integration"]
 async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is_the_page_and_questions()
 -> anyhow::Result<()> {
-  let dir = tempfile::tempdir()?;
-  let page = write_sitrep(dir.path())?;
-  let scripts = Scripts::new(vec![answer_script("(1) fine.")]);
+  let scripts = Scripts::new(vec![answer_script(READABLE_COLD_READ)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  // The page sits in the manager's session directory, which is the session that holds its reads.
+  let artifacts = stack.cfg.charliebot_home.join("sessions").join(&manager.id).join("artifacts");
+  std::fs::create_dir_all(&artifacts)?;
+  let page = write_sitrep(&artifacts)?;
   let (child_id, run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
   assert_eq!(stack.wait_terminal(&child_id, &run_id).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
@@ -3662,7 +3664,20 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
   assert_eq!(block_texts, [system_prompt.as_str()]);
   let launch_text = std::fs::read_to_string(run_dir.join(LAUNCH_TEXT_FILENAME))?;
   let page_text = std::fs::read_to_string(&page)?;
-  assert_eq!(launch_text, cold_read::probe_input(&page_text, &questions, "where are we?").unwrap());
+  // The stack's taste hooks judge no library id, so the page's SHORTHAND RULE block names none in its CHECKED line.
+  let rule = cold_read_shorthand::rule_block(repo_checkout()?, &std::collections::BTreeSet::new())?;
+  assert_eq!(launch_text, cold_read::probe_input(&page_text, &rule, &questions, "where are we?").unwrap());
+  // The completed read is recorded as one page read in the manager's session, with the codes its CODES line lists.
+  let page_reads: Vec<Value> = stack
+    .store()
+    .chat_facts_of_types_sync(&manager.id, &[event_types::COLD_READ_CHECK])?
+    .iter()
+    .map(|event| event.to_value())
+    .collect();
+  assert_eq!(page_reads.len(), 1, "{page_reads:?}");
+  assert_eq!(page_reads[0]["name"].as_str(), Some(cold_read::PAGE));
+  assert_eq!(page_reads[0]["page"].as_str(), Some(page.display().to_string().as_str()));
+  assert_eq!(page_reads[0]["findings"], json!([]));
   let builds = scripts.builds();
   let prompt = builds[0].prompt.lock().expect("prompt mutex is not poisoned").clone();
   assert_eq!(prompt.as_deref(), Some(launch_text.as_str()));
@@ -3676,7 +3691,7 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
 async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
   let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script(answers)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3709,7 +3724,7 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
 async fn cold_read_report_counts_five_re_read_points_and_carries_no_fail_line() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n- fourth point\n- fifth point\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n- fourth point\n- fifth point\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
   let scripts = Scripts::new(vec![answer_script(answers)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3752,8 +3767,8 @@ async fn cold_read_empty_answer_counts_as_a_failed_run() -> anyhow::Result<()> {
 async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) seventh.\n(8) eighth.";
-  let readable = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
+  let readable = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
   let scripts = Scripts::new(vec![answer_script(fault), answer_script(readable)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;

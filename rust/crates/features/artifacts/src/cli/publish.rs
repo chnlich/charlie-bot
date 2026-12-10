@@ -337,6 +337,10 @@ mod tests {
       let bare = page.file_name().is_some_and(|name| name == "bare_taste_id.html");
       Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
     }
+
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+      Ok(std::collections::BTreeSet::new())
+    }
   }
 
   fn register_taste_hooks(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {

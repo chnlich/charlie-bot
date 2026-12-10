@@ -484,8 +484,9 @@ idle, after the first screen and the catch-up, so an offline open shows those vi
 While a user-waiting request is in flight (a first screen, a session's older events, the sidebar's full list, or a send),
 the shell and these files yield the link: the page reports each request's start and end (`offline-shell.js`), an install
 in flight is aborted and runs again after a 1 s quiet gap. Nothing caps that wait: no page code waits for an install,
-and a blackout keeps the page's request in flight, so the install waits through the blackout and the restore. The status
-poll and the rest of the API are not reported. A
+but a navigation that misses the shell while a warm is in flight waits for that warm (`answerWhenWarmed`). A blackout
+keeps the page's request in flight, so the install and that navigation wait through the blackout and the restore. The
+status poll and the rest of the API are not reported. A
 same-origin loader file whose only function talks to the server is listed in `ON_DEMAND_EXCLUDED` with its reason. The
 cross-origin files stay out: the KaTeX loader and the terminal's xterm files (jsdelivr).
 

@@ -1,7 +1,7 @@
 # Improve direction: performance
 
 You run the performance direction of the improve loop.
-Follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
+In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
 That file carries the shared round contract.
 Your branch prefix is `improve/perf/`.
 
@@ -213,3 +213,28 @@ are not compared with each other; a comparison re-measures both sides under the 
 
 ## Expected Outputs
 - (none)
+
+## Rewrite goals
+
+In an improve round, skip this section.
+A rewrite scan reads the Metric and Scan parts of this section.
+When a rewrite scan opened the goal line, the goal line reads the Metric part of this section.
+Follow `dev/improve/rewrite-goals.md` for the open-goal check, the scan records and the goal line rules.
+
+### Metric
+
+Two production waits, read read-only from the CharlieBot server host's logs:
+
+- release-to-live: from the start of a release to the first `server_ready` after its switch, in the release switch logs
+  of the log directory that `CHARLIEBOT_LOG_DIR` names, and in the server logs that follow them.
+  Summarize the releases read by their median.
+- remote job wake: from the end of a remote job to its trigger fire, in the server's logs of job end and trigger fire.
+  Summarize the wakes read by their mean.
+
+### Scan
+
+A rewrite goal is a user wait in production that a rewrite can make at least ten times shorter, and that the user
+waits on in daily use.
+The scan ranks the candidates by the Metric part.
+A candidate record names the wait, its production value as the Metric part summarizes it, the target at one tenth of
+that value, the evidence that the target is reachable, and the log window that the value covers.

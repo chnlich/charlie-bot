@@ -1,7 +1,7 @@
 # Improve direction: UX
 
 You run the UX direction of the improve loop.
-Follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
+In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
 That file carries the shared round contract.
 Your branch prefix is `improve/ux/`.
 
@@ -97,3 +97,43 @@ first-screen defect, the evidence is the first-screen timeline described above, 
 
 ## Expected Outputs
 - (none)
+
+## Rewrite goals
+
+In an improve round, skip this section.
+A rewrite scan reads the Metric and Scan parts of this section.
+When a rewrite scan opened the goal line, the goal line reads the Metric part and the UX goals part of this section.
+Follow `dev/improve/rewrite-goals.md` for the open-goal check, the scan records and the goal line rules.
+
+### Metric
+
+Production use: the GET requests per page, in the `http_request` lines of the server's request log over the last seven
+days that the retained log holds. A page is one normalized route path: the request path without its query string, with
+`/sessions/<id>/events` counted as one route and each `/absolute_filepath/` path counted as `<dir>/` or `<file>`. Only
+these routes count as pages: `/`, `/home`, `/sessions/<id>/events`, `/diff`, `/token-usage`, `/host-auth`,
+`/host-auth/logins`, `/voice-recordings`, `/absolute_filepath/<dir>/`, `/absolute_filepath/<file>`, `/perfetto`,
+`/login`, `/api/sessions/`, `/api/sessions/chat-threads`, `/approval`, `/perfetto/merged`.
+
+### Scan
+
+A rewrite goal is a page that people use in production, that works but reads plain, and that a redesign makes
+delightful.
+The scan ranks the candidates by the Metric part.
+A candidate record names the page, its production use and the window that it covers, what reads plain, and the
+delightful result the goal aims at.
+
+### UX goals
+
+- When a rewrite scan opened the goal line and the goal's change shows a look that the user has not seen, the goal line
+  sends its demo, a sample of the changed page, to its parent improve line. The improve line sends it to the
+  coordinating session of the improve lines, which lists it as one Waiting on you item. The user's reply comes back
+  along the same path.
+- When a rewrite scan opened the goal line and the goal's change shows a look that the user has not seen, the goal line
+  does not land the change until the user's reply approves the demo.
+- When a rewrite scan opened the goal line, the user's reply judges the goal's delightful result. The production use
+  before and after is supporting evidence only.
+- When a rewrite scan opened the goal line and the user's reply approves the demo, the change's pull request body names
+  the demo on a `Demo:` line, the full URL that opens the changed state on a `View:` line, and each screenshot by file
+  name, as `charliebot land --help` requires for a web page change.
+- When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit, so that
+  the release switch can compare each live screenshot of that commit with the demo.

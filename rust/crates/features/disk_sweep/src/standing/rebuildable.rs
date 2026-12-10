@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +16,7 @@ use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
+use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan, Inputs};
@@ -46,7 +47,7 @@ pub(super) fn select(
         return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
       }
       let own = guards::check_entry(&real_root, &marked.path, protected)?;
-      let Some(scan) = age::TreeScan::of(&own)? else {
+      let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
@@ -104,7 +105,7 @@ fn marked_dirs(root: &Path, markers: &[Marker]) -> Result<Vec<Marked>> {
 fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
   match fs::symlink_metadata(path) {
     Ok(metadata) => Ok(is_wanted(&metadata)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
     Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
   }
 }

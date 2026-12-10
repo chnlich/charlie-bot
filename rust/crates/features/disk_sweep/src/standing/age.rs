@@ -3,6 +3,7 @@
 
 use std::fs::Metadata;
 use std::io;
+use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
@@ -65,7 +66,7 @@ pub(super) fn unchanged_longer_than(now: DateTime<Utc>, hours: u64, newest_nanos
 
 /// Whether a read error says the entry no longer exists.
 pub(super) fn is_gone(error: &io::Error) -> bool {
-  error.kind() == io::ErrorKind::NotFound
+  error.kind() == ErrorKind::NotFound
 }
 
 /// One step of a walk: the entry it yields, or `None` when the entry vanished after the walk listed it. Any other walk

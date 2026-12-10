@@ -33,7 +33,7 @@ mod tmp;
 mod transcripts;
 mod types;
 
-use std::fs;
+use std::fs::Metadata;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -207,7 +207,7 @@ fn children_candidates(
   protected: &[PathBuf],
   inputs: &Inputs,
   deadline: &Deadline,
-  admits: impl Fn(&fs::Metadata) -> bool,
+  admits: impl Fn(&Metadata) -> bool,
 ) -> Result<ClassScan> {
   let unchanged_hours = keys::unchanged_hours(class, settings)?;
   let mut candidates = Vec::new();
@@ -225,7 +225,7 @@ fn children_candidates(
         continue;
       }
       let own = guards::check_entry(&real_root, &child.path, protected)?;
-      let Some(scan) = age::TreeScan::of(&own)? else {
+      let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {

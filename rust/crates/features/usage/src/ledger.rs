@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use charliebot_registry::usage::{RecordKind, SNAPSHOT_CACHE_READ_TOKENS, UsageRecord};
+use charliebot_registry::usage::{RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageRecord};
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use time::OffsetDateTime;
@@ -674,7 +674,7 @@ fn read_group_row(row: &Row<'_>) -> rusqlite::Result<GroupRow> {
     kind,
     calls: row.get("calls")?,
     in_fresh: row.get("in_fresh")?,
-    cache_write: row.get("cache_write")?,
+    cache_write: row.get(SNAPSHOT_CACHE_WRITE_TOKENS)?,
     cache_read: row.get(SNAPSHOT_CACHE_READ_TOKENS)?,
     in_unsplit: row.get("in_unsplit")?,
     output: row.get("output")?,

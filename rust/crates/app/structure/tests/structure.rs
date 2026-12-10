@@ -1915,6 +1915,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/registry",
     hint: "Use `charliebot_registry::usage::SNAPSHOT_CACHE_READ_TOKENS` for the cache-read token category.",
   },
+  OwnerRow {
+    name: "cache_write",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::usage::SNAPSHOT_CACHE_WRITE_TOKENS` for the cache-write token category.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

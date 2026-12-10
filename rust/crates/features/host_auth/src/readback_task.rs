@@ -275,10 +275,11 @@ mod tests {
   #[ignore = "integration"]
   async fn a_readback_that_binds_a_tcp_port_ends_refused_and_logs_one_line() {
     let dir = TempDir::new().expect("temporary directory exists");
+    // Port 8000 is a login's local callback port, the kind of fixed port a check must never hold.
     let binder = vec![
       "python3".to_string(),
       "-c".to_string(),
-      "import socket; socket.socket().bind(('127.0.0.1', 0))".to_string(),
+      "import socket; socket.socket().bind(('127.0.0.1', 8000))".to_string(),
     ];
     let login = login("bind-row", bystander_command(), binder);
 
@@ -289,6 +290,24 @@ mod tests {
     let detail = record.detail.expect("the refused check keeps its text");
     assert!(detail.contains("(rule port)") && detail.contains("binds a TCP port"), "{detail}");
     assert_eq!(checked.log.matches("browser_login_readback_flagged").count(), 1, "{}", checked.log);
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_readback_that_binds_the_ephemeral_port_runs_to_its_end() {
+    let dir = TempDir::new().expect("temporary directory exists");
+    let binder = vec![
+      "python3".to_string(),
+      "-c".to_string(),
+      "import socket; socket.socket().bind(('127.0.0.1', 0))".to_string(),
+    ];
+    let login = login("ephemeral-row", bystander_command(), binder);
+
+    let checked = run_check(dir.path(), &login).await;
+
+    let record = recorded(&checked.state_path, "ephemeral-row");
+    assert_eq!(record.status, Some(LoginStatus::Ok), "{record:?} {:?}", checked.log);
+    assert_eq!(checked.log.matches("browser_login_readback_flagged").count(), 0, "{}", checked.log);
   }
 
   #[tokio::test]

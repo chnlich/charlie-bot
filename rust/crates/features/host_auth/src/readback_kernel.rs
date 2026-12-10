@@ -1,5 +1,6 @@
-//! The kernel interfaces of the readback sandbox: a Landlock domain that refuses TCP bind, a seccomp filter that holds
-//! `execve`, `execveat` and `bind` for a user-space judge, and the reads and answers that judge makes.
+//! The kernel interfaces of the readback sandbox: a Landlock domain that refuses every TCP bind except one to port
+//! 0, a seccomp filter that holds `execve`, `execveat` and `bind` for a user-space judge, and the reads and answers
+//! that judge makes.
 //!
 //! The supervisor installs the Landlock domain and the filter on one thread, so only the processes that thread starts
 //! carry them. Each call here is a raw syscall or ioctl, or a read of a file the caller owns. The unsafe blocks name what
@@ -17,11 +18,17 @@ use charliebot_core::proc_identity;
 pub const LANDLOCK_NET_ABI: i64 = 4;
 
 const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
 const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
 const SYS_PIDFD_OPEN: libc::c_long = 434;
 const SYS_PIDFD_GETFD: libc::c_long = 438;
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+const LANDLOCK_RULE_NET_PORT: u32 = 2;
 const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1;
+
+/// The port a bind to port 0 names. The kernel picks an ephemeral port for it, so the bind cannot hold a
+/// port that a login chose, such as a login's local callback port.
+pub const EPHEMERAL_PORT: u16 = 0;
 
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
@@ -60,6 +67,12 @@ struct LandlockRulesetAttr {
   handled_access_net: u64,
 }
 
+#[repr(C)]
+struct LandlockNetPortAttr {
+  allowed_access: u64,
+  port: u64,
+}
+
 /// The Landlock ABI version of the running kernel. A kernel without Landlock answers an error.
 pub fn landlock_abi() -> io::Result<i64> {
   // SAFETY: a version query takes a null attribute and a zero size, and reads nothing else.
@@ -83,8 +96,9 @@ pub fn require_net_abi(abi: i64) -> io::Result<()> {
   Ok(())
 }
 
-/// Restrict the calling thread and every process it starts from now on: no TCP bind to any port. The rule set handles
-/// only the bind right and grants no port, so every TCP bind fails.
+/// Restrict the calling thread and every process it starts from now on: a TCP bind succeeds only to
+/// `EPHEMERAL_PORT`. The rule set handles only the bind right and grants that right for that one port, so every
+/// other TCP bind fails.
 pub fn restrict_tcp_bind() -> io::Result<()> {
   let attr = LandlockRulesetAttr { handled_access_fs: 0, handled_access_net: LANDLOCK_ACCESS_NET_BIND_TCP };
   // SAFETY: the attribute is a live struct of the size passed, and the kernel reads it during the call.
@@ -101,6 +115,21 @@ pub fn restrict_tcp_bind() -> io::Result<()> {
   }
   // SAFETY: the kernel returned a new descriptor that nothing else owns.
   let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+  let port_attr = LandlockNetPortAttr { allowed_access: LANDLOCK_ACCESS_NET_BIND_TCP, port: u64::from(EPHEMERAL_PORT) };
+  // SAFETY: the attribute is a live struct of the size the kernel reads for a net port rule, and the kernel
+  // reads it during the call. The rule set is the descriptor created above.
+  if unsafe {
+    libc::syscall(
+      SYS_LANDLOCK_ADD_RULE,
+      ruleset.as_raw_fd(),
+      LANDLOCK_RULE_NET_PORT,
+      &port_attr as *const LandlockNetPortAttr,
+      0u32,
+    )
+  } < 0
+  {
+    return Err(io::Error::last_os_error());
+  }
   set_no_new_privs()?;
   // SAFETY: the descriptor is the rule set created above; restrict_self reads no pointer.
   if unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset.as_raw_fd(), 0u32) } < 0 {
@@ -267,6 +296,13 @@ impl TargetMemory {
     self.read(address, &mut bytes)?;
     Ok(u16::from_ne_bytes(bytes))
   }
+
+  /// The port of an IPv4 or IPv6 socket address: the two bytes after its family, in network byte order.
+  pub fn port(&self, address: u64) -> io::Result<u16> {
+    let mut bytes = [0u8; 2];
+    self.read(address + 2, &mut bytes)?;
+    Ok(u16::from_be_bytes(bytes))
+  }
 }
 
 /// The socket type of a descriptor the process `pid` holds. The gate duplicates the descriptor with `pidfd_getfd`, so the
@@ -322,6 +358,23 @@ mod tests {
   fn a_kernel_whose_landlock_predates_tcp_bind_rules_is_refused_by_its_version() {
     assert!(require_net_abi(3).is_err_and(|error| error.to_string().contains("ABI 3")));
     assert!(require_net_abi(LANDLOCK_NET_ABI).is_ok());
+  }
+
+  /// The Landlock backstop, read from the kernel's side: after `restrict_tcp_bind` a bind to port 0 succeeds over
+  /// IPv4 and IPv6, and a bind to a fixed port is refused whatever the gate judged. The domain installs on a thread
+  /// of its own.
+  #[test]
+  #[ignore = "integration"]
+  fn the_kernel_allows_an_ephemeral_bind_and_refuses_a_fixed_port() {
+    std::thread::spawn(|| {
+      restrict_tcp_bind().expect("the thread takes the Landlock domain");
+      std::net::TcpListener::bind("127.0.0.1:0").expect("an IPv4 bind to port 0 succeeds");
+      std::net::TcpListener::bind("[::1]:0").expect("an IPv6 bind to port 0 succeeds");
+      let refused = std::net::TcpListener::bind("127.0.0.1:8000").expect_err("a bind to a fixed port is refused");
+      assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+    })
+    .join()
+    .expect("the bind thread finishes");
   }
 
   /// The preflight of a host that runs readbacks: its kernel has the Landlock ABI and the seccomp user notification the

@@ -370,7 +370,8 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
       return Ok(Call::Allowed);
     }
     let kind = kernel::socket_type(pid, args[0] as i32)?;
-    if kind == libc::SOCK_STREAM {
+    // A bind to the ephemeral port holds no port that a login chose, so only a TCP bind to a fixed port is refused.
+    if kind == libc::SOCK_STREAM && memory.port(args[1])? != kernel::EPHEMERAL_PORT {
       let program = kernel::executable_of(pid)?.to_string_lossy().into_owned();
       return Ok(Call::Bind(refusal("port", "binds a TCP port", &program)));
     }

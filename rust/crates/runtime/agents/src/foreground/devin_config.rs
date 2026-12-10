@@ -1,19 +1,24 @@
-//! The per-launch Devin config that carries the foreground cap. `--config` replaces the user's config file, so the written
-//! file holds the user's settings with the cap's `PreToolUse` entry for the `exec` tool added.
+//! The per-launch Devin config that carries the guards. `--config` replaces the user's config file, so the written file
+//! holds the user's settings with two `PreToolUse` entries added: the scan guard for the shell and file tools, then the
+//! foreground cap for the shell tool. The guard runs first, so it reads the command before the cap rewrites it.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::event_types::{DEVIN_EDIT_TOOL, DEVIN_SHELL_TOOL, DEVIN_WRITE_TOOL};
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use charliebot_core::paths;
 use charliebot_store::layout;
 use serde_json::{Map, Value, json};
 
-use super::hook::pre_tool_use_entry;
+use super::hook::{SCAN_GUARD_COMMAND, pre_tool_use_command_entry, pre_tool_use_entry};
 
-/// The Devin tool that runs a shell command.
-const DEVIN_EXEC_MATCHER: &str = "exec";
+/// The matcher of the scan guard: the shell tool and the two file tools, each named exactly. Devin matches a matcher as a
+/// regular-expression search, so the anchors keep it to these three names.
+fn scan_guard_matcher() -> String {
+  format!("^({DEVIN_SHELL_TOOL}|{DEVIN_WRITE_TOOL}|{DEVIN_EDIT_TOOL})$")
+}
 
 /// The user's Devin config file: `$XDG_CONFIG_HOME/devin/config.json`, or `~/.config/devin/config.json` when that is unset.
 pub fn user_devin_config_path() -> io::Result<PathBuf> {
@@ -52,7 +57,7 @@ pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
 }
 
 /// Write the per-launch config to `target`: the user config at `user_config` (an absent file is an empty config, as Devin
-/// reads it) with the cap's `exec` entry appended to its `PreToolUse` hooks.
+/// reads it) with the scan guard and the cap's `exec` entry appended to its `PreToolUse` hooks, in that order.
 pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
   let mut root = match fs::read_to_string(user_config) {
     Ok(text) => serde_json::from_str::<Value>(&text)
@@ -76,7 +81,10 @@ pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
         user_config.display()
       ))
     })?
-    .push(pre_tool_use_entry(DEVIN_EXEC_MATCHER));
+    .extend([
+      pre_tool_use_command_entry(&scan_guard_matcher(), SCAN_GUARD_COMMAND),
+      pre_tool_use_entry(DEVIN_SHELL_TOOL),
+    ]);
   let text = serde_json::to_string_pretty(&root).map_err(io::Error::other)? + "\n";
   fs::write(target, text)
 }
@@ -85,17 +93,21 @@ pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
 mod tests {
   use super::*;
 
+  fn scan_guard_entry() -> Value {
+    pre_tool_use_command_entry("^(exec|write|edit)$", "charliebot scan-guard")
+  }
+
   #[test]
-  fn an_absent_user_config_becomes_a_config_with_the_exec_hook_alone() {
+  fn an_absent_user_config_becomes_a_config_with_the_guard_then_the_cap() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("devin_config.json");
     write_devin_config(&target, &dir.path().join("missing/config.json")).unwrap();
     let written: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(written, json!({"hooks": {"PreToolUse": [pre_tool_use_entry("exec")]}}));
+    assert_eq!(written, json!({"hooks": {"PreToolUse": [scan_guard_entry(), pre_tool_use_entry("exec")]}}));
   }
 
   #[test]
-  fn the_user_settings_and_their_hooks_are_kept() {
+  fn the_user_settings_and_their_hooks_are_kept_around_the_two_entries() {
     let dir = tempfile::tempdir().unwrap();
     let user = dir.path().join("config.json");
     let existing = json!({"model": "m", "hooks": {"PreToolUse": [{"matcher": "read", "hooks": []}], "Stop": []}});
@@ -105,8 +117,10 @@ mod tests {
     let written: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
     assert_eq!(written["model"], json!("m"));
     assert_eq!(written["hooks"]["Stop"], json!([]));
-    assert_eq!(written["hooks"]["PreToolUse"][0]["matcher"], json!("read"));
-    assert_eq!(written["hooks"]["PreToolUse"][1], pre_tool_use_entry("exec"));
+    assert_eq!(
+      written["hooks"]["PreToolUse"],
+      json!([{"matcher": "read", "hooks": []}, scan_guard_entry(), pre_tool_use_entry("exec")])
+    );
   }
 
   #[test]

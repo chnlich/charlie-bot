@@ -1,21 +1,25 @@
 //! Refuses new non-hidden home-directory entries named by guarded tool calls.
 
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use charliebot_core::event_types;
 use charliebot_core::paths;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::commands::hook_io;
+
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
-  let is_shell = tool == event_types::SHELL_TOOL;
+  let is_shell = matches!(tool, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
   let field = match tool {
-    event_types::SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
-    event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
-      event_types::TOOL_INPUT_FILE_PATH
-    }
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
+    event_types::WRITE_TOOL
+    | event_types::EDIT_TOOL
+    | event_types::MULTI_EDIT_TOOL
+    | event_types::DEVIN_WRITE_TOOL
+    | event_types::DEVIN_EDIT_TOOL => event_types::TOOL_INPUT_FILE_PATH,
     event_types::NOTEBOOK_EDIT_TOOL => event_types::TOOL_INPUT_NOTEBOOK_PATH,
     _ => return Ok(None),
   };
@@ -26,40 +30,34 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let home =
     paths::process_home().ok_or_else(|| "the process home is not set".to_string())?.to_string_lossy().into_owned();
   if tool == event_types::APPLY_PATCH_TOOL {
-    let cwd = event
-      .get("cwd")
-      .and_then(Value::as_str)
-      .ok_or_else(|| "apply_patch hook input must include a string cwd".to_string())?;
+    let cwd = hook_io::required_cwd(event)?;
     for line in input.lines() {
       if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Move to: "]
         .into_iter()
         .find_map(|prefix| line.strip_prefix(prefix))
-        && let Some(reason) = check_file(path, Some(cwd), &home)?
+        && let Some(reason) = check_file(path, Some(&cwd), &home)?
       {
         return Ok(Some(reason));
       }
     }
     return Ok(None);
   }
-  if is_shell { check(input, &home, true) } else { check_file(input, event.get("cwd").and_then(Value::as_str), &home) }
+  if is_shell {
+    return check(input, &home, true);
+  }
+  let cwd = hook_io::event_cwd(event)?;
+  check_file(input, cwd.as_deref(), &home)
 }
 
+/// The refusal for a file a tool names: an absolute, `~` or `$` path is checked as written, and a relative path is
+/// checked after it is joined to `cwd` and folded.
 fn check_file(path: &str, cwd: Option<&str>, home: &str) -> Result<Option<String>, String> {
   if path.starts_with(['/', '~', '$']) {
     return check_path(path, home, false);
   }
-  let cwd = cwd.ok_or_else(|| "file hook input must include a string cwd for a relative path".to_string())?;
-  let absolute = Path::new(cwd).join(path);
-  let mut normalized = PathBuf::new();
-  for component in absolute.components() {
-    match component {
-      Component::ParentDir => {
-        normalized.pop();
-      }
-      component => normalized.push(component.as_os_str()),
-    }
-  }
-  check_path(&normalized.to_string_lossy(), home, false)
+  let absolute = hook_io::absolute_file_path(path, cwd)
+    .ok_or_else(|| "file hook input must include a string cwd for a relative path".to_string())?;
+  check_path(&absolute, home, false)
 }
 
 fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, String> {

@@ -47,7 +47,7 @@ fn check(command: &str) -> Result<Option<String>, String> {
 }
 
 /// The verdict for the ssh command `command` under the profile home `home`.
-fn check_in_home(home: &Path, command: &str) -> Result<Option<String>, String> {
+pub(super) fn check_in_home(home: &Path, command: &str) -> Result<Option<String>, String> {
   let Some(config) = configured_guard(home)? else {
     return Ok(None);
   };

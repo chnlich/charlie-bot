@@ -14,6 +14,9 @@ use super::call_command;
 /// The `PreToolUse` hook command that rewrites a shell command into the call entry.
 pub const HOOK_COMMAND: &str = "charliebot foreground-cap";
 
+/// The `PreToolUse` hook command that refuses an unbounded scan, a new home entry or a guarded write.
+pub const SCAN_GUARD_COMMAND: &str = "charliebot scan-guard";
+
 /// The agy tool that runs a shell command.
 const AGY_RUN_COMMAND: &str = "run_command";
 
@@ -85,10 +88,15 @@ fn rewrite_tool_input(event: &Value) -> Result<Value, String> {
   Ok(Value::Object(updated))
 }
 
-/// The `PreToolUse` hook entry that runs the cap for the tools that `matcher` names, in the shape a Claude or Devin
+/// The `PreToolUse` hook entry that runs `command` for the tools that `matcher` names, in the shape a Claude or Devin
 /// settings file takes.
+pub fn pre_tool_use_command_entry(matcher: &str, command: &str) -> Value {
+  json!({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
+}
+
+/// The `PreToolUse` hook entry that runs the cap for the tools that `matcher` names.
 pub fn pre_tool_use_entry(matcher: &str) -> Value {
-  json!({"matcher": matcher, "hooks": [{"type": "command", "command": HOOK_COMMAND}]})
+  pre_tool_use_command_entry(matcher, HOOK_COMMAND)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! The `PreToolUse` hook for unbounded scans, new home-directory entries and virtualenvs or caches under tmpfs, for
-//! Claude Code and Codex. The tmpfs rule is `tmp_env`, which reads a Bash command's environment and paths.
+//! Claude Code, Codex and Devin. The tmpfs rule is `tmp_env`, which reads a Bash command's environment and paths.
 //! A refused scan is one of six shell-level forms. One is one process per session directory.
 //! Another is a search from `/`, `/home` or the home directory that neither limits depth nor
 //! prunes the session store. A third is a recursive search of the session store or a parent of
@@ -33,7 +33,6 @@ use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 use charliebot_store::run_logs::COMPRESSED_SUFFIX;
 use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME, STDERR_LOG_NAME};
 use regex::{Captures, Regex};
-use serde_json::Value;
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, strip_quotes};
 
 use super::hook_io::{self, run_guard};
@@ -168,14 +167,11 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     if let Some(reason) = ssh_gpu::refusal(command) {
       return Ok(Some(reason));
     }
-    let cwd = event
-      .get("cwd")
-      .and_then(Value::as_str)
-      .ok_or_else(|| "Bash hook input must include a string cwd".to_string())?;
-    if let Some(reason) = tmp_env::refusal(command, cwd) {
+    let cwd = hook_io::required_cwd(event)?;
+    if let Some(reason) = tmp_env::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
-    let forms = scan_forms(command, cwd)?;
+    let forms = scan_forms(command, &cwd)?;
     Ok(forms.first().map(|form| form.reason().to_string()))
   })
   .map_err(CliExit::error)
@@ -733,10 +729,13 @@ fn glob_pattern() -> &'static Regex {
 }
 
 #[cfg(test)]
+mod devin_tests;
+
+#[cfg(test)]
 mod tests {
   use std::io::Cursor;
 
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use super::*;
 

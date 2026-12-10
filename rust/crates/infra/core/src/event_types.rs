@@ -33,6 +33,12 @@ pub const TOOL_INPUT_NOTEBOOK_PATH: &str = "notebook_path";
 /// Devin's events carry `exec` for the same call. Hook matchers, tool-input readers and the store's tool rows name the
 /// shell tool through it.
 pub const SHELL_TOOL: &str = "Bash";
+/// The Devin tool that runs a shell command. Its hook events carry no `cwd`, so the hook reads the project directory.
+pub const DEVIN_SHELL_TOOL: &str = "exec";
+/// The Devin tool that writes a whole file. Its `tool_input` names the file through `TOOL_INPUT_FILE_PATH`.
+pub const DEVIN_WRITE_TOOL: &str = "write";
+/// The Devin tool that replaces a string in a file. Its `tool_input` names the file through `TOOL_INPUT_FILE_PATH`.
+pub const DEVIN_EDIT_TOOL: &str = "edit";
 /// The Claude Code tool that reads a file. The read-budget hook counts its `file.content` and a read-only one-shot
 /// disallows it.
 pub const READ_TOOL: &str = "Read";

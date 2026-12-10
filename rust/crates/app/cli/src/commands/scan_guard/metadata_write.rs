@@ -11,6 +11,7 @@ use charliebot_core::paths;
 use serde_json::Value;
 
 use super::command::{self, SHELLS, base_name, nested_text};
+use crate::commands::hook_io;
 use crate::commands::shell_lexer::{self, Command};
 
 mod location;
@@ -25,11 +26,12 @@ const UNREADABLE: &str = "scan-guard could not read this command well enough to 
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
   let field = match tool {
-    event_types::SHELL_TOOL => "command",
-    event_types::APPLY_PATCH_TOOL => "command",
-    event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
-      event_types::TOOL_INPUT_FILE_PATH
-    }
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
+    event_types::WRITE_TOOL
+    | event_types::EDIT_TOOL
+    | event_types::MULTI_EDIT_TOOL
+    | event_types::DEVIN_WRITE_TOOL
+    | event_types::DEVIN_EDIT_TOOL => event_types::TOOL_INPUT_FILE_PATH,
     event_types::NOTEBOOK_EDIT_TOOL => event_types::TOOL_INPUT_NOTEBOOK_PATH,
     _ => return Ok(None),
   };
@@ -37,15 +39,15 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     .pointer(&format!("/{}/{field}", event_types::TOOL_INPUT))
     .and_then(Value::as_str)
     .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
-  let cwd = event.get("cwd").and_then(Value::as_str);
+  let cwd = hook_io::event_cwd(event)?;
   let roots = Roots {
     home: paths::process_home().map(PathBuf::from).ok_or_else(|| "the process home is not set".to_string())?,
     store: charliebot_home_dir().map_err(|error| error.to_string())?,
   };
   match tool {
-    event_types::SHELL_TOOL => bash(input, cwd, &roots),
-    event_types::APPLY_PATCH_TOOL => patch(input, cwd, &roots),
-    _ => file(input, cwd, &roots),
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL => bash(input, cwd.as_deref(), &roots),
+    event_types::APPLY_PATCH_TOOL => patch(input, cwd.as_deref(), &roots),
+    _ => file(input, cwd.as_deref(), &roots),
   }
 }
 

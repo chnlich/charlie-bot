@@ -15,8 +15,8 @@ what the reader sees and an option shows neither a drawn demo nor a stated reaso
 NO DEMO for it. A demo shows read-back data where it is at hand; any other demo data is
 labeled as sample data.
 The reader then answers each choice from what the page shows at open. (4) In which numbered
-section did you first become clear on what the problem is? (5) Name up to five points you
-had to re-read to follow the page.
+section did you first become clear on what the problem is? (5) List each point you had to
+re-read to follow the page, up to five, one per line beginning with -; write none when there is none.
 (6) The chat message that triggered this page was: "<trigger message verbatim>".
 Does the page answer that message, every part of it?
 (7) Read as an engineer who knows general engineering and ML and the established CharlieBot

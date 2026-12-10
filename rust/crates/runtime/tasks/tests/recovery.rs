@@ -2049,6 +2049,9 @@ fn write_run_events(stack: &Stack, session_id: &str, run_id: &str, events: &[Val
   Ok(())
 }
 
+/// A page answer whose question 5 is none, so the cold-read gate passes it and its report carries no FAIL line.
+const COLD_ANSWER: &str = "(1) answered.\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none";
+
 /// A cold-read child of `manager` over a page file in `dir`, with the page's sha256 as its report states it.
 async fn cold_read_child(
   stack: &Stack,
@@ -2072,7 +2075,7 @@ async fn recovery_replays_a_lost_cold_read_delivery() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let (worker, page, digest) = cold_read_child(&stack, &manager, dir.path()).await?;
   stack.queue_run(&worker.id, "run-cold", RunKind::Work).await?;
-  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": "(1) answered."})])?;
+  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": COLD_ANSWER})])?;
   stack.finish(&worker.id, "run-cold", RunOutcomeKind::Success).await?;
 
   stack.boot().await?;
@@ -2082,7 +2085,7 @@ async fn recovery_replays_a_lost_cold_read_delivery() -> anyhow::Result<()> {
   assert_eq!(
     report["summary"],
     format!(
-      "cold read of {}\npage sha256 {digest}\nbackend fake\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run run-cold",
+      "cold read of {}\npage sha256 {digest}\nbackend fake\nre-read points: 0\n{COLD_ANSWER}\n\n{COLD_ANSWER}\n\ncharliebot session conclusion --session {} --run run-cold",
       page.display(),
       worker.id
     )
@@ -2125,7 +2128,7 @@ async fn recovery_accepts_native_user_events_with_string_content() -> anyhow::Re
   let dir = tempfile::tempdir()?;
   let (worker, _page, _digest) = cold_read_child(&stack, &manager, dir.path()).await?;
   stack.queue_run(&worker.id, "run-cold", RunKind::Work).await?;
-  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": "(1) answered."})])?;
+  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": COLD_ANSWER})])?;
   stack.finish(&worker.id, "run-cold", RunOutcomeKind::Success).await?;
 
   stack.boot().await?;
@@ -2143,7 +2146,7 @@ async fn recovery_accepts_native_user_events_with_string_content() -> anyhow::Re
 #[ignore = "integration"]
 async fn recovery_replays_a_lost_cold_read_failure_chain() -> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option(BACKEND_ID, "exit 0"), script_option("fake2", &result_script("(1) answered."))],
+    vec![script_option(BACKEND_ID, "exit 0"), script_option("fake2", &result_script(COLD_ANSWER))],
     vec!["fake2".to_string()],
   )
   .await?;
@@ -2161,7 +2164,7 @@ async fn recovery_replays_a_lost_cold_read_failure_chain() -> anyhow::Result<()>
   assert_eq!(
     report["summary"],
     format!(
-      "cold read of {}\npage sha256 {digest}\nattempt fake failed: run run-cold-1 failed without a reportable output\nbackend fake2\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      "cold read of {}\npage sha256 {digest}\nattempt fake failed: run run-cold-1 failed without a reportable output\nbackend fake2\nre-read points: 0\n{COLD_ANSWER}\n\n{COLD_ANSWER}\n\ncharliebot session conclusion --session {} --run {}",
       page.display(),
       worker.id,
       run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]
@@ -2253,7 +2256,7 @@ async fn recovery_replays_a_lost_cold_read_interrupted_report() -> anyhow::Resul
 #[ignore = "integration"]
 async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries() -> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option(BACKEND_ID, "exit 0"), script_option("fake2", &result_script("(1) answered."))],
+    vec![script_option(BACKEND_ID, "exit 0"), script_option("fake2", &result_script(COLD_ANSWER))],
     vec!["fake2".to_string()],
   )
   .await?;
@@ -2277,7 +2280,7 @@ async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries
   assert_eq!(
     report["summary"],
     format!(
-      "cold read of {}\npage sha256 {digest}\nbackend fake2\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      "cold read of {}\npage sha256 {digest}\nbackend fake2\nre-read points: 0\n{COLD_ANSWER}\n\n{COLD_ANSWER}\n\ncharliebot session conclusion --session {} --run {}",
       page.display(),
       worker.id,
       run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]

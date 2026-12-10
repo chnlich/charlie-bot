@@ -24,6 +24,7 @@ use charliebot_store::metadata::{
   TaskProfile, TaskType,
 };
 use charliebot_tasks::cold_read;
+use charliebot_tasks::cold_read_reread;
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -242,7 +243,9 @@ fn check_with_host(
     },
   ));
   stdout.push('\n');
-  Ok(CheckOutcome::Done(CheckOutput { stdout, exit: if result.backend_id.is_some() { 0 } else { 1 } }))
+  let gate_failed = result.answer.as_deref().is_some_and(|answer| cold_read_reread::judge(answer).failed);
+  let exit = if result.backend_id.is_some() && !gate_failed { 0 } else { 1 };
+  Ok(CheckOutcome::Done(CheckOutput { stdout, exit }))
 }
 
 /// `Path(...).resolve()`: an absolute path, with an existing path's symlinks resolved.

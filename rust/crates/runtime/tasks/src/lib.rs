@@ -14,6 +14,7 @@ pub mod cold_read_boundaries;
 mod cold_read_format;
 pub mod cold_read_opening;
 pub mod cold_read_optional;
+pub mod cold_read_reread;
 pub mod cold_read_trim;
 pub mod completion;
 pub mod completion_evidence;

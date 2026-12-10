@@ -21,6 +21,7 @@ use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use crate::cold_read_format::ITEM_JSON;
+use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
 use crate::spawner_prompt;
 use crate::waiting_block;
@@ -420,7 +421,8 @@ pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> any
 }
 
 /// The cold-read report body: the page and its sha256, one `attempt` line per failed run in order, then the answering
-/// backend and its verbatim answer, or the all-failed trailer (`format_report`).
+/// backend, the cold-read gate's judgment lines (`cold_read_reread::judge`) and its verbatim answer, or the all-failed
+/// trailer.
 pub fn format_report(
   page_path: &str,
   page_sha256: &str,
@@ -435,6 +437,7 @@ pub fn format_report(
     ColdReadOutcome::AllFailed => lines.push(format!("every model failed ({} tried)", attempts.len())),
     ColdReadOutcome::Answered { backend_id, answer } => {
       lines.push(format!("backend {backend_id}"));
+      lines.extend(cold_read_reread::judge(answer).lines);
       lines.push(answer.to_string());
     }
   }

@@ -77,13 +77,11 @@ Pages of every genre pass the cold-read gate: `plan`, `understanding`, `sitrep`,
 page is the `prompts/web_reply.md` Form page). The gate has two parts: the genre's mechanical assertions, and one cold read
 of the final page. The PII scan keeps paths in workspace form and names people by role.
 
-- Run the assertions with `--assertions-only` for every check before the page is final (drafting, structure, height folding,
-  Source Check fixes), so a broken page stops before the user opens it:
-  `charliebot artifact check <page-file> --genre <genre> --assertions-only`. Fix the page and run the assertions again on failure.
-  Page sharing, plan registration, and the status set that links a page run the same assertions, and the status set also
-  runs the fork assertions of the page's genre.
-- The final page passes the cold-read gate once: after its assertions pass, on bytes that no later change touches, with
-  `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
+- A page reaches the user only after its genre's assertions pass: page sharing, plan registration and the status set run them
+  (the status set also runs the fork assertions); where the assertion names a line, a failed assertion is reported with that
+  line, and the page is revised and checked again.
+- The final page passes the cold-read gate once, unless a failure at the cold-read gate requires another read: after its
+  assertions pass, on bytes that no later change touches, with `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
   with its page and counts as that page's cold read, so start no second cold read for it. Each Waiting on you item takes
   one cold read.
 - The cold read is one model pass without context. It reads only the page and answers the eight questions in
@@ -91,7 +89,8 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   goal sentence verbatim; without an understanding page, use the originating request.
 - Run the cold read after the Improve round, in the same turn as verify, for a plan version. For other genres, run it
   before or in the same turn as sharing. A later `charliebot plan amend` that changes a plan version's bytes starts that
-  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
+  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings other than a
+  failure at the cold-read gate.
 - A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
   A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
   bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
@@ -106,7 +105,11 @@ of the final page. The PII scan keeps paths in workspace form and names people b
     a run, its variables, or a difference between compared legs.
   Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
   verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
-  findings closes with `--assertions-only` and starts no second cold read.
+  findings other than a failure at the cold-read gate closes with `--assertions-only` and starts no second cold read.
+- A cold read whose answer 5 lists three or more re-read points fails the cold-read gate. Revise the page, and the revised
+  bytes take one more cold read, up to eight tries in all. After the eighth failure, hand the page back to your approver
+  with the last FAIL line. When a child session runs the cold read, register or share the page only after a child's report
+  shows a cold read with no FAIL line.
 - When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against the
   current page.
 

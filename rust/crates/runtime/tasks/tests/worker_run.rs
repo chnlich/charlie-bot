@@ -3672,7 +3672,7 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
 async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) fifth.\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) none\n(6) sixth.\n(7) seventh.\n(8) eighth.";
   let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script(answers)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3685,7 +3685,7 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
   let summary = text(&report, "summary")?;
   assert!(
     summary.starts_with(&format!(
-      "cold read of {}\npage sha256 {digest}\nattempt alpha failed: alpha exploded\nbackend beta\n\
+      "cold read of {}\npage sha256 {digest}\nattempt alpha failed: alpha exploded\nbackend beta\nre-read points: 0\n\
        {answers}",
       page.display()
     )),
@@ -3695,6 +3695,27 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
   assert_eq!(stack.store().task_state(&child_id)?, "completed");
   // The retry took the next pool backend past the tried one.
   assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);
+  Ok(())
+}
+
+/// A reader that lists three re-read points fails the cold-read gate. The child still completes, and its report carries
+/// the FAIL line that the manager reads before it shares the page.
+#[tokio::test]
+#[ignore = "integration"]
+async fn cold_read_report_carries_the_fail_line_at_three_re_read_points() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let page = write_sitrep(dir.path())?;
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let scripts = Scripts::new(vec![answer_script(answers)]);
+  let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  delegate_cold_read(&stack, &manager.id, &page).await?;
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+
+  let report = last_child_report(&stack, &manager.id)?;
+  assert_eq!(report["outcome"], "completed");
+  let summary = text(&report, "summary")?;
+  assert!(summary.contains("\nre-read points: 3\nFAIL: re-read points: 3, three or more\n"), "{summary}");
   Ok(())
 }
 

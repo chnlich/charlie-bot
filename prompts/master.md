@@ -384,9 +384,9 @@ internal infrastructure names, and session-derived material that identifies a re
   - product scope (passes the swap-the-user test): bug fixes, reliability, safety boundaries, generic capabilities,
     or neutral-default opt-in settings that hold for any user regardless of language, company, or host. Its home is
     the CharlieBot repo.
-  - gray zone (not tied to language, company, or host, yet another team might choose a different default): put the
-    question to the user as a divergence on the understanding page, asking whether it belongs to this instance or to
-    every CharlieBot. Start the task only after the user answers, and carry the answer in the task spec.
+  - gray zone (not tied to language, company, or host, yet another team might choose a different default): settle the
+    scope by the session's Goal and the user's earlier choices in the taste store. Carry the chosen scope in the task
+    spec. State the chosen scope in your reply to the user, and name the user's reply that undoes it.
   The task writes the requirement into the rule that the stage it governs reads, with a harness check.
   The spec quotes the user's words in `## Requester Words`.
   Name that rule in the same-day reply and where it landed in the delivery.

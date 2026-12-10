@@ -1,8 +1,9 @@
 //! The screenshot step of a landing. The first call judges the web page change that the landing carries, and records the
 //! check's inputs in the landing record. The queued push judges the change again on the rebased head before it writes
 //! `main`. A landing then writes the `charliebot/screenshots` status on its head commit when its origin is GitHub and the
-//! host sets an App token command, because the gh gate reads that status only where the token command is set. A web page
-//! change needs the review run that lands it (`landing_caller::require_review_caller`).
+//! host sets an App token command, because the gh gate reads that status only where the token command is set. The
+//! status takes its token from `write_credential`. A web page change needs the review run that lands it
+//! (`landing_caller::require_review_caller`).
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use charliebot_core::fsutil;
 use charliebot_registry::Registry;
 
 use super::shared::{LandOptions, TaskLanding};
+use super::write_credential::TokenCommands;
 use crate::git;
 use crate::landing_caller::require_review_caller;
 use crate::web_screenshots::{self, ScreenshotCheck, ViewLine};
@@ -75,15 +77,17 @@ pub(super) async fn recheck_queued(
   Ok(())
 }
 
-/// The App token command that writes the landing's status, or `None` when the landing writes none. A status needs a
-/// GitHub origin, which names the head commit, and the host's App token command, which the gh gate needs to read it.
-pub(super) fn status_token_command(
+/// The token commands that write the landing's status, or `None` when the landing writes none. A status needs a GitHub
+/// origin, which names the head commit, and the host's App token command, which the gh gate needs to read it. The host
+/// identity's command rides along for a repository the App is not installed on.
+pub(super) fn status_token_commands(
   ctx: &TaskLanding,
   registry: &Registry,
   home: &Path,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<TokenCommands>> {
   if !ctx.origin_on_github {
     return Ok(None);
   }
-  Ok(registry.load_config(home)?.github.app_token_command)
+  let github = registry.load_config(home)?.github;
+  Ok(github.app_token_command.map(|app| TokenCommands { app, host: github.user_token_command }))
 }

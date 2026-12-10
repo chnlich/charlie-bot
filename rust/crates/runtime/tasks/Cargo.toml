@@ -42,6 +42,7 @@ roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+shlex.workspace = true
 tempfile = { workspace = true, optional = true }
 time.workspace = true
 tokio.workspace = true

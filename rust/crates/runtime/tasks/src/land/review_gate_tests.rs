@@ -12,6 +12,7 @@ use charliebot_store::{layout, run_records};
 
 use super::review_gate::SCREENSHOTS_LANDING_ENV;
 use super::status_post;
+use super::write_credential::TokenCommands;
 use crate::land_queue::{Change, Pushed, Site};
 use crate::landing_caller::require_review_caller;
 
@@ -172,7 +173,76 @@ async fn screenshots_status_child() {
     return;
   };
   let base = base.into_string().expect("the stand-in base is text");
-  let token_command = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
+  let app = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
   let sha = std::env::var(STATUS_SHA_ENV).expect("the head sha is named");
-  status_post::write_success_at(&base, &token_command, "owner/repo", &sha).await.expect("the status is written");
+  let commands = TokenCommands { app, host: None };
+  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+}
+
+/// A stand-in token command that prints `token` on stdout and exits `status`. Returns its path.
+fn token_script(root: &Path, name: &str, status: i32, token: &str) -> String {
+  let path = root.join(name);
+  write_script(&path, &format!("#!/bin/sh\nprintf '%s\\n' '{token}'\nexit {status}\n"));
+  path.display().to_string()
+}
+
+const SUCCESS_RESPONSE: &str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// The App is installed on the repository: the status goes out under the App token, not the host identity.
+#[tokio::test]
+async fn a_status_with_the_app_installed_posts_with_the_app_token() {
+  let root = tempfile::tempdir().unwrap();
+  let commands = TokenCommands {
+    app: token_script(root.path(), "app-token", 0, "synthetic-app-token"),
+    host: Some(token_script(root.path(), "host-token", 0, "synthetic-host-token")),
+  };
+  let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
+  let sha = "d".repeat(40);
+
+  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+
+  let request = request.join().expect("the stand-in GitHub finishes");
+  assert!(request.contains("Bearer synthetic-app-token"), "{request}");
+  assert!(!request.contains("synthetic-host-token"), "{request}");
+}
+
+/// The App is not installed on the repository (exit 3): the status goes out under the host identity, and is written.
+#[tokio::test]
+async fn a_status_without_the_app_installed_posts_with_the_host_identity() {
+  let root = tempfile::tempdir().unwrap();
+  let commands = TokenCommands {
+    app: token_script(root.path(), "app-token", 3, "synthetic-app-token"),
+    host: Some(token_script(root.path(), "host-token", 0, "synthetic-host-token")),
+  };
+  let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
+  let sha = "e".repeat(40);
+
+  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+
+  let request = request.join().expect("the stand-in GitHub finishes");
+  assert!(request.contains("Bearer synthetic-host-token"), "{request}");
+  assert!(!request.contains("synthetic-app-token"), "{request}");
+}
+
+/// The App is installed but its token command fails: the write stops with that error, and the host identity is never
+/// asked, so no write falls back to the operator's login.
+#[tokio::test]
+async fn a_status_whose_app_token_fails_stops_before_any_write() {
+  let root = tempfile::tempdir().unwrap();
+  let host_ran = root.path().join("host-ran");
+  let host = root.path().join("host-token");
+  write_script(&host, &format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()));
+  let commands = TokenCommands {
+    app: token_script(root.path(), "app-token", 1, "synthetic-app-token"),
+    host: Some(host.display().to_string()),
+  };
+  let sha = "f".repeat(40);
+
+  let refusal = status_post::write_success_at("http://127.0.0.1:1/", &commands, "owner/repo", &sha)
+    .await
+    .expect_err("the status write stops");
+
+  let message = format!("{refusal:#}");
+  assert!(message.contains("--write owner/repo") && message.contains("exit status: 1"), "{message}");
+  assert!(!host_ran.exists(), "the host identity was asked after the App token failed");
 }

@@ -26,8 +26,8 @@ use charliebot_core::event_types::{
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_registry::usage::{
-  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, file_signature,
-  timestamp_of,
+  CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl,
+  cache_write_1h_split, file_signature, timestamp_of,
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
@@ -39,7 +39,7 @@ use super::usage_quota::{QuotaAccounts, QuotaHttp};
 use super::usage_sweep;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
-pub const USAGE_SOURCE: &str = "Claude Code";
+pub const USAGE_SOURCE: &str = CLAUDE_CODE_SOURCE;
 
 /// The byte marker of the lines this reader parses. A line without it is never parsed.
 const MARKER: &[u8] = b"\"usage\"";
@@ -175,15 +175,18 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
     if !seen.insert(key.clone()) {
       continue;
     }
+    let record_id = format!("claude:{key}");
+    let cache_write = usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?;
     records.push(UsageRecord {
-      record_id: format!("claude:{key}"),
+      cache_write_1h: cache_write_1h_split(usage, cache_write, &record_id)?,
+      record_id,
       kind: RecordKind::Native,
       source: USAGE_SOURCE.to_string(),
       model,
       account: account.to_string(),
       ts: timestamp_of(&line),
       in_fresh: usage_count(usage, USAGE_INPUT_TOKENS)?,
-      cache_write: usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?,
+      cache_write,
       cache_read: usage_count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?,
       output: usage_count(usage, USAGE_OUTPUT_TOKENS)?,
       in_unsplit: 0,

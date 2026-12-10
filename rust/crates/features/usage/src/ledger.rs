@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::count::Count;
+use crate::long_prompt::{self, UsdWindow};
 use crate::pacific::{self, Week};
 use crate::sql;
 
@@ -39,6 +40,10 @@ pub struct PageSnapshot {
   pub to_date: Week,
   pub to_date_rows: Vec<LedgerRow>,
   pub last_capture: Option<OffsetDateTime>,
+  /// The per-call figures of each week the page prices, read from the same transaction as the rows.
+  pub(crate) week_usd: UsdWindow,
+  pub(crate) previous_usd: UsdWindow,
+  pub(crate) to_date_usd: UsdWindow,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +76,8 @@ pub struct StoredRecord {
   pub ts: Value,
   pub in_fresh: Count,
   pub cache_write: Count,
+  /// The 1-hour part of `cache_write`; `None` when the split is unknown or the model has no 1-hour rate.
+  pub cache_write_1h: Option<i64>,
   pub cache_read: Count,
   pub output: Count,
   pub in_unsplit: Count,
@@ -88,6 +95,7 @@ impl From<&UsageRecord> for StoredRecord {
       ts: Value::Text(record.ts.clone()),
       in_fresh: Count::Int(record.in_fresh),
       cache_write: Count::Int(record.cache_write),
+      cache_write_1h: record.cache_write_1h,
       cache_read: Count::Int(record.cache_read),
       output: Count::Int(record.output),
       in_unsplit: Count::Int(record.in_unsplit),
@@ -245,8 +253,25 @@ impl UsageLedger {
     conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
     conn.execute_batch(sql::SCHEMA).with_context(|| format!("creating ledger schema at {}", path.display()))?;
     let mut ledger = Self { path, conn };
+    ledger.add_cache_write_1h_column()?;
     ledger.refresh_agg_triggers()?;
     Ok(ledger)
+  }
+
+  /// Adds the `cache_write_1h` column to a ledger created before it. Existing rows keep NULL: their 1-hour split is
+  /// unknown until `usage backfill-1h` reads their transcripts.
+  fn add_cache_write_1h_column(&mut self) -> anyhow::Result<()> {
+    let has_column =
+      self.conn.prepare("SELECT 1 FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'")?.exists([])?;
+    if !has_column {
+      self.conn.execute_batch("ALTER TABLE usage ADD COLUMN cache_write_1h INTEGER")?;
+    }
+    Ok(())
+  }
+
+  /// The connection this ledger reads and writes. The run split and the page's per-call pricing read through it.
+  pub(crate) fn conn(&self) -> &Connection {
+    &self.conn
   }
 
   pub fn path(&self) -> &Path {
@@ -336,45 +361,7 @@ impl UsageLedger {
   ) -> anyhow::Result<usize> {
     self.conn.execute_batch("SAVEPOINT record_file")?;
     let write_result = (|| -> anyhow::Result<()> {
-      for record in records {
-        match record.kind {
-          RecordKind::Native => {
-            for session in &record.sessions {
-              self.conn.execute(
-                "INSERT OR IGNORE INTO native_sessions (session, source) VALUES (?, ?)",
-                params![session, record.source],
-              )?;
-            }
-          }
-          RecordKind::Fallback => {
-            for session in &record.sessions {
-              self.conn.execute(
-                "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
-                params![record.record_id, session],
-              )?;
-            }
-          }
-        }
-        self.conn.execute(
-          sql::UPSERT_USAGE_SQL,
-          params![
-            record.record_id,
-            kind_value(record.kind),
-            record.source,
-            record.model,
-            record.account,
-            host,
-            record.ts,
-            record.in_fresh,
-            record.cache_write,
-            record.cache_read,
-            record.in_unsplit,
-            record.output,
-            path,
-            captured_at,
-          ],
-        )?;
-      }
+      self.write_records(host, path, records, captured_at)?;
       self.conn.execute(sql::CAPTURED_FILE_UPSERT_SQL, params![host, path, sig])?;
       Ok(())
     })();
@@ -385,6 +372,58 @@ impl UsageLedger {
     }
     self.conn.execute_batch("RELEASE record_file")?;
     Ok(records.len())
+  }
+
+  /// Writes each record's sessions and then its usage row, in record order. Sessions come first, so the usage row's
+  /// insert trigger sees the sessions that decide whether the row counts. The caller holds the transaction.
+  pub(crate) fn write_records(
+    &self,
+    host: &str,
+    path: &str,
+    records: &[StoredRecord],
+    captured_at: &str,
+  ) -> anyhow::Result<()> {
+    for record in records {
+      match record.kind {
+        RecordKind::Native => {
+          for session in &record.sessions {
+            self.conn.execute(
+              "INSERT OR IGNORE INTO native_sessions (session, source) VALUES (?, ?)",
+              params![session, record.source],
+            )?;
+          }
+        }
+        RecordKind::Fallback => {
+          for session in &record.sessions {
+            self.conn.execute(
+              "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
+              params![record.record_id, session],
+            )?;
+          }
+        }
+      }
+      self.conn.execute(
+        sql::UPSERT_USAGE_SQL,
+        params![
+          record.record_id,
+          kind_value(record.kind),
+          record.source,
+          record.model,
+          record.account,
+          host,
+          record.ts,
+          record.in_fresh,
+          record.cache_write,
+          record.cache_write_1h,
+          record.cache_read,
+          record.in_unsplit,
+          record.output,
+          path,
+          captured_at,
+        ],
+      )?;
+    }
+    Ok(())
   }
 
   pub fn batch<T>(&mut self, capture: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -466,7 +505,15 @@ impl UsageLedger {
       to_date,
       to_date_rows: rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0,
       last_capture,
+      week_usd: self.window_usd(week)?,
+      previous_usd: self.window_usd(previous)?,
+      to_date_usd: self.window_usd(to_date)?,
     })
+  }
+
+  /// The per-call figures of one Pacific week's counted rows.
+  fn window_usd(&self, week: Week) -> anyhow::Result<UsdWindow> {
+    long_prompt::window_usd(&self.conn, &Week::utc_text(week.start), &Week::utc_text(week.end))
   }
 
   fn refresh_agg_triggers(&mut self) -> anyhow::Result<()> {

@@ -209,6 +209,14 @@
       <p class="foot">{{ ctx.week.usd_left_out }} tokens
         have no published model price or include a ledger category its published
         rates cannot price, so they are left out.</p>
+      <p class="foot unlisted" id="unlisted">未计入 &middot; not counted in the total:
+        {{ ctx.week.usd_unlisted.rows }} rows, {{ ctx.week.usd_unlisted.usd }}.
+        Split unknown, transcript gone: {{ ctx.week.usd_unlisted.unknown_split.rows }} rows,
+        {{ ctx.week.usd_unlisted.unknown_split.usd }};
+        OpenAI whole-run rows: {{ ctx.week.usd_unlisted.tiered_whole.rows }} rows,
+        {{ ctx.week.usd_unlisted.tiered_whole.usd }};
+        runs kept whole: {{ ctx.week.usd_unlisted.kept_whole.rows }} rows,
+        {{ ctx.week.usd_unlisted.kept_whole.usd }}.</p>
       <p class="foot">Week before {{ ctx.week.usd_previous }}; change
         {% if ctx.week.usd_change is none %}N/A, the week before has no priced tokens
         {% else %}{{ ctx.week.usd_change }}
@@ -298,7 +306,13 @@
       stamp on the page is in that zone, marked PDT or PST; a week that crosses the clock change runs 169 hours.</li>
     <li><b>API list-price equivalent:</b> each token at its model&rsquo;s standard API list price, with a rate per token
       category. It is what the tokens would cost through the API, not cash spend. A model with no published price, or a
-      ledger category its published rates cannot price, states that reason; its tokens are left out of the total.</li>
+      ledger category its published rates cannot price, states that reason; its tokens are left out of the total.
+      A model whose price depends on the call is priced call by call: a call whose prompt (input, cache read and cache
+      write together) is over its long-prompt threshold pays the long-prompt rates, and the 1-hour part of a Claude
+      cache write pays the 1-hour rate. A Claude Code run whose transcript the ledger does not hold is priced per
+      assistant message from its run log; the output the log did not stream is shared among its messages.
+      Rows kept out of the total are listed on the <i>未计入</i> line with their count and USD: a per-call row whose
+      1-hour split is unknown, a whole-run row of an OpenAI model with a long-prompt tier, and a run kept whole.</li>
     <li><b>Dedupe:</b> Claude Code replays history verbatim on resume / fork, so responses are deduped on <code>message.id</code>.</li>
     <li><b>Codex cumulative totals are not additive:</b> subagent threads inherit the parent&rsquo;s
       <code>total_token_usage</code>, so summing across files double counts; the per-request

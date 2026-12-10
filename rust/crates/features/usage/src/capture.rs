@@ -31,6 +31,8 @@ use serde_json::{Map, Number, Value};
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
+use crate::run_calls::CALL_PREFIX;
+use crate::run_split::{self, KeepWhole, SplitReport, claude_run_records};
 
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
 const CLC_MASTER_ACCOUNT: &str = "clc-master";
@@ -39,7 +41,7 @@ const CACHED_TOKENS: &str = "cached_tokens";
 const THREAD_MARKERS: [&[u8]; 2] = [b"\"type\": \"result\"", b"\"session_id\""];
 const MASTER_MARKERS: [&[u8]; 2] = [b"\"type\": \"context\"", b"\"type\": \"result\""];
 /// Markers for result events, session identifiers and ACP responses that can contribute to a run record.
-static RUN_MARKERS: LazyLock<[String; 6]> = LazyLock::new(|| {
+pub(crate) static RUN_MARKERS: LazyLock<[String; 6]> = LazyLock::new(|| {
   [
     "\"type\": \"result\"".to_string(),
     "\"type\":\"result\"".to_string(),
@@ -195,24 +197,35 @@ pub fn capture_runs(
         continue;
       }
     }
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
+    let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
+    if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
+      run_split::retire_whole_run(ledger.conn(), run_id(&path)?, &clock_stamp())?;
+    }
     written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
 }
 
-/// The record a run's raw log holds: none when the run names no backend or has no result.
+/// The records a run's raw log holds: a Claude Code run that splits gives its per-call rows, and any other run gives
+/// its own row. A run names no backend or has no result gives none.
 fn run_file_records(
   path: &Path,
   config: &CharlieBotConfig,
   registry: &Registry,
   live: &mut LiveSessions,
   conversations: &mut ConversationRuns,
+  ledger: &UsageLedger,
 ) -> anyhow::Result<Vec<StoredRecord>> {
   let objects = ndjson::parse_marker_lines(path, &*RUN_MARKERS)?;
   let metadata = run_metadata(path)?;
   let backend = truthy_string(&metadata, "backend")?;
+  if let Some(backend) = backend.as_deref() {
+    let keep = KeepWhole { ledger, named: &[] };
+    if let Some(calls) = claude_run_records(&keep, path, &objects, &metadata, backend, config, registry)? {
+      return Ok(calls);
+    }
+  }
   let record = backend
     .as_deref()
     .map(|backend| run_record(&objects, &metadata, config, registry, backend, path, (live, conversations)))
@@ -221,11 +234,32 @@ fn run_file_records(
   Ok(record.into_iter().collect())
 }
 
-/// Recomputes this host's native run records from their raw logs under the current capture rules and rewrites the
-/// token counts of each row. The row's identity columns and its captured signature stay as they are. Every origin is
-/// read before any row is written, so a missing or unreadable origin fails the rebuild and leaves the ledger as it was.
-/// Returns the number of rows rebuilt.
+/// What a rebuild did: the native run rows it rewrote, and the Claude Code runs it split into per-call rows.
+#[derive(Debug)]
+pub struct RunRebuild {
+  pub rewritten: usize,
+  pub split: SplitReport,
+}
+
+/// Rebuilds this host's run records from their raw logs under the current capture rules: native run rows get their
+/// token counts rewritten, and Claude Code runs the ledger counts whole are split into per-call rows. The `named` runs
+/// stay whole. Every origin is read before any row is written, so a missing, unreadable or non-adding run fails the
+/// rebuild and leaves the ledger as it was.
 pub fn rebuild_run_records(
+  ledger: &mut UsageLedger,
+  host: &str,
+  config: &CharlieBotConfig,
+  registry: &Registry,
+  named: &[String],
+) -> anyhow::Result<RunRebuild> {
+  let rewritten = rewrite_native_runs(ledger, host, config, registry)?;
+  let split = run_split::split_claude_runs(ledger, host, config, registry, named)?;
+  Ok(RunRebuild { rewritten, split })
+}
+
+/// Recomputes the native run records from their raw logs and rewrites the token counts of each row. The row's identity
+/// columns and its captured signature stay as they are. Returns the number of rows rewritten.
+fn rewrite_native_runs(
   ledger: &mut UsageLedger,
   host: &str,
   config: &CharlieBotConfig,
@@ -241,7 +275,7 @@ pub fn rebuild_run_records(
     run_log_files::stored_metadata(&path)
       .with_context(|| format!("statting origin {origin} of {record_id}"))?
       .ok_or_else(|| anyhow!("origin {origin} of {record_id} is missing"))?;
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
+    let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("rebuilding {record_id} from {origin}"))?;
     let [record] = <[StoredRecord; 1]>::try_from(records)
       .map_err(|records| anyhow!("origin {origin} of {record_id} yields {} run records, not one", records.len()))?;
@@ -434,6 +468,7 @@ fn thread_records(
       ts: text_value(result, "timestamp")?,
       in_fresh,
       cache_write,
+      cache_write_1h: None,
       cache_read,
       output,
       in_unsplit,
@@ -499,6 +534,7 @@ fn master_records(path: &Path, config: &CharlieBotConfig, registry: &Registry) -
     ts: SqlValue::Text(started.clone()),
     in_fresh: input.sub(cached, "master cached tokens")?,
     cache_write: Count::Int(0),
+    cache_write_1h: None,
     cache_read: cached,
     output,
     in_unsplit: Count::Int(0),
@@ -506,7 +542,7 @@ fn master_records(path: &Path, config: &CharlieBotConfig, registry: &Registry) -
   }])
 }
 
-fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
+pub(crate) fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
   let metadata_path =
     path.parent().ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?.join(RUN_METADATA_NAME);
   match read_metadata_object(&metadata_path) {
@@ -608,6 +644,7 @@ fn run_record(
     ts: text_value(metadata, STARTED_AT_FIELD)?,
     in_fresh,
     cache_write,
+    cache_write_1h: None,
     cache_read,
     output,
     in_unsplit: Count::Int(0),
@@ -716,7 +753,7 @@ impl<'a> ConversationRuns<'a> {
   }
 }
 
-fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<String, Value>>> {
+pub(crate) fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<String, Value>>> {
   let values = objects.iter().rev();
   for value in values {
     let object = as_object(value, "run event")?;
@@ -746,7 +783,7 @@ fn turn_sums(objects: &[Value]) -> anyhow::Result<Option<(Count, Count, Count)>>
   Ok(seen.then_some(totals))
 }
 
-fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::Result<HashSet<String>> {
+pub(crate) fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::Result<HashSet<String>> {
   let mut ids = HashSet::new();
   ids.extend(session_text(metadata, NATIVE_SESSION_ID_FIELD));
   for value in objects {
@@ -854,7 +891,7 @@ fn verdict_counts(usage: &Map<String, Value>, verdict: Verdict) -> anyhow::Resul
   }
 }
 
-fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Count, Count)> {
+pub(crate) fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Count, Count)> {
   Ok((
     count(usage, USAGE_INPUT_TOKENS)?,
     count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?,
@@ -863,7 +900,7 @@ fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Cou
   ))
 }
 
-fn usage_object(value: Option<&Value>) -> anyhow::Result<&Map<String, Value>> {
+pub(crate) fn usage_object(value: Option<&Value>) -> anyhow::Result<&Map<String, Value>> {
   match value {
     None => Ok(empty_object()),
     Some(value) if !is_truthy(value) => Ok(empty_object()),
@@ -904,7 +941,7 @@ fn number_count(number: &Number) -> anyhow::Result<Count> {
 
 /// The TEXT column's value under `key`. A falsy value is "", a string is itself,
 /// and `true` or a number binds as the INTEGER or REAL that the column stores as text. A list or map fails the bind.
-fn text_value(object: &Map<String, Value>, key: &str) -> anyhow::Result<SqlValue> {
+pub(crate) fn text_value(object: &Map<String, Value>, key: &str) -> anyhow::Result<SqlValue> {
   match object.get(key) {
     None => Ok(SqlValue::Text(String::new())),
     Some(value) if !is_truthy(value) => Ok(SqlValue::Text(String::new())),
@@ -944,13 +981,13 @@ fn bare_model(model: &str) -> String {
   model.rsplit('/').next().unwrap_or(model).to_string()
 }
 
-fn sorted_ids(ids: &HashSet<String>) -> Vec<String> {
+pub(crate) fn sorted_ids(ids: &HashSet<String>) -> Vec<String> {
   let mut ids = ids.iter().cloned().collect::<Vec<_>>();
   ids.sort();
   ids
 }
 
-fn run_id(path: &Path) -> anyhow::Result<&str> {
+pub(crate) fn run_id(path: &Path) -> anyhow::Result<&str> {
   path
     .parent()
     .and_then(Path::file_name)

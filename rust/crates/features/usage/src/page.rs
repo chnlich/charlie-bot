@@ -26,10 +26,11 @@ use time::OffsetDateTime;
 use crate::capture::{CHARLIE_BOT_SOURCE, host_name};
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
+use crate::long_prompt::{Listed, UsdWindow};
 use crate::pacific::{self, Week};
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
-use crate::usd::{self, UsdWeeks};
+use crate::usd::{self, Unlisted, UsdWeeks};
 
 const TEMPLATE: &str = "token_usage.html";
 
@@ -111,6 +112,9 @@ pub(crate) struct LedgerRead {
   pub last_capture: Option<OffsetDateTime>,
   pub elapsed: Duration,
   pub config: Arc<CharlieBotConfig>,
+  pub week_usd: UsdWindow,
+  pub previous_usd: UsdWindow,
+  pub to_date_usd: UsdWindow,
 }
 
 /// The rows and the last capture from the ledger alone, so the numbers survive the deletion of the logs
@@ -153,6 +157,9 @@ fn read_in_ledger(
     last_capture: snapshot.last_capture,
     elapsed: started.elapsed(),
     config: Arc::clone(config),
+    week_usd: snapshot.week_usd,
+    previous_usd: snapshot.previous_usd,
+    to_date_usd: snapshot.to_date_usd,
   })
 }
 
@@ -205,10 +212,10 @@ pub(crate) fn token_usage_context(read: &LedgerRead, registry: &Registry) -> any
   let week_merged = page_rows::merge(&read.week_rows, &read.config, registry, &cards)?;
   let previous_merged = page_rows::merge(&read.previous_week_rows, &read.config, registry, &cards)?;
   let to_date_merged = page_rows::merge(&read.to_date_rows, &read.config, registry, &cards)?;
-  let usd_weeks = UsdWeeks::of(&week_merged, &previous_merged)?;
+  let usd_weeks = UsdWeeks::of(&week_merged, &previous_merged, &read.week_usd, &read.previous_usd)?;
   let rows = Value::Array(merged.iter().map(PageRow::to_json).collect());
-  let week_rows = Value::Array(week_merged.iter().map(week_row_json).collect());
-  let to_date_rows = Value::Array(to_date_merged.iter().map(week_row_json).collect());
+  let week_rows = Value::Array(week_merged.iter().map(|row| week_row_json(row, &read.week_usd)).collect());
+  let to_date_rows = Value::Array(to_date_merged.iter().map(|row| week_row_json(row, &read.to_date_usd)).collect());
   let (window_first, window_last) = window(&read.rows)?;
   let week_top = page_rows::first_max_by(week_merged.as_slice(), |row| row.output);
   let per_src = per_source(read, registry, &cards, &tot)?;
@@ -272,6 +279,7 @@ fn week_context(
     "usd_change": usd_weeks.change().map(usd::signed_text),
     "usd_change_pct": usd_weeks.change_percent(),
     "usd_left_out": group_thousands(usd_weeks.last.left_out_tokens),
+    "usd_unlisted": unlisted_json(&usd_weeks.unlisted),
     "top_model": top.map_or("", |row| row.model.as_str()),
     "top_output": top.map_or_else(|| "0".to_string(), |row| compact(row.output)),
   }))
@@ -297,12 +305,29 @@ fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
 
 /// A row of a week (last week or this week to date) as the page's script reads it: its token fields, and its
 /// list-price equivalent in USD, which is null when the row carries `usd_reason` instead.
-fn week_row_json(row: &PageRow) -> Value {
+fn week_row_json(row: &PageRow, window: &UsdWindow) -> Value {
   let mut value = row.to_json();
-  let price = usd::price_row(row);
+  let price = usd::price_row(row, window);
   value["usd"] = json!(price.usd());
   value["usd_reason"] = json!(price.reason());
   value
+}
+
+/// The rows a week keeps out of its total, as the hero card reads them: the count and USD of the whole, then of each
+/// kind.
+fn unlisted_json(unlisted: &Unlisted) -> Value {
+  let total = unlisted.total();
+  json!({
+    "rows": group_thousands(Count::Int(total.rows)),
+    "usd": usd::text(total.usd),
+    "unknown_split": listed_json(unlisted.unknown_split),
+    "tiered_whole": listed_json(unlisted.tiered_whole),
+    "kept_whole": listed_json(unlisted.kept_whole),
+  })
+}
+
+fn listed_json(listed: Listed) -> Value {
+  json!({"rows": group_thousands(Count::Int(listed.rows)), "usd": usd::text(listed.usd)})
 }
 
 /// The percent change from `previous` to `current`, or null when `previous` is zero.

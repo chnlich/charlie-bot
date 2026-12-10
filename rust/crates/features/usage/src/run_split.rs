@@ -1,0 +1,401 @@
+//! The per-call split of Claude Code runs whose transcript the ledger does not hold. A run that splits is written as
+//! one `call:` row per assistant message, in place of its `run:` row. Each replaced `run:` row and its sessions are
+//! backed up in `run_row_backup` in the same transaction, so `restore-runs` puts them back. Kept runs stay whole: a run
+//! named with `--keep-whole`, which the ledger marks, and a run with no assistant usage.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, anyhow, bail};
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_registry::Registry;
+use charliebot_registry::usage::CLAUDE_CODE_SOURCE;
+use charliebot_store::run_records::STARTED_AT_FIELD;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde_json::{Map, Value, json};
+
+use crate::capture::{
+  RUN_MARKERS, backend_source, last_result, run_id, run_metadata, run_session_ids, sorted_ids, text_value,
+  usage_counts, usage_object,
+};
+use crate::count::Count;
+use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
+use crate::ndjson;
+use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
+use crate::sql;
+
+/// The ledger key that marks a run kept whole. The key is `keep_whole:<run id>`.
+fn keep_key(run_id: &str) -> String {
+  format!("keep_whole:{run_id}")
+}
+
+/// The runs a split keeps whole: those named by the caller, and those the ledger marks.
+pub(crate) struct KeepWhole<'a> {
+  pub ledger: &'a UsageLedger,
+  pub named: &'a [String],
+}
+
+impl KeepWhole<'_> {
+  fn keeps(&self, run_id: &str) -> anyhow::Result<bool> {
+    if self.named.iter().any(|named| named == run_id) {
+      return Ok(true);
+    }
+    let marked = self
+      .ledger
+      .conn()
+      .query_row("SELECT 1 FROM ledger_meta WHERE key = ?", [keep_key(run_id)], |_| Ok(()))
+      .optional()?;
+    Ok(marked.is_some())
+  }
+}
+
+/// Marks each run kept whole. A marked run stays whole through every later capture and rebuild.
+pub fn mark_keep_whole(ledger: &UsageLedger, run_ids: &[String]) -> anyhow::Result<()> {
+  mark_keep_whole_at(ledger.conn(), run_ids, &clock_stamp())
+}
+
+fn mark_keep_whole_at(conn: &Connection, run_ids: &[String], stamp: &str) -> anyhow::Result<()> {
+  for run_id in run_ids {
+    conn.execute(sql::LEDGER_META_UPSERT_SQL, params![keep_key(run_id), stamp])?;
+  }
+  Ok(())
+}
+
+/// The per-call records of one run whose source is Claude Code, or `None` when the run stays whole: another source, a
+/// kept run, a run whose sessions a native transcript holds, or a run with no assistant usage. A split that does not
+/// add up fails, naming the run.
+pub(crate) fn claude_run_records(
+  keep: &KeepWhole,
+  path: &Path,
+  objects: &[Value],
+  metadata: &Map<String, Value>,
+  backend: &str,
+  config: &CharlieBotConfig,
+  registry: &Registry,
+) -> anyhow::Result<Option<Vec<StoredRecord>>> {
+  let Some(source) = backend_source(backend, config, registry)? else {
+    return Ok(None);
+  };
+  if source.name != CLAUDE_CODE_SOURCE {
+    return Ok(None);
+  }
+  let id = run_id(path)?;
+  if keep.keeps(id)? {
+    return Ok(None);
+  }
+  let Some(result) = last_result(objects)? else {
+    return Ok(None);
+  };
+  let usage = usage_object(result.get("usage"))?;
+  let (input, cache_write, cache_read, output) = usage_counts(usage)?;
+  let sessions = sorted_ids(&run_session_ids(objects, metadata)?);
+  if sessions.is_empty() || any_native_session(keep.ledger, &sessions)? {
+    return Ok(None);
+  }
+  let Some(totals) = whole_totals(input, cache_write, cache_read, output) else {
+    return Ok(None);
+  };
+  let facts = RunFacts { run_id: id, account: backend, started_at: text_value(metadata, STARTED_AT_FIELD)?, sessions };
+  run_calls::split_calls(&facts, objects, &totals)
+}
+
+/// The result's counts as integers. A result with a count that is not an integer returns `None`: such a run stays
+/// whole, in the shape the capture records it.
+fn whole_totals(input: Count, cache_write: Count, cache_read: Count, output: Count) -> Option<RunTotals> {
+  match (input, cache_write, cache_read, output) {
+    (Count::Int(input), Count::Int(cache_write), Count::Int(cache_read), Count::Int(output)) => {
+      Some(RunTotals { input, cache_write, cache_read, output })
+    }
+    _ => None,
+  }
+}
+
+fn any_native_session(ledger: &UsageLedger, sessions: &[String]) -> anyhow::Result<bool> {
+  for session in sessions {
+    let native =
+      ledger.conn().query_row("SELECT 1 FROM native_sessions WHERE session = ?", [session], |_| Ok(())).optional()?;
+    if native.is_some() {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
+/// Replaces a whole `run:` row with the rows it held: its usage row goes first, so the aggregate trigger subtracts it
+/// while its sessions still name it, then its sessions. The row and its sessions are backed up first. Returns whether
+/// a row was replaced. The caller holds the transaction.
+pub(crate) fn retire_whole_run(conn: &Connection, run_id: &str, backed_up_at: &str) -> anyhow::Result<bool> {
+  let record_id = format!("run:{run_id}");
+  let Some(usage) = usage_row_json(conn, &record_id)? else {
+    return Ok(false);
+  };
+  let mut statement = conn.prepare("SELECT session FROM fallback_sessions WHERE record_id = ? ORDER BY session")?;
+  let sessions =
+    statement.query_map([&record_id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+  conn.execute(
+    "INSERT OR IGNORE INTO run_row_backup (run_id, backed_up_at, usage_json, fallback_json) VALUES (?, ?, ?, ?)",
+    params![run_id, backed_up_at, Value::Object(usage).to_string(), json!(sessions).to_string()],
+  )?;
+  conn.execute("DELETE FROM usage WHERE record_id = ?", [&record_id])?;
+  conn.execute("DELETE FROM fallback_sessions WHERE record_id = ?", [&record_id])?;
+  Ok(true)
+}
+
+/// One row of the usage table as a JSON object keyed by column name, or `None` when the record id names no row.
+fn usage_row_json(conn: &Connection, record_id: &str) -> anyhow::Result<Option<Map<String, Value>>> {
+  let mut statement = conn.prepare("SELECT * FROM usage WHERE record_id = ?")?;
+  let names: Vec<String> = statement.column_names().iter().map(|name| name.to_string()).collect();
+  let mut rows = statement.query([record_id])?;
+  let Some(row) = rows.next()? else {
+    return Ok(None);
+  };
+  let mut object = Map::new();
+  for (index, name) in names.into_iter().enumerate() {
+    let value = match row.get::<_, SqlValue>(index)? {
+      SqlValue::Null => Value::Null,
+      SqlValue::Integer(number) => json!(number),
+      SqlValue::Real(number) => json!(number),
+      SqlValue::Text(text) => json!(text),
+      SqlValue::Blob(_) => bail!("usage column {name} holds a blob, which no run row does"),
+    };
+    object.insert(name, value);
+  }
+  Ok(Some(object))
+}
+
+/// What a rebuild did: the runs it split, the runs it kept whole, and the backups the ledger holds.
+#[derive(Debug, Default)]
+pub struct SplitReport {
+  pub split: Vec<String>,
+  pub kept_named: Vec<String>,
+  pub stayed_whole: Vec<String>,
+  pub backups: i64,
+}
+
+/// Rebuilds the per-call rows of every Claude Code run the ledger counts whole. Every run is read and checked before
+/// the ledger is written: a run that does not add up fails the whole rebuild, which names each such run and leaves the
+/// ledger unchanged. The writes happen in one transaction.
+pub fn split_claude_runs(
+  ledger: &UsageLedger,
+  host: &str,
+  config: &CharlieBotConfig,
+  registry: &Registry,
+  named: &[String],
+) -> anyhow::Result<SplitReport> {
+  let candidates = {
+    let mut statement = ledger.conn().prepare(
+      "SELECT record_id, origin, account FROM usage WHERE host = ?1 AND kind = 'fallback' AND record_id LIKE 'run:%' \
+       ORDER BY record_id",
+    )?;
+    statement
+      .query_map([host], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+      .collect::<rusqlite::Result<Vec<_>>>()?
+  };
+  let keep = KeepWhole { ledger, named };
+  let mut replacements = Vec::new();
+  let mut stayed_whole = Vec::new();
+  let mut errors = Vec::new();
+  for (record_id, origin, account) in candidates {
+    let run = record_id.trim_start_matches("run:").to_string();
+    let source = backend_source(&account, config, registry)?;
+    if source.map(|source| source.name) != Some(CLAUDE_CODE_SOURCE) {
+      continue;
+    }
+    let outcome = read_run(&keep, &origin, &account, config, registry);
+    match outcome {
+      Ok(Some(records)) => replacements.push((run, origin, records)),
+      Ok(None) => stayed_whole.push(run),
+      Err(error) => errors.push(format!("{error:#}")),
+    }
+  }
+  if !errors.is_empty() {
+    bail!("{} run(s) do not split; the ledger is unchanged:\n{}", errors.len(), errors.join("\n"));
+  }
+  let stamp = clock_stamp();
+  let conn = ledger.conn();
+  conn.execute_batch("BEGIN IMMEDIATE")?;
+  let written = (|| -> anyhow::Result<()> {
+    mark_keep_whole_at(conn, named, &stamp)?;
+    for (run, origin, records) in &replacements {
+      retire_whole_run(conn, run, &stamp)?;
+      ledger.write_records(host, origin, records, &stamp)?;
+    }
+    Ok(())
+  })();
+  if let Err(error) = written {
+    conn.execute_batch("ROLLBACK")?;
+    return Err(error);
+  }
+  conn.execute_batch("COMMIT")?;
+  Ok(SplitReport {
+    split: replacements.into_iter().map(|(run, _, _)| run).collect(),
+    kept_named: named.to_vec(),
+    stayed_whole,
+    backups: conn.query_row("SELECT COUNT(*) FROM run_row_backup", [], |row| row.get(0))?,
+  })
+}
+
+fn read_run(
+  keep: &KeepWhole,
+  origin: &str,
+  account: &str,
+  config: &CharlieBotConfig,
+  registry: &Registry,
+) -> anyhow::Result<Option<Vec<StoredRecord>>> {
+  let path = PathBuf::from(origin);
+  let objects = ndjson::parse_marker_lines(&path, &*RUN_MARKERS).with_context(|| format!("reading {origin}"))?;
+  let metadata = run_metadata(&path)?;
+  claude_run_records(keep, &path, &objects, &metadata, account, config, registry)
+}
+
+/// Puts back every run row the backup holds: the run's `call:` rows and their sessions go, the `run:` row and its
+/// sessions return from the backup, and the backup row goes. The restore runs in one transaction. With no backup it
+/// changes nothing. Returns the number of runs restored.
+pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
+  let conn = ledger.conn();
+  let backups = {
+    let mut statement = conn.prepare("SELECT run_id, usage_json, fallback_json FROM run_row_backup ORDER BY run_id")?;
+    statement
+      .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+      .collect::<rusqlite::Result<Vec<_>>>()?
+  };
+  conn.execute_batch("BEGIN IMMEDIATE")?;
+  let restored = (|| -> anyhow::Result<()> {
+    for (run, usage_json, fallback_json) in &backups {
+      let prefix = format!("{CALL_PREFIX}{run}/");
+      let calls = {
+        let mut statement = conn.prepare("SELECT record_id FROM usage WHERE substr(record_id, 1, length(?1)) = ?1")?;
+        statement.query_map([&prefix], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+      };
+      for call in &calls {
+        conn.execute("DELETE FROM usage WHERE record_id = ?", [call])?;
+        conn.execute("DELETE FROM fallback_sessions WHERE record_id = ?", [call])?;
+      }
+      let usage: Map<String, Value> =
+        serde_json::from_str(usage_json).with_context(|| format!("backup of run {run} is not a row"))?;
+      insert_usage_row(conn, &usage)?;
+      let sessions: Vec<String> =
+        serde_json::from_str(fallback_json).with_context(|| format!("backup of run {run} has no session list"))?;
+      let record_id = format!("run:{run}");
+      for session in &sessions {
+        conn.execute(
+          "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
+          params![record_id, session],
+        )?;
+      }
+      conn.execute("DELETE FROM run_row_backup WHERE run_id = ?", [run])?;
+    }
+    Ok(())
+  })();
+  if let Err(error) = restored {
+    conn.execute_batch("ROLLBACK")?;
+    return Err(error);
+  }
+  conn.execute_batch("COMMIT")?;
+  Ok(backups.len())
+}
+
+/// Inserts one usage row from its JSON object. The columns are the table's own names, from a row this module wrote.
+fn insert_usage_row(conn: &Connection, row: &Map<String, Value>) -> anyhow::Result<()> {
+  let columns: Vec<&str> = row.keys().map(String::as_str).collect();
+  let placeholders = vec!["?"; columns.len()].join(", ");
+  let values: Vec<SqlValue> = row.values().map(json_to_sql).collect::<anyhow::Result<_>>()?;
+  conn
+    .execute(&format!("INSERT INTO usage ({}) VALUES ({placeholders})", columns.join(", ")), params_from_iter(values))
+    .map_err(|error| anyhow!("restoring a usage row: {error}"))?;
+  Ok(())
+}
+
+fn json_to_sql(value: &Value) -> anyhow::Result<SqlValue> {
+  Ok(match value {
+    Value::Null => SqlValue::Null,
+    Value::Number(number) => match number.as_i64() {
+      Some(integer) => SqlValue::Integer(integer),
+      None => SqlValue::Real(number.as_f64().ok_or_else(|| anyhow!("usage number {number} is not a real"))?),
+    },
+    Value::String(text) => SqlValue::Text(text.clone()),
+    other => bail!("usage backup holds a {other} value, which no usage column does"),
+  })
+}
+
+/// What a backfill filled and what it still could not.
+#[derive(Default)]
+pub struct BackfillReport {
+  pub updated: usize,
+  pub missing_transcripts: usize,
+  pub unknown_by_model: Vec<(String, i64)>,
+}
+
+/// Fills `cache_write_1h` of the Claude Code transcript rows whose 1-hour split is unknown. Each transcript is read by
+/// the Claude Code usage source, the same reader that captures it, so the split matches the capture's. A transcript
+/// that is gone leaves its rows unknown, and the report counts them by model.
+pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &Registry) -> anyhow::Result<BackfillReport> {
+  let conn = ledger.conn();
+  let targets = {
+    let mut statement = conn.prepare(
+      "SELECT record_id, origin, account FROM usage WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
+       AND cache_write_1h IS NULL ORDER BY origin, record_id",
+    )?;
+    statement
+      .query_map([CLAUDE_CODE_SOURCE], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+      })?
+      .collect::<rusqlite::Result<Vec<_>>>()?
+  };
+  let source = registry
+    .usage_sources()
+    .find(|source| source.name == CLAUDE_CODE_SOURCE)
+    .ok_or_else(|| anyhow!("no {CLAUDE_CODE_SOURCE} usage source is registered"))?;
+  let implementation =
+    source.implementation.as_ref().ok_or_else(|| anyhow!("the {CLAUDE_CODE_SOURCE} usage source reads no logs"))?;
+  let mut by_transcript: std::collections::BTreeMap<(String, String), std::collections::HashSet<String>> =
+    std::collections::BTreeMap::new();
+  for (record_id, origin, account) in targets {
+    by_transcript.entry((origin, account)).or_default().insert(record_id);
+  }
+  let mut updated = 0;
+  let mut missing_transcripts = 0;
+  conn.execute_batch("BEGIN IMMEDIATE")?;
+  let filled = (|| -> anyhow::Result<()> {
+    for ((origin, account), ids) in &by_transcript {
+      let path = Path::new(origin);
+      if !path.exists() {
+        missing_transcripts += 1;
+        continue;
+      }
+      let (_, records) = implementation
+        .read(path, account, None)
+        .with_context(|| format!("reading the transcript {origin} for its 1-hour split"))?;
+      for record in records {
+        let Some(one_hour) = record.cache_write_1h else {
+          continue;
+        };
+        if ids.contains(&record.record_id) {
+          conn
+            .execute("UPDATE usage SET cache_write_1h = ? WHERE record_id = ?", params![one_hour, record.record_id])?;
+          updated += 1;
+        }
+      }
+    }
+    Ok(())
+  })();
+  if let Err(error) = filled {
+    conn.execute_batch("ROLLBACK")?;
+    return Err(error);
+  }
+  conn.execute_batch("COMMIT")?;
+  let unknown_by_model = {
+    let mut statement = conn.prepare(
+      "SELECT model, COUNT(*) FROM usage WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
+       AND cache_write_1h IS NULL GROUP BY model ORDER BY model",
+    )?;
+    statement
+      .query_map([CLAUDE_CODE_SOURCE], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+      .collect::<rusqlite::Result<Vec<_>>>()?
+  };
+  Ok(BackfillReport { updated, missing_transcripts, unknown_by_model })
+}
+
+#[cfg(test)]
+#[path = "run_split_tests.rs"]
+mod tests;

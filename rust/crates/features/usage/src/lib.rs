@@ -10,18 +10,23 @@ mod count;
 mod entry;
 mod ext_usage;
 pub mod ledger;
+mod long_prompt;
 mod ndjson;
 mod pacific;
 mod page;
 mod page_memo;
 mod page_rows;
 mod poller;
+mod run_calls;
+pub mod run_split;
 mod sql;
 #[cfg(test)]
 mod test_support;
 mod usd;
 
-pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage, host_name, rebuild_run_records};
+pub use capture::{
+  RunRebuild, capture_charliebot, capture_local, capture_runs, capture_usage, host_name, rebuild_run_records,
+};
 pub use count::Count;
 pub use entry::register;
 pub use ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};

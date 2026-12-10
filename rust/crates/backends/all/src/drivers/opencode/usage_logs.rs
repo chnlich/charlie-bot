@@ -181,6 +181,7 @@ fn record(message_id: &str, session_id: &str, data: &str) -> anyhow::Result<Opti
     cache_read: count(field(cache, "read"))?,
     output: count(output)?,
     in_unsplit: 0,
+    cache_write_1h: None,
     sessions: vec![session_id.to_string()],
   }))
 }
@@ -293,6 +294,7 @@ mod tests {
         cache_read: 5,
         output: 30,
         in_unsplit: 0,
+        cache_write_1h: None,
         sessions: vec!["sess-a".to_string()],
       }
     );

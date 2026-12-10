@@ -1,11 +1,14 @@
 //! The usage page's API list-price equivalent: a week's merged rows priced at their rows of the shared table
 //! (`charliebot_core::list_price`). A model with no row, or with a ledger category its row cannot price, carries the
-//! reason instead of a USD figure: its tokens leave the week's total and are counted apart.
+//! reason instead of a USD figure: its tokens leave the week's total and are counted apart. A model whose price depends
+//! on the call is priced per call by the window's buckets (`long_prompt`), and the rows it keeps out of the total are
+//! listed with their count and USD.
 
 use charliebot_core::list_price::{self, TokenCounts};
 
 use crate::count::Count;
-use crate::page_rows::{PageRow, group_thousands};
+use crate::long_prompt::{Listed, UsdWindow, per_call_priced};
+use crate::page_rows::{PageRow, canonical_model, group_thousands};
 
 /// One week's list-price figures.
 pub(crate) struct WeekUsd {
@@ -18,10 +21,10 @@ pub(crate) struct WeekUsd {
 }
 
 impl WeekUsd {
-  fn of(rows: &[PageRow]) -> anyhow::Result<WeekUsd> {
+  fn of(rows: &[PageRow], window: &UsdWindow) -> anyhow::Result<WeekUsd> {
     let mut week = WeekUsd { usd: 0.0, priced_tokens: Count::Int(0), left_out_tokens: Count::Int(0) };
     for row in rows {
-      match row_usd(row) {
+      match row_usd(row, window) {
         Some(usd) => {
           week.usd += usd;
           week.priced_tokens = week.priced_tokens.add(row.total, "page priced tokens")?;
@@ -33,16 +36,56 @@ impl WeekUsd {
   }
 }
 
+/// The rows a week keeps out of its total, each with its count and USD: the per-call rows whose 1-hour split is
+/// unknown, the whole rows of a tiered model, and the whole rows a `--keep-whole` run names.
+#[derive(Default)]
+pub(crate) struct Unlisted {
+  pub unknown_split: Listed,
+  pub tiered_whole: Listed,
+  pub kept_whole: Listed,
+}
+
+impl Unlisted {
+  fn of(window: &UsdWindow) -> Unlisted {
+    let mut unlisted = Unlisted::default();
+    for model in window.values() {
+      unlisted.unknown_split.absorb(model.unknown_split);
+      unlisted.tiered_whole.absorb(model.tiered_whole);
+      unlisted.kept_whole.absorb(model.kept_whole);
+    }
+    unlisted
+  }
+
+  /// The rows kept out of the total, and their USD.
+  pub fn total(&self) -> Listed {
+    let mut total = Listed::default();
+    total.absorb(self.unknown_split);
+    total.absorb(self.tiered_whole);
+    total.absorb(self.kept_whole);
+    total
+  }
+}
+
 /// The last Pacific week and the week before it, priced.
 pub(crate) struct UsdWeeks {
   pub last: WeekUsd,
   pub previous: WeekUsd,
+  pub unlisted: Unlisted,
 }
 
 impl UsdWeeks {
-  /// The figures of the two weeks' merged rows.
-  pub fn of(last_rows: &[PageRow], previous_rows: &[PageRow]) -> anyhow::Result<UsdWeeks> {
-    Ok(UsdWeeks { last: WeekUsd::of(last_rows)?, previous: WeekUsd::of(previous_rows)? })
+  /// The figures of the two weeks' merged rows and the last week's rows kept out of its total.
+  pub fn of(
+    last_rows: &[PageRow],
+    previous_rows: &[PageRow],
+    last_window: &UsdWindow,
+    previous_window: &UsdWindow,
+  ) -> anyhow::Result<UsdWeeks> {
+    Ok(UsdWeeks {
+      last: WeekUsd::of(last_rows, last_window)?,
+      previous: WeekUsd::of(previous_rows, previous_window)?,
+      unlisted: Unlisted::of(last_window),
+    })
   }
 
   /// The change from the week before in USD, or `None` when the week before has no priced tokens to measure against.
@@ -84,13 +127,20 @@ impl RowUsd {
 }
 
 /// A row's list-price classification. The ledger's `in_unsplit` input has no split into uncached and cached input, so
-/// a row that holds any cannot be priced.
-pub(crate) fn price_row(row: &PageRow) -> RowUsd {
+/// a row that holds any cannot be priced. A model priced per call takes its figure from the window's buckets.
+pub(crate) fn price_row(row: &PageRow, window: &UsdWindow) -> RowUsd {
   let Some(price) = list_price::lookup(&row.model) else {
     return RowUsd::NoPublishedPrice;
   };
   if row.in_unsplit.as_f64() > 0.0 {
     return RowUsd::UnsplitInput;
+  }
+  if per_call_priced(price) {
+    return match window.get(&canonical_model(&row.model)) {
+      Some(model) if model.unpriced => RowUsd::UnpricedCacheWrite,
+      Some(model) => RowUsd::Priced(model.usd),
+      None => RowUsd::Priced(0.0),
+    };
   }
   if row.cache_write.as_f64() > 0.0 && price.cache_write.is_none() {
     return RowUsd::UnpricedCacheWrite;
@@ -107,8 +157,8 @@ pub(crate) fn price_row(row: &PageRow) -> RowUsd {
 }
 
 /// A row's list-price equivalent in USD, or `None` when the row reads its reason instead.
-pub(crate) fn row_usd(row: &PageRow) -> Option<f64> {
-  price_row(row).usd()
+pub(crate) fn row_usd(row: &PageRow, window: &UsdWindow) -> Option<f64> {
+  price_row(row, window).usd()
 }
 
 /// A dollar amount with two decimals and comma groups, such as `$1,234.56`.

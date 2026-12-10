@@ -2,7 +2,8 @@
 //! and a root that is not a directory fails the run.
 
 use std::fs;
-use std::io;
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -13,7 +14,7 @@ use super::age;
 /// A direct child of a class root, with its own metadata: a symbolic link's metadata describes the link.
 pub(super) struct Child {
   pub(super) path: PathBuf,
-  pub(super) metadata: fs::Metadata,
+  pub(super) metadata: Metadata,
 }
 
 /// The direct children of `root`, or `None` when the root does not exist, so the class has nothing to select there.
@@ -41,7 +42,7 @@ pub(super) fn root_is_present(root: &Path) -> Result<bool> {
   match fs::metadata(root) {
     Ok(metadata) if !metadata.is_dir() => bail!("standing class root {} is not a directory", root.display()),
     Ok(_) => Ok(true),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
     Err(error) => Err(error).with_context(|| format!("inspecting standing class root {}", root.display())),
   }
 }

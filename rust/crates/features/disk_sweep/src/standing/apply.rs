@@ -5,6 +5,7 @@
 //! stops the run at that path, and the paths after it are not run.
 
 use std::fs;
+use std::fs::Metadata;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
+use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::priority::{self, Planned};
 use super::records::{PathOutcome, PathResult};
@@ -94,7 +96,7 @@ fn remove(
     return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
   // The tree scan does not follow links, so a link is aged, and checked for sockets, as the link itself.
-  let Some(scan) = age::TreeScan::of(path)? else {
+  let Some(scan) = TreeScan::of(path)? else {
     return Ok((PathResult::Gone, 0));
   };
   if scan.has_socket {
@@ -115,7 +117,7 @@ fn remove(
 
 /// Removes `path`: a directory tree after its directories are made owner-writable, anything else as one entry. A
 /// symbolic link is removed as a link; its target is never followed.
-fn delete(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+fn delete(path: &Path, metadata: &Metadata) -> Result<()> {
   if metadata.is_dir() {
     make_dirs_owner_writable(path)?;
     fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))

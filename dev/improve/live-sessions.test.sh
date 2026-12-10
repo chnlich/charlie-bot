@@ -175,13 +175,14 @@ check_view_lines_select_each_session_parameter() {
   local selected want
   case_name=view-lines-select-each-session-parameter
   printf '%s\n' 'Demo: a.png' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
-    'View:   /?session=x  ' >"$TMP_ROOT/body.md"
+    'View:   /?session=x  ' 'View: /?%73ession=abc' >"$TMP_ROOT/body.md"
   selected=$(bash -c 'set -euo pipefail; source "$1"; live_session_view_lines "$2"' _ "$MODULE" \
     "$TMP_ROOT/body.md") || {
     printf 'FAIL %s: the selector exited non-zero\n' "$case_name" >&2
     exit 1
   }
-  want=$(printf '%s\n' 'View: /?session' 'View (not-found): /?session=abc' 'View: /?session=' 'View:   /?session=x')
+  want=$(printf '%s\n' 'View: /?session' 'View (not-found): /?session=abc' 'View: /?session=' 'View:   /?session=x' \
+    'View: /?%73ession=abc')
   if [[ $selected != "$want" ]]; then
     printf 'FAIL %s: the selector printed [%s], want [%s]\n' "$case_name" "$selected" "$want" >&2
     exit 1

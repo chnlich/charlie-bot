@@ -106,11 +106,10 @@ live_sessions_record() {
 }
 
 # live_session_view_lines <body file>: print each View line of a PR body that may name a session, as written and
-# trimmed, in the order the body names them. A line may name a session when it carries the not-found marker or a
-# `session` parameter, with or without a value. `charliebot screenshots resolve` judges each printed line
-# (live_sessions_check), so an empty or repeated session is refused there as the land check refuses it.
+# trimmed, in the order the body names them. A `/?` query may carry a percent-encoded `session` parameter, so the shared
+# resolver parses it; a marked line is always checked so the resolver can refuse one that names no session.
 live_session_view_lines() {
-  sed -n -e '/^View (not-found):/p' -e '/^View:.*session/p' -- "$1" | sed 's/[[:space:]]*$//'
+  sed -n -E -e '/^View \(not-found\):/p' -e '/^View:[[:space:]]*\/\?/p' -- "$1" | sed 's/[[:space:]]*$//'
 }
 
 # live_sessions_web_change <changed paths file> <base rev> <head rev>: exit 0 and print `web` when a changed path alters
@@ -145,14 +144,15 @@ live_sessions_check() {
   (( ${#lines[@]} > 0 )) || return 0
   web=$(live_sessions_web_change "$changed" "$base" "$head") || return 2
   [[ -n $web ]] || return 0
-  if [[ ! -r $record ]]; then
-    printf 'the PR changes a web page and its View line names a session, but the round has no live sessions record' >&2
-    printf ' (%s).\n' "$record" >&2
-    return 1
-  fi
   for line in "${lines[@]}"; do
     if ! judged=$(charliebot screenshots resolve --record "$record" "$line" 2>&1); then
-      printf 'the PR changes a web page and its View line is refused: %s\n' "$judged" >&2
+      if [[ ! -r $record && $judged == *'cannot read the live sessions record'* ]]; then
+        printf 'the PR changes a web page and its View line names a session, but the round has no live sessions record' \
+          >&2
+        printf ' (%s).\n' "$record" >&2
+      else
+        printf 'the PR changes a web page and its View line is refused: %s\n' "$judged" >&2
+      fi
       return 1
     fi
   done

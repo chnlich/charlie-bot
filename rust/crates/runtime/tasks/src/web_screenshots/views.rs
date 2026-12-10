@@ -177,7 +177,10 @@ fn read_record(record: &Path) -> anyhow::Result<(String, BTreeSet<String>)> {
 /// Judges one View line against a live sessions record, which lists the sessions the live server knew when the round
 /// launched (`charliebot screenshots resolve --record`).
 pub fn check_view_in_record(view: &ViewLine, record: &Path) -> anyhow::Result<()> {
+  let Some(session) = view.session()? else {
+    return check_view_sessions(view, "the live sessions record", |_| Ok(false));
+  };
   let (read_at, sessions) = read_record(record)?;
   let source = format!("the live sessions record read at {read_at}");
-  check_view_sessions(view, &source, |session| Ok(sessions.contains(session)))
+  check_session_view(view, &session, &source, |session| Ok(sessions.contains(session)))
 }

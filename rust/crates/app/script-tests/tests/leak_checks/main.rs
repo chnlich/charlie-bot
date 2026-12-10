@@ -5239,6 +5239,20 @@ fn a_web_pr_naming_a_session_the_launch_record_lacks_is_refused_at_pr_merge() {
 
 #[test]
 #[ignore = "integration"]
+fn a_web_pr_naming_an_encoded_unlisted_session_is_refused_at_pr_merge() {
+  let world = MergeWorld::new("web/static/ui.js\n", &format!("View: /?%73ession={ABSENT_SESSION}\n"));
+  write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+
+  let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
+  assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record time: {}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_web_pr_naming_an_unlisted_session_with_the_not_found_marker_merges_at_pr_merge() {
   let names = shot_names(2);
   let body = body_naming(&names, &format!("\nView (not-found): /?session={ABSENT_SESSION}\n"));

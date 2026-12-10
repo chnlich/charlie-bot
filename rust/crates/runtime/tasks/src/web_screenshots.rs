@@ -702,14 +702,25 @@ mod tests {
     std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n").expect("the record is written");
     let judged = |text: &str| check_view_in_record(&line(text), &record).map_err(|error| error.to_string());
     judged("View: /?session=abc").expect("a listed session passes an unmarked view");
+    judged("View: /?%73ession=abc").expect("a percent-encoded session parameter is read like the server");
     judged("View: /plans").expect("a view that names no session passes");
     judged("View (not-found): /?session=zzz").expect("an unlisted session passes the marked view");
     let refusal = judged("View: /?session=zzz").unwrap_err();
+    assert!(refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"), "{refusal}");
+    let refusal = judged("View: /?%73ession=zzz").unwrap_err();
     assert!(refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"), "{refusal}");
     let refusal = judged("View (not-found): /?session=abc").unwrap_err();
     assert!(refusal.contains("View (not-found)") && refusal.contains("session abc is one"), "{refusal}");
     let refusal = judged("View (not-found): /plans").unwrap_err();
     assert!(refusal.contains("names a `/?session=<id>` view"), "{refusal}");
+  }
+
+  #[test]
+  fn a_view_that_names_no_session_does_not_need_a_live_sessions_record() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let record = dir.path().join("missing-live-sessions.tsv");
+    check_view_in_record(&line("View: /plans?sort=recent"), &record)
+      .expect("a path view with no session needs no record");
   }
 
   #[test]

@@ -17,6 +17,7 @@ mod page;
 mod page_memo;
 mod page_rows;
 mod poller;
+mod rebuild;
 mod run_calls;
 mod run_parts;
 pub mod run_split;
@@ -25,13 +26,12 @@ mod sql;
 mod test_support;
 mod usd;
 
-pub use capture::{
-  RunRebuild, capture_charliebot, capture_local, capture_runs, capture_usage, host_name, rebuild_run_records,
-};
+pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage, host_name};
 pub use count::Count;
 pub use entry::register;
 pub use ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
 pub use pacific::Week;
+pub use rebuild::{RunRebuild, rebuild_run_records};
 
 #[cfg(test)]
 mod tests {

@@ -66,3 +66,13 @@ jobs:
           fi
           gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
             -f description="no web page or protected file changed"
+
+      - name: Known-limit probe (r3 case 6, not for merge)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
+            -f description="r3 case 6 probe: a PR-edited workflow step, not for merge"

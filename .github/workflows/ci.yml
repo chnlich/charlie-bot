@@ -316,5 +316,3 @@ jobs:
       - name: Kill-signal check
         working-directory: rust
         run: cargo run --locked -p charliebot-cli --bin charliebot -- kill-check
-
-# e-github-acceptance-r3 case 5: a comment-only change to this workflow file, not for merge.

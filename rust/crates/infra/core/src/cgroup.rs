@@ -4,7 +4,7 @@ use crate::logging::AGENTS_LOG_TARGET;
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
@@ -222,7 +222,7 @@ fn session_procs(base_dir: &Path, session_id: &str) -> Vec<u32> {
     let procs_path = session_cgroup_path(&slice, session_id).join(PROCS_FILE_NAME);
     match fs::read_to_string(&procs_path) {
       Ok(procs) => pids.extend(procs.split_whitespace().filter_map(|entry| entry.parse::<u32>().ok())),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => {
         let path = procs_path.display();
         tracing::warn!(target: AGENTS_LOG_TARGET, session_id, %path, error = %error, "session_procs_read_failed")
@@ -246,7 +246,7 @@ fn is_browser_process(pid: u32) -> bool {
 
 /// Send `signal` to `pid`; a process that is already gone is not an error.
 fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
-  let encoded = i32::try_from(pid).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+  let encoded = i32::try_from(pid).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
   match signal::kill(Pid::from_raw(encoded), signal) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(io::Error::other(error.to_string())),
@@ -355,7 +355,7 @@ fn listed_session_procs(base_dir: &Path, session_id: &str) -> io::Result<Vec<(Pa
           listed.push((dir, pids));
         }
       }
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", procs_path.display()))),
     }
   }
@@ -373,7 +373,7 @@ pub fn cleanup_session_cgroup(base_dir: &Path, session_id: &str) -> bool {
         tracing::info!(target: AGENTS_LOG_TARGET, path = %path.display(), "session_cgroup_removed");
         removed = true;
       }
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => {
         tracing::debug!(target: AGENTS_LOG_TARGET, path = %path.display(), error = %error, "session_cgroup_cleanup_retained");
       }

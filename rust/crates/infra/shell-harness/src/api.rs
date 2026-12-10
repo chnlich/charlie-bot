@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use charliebot_core::systemd::RUN_BINARY;
+use tempfile::NamedTempFile;
 use wait_timeout::ChildExt;
 
 use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
@@ -237,13 +238,13 @@ pub fn copy_file(from: &Path, to: &Path) {
 /// [`copy_file`], so this process never holds a write descriptor on `to` (see there).
 pub fn write_executable(to: &Path, contents: impl AsRef<[u8]>) {
   let directory = to.parent().unwrap_or_else(|| panic!("{} has no directory", to.display()));
-  let mut staged = tempfile::NamedTempFile::new_in(directory)
+  let mut staged = NamedTempFile::new_in(directory)
     .unwrap_or_else(|error| panic!("stage {} in {}: {error}", to.display(), directory.display()));
   staged.write_all(contents.as_ref()).unwrap_or_else(|error| panic!("write {}: {error}", to.display()));
   // Closes the staged file's write descriptor. `copy_file` reads it by path.
   let staged = staged.into_temp_path();
   copy_file(&staged, to);
-  fs::set_permissions(to, fs::Permissions::from_mode(0o755))
+  fs::set_permissions(to, Permissions::from_mode(0o755))
     .unwrap_or_else(|error| panic!("make {} executable: {error}", to.display()));
 }
 

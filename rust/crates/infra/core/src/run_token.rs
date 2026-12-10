@@ -5,9 +5,11 @@
 //! text, keyed by the operator access key. A token carries no expiry: validity is the signature here
 //! and the referenced Run being active, which the caller-identity dependency checks per route.
 
-use base64::Engine;
+use std::fmt::{Display, Formatter};
+
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::{DecodePaddingMode, general_purpose};
+use base64::{DecodeError, Engine};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 
@@ -53,8 +55,8 @@ pub struct RunTokenClaims {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTokenError(pub &'static str);
 
-impl std::fmt::Display for RunTokenError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for RunTokenError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(self.0)
   }
 }
@@ -70,7 +72,7 @@ pub fn b64url_encode(raw: &[u8]) -> String {
 ///
 /// The decoder refuses characters outside the alphabet, so a token padded with junk characters fails
 /// instead of being accepted.
-pub fn b64url_decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+pub fn b64url_decode(text: &str) -> Result<Vec<u8>, DecodeError> {
   LENIENT_URL_SAFE.decode(text.trim_end_matches('='))
 }
 

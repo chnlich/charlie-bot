@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_registry::Registry;
-use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, UsageSource};
+use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
 use serde_json::{Value, json};
 
 use crate::capture::{CHARLIE_BOT_SOURCE, backend_source};
@@ -50,7 +50,7 @@ impl PageRow {
       "model": self.model,
       "calls": self.calls,
       "in_fresh": count_json(self.in_fresh),
-      "cache_write": count_json(self.cache_write),
+      (SNAPSHOT_CACHE_WRITE_TOKENS): count_json(self.cache_write),
       (SNAPSHOT_CACHE_READ_TOKENS): count_json(self.cache_read),
       "in_unsplit": count_json(self.in_unsplit),
       "output": count_json(self.output),
@@ -75,7 +75,7 @@ impl Segment {
       "slot": self.slot,
       "calls": self.tally.calls,
       "in_fresh": count_json(self.tally.in_fresh),
-      "cache_write": count_json(self.tally.cache_write),
+      (SNAPSHOT_CACHE_WRITE_TOKENS): count_json(self.tally.cache_write),
       (SNAPSHOT_CACHE_READ_TOKENS): count_json(self.tally.cache_read),
       "in_unsplit": count_json(self.tally.in_unsplit),
       "output": count_json(self.tally.output),

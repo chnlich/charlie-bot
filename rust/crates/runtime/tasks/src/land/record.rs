@@ -16,6 +16,9 @@ pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";
 pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
 pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
+/// A landing that failed after or while it wrote main, with no verdict on its commit. A record in this state names its
+/// cause in `error`. When `pushed_at` is set, main holds the commit and its CI was not observed.
+pub const STATE_LANDING_ERROR: &str = "landing-error";
 
 /// A check failure that the landed commit adds over its parent, as `land` reads it back from GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,4 +61,7 @@ pub struct LandingRecord {
   /// main.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub screenshot_check: Option<ScreenshotCheck>,
+  /// The cause of a `landing-error` record, as the landing names it.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
 }

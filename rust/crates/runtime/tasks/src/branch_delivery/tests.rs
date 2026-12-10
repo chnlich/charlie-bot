@@ -205,6 +205,7 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
     fix_rounds: 0,
     new_failures: None,
     screenshot_check: None,
+    error: None,
   };
   land::write_landing_record(&venue.session_dir, &record).expect("the record is written");
   let waiting = venue.refusal().await;

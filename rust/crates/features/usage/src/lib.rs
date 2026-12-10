@@ -18,6 +18,7 @@ mod page_memo;
 mod page_rows;
 mod poller;
 mod run_calls;
+mod run_parts;
 pub mod run_split;
 mod sql;
 #[cfg(test)]

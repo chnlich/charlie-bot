@@ -2566,3 +2566,30 @@ fn a_run_kept_whole_stays_one_row_until_its_mark_is_removed_and_a_rebuild_splits
   assert_eq!(rebuilt.split.split, ["r1"]);
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
 }
+
+/// A Claude Code run whose raw log rotated: its first message sits in the plain `.1` part, and the rest, with the result,
+/// in the live log, compressed. The capture reads both parts and splits the run into its two calls.
+#[test]
+fn a_claude_code_run_whose_log_rotated_splits_across_its_parts() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  let rotated = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}}
+"#;
+  let live = r#"{"type": "assistant", "message": {"id": "m2", "model": "vendor/claude-model", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}}
+{"type": "result", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 10, "output_tokens": 20}}
+"#;
+  let run = write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), b"");
+  fs::write(run.with_file_name("agent.raw.ndjson.1"), rotated).unwrap();
+  fs::remove_file(&run).unwrap();
+  fs::write(run.with_file_name("agent.raw.ndjson.zst"), zstd::stream::encode_all(live.as_bytes(), 0).unwrap()).unwrap();
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> = rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!(claude.len(), 1);
+  assert_eq!((claude[0].in_fresh.int(), claude[0].cache_read.int(), claude[0].output.int()), (100, 10, 20));
+}

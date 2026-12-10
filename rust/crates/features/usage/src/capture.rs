@@ -32,6 +32,7 @@ use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
 use crate::run_calls::CALL_PREFIX;
+use crate::run_parts;
 use crate::run_split::{self, KeepWhole, SplitReport, claude_run_records};
 
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
@@ -222,7 +223,8 @@ fn run_file_records(
   let backend = truthy_string(&metadata, "backend")?;
   if let Some(backend) = backend.as_deref() {
     let keep = KeepWhole { ledger, named: &[] };
-    if let Some(calls) = claude_run_records(&keep, path, &objects, &metadata, backend, config, registry)? {
+    let whole = run_parts::whole_run(path, &objects, &*RUN_MARKERS)?;
+    if let Some(calls) = claude_run_records(&keep, path, &whole, &metadata, backend, config, registry)? {
       return Ok(calls);
     }
   }

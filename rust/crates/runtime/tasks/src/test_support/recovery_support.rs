@@ -363,6 +363,8 @@ fn registry(extra: Option<(&'static str, RegisterFn)>) -> anyhow::Result<Registr
   registry.register_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)?;
   // The `pool_member` session slot, which the server registers at startup: a pool-chosen delegation writes it.
   registry.register_package("features.model_pool", charliebot_agents::model_pool::register)?;
+  // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
+  registry.register_package("tests.taste", super::passing_taste::register)?;
   if let Some((package, register)) = extra {
     registry.register_package(package, register)?;
   }

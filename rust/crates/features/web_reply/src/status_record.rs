@@ -39,6 +39,25 @@ pub struct WebStatus {
   pub(crate) updated_at: UtcDateTime,
 }
 
+/// The status's waiting items with `since` and `since_exact` filled in.
+///
+/// An item stored before the fields existed has no start time of its own; the status's `updated_at` is the lower
+/// bound, so the item reads with `since_exact` false.
+pub(crate) fn effective_waiting(status: &WebStatus) -> Vec<WaitingItem> {
+  status
+    .waiting
+    .iter()
+    .map(|item| match (item.since, item.since_exact) {
+      (Some(_), Some(_)) => item.clone(),
+      _ => WaitingItem {
+        since: Some(item.since.unwrap_or(status.updated_at)),
+        since_exact: Some(item.since_exact.unwrap_or(false)),
+        ..item.clone()
+      },
+    })
+    .collect()
+}
+
 /// The write gate of the `web_status` metadata field. A value that is neither null nor a stored status returns the
 /// refusal message; a passing value is normalized in place, so the store keeps the record's shape.
 pub(crate) fn validate_session_fields(values: &mut Map<String, Value>) -> Option<String> {

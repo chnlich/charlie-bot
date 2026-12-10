@@ -18,6 +18,7 @@ use crate::anchor;
 use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::citation_check;
 use crate::fork_tag;
+use crate::gloss_check;
 use crate::store::{self, RowStatus, Store as TasteRows};
 use crate::verdict_report::{self, Category, Line};
 
@@ -53,6 +54,9 @@ pub fn check_page(
   session_id: &str,
   page: &Path,
 ) -> anyhow::Result<Option<String>> {
+  if let Some(reason) = gloss_check::check_page(page, home)? {
+    return Ok(Some(refusal(page, &reason)));
+  }
   let Some(page) = in_scope(home, session_id, page)? else {
     return Ok(None);
   };
@@ -338,7 +342,8 @@ mod tests {
     home.events(SESSION, &[delegation("c1", &v1, &["Which store?"]), report("c1", "completed", CLEAN_OMISSION)]);
     assert!(gate(&home, &v1).expect("v1 is refused").contains("omits precedent(s) T1"));
 
-    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1 decided.</p>", &["Which store?"]);
+    let v2 =
+      home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1（1-1：test row）decided.</p>", &["Which store?"]);
 
     assert_eq!(gate(&home, &v2), None);
   }
@@ -505,7 +510,8 @@ mod tests {
   fn a_ruled_out_precedent_in_the_evidence_is_not_demanded_of_an_omission() {
     let home = Home::new();
     home.rows(&[active_row("T901")]);
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T901 decided.</p>", &["Which store?"]);
+    let page =
+      home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T901（1-1：test row）decided.</p>", &["Which store?"]);
     let omitted =
       "mismatch | [F1] Which store? | omitted-taste; T901 | T1667 does not match\nRESULT: 1 mismatch (0 approval)";
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", omitted)]);
@@ -571,7 +577,8 @@ mod tests {
 
     assert!(reason.contains("still omits precedent(s) T1830") && !reason.contains("T1777"), "{reason}");
 
-    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1830 decided.</p>", &["Which store?"]);
+    let v2 =
+      home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1830（1-1：test row）decided.</p>", &["Which store?"]);
 
     assert_eq!(gate(&home, &v2), None);
   }
@@ -647,7 +654,12 @@ mod tests {
     let home = Home::new();
     home.rows(&[active_row("T1746")]);
     let question = "要不要把 9 次断开发给 Google 问？";
-    let page = home.page(SESSION, "debug_gemini_neon_408_v1.html", "<p>Pick, as T1746 decided.</p>", &[question]);
+    let page = home.page(
+      SESSION,
+      "debug_gemini_neon_408_v1.html",
+      "<p>Pick, as T1746（1-1：test row）decided.</p>",
+      &[question],
+    );
     let fork_e = format!("[E] {question}");
     let mismatch =
       format!("mismatch | {fork_e} | omitted-taste; T1746 | a precedent applies\nRESULT: 1 mismatch (0 approval)");
@@ -672,7 +684,8 @@ mod tests {
   fn a_withheld_repeat_logged_after_a_newer_completed_check_does_not_shadow_it() {
     let home = Home::new();
     home.rows(&[active_row("T1746")]);
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1746 decided.</p>", &["Which store?"]);
+    let page =
+      home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1746（1-1：test row）decided.</p>", &["Which store?"]);
     let settled =
       "mismatch | [F1] Which store? | settled-by-taste; T1746 | a row answers it\nRESULT: 1 mismatch (0 approval)";
     let confirmed = "confirmed | [F1] Which store? | high-consequence; T1746 | a boundary applies\nRESULT: clean";
@@ -689,5 +702,46 @@ mod tests {
     );
 
     assert_eq!(gate(&home, &page), None);
+  }
+
+  /// The taste row `id` decided 10-19 in UTC: the date the fixture pages' glosses carry.
+  fn decided_10_19(id: &str) -> crate::store::Row {
+    crate::store::Row { decided_at: "2026-10-19T22:43:38Z".to_owned(), ..active_row(id) }
+  }
+
+  /// Writes a fixture page as it is, with no open decision.
+  fn fixture_page(home: &Home, name: &str, body: &str) -> PathBuf {
+    let dir = home.session_dir(SESSION);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    fs::write(path.with_extension("forks"), "").unwrap();
+    path
+  }
+
+  #[test]
+  fn a_page_with_a_bare_taste_id_is_refused_by_the_page_check_and_by_a_reply_link() {
+    let home = Home::new();
+    home.rows(&[decided_10_19("T978")]);
+    let page = fixture_page(&home, "plan_bare_v1.html", include_str!("../tests/fixtures/pages/bare_taste_id.html"));
+
+    let reason = gate(&home, &page).expect("the bare id page is refused");
+    assert!(reason.contains("shorthand-glossed: T978 has no gloss"), "{reason}");
+
+    let text = format!("Please read [the plan]({}).", page.display());
+    let linked = check_text(&registry(), None, home.path(), SESSION, &text).expect("the gate runs");
+    assert!(linked.expect("the reply is refused").contains("shorthand-glossed: T978"));
+  }
+
+  #[test]
+  fn a_bare_id_only_in_a_demo_block_and_a_glossed_page_pass_the_page_check() {
+    let home = Home::new();
+    home.rows(&[decided_10_19("T978")]);
+    let demo = fixture_page(&home, "plan_demo_v1.html", include_str!("../tests/fixtures/pages/demo_before_after.html"));
+    let glossed =
+      fixture_page(&home, "plan_glossed_v1.html", include_str!("../tests/fixtures/pages/glossed_page.html"));
+
+    assert_eq!(gate(&home, &demo), None);
+    assert_eq!(gate(&home, &glossed), None);
   }
 }

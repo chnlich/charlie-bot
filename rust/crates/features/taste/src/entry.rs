@@ -4,12 +4,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
+use charliebot_registry::taste_hooks::{PageForksSource, ShorthandText, TasteHooks};
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::Store;
 
 use crate::turn_contribution::TasteTurn;
-use crate::{check_dispatch, citation_check, delivery_gate};
+use crate::{check_dispatch, citation_check, delivery_gate, gloss_check};
 
 /// The taste package's registration: its turn contribution, then its hooks.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
@@ -23,6 +23,14 @@ struct TasteGate;
 impl TasteHooks for TasteGate {
   fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)> {
     citation_check::verdict(html, home)
+  }
+
+  fn check_shorthand_texts(&self, texts: &[ShorthandText<'_>], home: &Path) -> anyhow::Result<Option<String>> {
+    gloss_check::check_texts(texts, home)
+  }
+
+  fn check_shorthand_page(&self, page: &Path, home: &Path) -> anyhow::Result<Option<String>> {
+    gloss_check::check_page(page, home)
   }
 
   fn spawn_taste_check(

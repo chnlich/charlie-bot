@@ -64,6 +64,21 @@ pub(crate) fn taste_cited(
   Ok(vec![AssertionOutcome { name: TASTE_CITED.to_owned(), passed, detail }])
 }
 
+/// The name of the outcome that checks each taste id in the page's text for its gloss.
+pub(crate) const SHORTHAND_GLOSSED: &str = "shorthand-glossed";
+
+/// The `shorthand-glossed` outcome of the page, judged by the taste hooks. Every genre runs it.
+pub(crate) fn shorthand_glossed(
+  page: &Path,
+  home: &Path,
+  hooks: &dyn TasteHooks,
+) -> anyhow::Result<Vec<AssertionOutcome>> {
+  let refusal = hooks.check_shorthand_page(page, home)?;
+  let passed = refusal.is_none();
+  let detail = refusal.unwrap_or_else(|| "every taste id is glossed".to_owned());
+  Ok(vec![AssertionOutcome { name: SHORTHAND_GLOSSED.to_owned(), passed, detail }])
+}
+
 /// The page-forks reader that the registry hands the taste package.
 pub struct PageForks;
 
@@ -131,6 +146,22 @@ mod tests {
     assert!(skipped.is_empty());
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].name, TASTE_CITED);
+  }
+
+  #[test]
+  fn the_shorthand_outcome_fails_a_page_the_hooks_refuse_and_passes_the_rest() {
+    let hooks = StubTasteHooks;
+    let (dir, bare) = write_page("bare_taste_id.html", "<p>推翻 T978</p>");
+    let (_dir2, glossed) = write_page("plan_glossed_v1.html", "<p>推翻 T978（10-19：一个代码常量）</p>");
+
+    let failed = shorthand_glossed(&bare, dir.path(), &hooks).expect("the check runs");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].name, SHORTHAND_GLOSSED);
+    assert!(!failed[0].passed);
+    assert!(failed[0].detail.contains("shorthand-glossed: T978"), "{}", failed[0].detail);
+
+    let passed = shorthand_glossed(&glossed, dir.path(), &hooks).expect("the check runs");
+    assert!(passed[0].passed, "{}", passed[0].detail);
   }
 
   #[test]

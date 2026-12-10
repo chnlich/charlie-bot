@@ -188,6 +188,7 @@ pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<Feature
   registry.register_package("features.drafts", crate::register).expect("the drafts package registers");
   registry.register_package("test.backend", register_test_backend).expect("the test backend registers");
   registry.register_package("test.platform", register_test_platform).expect("the test platform registers");
+  registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
   let registry = Arc::new(registry);
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = None);
 

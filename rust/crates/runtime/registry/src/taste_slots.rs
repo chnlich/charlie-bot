@@ -4,8 +4,17 @@
 
 use std::sync::Arc;
 
-use crate::registry::{Registry, RegistryError};
-use crate::taste_hooks::{PageForksReader, PageForksSource, TasteHooks};
+use crate::registry::{FeatureContext, Registry, RegistryError};
+use crate::taste_hooks::{PageForksReader, PageForksSource, ShorthandText, TasteHooks};
+
+impl FeatureContext {
+  /// The `shorthand-glossed` refusal for the texts a command would deliver, under this profile's home, or `None` when
+  /// each text passes. Each command that delivers text calls it before it records or sends anything.
+  pub fn refuse_unglossed(&self, texts: &[ShorthandText<'_>]) -> anyhow::Result<Option<String>> {
+    let config = self.config.get()?;
+    self.registry.taste_hooks()?.check_shorthand_texts(texts, &config.charliebot_home)
+  }
+}
 
 impl Registry {
   /// The registration of the taste hooks, which `features/taste` makes once at startup.

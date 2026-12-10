@@ -128,6 +128,7 @@ impl ChannelHome {
     let mut registry = Registry::new();
     registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
     registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
+    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
     registry.register_package(spec.package, spec.register).expect("the platform package registers");
     let registry = Arc::new(registry);
 

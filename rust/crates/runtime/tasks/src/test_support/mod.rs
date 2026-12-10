@@ -11,6 +11,7 @@ use futures_util::future::BoxFuture;
 
 use crate::completion::PendingTriggerCancel;
 
+mod passing_taste;
 pub mod process_guard;
 pub mod recovery_support;
 mod synthetic_outputs;

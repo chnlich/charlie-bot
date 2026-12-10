@@ -180,6 +180,7 @@ mod tests {
     fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("the credentials file writes");
     let mut registry = Registry::new();
     registry.register_package("features.chat_threads", crate::register).expect("the chat threads package registers");
+    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
     registry
       .register_package("test.discord", |registry| {
         registry.metadata_slot(MetadataSlot {

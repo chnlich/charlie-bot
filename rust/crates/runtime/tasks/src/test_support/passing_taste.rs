@@ -1,0 +1,61 @@
+//! The taste hooks of the recovery stack: every text and page passes, so a status set stores its Goal without a gate.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use charliebot_registry::taste_hooks::{PageForksSource, ShorthandText, TasteHooks};
+use charliebot_registry::{Registry, RegistryError};
+
+struct PassingTasteHooks;
+
+impl TasteHooks for PassingTasteHooks {
+  fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
+    Ok((true, "no citations".to_owned()))
+  }
+
+  fn check_shorthand_texts(&self, _texts: &[ShorthandText<'_>], _home: &Path) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn spawn_taste_check(
+    &self,
+    _source: &dyn PageForksSource,
+    _repo_root: &Path,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<String> {
+    anyhow::bail!("the recovery stack starts no taste check")
+  }
+
+  fn check_delivery_page(
+    &self,
+    _source: &dyn PageForksSource,
+    _store: Option<&charliebot_store::Store>,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn check_delivery_text(
+    &self,
+    _source: &dyn PageForksSource,
+    _store: Option<&charliebot_store::Store>,
+    _home: &Path,
+    _session_id: &str,
+    _text: &str,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+}
+
+/// Registers the pass-through taste hooks as the package `tests.taste`.
+pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+  registry.register_taste_hooks(Arc::new(PassingTasteHooks))
+}

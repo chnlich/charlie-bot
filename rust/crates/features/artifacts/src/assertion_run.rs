@@ -59,6 +59,7 @@ pub async fn run_assertions_with_chrome(
       only,
     )?;
     outcomes.extend(taste_gate::taste_cited(genre, &artifact, &home, taste.as_ref())?);
+    outcomes.extend(taste_gate::shorthand_glossed(&artifact, &home, taste.as_ref())?);
     Ok(outcomes)
   })
   .await

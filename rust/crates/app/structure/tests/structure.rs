@@ -2818,6 +2818,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Chinese historical-status words that a page writes beside a cited precedent, and the GPU terms.",
   },
   UiTextExemption {
+    file: "rust/crates/features/taste/src/gloss_check.rs",
+    reason: "The Chinese month unit that a gloss's UTC date joins its month and day with, in text a user reads.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/chat_threads/src/platforms/slack/thread_contract.rs",
     reason: "The Slack thread contract a model reads on each turn; its Chinese text is the instruction.",
   },

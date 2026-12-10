@@ -324,6 +324,7 @@ impl Home {
     fs::write(dir.path().join("config.yaml"), config_body).expect("the config file writes");
     let mut registry = Registry::new();
     registry.register_package("tests.fakechat", register_fakechat).expect("the fakechat slot registers");
+    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
     registry
       .register_package("src.runtime.backend_pool", backend_pool::register)
       .expect("the backend pool metadata slot registers");
@@ -1431,6 +1432,41 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
   let reply =
     home.events("s1").into_iter().find(|event| event["type"] == reply_type()).expect("the reply is persisted");
   assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1}));
+}
+
+/// A thread reply with a bare taste id is refused before it posts: the gloss check names the id, and no reply reaches
+/// the platform.
+#[tokio::test]
+async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
+  let home = Home::new();
+  home.thread_session("gloss-session", origin()).await;
+  let row = json!({
+    "type": "row",
+    "id": "T636",
+    "decided_at": "2026-10-05T23:02:19.223756Z",
+    "domain": "engineering/scope",
+    "kind": "choice",
+    "situation": "a synthetic situation",
+    "options": ["a", "b"],
+    "recommended": null,
+    "chosen": "a",
+    "reason": "a synthetic reason",
+    "source": {"session_id": "synthetic", "url": "/", "event_id": "synthetic-event"},
+    "supersedes": null,
+  });
+  fs::create_dir_all(home._dir.path().join("taste")).expect("the taste directory is created");
+  fs::write(home._dir.path().join("taste/rows.jsonl"), format!("{row}\n")).expect("the taste store writes");
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.features, "gloss-session", "推翻 T636 的做法", Some("gloss-run"))
+      .await
+      .expect_err("a bare taste id is refused");
+
+  assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+  assert!(error.to_string().contains("shorthand-glossed: T636"), "{error}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
 /// Boot backfill reports an unreceived summon while leaving finished turns to the turn-end hook checkpoint.

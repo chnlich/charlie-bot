@@ -50,6 +50,7 @@ use charliebot_core::paths;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, REPLY_BUDGET_CHARS, is_over_budget};
 use charliebot_core::str_methods;
 use charliebot_registry::FeatureContext;
+use charliebot_registry::taste_hooks::ShorthandText;
 use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_registry::turn::{DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE};
 use charliebot_store::ChatEvent;
@@ -576,6 +577,11 @@ pub async fn post_reply_to_thread(
   run_started_at: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
   let _session_guard = session_lock_for(session_id).lock_owned().await;
+  if let Some(reason) =
+    features.refuse_unglossed(&[ShorthandText { text, stored_at: None }]).map_err(ThreadReplyError::failure)?
+  {
+    return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+  }
   let platform = adapter.platform();
   let reply_target = reply::reply_target(features, platform, session_id, thread).await?;
   if str_methods::strip(text).is_empty() {

@@ -753,6 +753,18 @@ mod tests {
       Ok((true, "no citations".to_owned()))
     }
 
+    fn check_shorthand_texts(
+      &self,
+      _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
+      _home: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      Ok(None)
+    }
+
+    fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
+      Ok(None)
+    }
+
     fn spawn_taste_check(
       &self,
       _source: &dyn PageForksSource,

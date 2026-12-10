@@ -21,6 +21,7 @@ use charliebot_core::text_repr::sha256_hex;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
+use charliebot_registry::taste_hooks::ShorthandText;
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
@@ -73,6 +74,11 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   let session_id = model.session_id;
   let platform_name = model.platform;
   let text = model.body;
+  match features.refuse_unglossed(&[ShorthandText { text: &text, stored_at: None }]) {
+    Ok(None) => {}
+    Ok(Some(reason)) => return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason),
+    Err(error) => return internal(error.to_string()),
+  }
   let replaces = model.replaces.filter(|value| !value.is_empty());
   let requested_target = Value::Object(model.target);
   match features.store.get_session(&session_id).await {
@@ -374,6 +380,62 @@ mod tests {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(value["detail"], "draft body is empty");
     assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_REGISTERED));
+  }
+
+  /// Writes one taste row to the home's store: the row the gloss check reads for its decided date.
+  fn write_taste_row(home: &std::path::Path, id: &str, decided_at: &str) {
+    let row = json!({
+      "type": "row",
+      "id": id,
+      "decided_at": decided_at,
+      "domain": "engineering/scope",
+      "kind": "choice",
+      "situation": "a synthetic situation",
+      "options": ["a", "b"],
+      "recommended": null,
+      "chosen": "a",
+      "reason": "a synthetic reason",
+      "source": {"session_id": "synthetic", "url": "/", "event_id": "synthetic-event"},
+      "supersedes": null,
+    });
+    std::fs::create_dir_all(home.join("taste")).expect("the taste directory is created");
+    std::fs::write(home.join("taste/rows.jsonl"), format!("{row}\n")).expect("the taste store writes");
+  }
+
+  #[tokio::test]
+  async fn a_draft_with_a_bare_taste_id_is_refused_with_422_naming_it() {
+    let (home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
+    let session = test_support::create_session(&features, "draft-bare-taste-id").await;
+
+    let (status, value) = answer(
+      service(&features)
+        .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634 保留原文\n", None))
+        .await
+        .unwrap(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(value["detail"].as_str().unwrap().contains("shorthand-glossed: T634"), "{value}");
+    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_REGISTERED));
+  }
+
+  #[tokio::test]
+  async fn a_draft_with_a_glossed_taste_id_registers() {
+    let (home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
+    let session = test_support::create_session(&features, "draft-glossed-taste-id").await;
+
+    let (status, _value) = answer(
+      service(&features)
+        .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634（10-05：保留你的原文）\n", None))
+        .await
+        .unwrap(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
   }
 
   async fn registered_draft(features: &Arc<FeatureContext>, session: &str, body: &str) -> String {

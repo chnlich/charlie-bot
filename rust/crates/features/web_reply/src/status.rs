@@ -37,8 +37,11 @@ use crate::remaining_reminder;
 use crate::reply;
 pub use crate::reply::WebReplyError;
 use crate::reply_history;
+use crate::shorthand_gloss;
+use crate::status_patch::StatusPatch;
 use crate::status_record::{
   GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
+  effective_waiting,
 };
 use crate::waiting_id;
 use crate::waiting_kind;
@@ -85,36 +88,6 @@ const SERVER_WRITTEN_ITEM_FIELDS: [&str; 2] = ["since", "since_exact"];
 const NOT_A_DATETIME: &str = "Input should be a valid datetime";
 /// The message a since_exact field that is not a boolean raises.
 const NOT_A_BOOLEAN: &str = "Input should be a valid boolean";
-
-/// The validated `StatusPatch`. An item the object leaves out is `None`; an item it names is `Some`, and a null goal
-/// or now is `Some(None)`, which clears the stored value.
-#[derive(Debug)]
-pub struct StatusPatch {
-  goal: Option<Option<String>>,
-  now: Option<Option<String>>,
-  waiting: Option<Vec<WaitingItem>>,
-  remaining: Option<Vec<String>>,
-}
-
-impl StatusPatch {
-  /// The items the patch names, in `ITEMS` order.
-  fn named(&self) -> Vec<&'static str> {
-    let mut named = Vec::new();
-    if self.goal.is_some() {
-      named.push(GOAL_FIELD);
-    }
-    if self.now.is_some() {
-      named.push(NOW_FIELD);
-    }
-    if self.waiting.is_some() {
-      named.push(WAITING_FIELD);
-    }
-    if self.remaining.is_some() {
-      named.push(REMAINING_FIELD);
-    }
-    named
-  }
-}
 
 /// One validation failure: the location the reader reports (`waiting.0.text`) and its message.
 struct Problem {
@@ -210,25 +183,6 @@ fn refuse_server_fields(fields: &Map<String, Value>) -> Result<(), WebReplyError
     }
   }
   Ok(())
-}
-
-/// The status's waiting items with `since` and `since_exact` filled in.
-///
-/// An item stored before the fields existed has no start time of its own; the status's `updated_at` is the lower
-/// bound, so the item reads with `since_exact` false.
-fn effective_waiting(status: &WebStatus) -> Vec<WaitingItem> {
-  status
-    .waiting
-    .iter()
-    .map(|item| match (item.since, item.since_exact) {
-      (Some(_), Some(_)) => item.clone(),
-      _ => WaitingItem {
-        since: Some(item.since.unwrap_or(status.updated_at)),
-        since_exact: Some(item.since_exact.unwrap_or(false)),
-        ..item.clone()
-      },
-    })
-    .collect()
 }
 
 /// The status as the API and the CLI return it, with each waiting item's start time and item id filled in.
@@ -588,13 +542,14 @@ pub async fn record_remaining_check(
 pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
+  let stored = stored_status(&meta)?;
+  shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, &patch)?;
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   let items = patch.waiting.as_deref().unwrap_or_default();
   require_waiting_context(items)?;
-  let stored = stored_status(&meta)?;
   let stored_waiting = stored.as_ref().map(effective_waiting).unwrap_or_default();
   let prospective = match patch.waiting.as_deref() {
     Some(items) => items.to_vec(),
@@ -782,11 +737,12 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   let meta = reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
+  let stored = stored_status(&meta)?;
+  shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, &patch)?;
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
-  let stored = stored_status(&meta)?;
   let base = stored.clone().unwrap_or(WebStatus {
     goal: None,
     now: None,

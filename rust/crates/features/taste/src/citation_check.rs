@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use charliebot_html::{self, BLOCK_TAGS, EventKind};
+use charliebot_html::{self, BLOCK_TAGS, EventKind, VOID_TAGS};
+use serde_json::Value;
 
 use crate::store::{self, RowStatus, Store};
 
@@ -57,7 +58,7 @@ pub fn verdict(html: &str, home: &Path) -> anyhow::Result<(bool, String)> {
 
 /// The check over one HTML page, against the rows of `taste`.
 pub fn check_html(html: &str, taste: &Store) -> anyhow::Result<CitationReport> {
-  Ok(check_visible(&visible_text(html)?, taste))
+  Ok(check_visible(&visible_text(html, false)?, taste))
 }
 
 /// The ids a plain-text line names, under the same token rules as the page check. A report line uses it to find the
@@ -104,18 +105,21 @@ fn check_visible(text: &str, taste: &Store) -> CitationReport {
 }
 
 /// One citation in a text: the id it names, and the byte span of its token (a range shares one span).
-struct Found {
-  id: String,
-  start: usize,
-  end: usize,
+pub(crate) struct Found {
+  pub(crate) id: String,
+  pub(crate) start: usize,
+  pub(crate) end: usize,
 }
 
-/// The decoded text nodes of an HTML page, with block and hidden elements separating adjacent text.
-fn visible_text(html: &str) -> anyhow::Result<String> {
+/// The decoded text nodes of an HTML page, with block and hidden elements separating adjacent text. With `skip_demo`,
+/// the text inside each `.demo` block is left out: a page shows a before and after example there.
+pub(crate) fn visible_text(html: &str, skip_demo: bool) -> anyhow::Result<String> {
   let mut text = String::new();
   let mut hidden = Vec::<String>::new();
+  // Every open element, with whether it is a `.demo` block. A close tag pops back to its own open element.
+  let mut open = Vec::<(String, bool)>::new();
   charliebot_html::parse_with(html, true, |event| match event.kind {
-    EventKind::Data if hidden.is_empty() => {
+    EventKind::Data if hidden.is_empty() && !open.iter().any(|(_, demo)| *demo) => {
       text.push_str(event.args[0].as_str().expect("HTML data events carry text"));
     }
     EventKind::StartTag => {
@@ -126,6 +130,9 @@ fn visible_text(html: &str) -> anyhow::Result<String> {
       if HIDDEN_TAGS.contains(&tag) {
         hidden.push(tag.to_owned());
       }
+      if !VOID_TAGS.contains(&tag) {
+        open.push((tag.to_owned(), skip_demo && has_class(&event.args[1], "demo")));
+      }
     }
     EventKind::StartEndTag => {
       let tag = event.args[0].as_str().expect("HTML start-end-tag events carry a tag name");
@@ -135,6 +142,9 @@ fn visible_text(html: &str) -> anyhow::Result<String> {
     }
     EventKind::EndTag => {
       let tag = event.args[0].as_str().expect("HTML end-tag events carry a tag name");
+      if let Some(index) = open.iter().rposition(|(open_tag, _)| open_tag.as_str() == tag) {
+        open.truncate(index);
+      }
       if let Some(index) = hidden.iter().rposition(|hidden_tag| hidden_tag.as_str() == tag) {
         hidden.remove(index);
       }
@@ -157,7 +167,16 @@ fn is_text_boundary(tag: &str) -> bool {
   tag == "br" || BLOCK_TAGS.contains(&tag)
 }
 
-fn citations_in(text: &str) -> Vec<Found> {
+/// Whether a start tag's attributes, as the HTML parser lists them as `[name, value]` pairs, give the element `class`.
+fn has_class(attributes: &Value, class: &str) -> bool {
+  attributes.as_array().into_iter().flatten().any(|pair| {
+    pair[0].as_str() == Some("class")
+      && pair[1].as_str().is_some_and(|value| value.split_whitespace().any(|name| name == class))
+  })
+}
+
+/// Every citation of `text` in order: each id of a range, and each single id, with its token's byte span.
+pub(crate) fn citations_in(text: &str) -> Vec<Found> {
   let mut found = Vec::new();
   let mut from = 0;
   while let Some(offset) = text[from..].find('T') {
@@ -233,7 +252,7 @@ fn in_link_word(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// Whether a GPU term stands within 24 characters before or 12 characters after a `T4` token.
-fn gpu_context(text: &str, start: usize, end: usize) -> bool {
+pub(crate) fn gpu_context(text: &str, start: usize, end: usize) -> bool {
   let before: String = text[..start].chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
   let after: String = text[end..].chars().take(12).collect();
   let window = format!("{before}{after}").to_ascii_uppercase();

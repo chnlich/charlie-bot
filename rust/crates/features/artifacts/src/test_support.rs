@@ -91,13 +91,27 @@ pub(crate) fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
   (home, features)
 }
 
-/// The taste hooks of the artifacts tests: every page passes `taste-cited`, and a taste check starts as a no-op. The
-/// taste package's own tests cover the real hooks; these tests cover the artifacts call sites.
+/// The taste hooks of the artifacts tests: every page passes `taste-cited`, a page named `bare_taste_id.html` fails
+/// `shorthand-glossed`, and a taste check starts as a no-op. The taste package's own tests cover the real hooks; these
+/// tests cover the artifacts call sites.
 pub(crate) struct StubTasteHooks;
 
 impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
   fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
     Ok((true, "no citations".to_owned()))
+  }
+
+  fn check_shorthand_texts(
+    &self,
+    _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
+    _home: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn check_shorthand_page(&self, page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
+    let bare = page.file_name().is_some_and(|name| name == "bare_taste_id.html");
+    Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
   }
 
   fn spawn_taste_check(

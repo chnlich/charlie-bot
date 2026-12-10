@@ -28,6 +28,7 @@ use crate::cold_read_record;
 use crate::history_relevance;
 use crate::reply_history;
 use crate::reply_shared::REPLY_SHA256;
+use crate::shorthand_gloss;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
 #[cfg(test)]
 use crate::reply_shared::nudge_of;
@@ -216,6 +217,7 @@ pub async fn unread_reply(
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
+  shorthand_gloss::refuse_unglossed_reply(features, text)?;
   if let Some(request_id) = request_id
     && reply_history::replay(features, session_id, text, request_id).await?.is_some()
   {
@@ -301,6 +303,7 @@ pub async fn post_web_reply_with_identity(
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
+  shorthand_gloss::refuse_unglossed_reply(features, text)?;
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;

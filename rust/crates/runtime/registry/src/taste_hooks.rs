@@ -10,13 +10,28 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_store::Store;
+
+/// One text that a command would deliver. `stored_at` is set when the text is unchanged from a stored text, and it is
+/// the time that stored text was written; a changed or new text carries none.
+#[derive(Clone, Copy, Debug)]
+pub struct ShorthandText<'a> {
+  pub text: &'a str,
+  pub stored_at: Option<UtcDateTime>,
+}
 
 /// The taste package's checks of a page's choice precedents, and the gate that a delivery passes through. The checks
 /// that read a page's open decisions take the page-forks source and look the reader up only when they need it.
 pub trait TasteHooks: Send + Sync {
   /// The `taste-cited` verdict of an HTML page: whether every choice precedent it cites is active, and its detail.
   fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)>;
+
+  /// The `shorthand-glossed` refusal for the texts a command would deliver, or `None` when each passes.
+  fn check_shorthand_texts(&self, texts: &[ShorthandText<'_>], home: &Path) -> anyhow::Result<Option<String>>;
+
+  /// The `shorthand-glossed` refusal for the HTML page at `page`, or `None` when it passes.
+  fn check_shorthand_page(&self, page: &Path, home: &Path) -> anyhow::Result<Option<String>>;
 
   /// Starts the taste-match check of `page` in the calling session, or reuses a live or completed one that already
   /// covers the page's open forks. Returns the line that reports which.

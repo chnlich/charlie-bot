@@ -77,23 +77,33 @@ fn publish_parsed(args: &PublishArgs, host: &CliHost) -> Result<String, CliExit>
 }
 
 fn publish_parsed_for_session(args: &PublishArgs, host: &CliHost, session_id: Option<&str>) -> Result<String, CliExit> {
-  let config = parse_config(host.cfg.section::<Value>("publish"))?;
   refuse_unchecked_page(host, &args.artifact, session_id)?;
+  let config = parse_config(host.cfg.section::<Value>("publish"))?;
   publish_artifact(&args.artifact, &config, &args.lane_options)
 }
 
-/// The pre-delivery gate of a manager's page: a page of the calling manager session goes out only when the taste gate
-/// passes it, before anything is copied or the publish command runs. Other callers publish without the gate.
+/// The pre-delivery gate of a page, before anything is copied or the publish command runs. The `shorthand-glossed`
+/// check applies to every caller. A page of the calling manager session also passes the taste gate. A path that is not
+/// a regular file passes here: each lane refuses it with its own message before it copies or runs anything.
 fn refuse_unchecked_page(host: &CliHost, artifact: &Path, session_id: Option<&str>) -> Result<(), CliExit> {
+  if !artifact.is_file() {
+    return Ok(());
+  }
+  let page =
+    std::fs::canonicalize(artifact).map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
+  let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let gloss = taste
+    .check_shorthand_page(&page, &host.cfg.charliebot_home)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if let Some(reason) = gloss {
+    return Err(CliExit::error(reason));
+  }
   let Some(session_id) = session_id else {
     return Ok(());
   };
   if super::artifact::session_profile(&host.cfg, session_id)? != TaskProfile::Manager.as_str() {
     return Ok(());
   }
-  let page =
-    std::fs::canonicalize(artifact).map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
-  let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let refusal = taste
     .check_delivery_page(&*host.registry, None, &host.cfg.charliebot_home, session_id, &page)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
@@ -314,6 +324,19 @@ mod tests {
     ) -> anyhow::Result<Option<String>> {
       anyhow::bail!("the publish test checks a page directly")
     }
+
+    fn check_shorthand_texts(
+      &self,
+      _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
+      _home: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      anyhow::bail!("the publish test checks a page only")
+    }
+
+    fn check_shorthand_page(&self, page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
+      let bare = page.file_name().is_some_and(|name| name == "bare_taste_id.html");
+      Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
+    }
   }
 
   fn register_taste_hooks(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
@@ -479,6 +502,25 @@ mod tests {
     let url = publish_parsed_for_session(&parsed, &host, None).unwrap();
 
     assert_token_url(&url, &lane, &artifact);
+  }
+
+  #[test]
+  fn a_page_the_gloss_check_refuses_is_refused_for_every_caller() {
+    let home = tempfile::tempdir().unwrap();
+    let lane = home.path().join("publish");
+    setup_directory_lane(home.path(), &lane);
+    let page = home.path().join("artifacts").join("bare_taste_id.html");
+    fs::create_dir_all(page.parent().unwrap()).unwrap();
+    fs::write(&page, "<p>T978</p>").unwrap();
+    let host = test_host(home.path());
+    let args = PublishArgs { artifact: page, lane_options: Vec::new() };
+
+    let no_session = publish_error_message(publish_parsed_for_session(&args, &host, None));
+    let other_session = publish_error_message(publish_parsed_for_session(&args, &host, Some("worker-session")));
+
+    assert!(no_session.contains("shorthand-glossed: T978"), "{no_session}");
+    assert!(other_session.contains("shorthand-glossed: T978"), "{other_session}");
+    assert_eq!(fs::read_dir(&lane).unwrap().count(), 1);
   }
 
   #[test]

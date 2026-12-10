@@ -1,7 +1,7 @@
 //! The persisted host-auth state and the process-wide slot that serializes its writes.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::fsutil;
@@ -37,7 +37,7 @@ pub fn empty_state() -> State {
 pub fn read_state(path: &Path) -> anyhow::Result<State> {
   match fs::read(path) {
     Ok(bytes) => parse_state(&bytes).map_err(|error| anyhow::anyhow!("{}: {error}", path.display())),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(empty_state()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(empty_state()),
     Err(error) => Err(anyhow::Error::from(error).context(format!("reading {}", path.display()))),
   }
 }

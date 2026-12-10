@@ -6,9 +6,11 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::io::ErrorKind;
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::watch;
+use tokio::sync::watch::Sender;
 
 use crate::process_tree;
 
@@ -17,7 +19,7 @@ use crate::process_tree;
 struct Probe {
   pid: Option<u32>,
   ended_by_start: bool,
-  done: watch::Sender<bool>,
+  done: Sender<bool>,
 }
 
 /// The probes in progress, by login name. A login has at most one.
@@ -39,7 +41,7 @@ impl Drop for ProbeSlot {
 pub fn claim(name: &str) -> io::Result<ProbeSlot> {
   let mut probes = PROBES.lock().expect("the link-probe map is never poisoned");
   if probes.contains_key(name) {
-    return Err(io::Error::new(io::ErrorKind::WouldBlock, "a link probe is already in progress"));
+    return Err(io::Error::new(ErrorKind::WouldBlock, "a link probe is already in progress"));
   }
   let (done, _) = watch::channel(false);
   probes.insert(name.to_string(), Probe { pid: None, ended_by_start: false, done });

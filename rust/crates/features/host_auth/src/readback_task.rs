@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use charliebot_core::config::BrowserLoginConfig;
 use tokio::sync::watch;
+use tokio::sync::watch::{Receiver, Sender};
 use tokio::task::JoinHandle;
 
 use crate::attention::{Finding, classify_row_attention};
@@ -32,7 +33,7 @@ struct Running {
   login: String,
   pid: Option<u32>,
   ended_by_start: bool,
-  done: watch::Sender<bool>,
+  done: Sender<bool>,
 }
 
 /// The checks in progress, by their id. A login can have more than one, as two requests can check it.
@@ -134,7 +135,7 @@ fn finish(id: u64) {
 /// `end_check`: end the checks in progress of `login`, a Start's own row. Each check's process tree is killed, and the
 /// call returns once every such check has finished, so the login starts with no check holding its resources.
 pub async fn end_check(login: &str) -> io::Result<()> {
-  let waits: Vec<watch::Receiver<bool>> = {
+  let waits: Vec<Receiver<bool>> = {
     let mut running = RUNNING.lock().expect("the running-check map is never poisoned");
     let mut waits = Vec::new();
     let login_checks = running.values_mut().filter(|entry| entry.login == login);

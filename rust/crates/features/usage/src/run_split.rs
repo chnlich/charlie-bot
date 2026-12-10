@@ -122,6 +122,30 @@ fn any_native_session(ledger: &UsageLedger, sessions: &[String]) -> anyhow::Resu
   Ok(false)
 }
 
+/// The per-call records of a Claude Code run, read whole with its rotated parts. A run that splits gives one record per
+/// call; `None` gives the caller the run's own row. A run with a `keep_whole` mark in the ledger stays one row.
+pub(crate) fn claude_call_records(
+  ledger: &UsageLedger,
+  path: &Path,
+  objects: &[Value],
+  metadata: &Map<String, Value>,
+  backend: &str,
+  config: &CharlieBotConfig,
+  registry: &Registry,
+) -> anyhow::Result<Option<Vec<StoredRecord>>> {
+  let keep = KeepWhole { ledger, named: &[] };
+  let whole = run_parts::whole_run(path, objects, &*RUN_MARKERS)?;
+  claude_run_records(&keep, path, &whole, metadata, backend, config, registry)
+}
+
+/// Retires the whole `run:` row of a run that the capture now records as per-call rows, so the calls replace it.
+pub(crate) fn retire_split_run(ledger: &UsageLedger, path: &Path, records: &[StoredRecord]) -> anyhow::Result<()> {
+  if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
+    retire_whole_run(ledger.conn(), run_id(path)?, &clock_stamp())?;
+  }
+  Ok(())
+}
+
 /// Replaces a whole `run:` row with the rows it held: its usage row goes first, so the aggregate trigger subtracts it
 /// while its sessions still name it, then its sessions. The row and its sessions are backed up first. Returns whether
 /// a row was replaced. The caller holds the transaction.

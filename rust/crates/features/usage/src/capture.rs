@@ -31,9 +31,7 @@ use serde_json::{Map, Number, Value};
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
-use crate::run_calls::CALL_PREFIX;
-use crate::run_parts;
-use crate::run_split::{self, KeepWhole, SplitReport, claude_run_records};
+use crate::run_split;
 
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
 const CLC_MASTER_ACCOUNT: &str = "clc-master";
@@ -61,7 +59,7 @@ enum Verdict {
 }
 
 #[derive(Default)]
-struct LiveSessions {
+pub(crate) struct LiveSessions {
   by_source: HashMap<&'static str, HashSet<String>>,
 }
 
@@ -200,9 +198,7 @@ pub fn capture_runs(
     }
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
-    if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
-      run_split::retire_whole_run(ledger.conn(), run_id(&path)?, &clock_stamp())?;
-    }
+    run_split::retire_split_run(ledger, &path, &records)?;
     written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
@@ -210,7 +206,7 @@ pub fn capture_runs(
 
 /// The records a run's raw log holds: a Claude Code run that splits gives its per-call rows, and any other run gives
 /// its own row. A run names no backend or has no result gives none.
-fn run_file_records(
+pub(crate) fn run_file_records(
   path: &Path,
   config: &CharlieBotConfig,
   registry: &Registry,
@@ -221,12 +217,10 @@ fn run_file_records(
   let objects = ndjson::parse_marker_lines(path, &*RUN_MARKERS)?;
   let metadata = run_metadata(path)?;
   let backend = truthy_string(&metadata, "backend")?;
-  if let Some(backend) = backend.as_deref() {
-    let keep = KeepWhole { ledger, named: &[] };
-    let whole = run_parts::whole_run(path, &objects, &*RUN_MARKERS)?;
-    if let Some(calls) = claude_run_records(&keep, path, &whole, &metadata, backend, config, registry)? {
-      return Ok(calls);
-    }
+  if let Some(backend) = backend.as_deref()
+    && let Some(calls) = run_split::claude_call_records(ledger, path, &objects, &metadata, backend, config, registry)?
+  {
+    return Ok(calls);
   }
   let record = backend
     .as_deref()
@@ -234,65 +228,6 @@ fn run_file_records(
     .transpose()?
     .flatten();
   Ok(record.into_iter().collect())
-}
-
-/// What a rebuild did: the native run rows it rewrote, and the Claude Code runs it split into per-call rows.
-#[derive(Debug)]
-pub struct RunRebuild {
-  pub rewritten: usize,
-  pub split: SplitReport,
-}
-
-/// Rebuilds this host's run records from their raw logs under the current capture rules: native run rows get their
-/// token counts rewritten, and Claude Code runs the ledger counts whole are split into per-call rows. The `named` runs
-/// stay whole. Every origin is read before any row is written, so a missing, unreadable or non-adding run fails the
-/// rebuild and leaves the ledger as it was.
-pub fn rebuild_run_records(
-  ledger: &mut UsageLedger,
-  host: &str,
-  config: &CharlieBotConfig,
-  registry: &Registry,
-  named: &[String],
-) -> anyhow::Result<RunRebuild> {
-  let rewritten = rewrite_native_runs(ledger, host, config, registry)?;
-  let split = run_split::split_claude_runs(ledger, host, config, registry, named)?;
-  Ok(RunRebuild { rewritten, split })
-}
-
-/// Recomputes the native run records from their raw logs and rewrites the token counts of each row. The row's identity
-/// columns and its captured signature stay as they are. Returns the number of rows rewritten.
-fn rewrite_native_runs(
-  ledger: &mut UsageLedger,
-  host: &str,
-  config: &CharlieBotConfig,
-  registry: &Registry,
-) -> anyhow::Result<usize> {
-  let origins = ledger.native_run_origins(host)?;
-  let mut live = LiveSessions::default();
-  let mut rebuilt = Vec::with_capacity(origins.len());
-  let sessions_dir = config.sessions_dir();
-  let mut conversations = ConversationRuns::new(&sessions_dir);
-  for (record_id, origin) in origins {
-    let path = PathBuf::from(&origin);
-    run_log_files::stored_metadata(&path)
-      .with_context(|| format!("statting origin {origin} of {record_id}"))?
-      .ok_or_else(|| anyhow!("origin {origin} of {record_id} is missing"))?;
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
-      .with_context(|| format!("rebuilding {record_id} from {origin}"))?;
-    let [record] = <[StoredRecord; 1]>::try_from(records)
-      .map_err(|records| anyhow!("origin {origin} of {record_id} yields {} run records, not one", records.len()))?;
-    if record.record_id != record_id {
-      bail!("origin {origin} yields record {}, not {record_id}", record.record_id);
-    }
-    rebuilt.push(record);
-  }
-  ledger.batch(|ledger| {
-    for record in &rebuilt {
-      ledger.rewrite_split(record)?;
-    }
-    Ok(())
-  })?;
-  Ok(rebuilt.len())
 }
 
 fn capture_source(
@@ -672,13 +607,13 @@ fn native_counts(usage: &Map<String, Value>, source: &UsageSource) -> anyhow::Re
 type ConversationIndex = HashMap<(String, String), Vec<(String, String, PathBuf)>>;
 
 /// Indexes native conversations from run metadata, retaining paths even when their raw logs are missing.
-struct ConversationRuns<'a> {
+pub(crate) struct ConversationRuns<'a> {
   sessions_dir: &'a Path,
   entries: Option<ConversationIndex>,
 }
 
 impl<'a> ConversationRuns<'a> {
-  fn new(sessions_dir: &'a Path) -> Self {
+  pub(crate) fn new(sessions_dir: &'a Path) -> Self {
     Self { sessions_dir, entries: None }
   }
 

@@ -15,8 +15,8 @@ user-invocable: false
   it follows its delegated task contract, and it still stops and reports a blocker, contract conflict, or required
   scope expansion.
 - A child whose approver is its parent node sends its divergences (when its page waits), its plan links, and any blocker
-  or approval request to its parent, and keeps Waiting on you empty. The parent handles each escalated item as
-  `prompts/task_manager.md` (Role: Manager) states.
+  or approval request to its parent, and keeps Waiting on you empty. The parent handles each escalated item as the
+  Status Block of `prompts/master.md` states.
 
 ## The principle
 

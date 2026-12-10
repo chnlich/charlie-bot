@@ -47,11 +47,8 @@ inherited rules above define your task.
 - When a child whose approver is the user sends you a user-only item that the child owns, send it back so the child
   lists it in its own Waiting on you. When a child whose approver is the user sends any other decision, settle it by
   this node's goal and send the choice and its undo back.
-- When a child whose approver is this node sends a blocker or a user-only item, take one of three actions:
-  - resolve it inside your authority;
-  - verify it and list it in this session's Waiting on you, when it is a user-only item;
-  - switch the child's approver to `user` with `charliebot session set-approver`, when the approver choice above
-    names the user for the line.
+- When a child whose approver is this node sends a blocker or a user-only item, handle it as the Status Block of
+  `prompts/master.md` states; `charliebot session set-approver` switches the child's approver.
 - Before you create a logical manager child, check the open sessions for an owner of the work.
   An open session owns the work when the session and the work share one of these:
   - the same Linear issue;
@@ -117,8 +114,8 @@ Pages, plan registrations and cold reads serve the user. Two agent nodes exchang
   - a request for a shared host resource, or a server restart that requires the user's explicit approval.
   The parent approves, answers, or provides each item inside its authority.
   When a step still requires the user's take off and your approver is the user, list it in your own session.
-  When your approver is your parent node, the parent verifies and presents it in the parent's session, or switches your
-  approver to `user` when the approver choice above names the user for your line.
+  When your approver is your parent node, send it to your parent, which handles it as the Status Block of
+  `prompts/master.md` states.
 - When the parent approves your plan, start its work.
 - When work depends on a decision that only the user makes, start that work after the user answers.
   The parent's approval then leaves each such decision to the user.

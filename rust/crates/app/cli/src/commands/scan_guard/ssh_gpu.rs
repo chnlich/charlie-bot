@@ -4,6 +4,9 @@
 //! holds only this mechanism. A command passes when it submits through the queue, reads the GPUs with `nvidia-smi`, or
 //! runs on the CPU with `CUDA_VISIBLE_DEVICES` empty or `-1`. An ssh call to another host is not inspected.
 //!
+//! The guard reads only its own section, and only for a command that mentions ssh. A defect in another section of
+//! `config.yaml` does not refuse a command here; the server's hot reload still refuses that file as a whole.
+//!
 //! The local command is split into its simple commands. Each ssh call to a configured host hands its remote words and
 //! its stdin to the same check, one level down, so a wrapper, a `bash -c` text or a script on stdin is read as the
 //! remote shell reads it.
@@ -14,17 +17,16 @@ mod tests;
 
 use std::path::Path;
 
-use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::config_section::load_section;
 use charliebot_core::home::explicit_charliebot_home;
-use charliebot_core::paths;
-use charliebot_tasks::ssh_gpu_guard::{CONFIG_SECTION, SshGpuGuardConfig};
+use charliebot_tasks::ssh_gpu_guard::{self, CONFIG_SECTION, SshGpuGuardConfig};
 
 use super::command::{self as words, Invocation, base_name, ssh_call, ssh_host};
 use crate::commands::shell_lexer::{self, Command};
 
 /// The refusal text for a command that the guard refuses, or `None` when the guard lets it run. An unconfigured guard
-/// lets every command run. A config that fails to load, or a command that does not read, refuses the command with the
-/// error, so the guard never lets a command through unread.
+/// lets every command run. A section that fails to load, or a command that does not read, refuses the command with the
+/// error, so the guard never lets an ssh command through unread.
 pub fn refusal(command: &str) -> Option<String> {
   match check(command) {
     Ok(refusal) => refusal,
@@ -32,32 +34,35 @@ pub fn refusal(command: &str) -> Option<String> {
   }
 }
 
+/// The verdict for `command` under the profile home that `CHARLIEBOT_HOME` names. A command without ssh is not
+/// inspected, so it reads no config.
 fn check(command: &str) -> Result<Option<String>, String> {
-  let Some(home) = explicit_charliebot_home().map_err(|error| error.to_string())? else {
-    return Ok(None);
-  };
-  let Some(config) = configured_guard(&home)? else {
-    return Ok(None);
-  };
   if !command.contains("ssh") {
     return Ok(None);
   }
+  let Some(home) = explicit_charliebot_home().map_err(|error| error.to_string())? else {
+    return Ok(None);
+  };
+  check_in_home(&home, command)
+}
+
+/// The verdict for the ssh command `command` under the profile home `home`.
+fn check_in_home(home: &Path, command: &str) -> Result<Option<String>, String> {
+  let Some(config) = configured_guard(home)? else {
+    return Ok(None);
+  };
   let refusal = config.refusal.as_deref().ok_or_else(|| format!("{CONFIG_SECTION}.refusal is unset"))?;
   let guard = Guard { hosts: &config.hosts, launchers: &config.launchers };
   Ok(guard.check_text(command, None)?.map(|found| refusal_text(&found, refusal)))
 }
 
-/// The guard's config for the profile home `home` when its `config.yaml` exists and the guard has hosts. A missing file
-/// leaves the guard off. A file that fails to load is an error.
+/// The guard's settings from the `ssh_gpu_guard:` section of `<home>/config.yaml`, when the guard has hosts. A missing
+/// file or an omitted section leaves the guard off. Only this section is read, so a defect in another section does not
+/// reach the guard; a defect in this section is an error.
 fn configured_guard(home: &Path) -> Result<Option<SshGpuGuardConfig>, String> {
-  let config_path = home.join(CONFIG_FILENAME);
-  let present = config_path.try_exists().map_err(|error| format!("{}: {error}", paths::display(&config_path)))?;
-  if !present {
-    return Ok(None);
-  }
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
-  let cfg = registry.load_config(home).map_err(|error| error.to_string())?;
-  let guard = cfg.section::<SshGpuGuardConfig>(CONFIG_SECTION).clone();
+  let section = ssh_gpu_guard::section();
+  let value = load_section(home, &section).map_err(|error| error.to_string())?;
+  let guard = value.downcast_ref::<SshGpuGuardConfig>().expect("the ssh_gpu_guard section parses as its model").clone();
   Ok((!guard.hosts.is_empty()).then_some(guard))
 }
 

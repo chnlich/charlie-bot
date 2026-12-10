@@ -1277,7 +1277,7 @@ pub fn read_yaml_document(path: &Path) -> Result<Value, ConfigError> {
   serde_yaml::from_str(&text).map_err(|error| ConfigError(format!("{path_text}: {error}")))
 }
 
-fn read_yaml_mapping(path: &Path) -> Result<Mapping, ConfigError> {
+pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Mapping, ConfigError> {
   match read_yaml_document(path)? {
     Value::Null => Ok(Mapping::new()),
     Value::Mapping(mapping) => Ok(mapping),

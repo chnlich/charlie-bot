@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod backend_types;
 pub mod cgroup;
 pub mod config;
+pub mod config_section;
 pub mod credentials;
 pub mod event_types;
 pub mod fsutil;

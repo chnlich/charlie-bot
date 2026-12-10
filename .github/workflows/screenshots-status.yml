@@ -1,0 +1,66 @@
+# The charliebot/screenshots status for a pull request that changes no web page and no protected file. It runs on
+# pull_request_target, so it runs in the base repository's context and never runs the pull request's code: the job
+# checks out the base commit only, builds the CLI there, and classifies the pull request's changed paths with it. A
+# pull request that changes a web page or a protected file gets no status here; `charliebot land` or pr-merge writes
+# the status once their screenshot check passes.
+name: screenshots-status
+
+on:
+  pull_request_target:
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  screenshots-status:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Build the CLI from the base commit
+        working-directory: rust
+        run: cargo build --locked -p charliebot-cli
+
+      - name: Classify the changed paths and write the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The file list is paginated; GitHub returns at most 3000 files, so a list at that size is incomplete.
+          gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" | jq -s 'add' > files.json
+          count=$(jq 'length' files.json)
+          if (( count >= 3000 )); then
+            echo "The pull request lists $count files, the API's limit; the status is not written." >&2
+            exit 1
+          fi
+          # Both names of a rename: a file moved out of a protected directory is listed by its old path too.
+          jq -r '.[] | .filename, (.previous_filename // empty)' files.json > changed.txt
+          set +e
+          rust/target/debug/charliebot screenshots check --base "$BASE_SHA" --head "$HEAD_SHA" < changed.txt > classify.out
+          status=$?
+          set -e
+          cat classify.out
+          if (( status == 3 )); then
+            echo "The change touches a protected file; the status is not written. Its route is charliebot land or pr-merge." >&2
+            exit 1
+          fi
+          if (( status != 0 )) || grep -q '^web page change: ' classify.out; then
+            echo "The change alters a web page, or the classification did not pass (exit $status); the status is not written." >&2
+            exit 1
+          fi
+          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
+            -f description="no web page or protected file changed"

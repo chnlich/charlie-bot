@@ -956,7 +956,8 @@ fn venue(worktree: &Path, branch: &str, session_id: &str) -> TaskLanding {
   ctx
 }
 
-/// The waiting record `land` wrote before it registered the queued command.
+/// The waiting record `land` wrote before it registered the queued command. The first call of a non-web change records a
+/// check with no inputs, which the queued push judges as a change that alters no page.
 fn queue_record(pr: u64, sha: &str) -> LandingRecord {
   LandingRecord {
     state: STATE_WAITING.to_string(),
@@ -973,6 +974,12 @@ fn queue_record(pr: u64, sha: &str) -> LandingRecord {
     base_before: None,
     fix_rounds: 0,
     new_failures: None,
+    screenshot_check: Some(web_screenshots::ScreenshotCheck {
+      body: None,
+      evidence_dir: None,
+      review_record: None,
+      logging_only_confirmed: false,
+    }),
   }
 }
 
@@ -1964,7 +1971,7 @@ async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_la
   let entry = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
   // Another client removes B's entry while B lives. B's next heartbeat finds it gone and re-enters at its own key.
   let removed = site
-    .push(&[land_queue::Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() }])
+    .push(&[land_queue::Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() }], &[])
     .await
     .expect("the entry is removed");
   assert_eq!(removed, land_queue::Pushed::Done);
@@ -2576,7 +2583,7 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   // The landing beats, publishes main with its turn and entry removed, and the queued merge runs from the turn.
   assert_eq!(land_claim.beat(&sha_land).await.expect("the heartbeat pushes"), land_queue::Pushed::Done);
   let publish = land_claim.publish_changes("refs/heads/main", &base, &sha_land);
-  assert_eq!(site_land.push(&publish).await.expect("the publish pushes"), land_queue::Pushed::Done);
+  assert_eq!(site_land.push(&publish, &[]).await.expect("the publish pushes"), land_queue::Pushed::Done);
   land_claim.landed();
   let merged = land_queue::run_pr_merge_queued(&site_merge, &owner_merge, 104, "true", CADENCE)
     .await

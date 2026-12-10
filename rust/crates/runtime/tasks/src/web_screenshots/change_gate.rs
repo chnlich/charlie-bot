@@ -1,7 +1,8 @@
 //! The one web page decision of `charliebot land`, `charliebot screenshots check` and an improve round's merge. A
-//! changed path counts when `is_web_page_path` counts it by its path. A listed Rust page source counts when its served
-//! code changes between the merge base of the base revision and the head (`rust_pages::alters_served_code`), so a
-//! change confined to its test code needs no screenshots.
+//! changed path counts when `is_web_page_path` counts it by its path, or when the protected list marks it as a web
+//! change (the classifier files, `protected::counts_as_web`). A listed Rust page source counts when its served code
+//! changes between the merge base of the base revision and the head (`rust_pages::alters_served_code`), so a change
+//! confined to its test code needs no screenshots.
 //!
 //! The decision fails safe. A Rust page source that cannot be compared counts as a web page change, and its
 //! `WebPagePath::undecided` names why: no base revision was given, git cannot read a revision or a text, or the source
@@ -12,7 +13,7 @@ use std::path::Path;
 use anyhow::Context;
 use charliebot_core::git::merge_base_args;
 
-use super::{is_web_page_path, rust_pages};
+use super::{is_web_page_path, protected, rust_pages};
 use crate::git::{self, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC};
 
 /// A changed path that counts toward a web page change. `undecided` is None when the path counts by its decision, and
@@ -35,17 +36,17 @@ pub async fn web_page_paths(worktree: &Path, base: Option<&str>, head: &str, cha
         Ok(false) => {}
         Err(reason) => pages.push(WebPagePath { path: path.clone(), undecided: Some(reason) }),
       }
-    } else if is_web_page_path(path) {
+    } else if is_web_page_path(path) || protected::counts_as_web(path) {
       pages.push(WebPagePath { path: path.clone(), undecided: None });
     }
   }
   pages
 }
 
-/// Whether the task branch's changes alter a CharlieBot web page, so the landing needs screenshots. The range is
+/// The web page paths of the task branch's changes, so the landing knows whether it needs screenshots. The range is
 /// `base_ref...HEAD`, the three-dot range that a review reads. A path that counts by fail-safe is logged, because the
 /// landing runs in the server, whose log carries the reason.
-pub async fn range_changes_web_page(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
+pub async fn range_web_pages(worktree: &Path, base_ref: &str) -> anyhow::Result<Vec<WebPagePath>> {
   let changed = git::changed_paths(worktree, &format!("{base_ref}...HEAD")).await?;
   let pages = web_page_paths(worktree, Some(base_ref), "HEAD", &changed).await;
   for page in &pages {
@@ -53,7 +54,7 @@ pub async fn range_changes_web_page(worktree: &Path, base_ref: &str) -> anyhow::
       tracing::warn!(path = %page.path, reason = %reason, "a web page path counts without its served code");
     }
   }
-  Ok(!pages.is_empty())
+  Ok(pages)
 }
 
 /// Whether a listed Rust page source's served code changes between the merge base of `base` and `head`. The error names
@@ -151,7 +152,7 @@ mod tests {
     let (dir, base) = repository();
     commit_page(dir.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
 
-    assert!(!range_changes_web_page(dir.path(), &base).await.expect("the range reads"));
+    assert!(range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty());
   }
 
   #[tokio::test]
@@ -159,7 +160,7 @@ mod tests {
     let (dir, base) = repository();
     commit_page(dir.path(), &PAGE.replace("  1\n}", "  2\n}"));
 
-    assert!(range_changes_web_page(dir.path(), &base).await.expect("the range reads"));
+    assert!(!range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty());
   }
 
   #[tokio::test]

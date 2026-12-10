@@ -79,20 +79,29 @@ web_evidence_record() {
   done <"$names"
 }
 
-# web_evidence_check <evidence dir> <body file> <changed paths file> <scratch dir> <base rev> <head rev>: pr-create's
-# screenshot gate. A change that alters no web page passes at once. A web page change needs an evidence directory whose
-# layout passes web_evidence_layout and whose screenshots pass `charliebot screenshots check`, with the pre-review
-# record as the review record. The check compares each listed Rust page source with the merge base of the base and
-# head revisions. Each refusal prints its reason and returns 1; nothing was sent.
+# web_evidence_check <evidence dir> <body file> <changed paths file> <scratch dir> <base rev> <head rev> <confirm>
+#   <live sessions record>: pr-create's screenshot gate. A change that alters no web page passes at once, and so does a
+# web page change that the confirmation exempts as logging only (`confirm` is 1 when pr-create takes
+# --confirm-logging-only-web-change, else 0). A web page change needs an evidence directory whose layout passes
+# web_evidence_layout and whose screenshots pass `charliebot screenshots check`, with the pre-review record as the review
+# record. The check judges each View line's session by the live sessions record that the last argument names, since the
+# improve host has no server. The check compares each listed Rust page source with the merge base of the base and head
+# revisions. Each refusal prints its reason and returns 1; nothing was sent.
 web_evidence_check() {
-  local dir=$1 body=$2 changed=$3 scratch=$4 base=$5 head=$6 status
+  local dir=$1 body=$2 changed=$3 scratch=$4 base=$5 head=$6 confirm=$7 live_sessions=$8 status
+  local -a confirm_args=()
+  (( confirm == 0 )) || confirm_args=(--confirm-logging-only-web-change)
   # Without an evidence directory the check refuses a web page change with exit 1 and passes any other change with exit
-  # 0. Its stdout stays out of pr-create's, which carries gh's URL.
+  # 0. Its output names the web page change, and a protected path makes it exit 3: that exit needs screenshots only when
+  # the output also names a web page change, as pr-merge's classification reads it.
   set +e
-  charliebot screenshots check --pr-body "$body" --base "$base" --head "$head" <"$changed" \
-    >/dev/null 2>"$scratch/screenshots.err"
+  charliebot screenshots check --pr-body "$body" --base "$base" --head "$head" "${confirm_args[@]}" <"$changed" \
+    >"$scratch/classify.out" 2>"$scratch/screenshots.err"
   status=$?
   set -e
+  if (( status == 3 )); then
+    if grep -q '^web page change: ' "$scratch/classify.out"; then status=1; else status=0; fi
+  fi
   if (( status == 0 )); then
     return 0
   fi
@@ -113,8 +122,8 @@ web_evidence_check() {
   }
   web_evidence_record "$dir" "$scratch/top-names" "$scratch/pre-review.ndjson" || return 1
   set +e
-  charliebot screenshots check --pr-body "$body" --dir "$dir" \
-    --review-record "$scratch/pre-review.ndjson" --base "$base" --head "$head" <"$changed" \
+  charliebot screenshots check --pr-body "$body" --dir "$dir" --live-sessions "$live_sessions" \
+    --review-record "$scratch/pre-review.ndjson" --base "$base" --head "$head" "${confirm_args[@]}" <"$changed" \
     >/dev/null 2>"$scratch/screenshots.err"
   status=$?
   set -e
@@ -124,6 +133,23 @@ web_evidence_check() {
     return 1
   }
   return 0
+}
+
+# web_evidence_merge_read <check output> <check status>: pr-merge's reading of `charliebot screenshots check` without --dir.
+# It prints the output's web page line when the change needs screenshots, and returns the exit status that decides the
+# merge. A protected path's exit 3 decides by the web page line alone. A logging-only change needs no screenshot, View
+# line or layout check, so it prints no web page line and returns 0.
+web_evidence_merge_read() {
+  local output=$1 status=$2 web
+  web=$(grep -E '^web page change: ' <<< "$output" || true)
+  if grep -qE '^logging-only web page change: ' <<< "$output"; then
+    web=''
+  fi
+  if (( status == 3 )); then
+    if [[ -n $web ]]; then status=1; else status=0; fi
+  fi
+  printf '%s' "$web"
+  return "$status"
 }
 
 # web_evidence_fetch_main <ref>: fetch origin's main into <ref>, a ref that this process owns, so that pr-merge's

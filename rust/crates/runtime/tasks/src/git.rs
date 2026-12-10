@@ -166,7 +166,16 @@ impl GitProcError {
 /// Run git in *repo_path* with *args*, reading both pipes under *limit*, through the core git owner's timed run.
 /// The timeout surfaces as [`GitProcError::TimedOut`] so each caller keeps its own timeout policy.
 pub(crate) async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
-  match charliebot_core::git::output_within(repo_path, args, None, &[], limit).await {
+  git_proc_bytes_with_env(repo_path, args, &[], limit).await
+}
+
+pub(crate) async fn git_proc_bytes_with_env(
+  repo_path: &Path,
+  args: &[&str],
+  env: &[(&str, &str)],
+  limit: Duration,
+) -> Result<GitProc, GitProcError> {
+  match charliebot_core::git::output_within(repo_path, args, None, env, limit).await {
     Ok(Some(output)) => {
       Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
     }
@@ -187,7 +196,18 @@ pub(crate) async fn git_stdout(
   limit: Duration,
   timeout_label: &str,
 ) -> (bool, String, String) {
-  match git_proc_bytes(repo_path, args, limit).await {
+  git_stdout_with_env(repo_path, args, &[], limit, timeout_label).await
+}
+
+/// `git_stdout` for a git process that carries extra environment variables, as a landing's push does.
+pub(crate) async fn git_stdout_with_env(
+  repo_path: &Path,
+  args: &[&str],
+  env: &[(&str, &str)],
+  limit: Duration,
+  timeout_label: &str,
+) -> (bool, String, String) {
+  match git_proc_bytes_with_env(repo_path, args, env, limit).await {
     Ok(proc) if proc.returncode == 0 => (true, trimmed(&proc.stdout), String::new()),
     Ok(proc) => (false, trimmed(&proc.stdout), trimmed(&proc.stderr)),
     Err(_) => (false, String::new(), format!("{timeout_label} timed out after {}s", secs_text(limit))),

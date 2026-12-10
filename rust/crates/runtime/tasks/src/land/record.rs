@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ci_gate::CheckRow;
+use crate::web_screenshots::ScreenshotCheck;
 
 pub const STATE_LANDED: &str = "landed";
 pub const STATE_LANDED_NO_CI: &str = "landed-no-ci";
@@ -53,4 +54,8 @@ pub struct LandingRecord {
   /// The new failures of a `ci-failed` record, read back from GitHub by `land`. Never written to `landing.json`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub new_failures: Option<Vec<NewFailure>>,
+  /// The inputs of the landing's screenshot check (`review_gate`). The queued push judges them again before it writes
+  /// main.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub screenshot_check: Option<ScreenshotCheck>,
 }

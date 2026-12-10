@@ -1,18 +1,19 @@
 //! The `screenshots` verbs: the screenshot checks a web page change passes before it merges.
 //!
-//! `check` reads the changed paths on stdin, one per line, and passes at once when none alters a CharlieBot
-//! web page. `--base` and `--head` name the revisions of the current repository that decide each listed Rust page
-//! source by its served code (`web_screenshots::web_page_paths`). Without `--base`, a listed Rust page source counts as
-//! a web page change, and its reason is printed. Otherwise the directory it names must hold two PNGs of each window
-//! size, the states before and after the change, except the Demo files the PR body names, and the review record it
-//! names must show a read of each screenshot the PR body names. The pass prints a `web page change: <n> path(s)` line,
-//! which is how a caller tells a web page change from any other. `sizes` prints each window size, one `WIDTHxHEIGHT`
-//! per line, which is how `scripts/live-capture.sh` reads the set for its live capture without a second copy of it.
-//! `resolve` asks the live server whether it resolves one View line's view, which the capture stage checks before it
-//! captures that view.
+//! `check` reads the changed paths on stdin, one per line, and has three readings. Without `--dir` or `--landing` it
+//! classifies the change: it prints `web page change: <n> path(s)` when a path alters a CharlieBot web page, then
+//! `protected path: <n> path(s)` with each protected path, and exits 3 when the protected list covers one. With `--dir`
+//! it judges the two screenshots of each window size in that directory, as an improve round's merge reads them; its View
+//! lines are judged by `--live-sessions` when given, and by the live server otherwise. With
+//! `--landing <FILE>` it judges the screenshot inputs that the landing record `<FILE>` holds, as the push hook reads
+//! them. `--base` and `--head` name the revisions of the current repository that decide each listed Rust page source by
+//! its served code (`web_screenshots::web_page_paths`). Without `--base`, a listed Rust page source counts as a web page
+//! change, and its reason is printed. `sizes` prints each window size, one `WIDTHxHEIGHT` per line, which is how
+//! `scripts/live-capture.sh` reads the set for its live capture without a second copy of it. `resolve` asks the live
+//! server whether it resolves one View line's view, which the capture stage checks before it captures that view.
 //!
-//! Exit codes: 0 passed, 1 a missing or mismatched screenshot or a view the live server does not resolve, 2 a usage
-//! error.
+//! Exit codes: 0 passed, 1 a missing or mismatched screenshot, a view the live server does not resolve, or a web page
+//! change that needs `--dir`, 2 a usage error, 3 a protected path in the classification.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -20,8 +21,10 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_tasks::web_screenshots;
+use charliebot_tasks::land::LandingRecord;
+use charliebot_tasks::web_screenshots::{self, WebPagePath};
 use clap::{Parser, Subcommand};
+use serde_json::json;
 
 #[derive(Parser)]
 #[command(name = "screenshots", about = "Check the screenshots that a web page change carries")]
@@ -30,22 +33,44 @@ struct ScreenshotsCli {
   command: ScreenshotsCommand,
 }
 
+/// The `check` verb's arguments, one field for each flag.
+struct CheckOptions {
+  dir: Option<PathBuf>,
+  pr_body: Option<PathBuf>,
+  review_record: Option<PathBuf>,
+  live_sessions: Option<PathBuf>,
+  landing: Option<PathBuf>,
+  confirm_logging_only_web_change: bool,
+  base: Option<String>,
+  head: String,
+}
+
 #[derive(Subcommand)]
 enum ScreenshotsCommand {
-  /// Read the changed paths on stdin; with a web page change, require two PNGs of each window size in --dir, except
-  /// the Demo files the --pr-body names, and a review record that shows a read of each screenshot the --pr-body names.
+  /// Read the changed paths on stdin and classify them, or with --dir or --landing judge the screenshots of a web page
+  /// change: see the module documentation for the three readings.
   Check {
-    /// The evidence directory that holds the round's before and after screenshots.
-    #[arg(long, value_name = "DIR")]
+    /// The evidence directory that holds the round's before and after screenshots, or the landing's named screenshots.
+    #[arg(long, value_name = "DIR", conflicts_with = "landing")]
     dir: Option<PathBuf>,
     /// The PR body: its Demo files are exempt from the window-size rule, and its screenshot file names are the ones
     /// the review record must show a read of.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "landing")]
     pr_body: Option<PathBuf>,
-    /// The review's `events.ndjson`: the raw event stream that `charliebot backend run` wrote in the review's
-    /// directory.
-    #[arg(long, value_name = "FILE")]
+    /// The review run's `agent.raw.ndjson`: the raw event stream that the review run wrote in its run directory.
+    #[arg(long, value_name = "FILE", conflicts_with = "landing")]
     review_record: Option<PathBuf>,
+    /// The live sessions record (`live-sessions.tsv`) that judges each View line's session in place of the live server.
+    /// The improve host has no server, so its round's merge names the round's record.
+    #[arg(long, value_name = "FILE", requires = "dir", conflicts_with = "landing")]
+    live_sessions: Option<PathBuf>,
+    /// The landing record (`landing.json`) whose `screenshot_check` holds the inputs of the landing's screenshot check.
+    #[arg(long, value_name = "FILE")]
+    landing: Option<PathBuf>,
+    /// Confirms that a web page change which only adds logging, comments or catch bindings needs no screenshots. The
+    /// caller confirms it; the check reads the change to decide whether it holds.
+    #[arg(long, conflicts_with = "landing")]
+    confirm_logging_only_web_change: bool,
     /// The base revision of the change: each listed Rust page source counts by its served code between the merge base
     /// of this revision and --head. Without it, a listed Rust page source counts as a web page change.
     #[arg(long, value_name = "REV")]
@@ -72,9 +97,25 @@ enum ScreenshotsCommand {
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: ScreenshotsCli = cli_args::parse("charliebot screenshots", args);
   match cli.command {
-    ScreenshotsCommand::Check { dir, pr_body, review_record, base, head } => {
-      check(dir.as_deref(), pr_body.as_deref(), review_record.as_deref(), base.as_deref(), &head)
-    }
+    ScreenshotsCommand::Check {
+      dir,
+      pr_body,
+      review_record,
+      live_sessions,
+      landing,
+      confirm_logging_only_web_change,
+      base,
+      head,
+    } => check(CheckOptions {
+      dir,
+      pr_body,
+      review_record,
+      live_sessions,
+      landing,
+      confirm_logging_only_web_change,
+      base,
+      head,
+    }),
     ScreenshotsCommand::Sizes => {
       for size in web_screenshots::window_sizes() {
         println!("{size}");
@@ -94,57 +135,156 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-/// The `check` verb: no web page change passes, and a web page change needs the directory's screenshots.
-fn check(
-  dir: Option<&Path>,
-  pr_body: Option<&Path>,
-  review_record: Option<&Path>,
-  base: Option<&str>,
-  head: &str,
-) -> Result<(), CliExit> {
+/// The `check` verb: classifies the change, or judges its screenshots in the reading its flags name.
+fn check(options: CheckOptions) -> Result<(), CliExit> {
   let mut input = String::new();
   std::io::stdin()
     .read_to_string(&mut input)
     .map_err(|error| CliExit::error(format!("cannot read the changed paths from stdin: {error}")))?;
   let changed: Vec<String> = input.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+  if changed.is_empty() {
+    return Err(CliExit::error(
+      "the changed paths on stdin are empty; pipe in the change's changed paths, one per line, so the check classifies \
+       them",
+    ));
+  }
   let worktree =
     std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let pages = runtime.block_on(web_screenshots::web_page_paths(&worktree, base, head, &changed));
-  if pages.is_empty() {
-    return Ok(());
-  }
+  let base = options.base.as_deref();
+  let pages = runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
   for page in &pages {
     if let Some(reason) = &page.undecided {
       eprintln!("{} counts as a web page change: {reason}", page.path);
     }
   }
-  let dir = dir.ok_or_else(|| {
-    CliExit::error(
-      "the changed paths alter a web page, so this check needs --dir naming the evidence directory that holds two \
-       screenshots of each window size",
-    )
-  })?;
-  let body = pr_body
-    .map(|path| {
-      std::fs::read_to_string(path)
-        .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", path.display())))
-    })
-    .transpose()?;
-  web_screenshots::check_screenshot_dir(dir, web_screenshots::ROUND_SHOTS_PER_SIZE, body.as_deref())
+  if let Some(landing) = &options.landing {
+    return check_landing(&runtime, &worktree, base, &options.head, &pages, landing);
+  }
+  match &options.dir {
+    None => classify(&runtime, &worktree, &options, &changed, &pages),
+    Some(dir) => check_round(&runtime, dir, &options, &worktree, &pages),
+  }
+}
+
+/// Prints the web page line of a change that alters a web page. An exempt change also prints the logging-only line, which
+/// says that it needs no screenshots and no View line; the scripts that merge a change read that line.
+fn print_web_change(pages: &[WebPagePath], exempt: bool) {
+  println!("web page change: {} path(s)", pages.len());
+  if exempt {
+    println!("logging-only web page change: {} path(s), which needs no screenshots", pages.len());
+  }
+}
+
+/// The classification: prints the web page and protected lines, and exits 3 when the protected list covers a changed path.
+/// A web page change that the logging-only confirmation exempts passes here with its web page line, as it passes a judgment.
+fn classify(
+  runtime: &tokio::runtime::Runtime,
+  worktree: &Path,
+  options: &CheckOptions,
+  changed: &[String],
+  pages: &[WebPagePath],
+) -> Result<(), CliExit> {
+  let exempt = runtime
+    .block_on(web_screenshots::logging_only_exempt(
+      worktree,
+      options.base.as_deref(),
+      &options.head,
+      pages,
+      options.confirm_logging_only_web_change,
+    ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let body = body.ok_or_else(|| {
-    CliExit::error("the changed paths alter a web page, so this check needs --pr-body naming the pull request body")
+  if !pages.is_empty() {
+    print_web_change(pages, exempt);
+  }
+  let protected = web_screenshots::protected::protected_paths(changed);
+  if !protected.is_empty() {
+    println!("protected path: {} path(s)", protected.len());
+    for path in &protected {
+      println!("{path}");
+    }
+    return Err(CliExit::contract(
+      json!({"error": "the changed paths include protected files, which reach main only through `charliebot land` or \
+                       `dev/improve/github-post.sh pr-merge`"}),
+      3,
+    ));
+  }
+  if pages.is_empty() || exempt {
+    return Ok(());
+  }
+  Err(CliExit::error(
+    "the changed paths alter a web page, so this check needs --dir naming the evidence directory that holds two \
+     screenshots of each window size",
+  ))
+}
+
+/// The round reading: an improve round's merge judges the evidence directory, unless the caller's confirmation exempts the
+/// change as logging only.
+fn check_round(
+  runtime: &tokio::runtime::Runtime,
+  dir: &Path,
+  options: &CheckOptions,
+  worktree: &Path,
+  pages: &[WebPagePath],
+) -> Result<(), CliExit> {
+  if pages.is_empty() {
+    return Ok(());
+  }
+  let exempt = runtime
+    .block_on(web_screenshots::logging_only_exempt(
+      worktree,
+      options.base.as_deref(),
+      &options.head,
+      pages,
+      options.confirm_logging_only_web_change,
+    ))
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if !exempt {
+    let pr_body = options.pr_body.as_deref().ok_or_else(|| {
+      CliExit::error("the changed paths alter a web page, so this check needs --pr-body naming the pull request body")
+    })?;
+    let review_record = options.review_record.as_deref().ok_or_else(|| {
+      CliExit::error(
+        "the changed paths alter a web page, so this check needs --review-record naming the review run's \
+         agent.raw.ndjson",
+      )
+    })?;
+    let body = std::fs::read_to_string(pr_body)
+      .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", pr_body.display())))?;
+    web_screenshots::judge_round(dir, &body, review_record, options.live_sessions.as_deref())
+      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  }
+  print_web_change(pages, exempt);
+  Ok(())
+}
+
+/// The landing reading: judges the screenshot inputs that the landing record holds. A change without a web page passes
+/// silently, as the classification does.
+fn check_landing(
+  runtime: &tokio::runtime::Runtime,
+  worktree: &Path,
+  base: Option<&str>,
+  head: &str,
+  pages: &[WebPagePath],
+  landing: &Path,
+) -> Result<(), CliExit> {
+  let base = base.ok_or_else(|| CliExit::error("--landing needs --base, which names the change's diff"))?;
+  let text = std::fs::read_to_string(landing)
+    .map_err(|error| CliExit::error(format!("cannot read the landing record {}: {error}", landing.display())))?;
+  let record: LandingRecord = serde_json::from_str(&text).map_err(|error| {
+    CliExit::error(format!("the landing record {} is not a landing record: {error}", landing.display()))
   })?;
-  let review_record = review_record.ok_or_else(|| {
-    CliExit::error(
-      "the changed paths alter a web page, so this check needs --review-record naming the review's events.ndjson",
-    )
-  })?;
-  web_screenshots::check_review_reads(review_record, &web_screenshots::named_screenshots(&body))
+  let check = record
+    .screenshot_check
+    .ok_or_else(|| CliExit::error(format!("the landing record {} holds no screenshot_check", landing.display())))?;
+  if pages.is_empty() {
+    return Ok(());
+  }
+  runtime
+    .block_on(web_screenshots::judge_landing(worktree, base, head, pages, &check))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!("web page change: {} path(s)", pages.len());
   Ok(())

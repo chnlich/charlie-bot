@@ -114,37 +114,43 @@ live_session_view_lines() {
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
 }
 
-# live_sessions_web_change <changed paths file> <base rev> <head rev>: exit 0 and print `web` when a changed path alters
-# a CharlieBot web page, and exit 0 with no output when none does. `charliebot screenshots check` passes a change that
-# alters no web page at once, and refuses a web page change that carries no screenshot directory with a message that
-# names the web page change. The base and head revisions decide each listed Rust page source. Any other failure exits
-# 2 with the check's message.
+# live_sessions_web_change <changed paths file> <base rev> <head rev> [confirm]: exit 0 and print `web` when a changed path
+# alters a CharlieBot web page that needs its View line judged, and exit 0 with no output when none does. A protected path
+# with no web page change is no web page change here: its screenshot step is the merge's, not the View line's. The check
+# is `charliebot screenshots check` without --dir, and its output and its message share one stream here: a refusal that
+# names the web page change, or exit 3 with the web page line, prints `web`; a logging-only confirmation (confirm 1) exempts
+# the change, so it prints nothing. Any other failure exits 2 with the check's message.
 live_sessions_web_change() {
-  local changed=$1 base=$2 head=$3 err status=0
-  err=$(charliebot screenshots check --base "$base" --head "$head" < "$changed" 2>&1 >/dev/null) || status=$?
+  local changed=$1 base=$2 head=$3 confirm=${4-0} out status=0
+  local -a confirm_args=()
+  (( confirm == 0 )) || confirm_args=(--confirm-logging-only-web-change)
+  out=$(charliebot screenshots check --base "$base" --head "$head" "${confirm_args[@]}" < "$changed" 2>&1) || status=$?
   if (( status == 0 )); then
     return 0
   fi
-  if [[ $err == *"alter a web page"* ]]; then
+  if (( status == 3 )) && ! grep -q '^web page change: ' <<< "$out"; then
+    return 0
+  fi
+  if (( status == 3 )) || [[ $out == *"alter a web page"* ]]; then
     printf 'web\n'
     return 0
   fi
-  printf 'cannot tell whether the changed paths alter a web page: %s\n' "$err" >&2
+  printf 'cannot tell whether the changed paths alter a web page: %s\n' "$out" >&2
   return 2
 }
 
-# live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev>: exit 0 when the PR may go
-# on. A PR whose View lines name no session passes. A PR that names a session passes unless its changed paths alter a
+# live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev> [confirm]: exit 0 when the PR may
+# go on. A PR whose View lines name no session passes. A PR that names a session passes unless its changed paths alter a
 # web page. A web page PR needs the record: it stops when the record is missing. Each View line that may name a session
 # is then judged by `charliebot screenshots resolve --record`, the check the landing shares: an unmarked line needs a
 # session the record lists, and a line with the not-found marker needs one it does not list. A refusal names the line,
 # the session and the record's read time. The callers print the outcome of the refusal.
 live_sessions_check() {
-  local body=$1 record=$2 changed=$3 base=$4 head=$5 web line judged
+  local body=$1 record=$2 changed=$3 base=$4 head=$5 confirm=${6-0} web line judged
   local -a lines
   mapfile -t lines < <(live_session_view_lines "$body")
   (( ${#lines[@]} > 0 )) || return 0
-  web=$(live_sessions_web_change "$changed" "$base" "$head") || return 2
+  web=$(live_sessions_web_change "$changed" "$base" "$head" "$confirm") || return 2
   [[ -n $web ]] || return 0
   for line in "${lines[@]}"; do
     if ! judged=$(charliebot screenshots resolve --record "$record" "$line" 2>&1); then

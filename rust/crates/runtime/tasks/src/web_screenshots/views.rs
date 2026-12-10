@@ -146,6 +146,14 @@ pub fn check_landing_sessions(views: &[ViewLine], status_of: &StatusOf) -> anyho
   Ok(())
 }
 
+/// Judges each View line of an improve round against the round's live sessions record, which the server is not asked.
+pub fn check_record_sessions(views: &[ViewLine], record: &Path) -> anyhow::Result<()> {
+  for view in views {
+    check_view_in_record(view, record)?;
+  }
+  Ok(())
+}
+
 /// Refuses a View line that the live server does not resolve: a session view by its session's known state
 /// (`check_view_sessions`), and any other unmarked view on a 2xx answer to its path.
 pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Result<()> {

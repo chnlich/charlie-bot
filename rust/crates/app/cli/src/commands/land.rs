@@ -16,7 +16,7 @@ use charliebot_cli_common::exit::{self, CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_tasks::land::{LandOptions, LandState};
-use clap::{Arg, Command};
+use clap::{Arg, ArgAction, Command};
 use tokio::runtime::Builder;
 
 use super::caller_run_token::caller_run_token;
@@ -70,6 +70,15 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
           .long("evidence-dir")
           .value_name("DIR")
           .help("Local directory that holds the demo and the screenshots the PR body names by file name"),
+      )
+      .arg(
+        Arg::new("confirm-logging-only-web-change")
+          .long("confirm-logging-only-web-change")
+          .action(ArgAction::SetTrue)
+          .help(
+            "Confirms that a web page change which only adds logging, comments or catch bindings needs no screenshots; \
+             any other added or removed line still needs them",
+          ),
       ),
   );
   let matches = match command
@@ -84,6 +93,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     body: matches.get_one::<String>("body").cloned(),
     evidence_dir: matches.get_one::<String>("evidence-dir").map(PathBuf::from),
     caller_run_token: caller_run_token()?,
+    logging_only_confirmed: matches.get_flag("confirm-logging-only-web-change"),
   };
   options.validate().map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(path) = matches.get_one::<String>("body-file") {

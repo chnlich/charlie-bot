@@ -78,8 +78,12 @@ mod history;
 mod junit;
 mod post_merge;
 mod record;
+mod review_gate;
+#[cfg(test)]
+mod review_gate_tests;
 mod shared;
 mod squash;
+mod status_post;
 pub use ci_gate::CheckRow;
 pub use record::{
   LandingRecord, NewFailure, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
@@ -712,11 +716,9 @@ async fn land_in<R: LandRemote>(
   let commit_views: Vec<web_screenshots::ViewLine> =
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
-  let mut views: Vec<web_screenshots::ViewLine> = Vec::new();
-  if web_screenshots::range_changes_web_page(&ctx.worktree, &base_ref).await? {
-    let body = report_body(&ctx.worktree, published, options).await?;
-    views = web_screenshots::check_pr_body(body.as_deref(), options.evidence_dir.as_deref())?.views;
-  }
+  let pr_body = report_body(&ctx.worktree, published, options).await?;
+  let review_gate::FirstCall { views, check: screenshot_check } =
+    review_gate::first_call(ctx, home, &base_ref, pr_body, options).await?;
 
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
@@ -755,6 +757,7 @@ async fn land_in<R: LandRemote>(
         base_before: None,
         fix_rounds,
         new_failures: None,
+        screenshot_check: Some(screenshot_check.clone()),
       };
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(record);
@@ -798,6 +801,7 @@ async fn land_in<R: LandRemote>(
     base_before: None,
     fix_rounds,
     new_failures: None,
+    screenshot_check: Some(screenshot_check),
   };
   // The record comes first: the queued command reads it before it writes main, and a repeat call re-arms from it when
   // the registration failed.
@@ -1013,6 +1017,7 @@ fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> LandingRecord 
     base_before: None,
     fix_rounds: lane.prev.fix_rounds,
     new_failures: None,
+    screenshot_check: lane.prev.screenshot_check.clone(),
   }
 }
 
@@ -1074,8 +1079,14 @@ async fn hold_and_publish<R: LandRemote>(
     if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {
       return Ok(end);
     }
+    review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &base_ref, &round.sha).await?;
+    if let Some(token_command) = review_gate::status_token_command(ctx, lane.registry, lane.home)? {
+      push_task_branch(ctx, &ctx.branch_name).await?;
+      status_post::write_success(&token_command, &ctx.repo, &round.sha).await?;
+    }
+    let landing_env = ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
     let publish = claim.publish_changes(&format!("refs/heads/{published}"), &tested_base, &round.sha);
-    match site.push(&publish).await? {
+    match site.push(&publish, &[(review_gate::SCREENSHOTS_LANDING_ENV, landing_env.as_str())]).await? {
       land_queue::Pushed::Done => {
         claim.landed();
         return settle_written(lane, remote, round, &tested_base).await;

@@ -297,19 +297,55 @@ impl Venue {
   }
 
   /// Starts a stand-in live server that knows `sessions`, and points the home's config and credential at it, so the
-  /// landing's session check reads that server. The landing makes one session check per `/?session=` View line.
+  /// landing's session check reads that server. A landing makes one session check per `/?session=` View line at its first
+  /// call and one more at the queued push, which judges the landing again.
   fn live_server_knows(&self, sessions: &[&str]) {
     let routes: Vec<String> = sessions.iter().map(|session| format!("/api/sessions/{session}")).collect();
     let (port, _server) =
-      stand_in::serve(1, move |path| if routes.iter().any(|route| route == path) { 200 } else { 404 });
+      stand_in::serve(2, move |path| if routes.iter().any(|route| route == path) { 200 } else { 404 });
     fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
     fs::write(self.home.join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
       .expect("the credentials are written");
   }
 
+  /// Writes the review run's raw event stream, which shows a successful read of each screenshot in the home's `shots`
+  /// directory, as a review run reads them before it lands a web page change. Writes nothing unless both the directory and
+  /// a review run exist.
+  fn write_review_reads(&self) {
+    let shots = self.home.join("shots");
+    let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
+    if !shots.is_dir() || !run_dir.is_dir() {
+      return;
+    }
+    let mut pngs: Vec<std::path::PathBuf> = fs::read_dir(&shots)
+      .expect("the screenshot directory reads")
+      .map(|entry| entry.expect("the screenshot entry reads").path())
+      .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
+      .collect();
+    pngs.sort();
+    let mut lines = Vec::new();
+    for (index, png) in pngs.iter().enumerate() {
+      let id = format!("toolu_{index}");
+      lines.push(
+        json!({"type": "assistant", "message": {"content": [
+          {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": png.display().to_string()}}
+        ]}})
+        .to_string(),
+      );
+      lines.push(
+        json!({"type": "user", "message": {"content": [
+          {"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}
+        ]}})
+        .to_string(),
+      );
+    }
+    fs::write(run_dir.join("agent.raw.ndjson"), lines.join("\n") + "\n").expect("the review reads are written");
+  }
+
   /// Runs `charliebot land --task`. A landing that registers its wake returns `waiting`; the wake then runs the
   /// registered command, as the trigger does, and its output is the landing's result.
   fn land_output_with_args(&self, extra_args: &[&str]) -> std::process::Output {
+    self.write_review_reads();
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command
       .args(["land", "--task", TASK_SESSION])
@@ -684,12 +720,13 @@ fn a_merge_branch_whose_base_moved_onto_its_file_is_refused_naming_the_file() {
 #[test]
 #[ignore = "integration"]
 fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once() {
-  let venue = Venue::with_feature_message(
+  let mut venue = Venue::with_feature_message(
     false,
     "web/static/js/tray.js",
     "Open the choice tray",
     "View: /diff?repo=charlie-bot&head=tray",
   );
+  venue.review_run(Some(1));
   commit_with_message(&venue.worktree, "second.txt", "Second change", "");
   let shots = venue.home.join("shots");
   fs::create_dir(&shots).expect("the screenshot directory is created");
@@ -794,7 +831,8 @@ fn demo_file(shots: &Path) -> String {
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_without_a_demo_line_is_refused() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let body = format!("View: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
@@ -813,7 +851,8 @@ fn a_web_page_change_without_a_demo_line_is_refused() {
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_without_a_view_line_is_refused() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let body = format!("Demo: {demo}\n{}", write_window_screenshots(&shots).join(" "));
@@ -830,7 +869,8 @@ fn a_web_page_change_without_a_view_line_is_refused() {
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplementary_sizes() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
@@ -854,7 +894,8 @@ fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplemen
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_view_trailer() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
@@ -882,7 +923,8 @@ fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_v
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_naming_a_session_the_live_server_does_not_know_is_refused_before_the_merge() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
@@ -961,7 +1003,8 @@ fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refuse
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_before_the_push() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
@@ -980,7 +1023,8 @@ fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_befor
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_without_an_evidence_directory_is_refused_before_the_push() {
-  let venue = Venue::new(false);
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));

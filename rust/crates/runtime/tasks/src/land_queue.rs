@@ -264,8 +264,9 @@ impl Site {
     Ok(QueueView { turn, entries })
   }
 
-  /// Applies `changes` in one atomic push with a lease on each ref they touch.
-  pub async fn push(&self, changes: &[Change]) -> anyhow::Result<Pushed> {
+  /// Applies `changes` in one atomic push with a lease on each ref they touch. `env` gives the git process its extra
+  /// variables: a landing's push to main names the record that the push hook judges.
+  pub async fn push(&self, changes: &[Change], env: &[(&str, &str)]) -> anyhow::Result<Pushed> {
     let mut args = vec!["push".to_string(), "--atomic".to_string()];
     let mut refspecs = Vec::with_capacity(changes.len());
     for change in changes {
@@ -287,7 +288,7 @@ impl Site {
     args.push(REMOTE_NAME.to_string());
     args.extend(refspecs);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (ok, _, err) = git::git_stdout(&self.worktree, &argv, PUSH_TIMEOUT, "git push").await;
+    let (ok, _, err) = git::git_stdout_with_env(&self.worktree, &argv, env, PUSH_TIMEOUT, "git push").await;
     Ok(if ok { Pushed::Done } else { Pushed::Refused(err) })
   }
 
@@ -365,7 +366,7 @@ impl Site {
 
   async fn prune(&self, beat: &Beat, now: i64) -> anyhow::Result<()> {
     let change = Change::Delete { refname: beat.refname.clone(), from: beat.sha.clone() };
-    match self.push(&[change]).await? {
+    match self.push(&[change], &[]).await? {
       Pushed::Done => {
         eprintln!("pruned {}: its heartbeat is {}s old, past the {DEAD_AFTER_SECS}s limit", beat.refname, beat.age(now))
       }
@@ -450,7 +451,7 @@ impl Claim {
     let holder = name.refname();
     let sha = site.commit_beat(parent, &holder).await?;
     let change = Change::Create { refname: holder.clone(), new: sha.clone() };
-    match site.push(&[change]).await? {
+    match site.push(&[change], &[]).await? {
       Pushed::Done => Ok(Claim {
         site: site.clone(),
         holder: holder.clone(),
@@ -490,7 +491,7 @@ impl Claim {
     }
     let sha = site.commit_beat(parent, &name.refname()).await?;
     let change = Change::Move { refname: name.refname(), from: beat.sha.clone(), new: sha.clone() };
-    match site.push(&[change]).await? {
+    match site.push(&[change], &[]).await? {
       Pushed::Done => Ok(Claim {
         site: site.clone(),
         holder: name.refname(),
@@ -571,7 +572,7 @@ impl Claim {
     if let Some(entry) = &self.entry {
       changes.push(Change::Move { refname: entry.refname.clone(), from: entry.sha.clone(), new: sha.clone() });
     }
-    match self.site.push(&changes).await? {
+    match self.site.push(&changes, &[]).await? {
       Pushed::Done => {
         self.turn = Some(sha.clone());
         if let Some(entry) = &mut self.entry {
@@ -607,7 +608,7 @@ impl Claim {
     if changes.is_empty() {
       return Ok(Pushed::Done);
     }
-    let pushed = self.site.push(&changes).await?;
+    let pushed = self.site.push(&changes, &[]).await?;
     if pushed == Pushed::Done {
       self.parent = parent.to_string();
       if self.turn.is_some() {
@@ -695,7 +696,7 @@ impl Claim {
       if changes.is_empty() {
         return Ok(());
       }
-      match self.site.push(&changes).await? {
+      match self.site.push(&changes, &[]).await? {
         Pushed::Done => {
           self.turn = None;
           self.entry = None;
@@ -769,7 +770,7 @@ pub async fn arm_landing(site: &Site, owner: &Owner, pr: u64, sha: &str) -> anyh
     && beat.parent != sha
   {
     let change = Change::Delete { refname: name.refname(), from: beat.sha.clone() };
-    if let Pushed::Refused(err) = site.push(&[change]).await? {
+    if let Pushed::Refused(err) = site.push(&[change], &[]).await? {
       anyhow::bail!("could not remove the entry of the replaced head of PR {pr}: {}: {err}", name.refname());
     }
   }
@@ -881,7 +882,7 @@ pub async fn pr_merge_gate(
     && beat.parent != head
   {
     let change = Change::Delete { refname: name.refname(), from: beat.sha.clone() };
-    if let Pushed::Refused(err) = site.push(&[change]).await? {
+    if let Pushed::Refused(err) = site.push(&[change], &[]).await? {
       anyhow::bail!("could not replace the entry of the older head of PR {pr}: {}: {err}", name.refname());
     }
     let pending_wakes = owner.pending().await?;

@@ -307,7 +307,7 @@ async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
   let first = String::from_utf8(output.stdout).expect("the heartbeat sha is UTF-8").trim().to_string();
   assert_eq!(
     writer
-      .push(&[Change::Create { refname: name.refname(), new: first.clone() }])
+      .push(&[Change::Create { refname: name.refname(), new: first.clone() }], &[])
       .await
       .expect("the first heartbeat pushes"),
     Pushed::Done

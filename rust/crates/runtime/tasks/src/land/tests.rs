@@ -59,6 +59,7 @@ fn explicit_pr_text_replaces_commit_derived_values() {
     body: Some("Resolved body".to_string()),
     evidence_dir: None,
     caller_run_token: None,
+    logging_only_confirmed: false,
   };
   let text = resolve_pr_text(&[], &options).expect("explicit values need no commit range");
   assert_eq!(text, ResolvedPrText { title: "Resolved title".to_string(), body: "Resolved body".to_string() });
@@ -281,6 +282,7 @@ fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> 
     base_before: None,
     fix_rounds: 0,
     new_failures: None,
+    screenshot_check: None,
   }
 }
 
@@ -427,6 +429,7 @@ fn the_landing_record_round_trips_through_landing_json() {
       test: Some("land::tests::breaks".to_string()),
       url: Some("https://runs/1".to_string()),
     }]),
+    screenshot_check: None,
   };
   write_landing_record(session.path(), &record).expect("the record is written");
   assert_eq!(read_landing_record(session.path()).expect("the record is read"), Some(record));

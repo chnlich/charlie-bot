@@ -31,8 +31,14 @@ fn evidence_dir(count: usize) -> TempDir {
       write_png(dir.path(), &format!("shot-{index}-{copy}.png"), size.width, size.height);
     }
   }
+  // The approved demo that a web change's PR body names with its `Demo:` line.
+  write_png(dir.path(), DEMO_NAME, 10, 10);
   dir
 }
+
+/// The approved demo's file name, and the `View:` line that a web change's PR body carries.
+const DEMO_NAME: &str = "demo.png";
+const VIEW_LINE: &str = "View: /status";
 
 /// The names `evidence_dir(count)` writes, in its order.
 fn shot_names(count: usize) -> Vec<String> {
@@ -41,16 +47,20 @@ fn shot_names(count: usize) -> Vec<String> {
 
 /// A review directory that holds a PR body naming each of `named` and a review record whose review read each of
 /// `reads`. The record's reads are the `Read` calls that the check counts.
-fn review_of(named: &[String], reads: &[String]) -> TempDir {
+fn review_of(evidence: &Path, named: &[String], reads: &[String]) -> TempDir {
   let dir = tempfile::tempdir().expect("a temporary directory");
-  let body: String = named.iter().map(|name| format!("- {name}\n")).collect();
+  let names: String = named.iter().map(|name| format!("- {name}\n")).collect();
+  let body = format!("Demo: {DEMO_NAME}\n{VIEW_LINE}\n{names}");
+  // A web change's review reads the demo as well as each named screenshot.
+  let reads: Vec<String> = reads.iter().cloned().chain(std::iter::once(DEMO_NAME.to_string())).collect();
   fs::write(dir.path().join("pr-body.md"), body).expect("the PR body is written");
   let mut lines = Vec::new();
   let indexed_reads = reads.iter().enumerate();
   for (index, name) in indexed_reads {
     let id = format!("toolu_{index}");
+    let path = evidence.join(name);
     let call = json!({"type": "assistant", "message": {"content": [
-      {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": format!("/evidence/{name}")}}
+      {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": path.display().to_string()}}
     ]}});
     let result = json!({"type": "user", "message": {"content": [
       {"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}
@@ -152,7 +162,7 @@ fn a_change_that_touches_no_web_page_passes_without_a_directory() {
 fn a_web_page_change_whose_review_read_every_named_screenshot_passes_and_names_the_change() {
   let dir = evidence_dir(2);
   let names = shot_names(2);
-  let review = review_of(&names, &names);
+  let review = review_of(dir.path(), &names, &names);
   let output = check(dir.path(), "web/static/app.js\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
@@ -164,7 +174,7 @@ fn a_web_page_change_whose_review_read_every_named_screenshot_passes_and_names_t
 fn a_rust_page_source_without_a_base_is_a_web_page_change_that_names_itself() {
   let dir = evidence_dir(2);
   let names = shot_names(2);
-  let review = review_of(&names, &names);
+  let review = review_of(dir.path(), &names, &names);
   let output = check(dir.path(), "rust/crates/features/files/src/error_page.rs\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
@@ -225,7 +235,7 @@ fn a_rust_page_edit_without_a_base_needs_evidence_and_names_the_reason() {
 fn a_web_page_change_whose_review_missed_a_named_screenshot_exits_1() {
   let dir = evidence_dir(2);
   let names = shot_names(2);
-  let review = review_of(&names, &names[1..]);
+  let review = review_of(dir.path(), &names, &names[1..]);
   let output = check(dir.path(), "web/static/app.js\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(1), "{}", text(&output));
@@ -236,7 +246,9 @@ fn a_web_page_change_whose_review_missed_a_named_screenshot_exits_1() {
 #[ignore = "integration"]
 fn a_web_page_change_with_one_screenshot_of_each_size_exits_1() {
   let dir = evidence_dir(1);
-  let output = check(dir.path(), "web/static/app.js\n", None);
+  let names = shot_names(1);
+  let review = review_of(dir.path(), &names, &names);
+  let output = check(dir.path(), "web/static/app.js\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(1), "{}", text(&output));
   assert!(text(&output).contains(&window_sizes()[0].to_string()), "{}", text(&output));
@@ -250,12 +262,62 @@ fn a_web_page_change_with_a_screenshot_of_the_wrong_height_exits_1() {
   let size = window_sizes()[index];
   write_png(dir.path(), "wrong.png", size.width, size.height * 2);
   fs::remove_file(dir.path().join(format!("shot-{index}-0.png"))).expect("one real touch-size screenshot is removed");
-  let output = check(dir.path(), "prompts/plan_template.html\n", None);
+  let mut names = shot_names(2);
+  names.retain(|name| name != &format!("shot-{index}-0.png"));
+  names.push("wrong.png".to_string());
+  let review = review_of(dir.path(), &names, &names);
+  let output = check(dir.path(), "prompts/plan_template.html\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(1), "{}", text(&output));
   let printed = text(&output);
   assert!(printed.contains(&format!("{}x{}", size.width, size.height * 2)), "{printed}");
   assert!(printed.contains(&size.to_string()), "{printed}");
+}
+
+/// A web page change's PR body without a View line is refused, and the refusal names the line the body lacks.
+#[test]
+#[ignore = "integration"]
+fn a_web_page_body_without_a_view_line_is_refused() {
+  let dir = evidence_dir(2);
+  let names = shot_names(2);
+  let review = review_of(dir.path(), &names, &names);
+  let body = fs::read_to_string(review.path().join("pr-body.md")).expect("the PR body is read");
+  fs::write(review.path().join("pr-body.md"), body.replace(&format!("{VIEW_LINE}\n"), ""))
+    .expect("the PR body is written");
+  let output = check(dir.path(), "web/static/app.js\n", Some(review.path()));
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(text(&output).contains("the body has no View line"), "{}", text(&output));
+}
+
+/// The improve host's merge names the round's live sessions record, and the server is not asked: the profile home has no
+/// `config.yaml`, so a request to the server would fail the check.
+#[test]
+#[ignore = "integration"]
+fn a_round_judges_a_session_view_by_the_live_sessions_record_without_the_server() {
+  let dir = evidence_dir(2);
+  let names = shot_names(2);
+  let review = review_of(dir.path(), &names, &names);
+  let body = fs::read_to_string(review.path().join("pr-body.md")).expect("the PR body is read");
+  fs::write(review.path().join("pr-body.md"), body.replace(VIEW_LINE, "View: /?session=known"))
+    .expect("the PR body is written");
+  let record = review.path().join("live-sessions.tsv");
+  fs::write(&record, "read_at\t2026-12-10T00:00:00Z\nknown\tsession name\n").expect("the record is written");
+  let home = tempfile::tempdir().expect("a temporary profile home");
+  let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+  command
+    .env("CHARLIEBOT_HOME", home.path())
+    .args(["screenshots", "check", "--dir"])
+    .arg(dir.path())
+    .arg("--pr-body")
+    .arg(review.path().join("pr-body.md"))
+    .arg("--review-record")
+    .arg(review.path().join("events.ndjson"))
+    .arg("--live-sessions")
+    .arg(&record);
+  let output = feed(command, "web/static/app.js\n");
+
+  assert_eq!(output.status.code(), Some(0), "{}", text(&output));
 }
 
 #[test]
@@ -304,4 +366,74 @@ fn sizes_prints_every_window_size() {
   assert_eq!(output.status.code(), Some(0));
   let expected: Vec<String> = window_sizes().iter().map(ToString::to_string).collect();
   assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{}\n", expected.join("\n")));
+}
+
+/// Runs the classification (no `--dir`) in `repo` against `base`, with the changed paths on stdin and `extra` arguments.
+fn classify_in(repo: &Path, base: &str, changed: &str, extra: &[&str]) -> Output {
+  let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+  command.current_dir(repo).args(["screenshots", "check", "--base", base, "--head", "HEAD"]).args(extra);
+  feed(command, changed)
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_protected_path_prints_its_line_and_exits_3() {
+  let (repo, base) = page_repository();
+  let output = classify_in(repo.path(), &base, "dev/improve/web-evidence.sh\nREADME.md\n", &[]);
+
+  assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert!(stdout.contains("protected path: 1 path(s)\ndev/improve/web-evidence.sh\n"), "{stdout}");
+  assert!(!stdout.contains("web page change"), "{stdout}");
+}
+
+/// The classifier file `dev/window-sizes.json` both counts as a web page change and is protected: the web line comes
+/// first, and the exit is still 3.
+#[test]
+#[ignore = "integration"]
+fn a_protected_file_that_counts_as_a_web_change_prints_both_lines() {
+  let (repo, base) = page_repository();
+  let output = classify_in(repo.path(), &base, "dev/window-sizes.json\n", &[]);
+
+  assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let web = stdout.find("web page change: 1 path(s)").unwrap_or_else(|| panic!("no web line: {stdout}"));
+  let protected = stdout.find("protected path: 1 path(s)").unwrap_or_else(|| panic!("no protected line: {stdout}"));
+  assert!(web < protected, "{stdout}");
+}
+
+/// An empty change list is refused with exit 1 and names the cause, so no gate reads it as a pass.
+#[test]
+#[ignore = "integration"]
+fn an_empty_change_list_is_refused() {
+  let (repo, base) = page_repository();
+  let output = classify_in(repo.path(), &base, "\n", &[]);
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("empty"), "{}", text(&output));
+}
+
+/// A page change that only adds a tracing call is a web page change, and it passes without screenshots only when the
+/// caller confirms it is logging only.
+#[test]
+#[ignore = "integration"]
+fn a_logging_only_page_change_passes_only_when_confirmed() {
+  let (repo, base) = page_repository();
+  commit_page(repo.path(), &PAGE.replacen("  1\n", "  tracing::info!(\"served\");\n  1\n", 1));
+
+  let unconfirmed = classify_in(repo.path(), &base, &format!("{PAGE_PATH}\n"), &[]);
+  assert_eq!(unconfirmed.status.code(), Some(1), "{}", text(&unconfirmed));
+  assert!(
+    String::from_utf8_lossy(&unconfirmed.stdout).contains("web page change: 1 path(s)"),
+    "{}",
+    text(&unconfirmed)
+  );
+
+  let confirmed = classify_in(repo.path(), &base, &format!("{PAGE_PATH}\n"), &["--confirm-logging-only-web-change"]);
+  assert_eq!(confirmed.status.code(), Some(0), "{}", text(&confirmed));
+  assert!(
+    String::from_utf8_lossy(&confirmed.stdout).contains("logging-only web page change: 1 path(s)"),
+    "{}",
+    text(&confirmed)
+  );
 }

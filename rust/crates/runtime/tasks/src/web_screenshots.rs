@@ -28,9 +28,10 @@
 //! reads the width and height from the PNG's IHDR chunk, so a file's name does not decide its size. Overlap,
 //! clipping and missing controls stay with the reviewer.
 //!
-//! An improve round's merge also needs a review record that shows the review read each screenshot the PR body names
-//! by its file name (`check_review_reads`). The record is the `events.ndjson` that `charliebot backend run` writes in
-//! the review's working directory; a read counts when its `Read` call's result was not an error.
+//! A merge also needs a review record that shows the review read each screenshot the PR body names, by its path in the
+//! evidence directory (`check_review_reads`). The record is the run's `agent.raw.ndjson`, the raw event stream of the
+//! review run; a read counts when its `Read` call's result was not an error. The landing and the improve round's merge
+//! share the two readings of `landing_check`, which also decides when a logging-only change needs no screenshots.
 //!
 //! A landing's PR body also names the approved demo's file (`Demo: <file name>`) and a `View: <URL>` line naming the
 //! full URL, path and query, that opens the changed state. The body names the demo and each screenshot by file name
@@ -63,10 +64,14 @@ use serde_json::Value;
 use views::{PATH_WRAPPERS, StatusOf};
 
 mod change_gate;
+mod landing_check;
+mod logging_only;
+pub mod protected;
 mod rust_pages;
 mod views;
 
-pub use change_gate::{WebPagePath, range_changes_web_page, web_page_paths};
+pub use change_gate::{WebPagePath, range_web_pages, web_page_paths};
+pub use landing_check::{ScreenshotCheck, judge_landing, judge_round, logging_only_exempt};
 pub use views::{ViewLine, check_view_in_record, check_view_resolves, view_lines_of_message};
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
@@ -168,6 +173,24 @@ fn check_pr_body_with(
   status_of: &StatusOf,
 ) -> anyhow::Result<BodyContract> {
   let body = pr_body.unwrap_or_default();
+  let (dir, demos, view_lines) = check_body_structure(body, evidence_dir)?;
+  let required = format!("the diff changes a web page, so the PR body must {}", body_requirement());
+  let named = landing_screenshot_tokens(body)
+    .into_iter()
+    .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names")))
+    .collect::<anyhow::Result<Vec<PathBuf>>>()?;
+  check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
+  views::check_landing_sessions(&view_lines, status_of)?;
+  Ok(BodyContract { demos, views: view_lines })
+}
+
+/// The Demo and View lines that a web page change's PR body names, each Demo file in the evidence directory and each View
+/// line a URL path. The directory comes back with the Demo files and the View lines, so the caller reads the screenshots
+/// from it. Both readings of `landing_check` run this first.
+fn check_body_structure<'a>(
+  body: &str,
+  evidence_dir: Option<&'a Path>,
+) -> anyhow::Result<(&'a Path, Vec<PathBuf>, Vec<ViewLine>)> {
   let required = format!("the diff changes a web page, so the PR body must {}", body_requirement());
   let names = demo_names(body);
   if names.is_empty() {
@@ -189,13 +212,7 @@ fn check_pr_body_with(
       bail!("{required}; the body's View line names {}, which is not a URL path starting with `/`", view.url);
     }
   }
-  let named = landing_screenshot_tokens(body)
-    .into_iter()
-    .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names")))
-    .collect::<anyhow::Result<Vec<PathBuf>>>()?;
-  check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
-  views::check_landing_sessions(&view_lines, status_of)?;
-  Ok(BodyContract { demos, views: view_lines })
+  Ok((dir, demos, view_lines))
 }
 
 /// The path in the evidence directory `dir` of a file that a PR body names by its file name (`evidence_file`). A name
@@ -261,33 +278,42 @@ pub fn check_screenshot_dir(dir: &Path, count_per_size: usize, pr_body: Option<&
 }
 
 /// Refuses a review record that shows no successful `Read` of a screenshot that the PR body names, and a PR body that
-/// names no screenshot, because the review then has no screenshot it must read (`check_review_reads`).
-pub fn check_review_reads(record: &Path, named: &[String]) -> anyhow::Result<()> {
+/// names no screenshot, because the review then has no screenshot it must read. A read counts for a screenshot when the
+/// read path and the screenshot's path in `dir` are the same file, compared as absolute paths (`check_review_reads`).
+pub fn check_review_reads(record: &Path, dir: &Path, named: &[String]) -> anyhow::Result<()> {
   if named.is_empty() {
     bail!(
       "the PR body names no screenshot file, so the review has no screenshot to read; name each screenshot by its file \
        name"
     );
   }
-  let reads = review_read_names(record)?;
-  let unread: Vec<&str> = named.iter().map(String::as_str).filter(|name| !reads.contains(*name)).collect();
+  let reads = review_read_paths(record)?;
+  let unread: Vec<&str> =
+    named.iter().map(String::as_str).filter(|name| !reads.contains(&comparable_path(&dir.join(name)))).collect();
   if unread.is_empty() {
     return Ok(());
   }
   bail!(
-    "the review record {} shows no read of {}; the review must read each screenshot the PR body names",
+    "the review record {} shows no read of {} in {}; the review must read each screenshot the PR body names",
     record.display(),
-    unread.join(", ")
+    unread.join(", "),
+    dir.display()
   )
 }
 
-/// The file names that a review record shows the review read: each `Read` call whose result was not an error. The
-/// record is the raw event stream of a Claude run. Its assistant events carry the `tool_use` blocks, and its user
-/// events carry the `tool_result` block that answers each one by its `tool_use_id` (`review_read_names`).
-fn review_read_names(record: &Path) -> anyhow::Result<BTreeSet<String>> {
+/// A path as the read comparison holds it: canonical when the file exists, otherwise as written.
+fn comparable_path(path: &Path) -> PathBuf {
+  std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The paths, as `comparable_path` holds them, that a review record shows the review read: each `Read` call whose result
+/// was not an error. The record is the raw event stream of a Claude run. Its assistant events carry the `tool_use`
+/// blocks, and its user events carry the `tool_result` block that answers each one by its `tool_use_id`
+/// (`review_read_paths`).
+fn review_read_paths(record: &Path) -> anyhow::Result<BTreeSet<PathBuf>> {
   let text =
     std::fs::read_to_string(record).with_context(|| format!("cannot read the review record {}", record.display()))?;
-  let mut reads: Vec<(String, String)> = Vec::new();
+  let mut reads: Vec<(String, PathBuf)> = Vec::new();
   let mut succeeded: BTreeSet<String> = BTreeSet::new();
   let non_blank_lines = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
   for (index, line) in non_blank_lines {
@@ -302,7 +328,7 @@ fn review_read_names(record: &Path) -> anyhow::Result<BTreeSet<String>> {
           let id = block.get("id").and_then(Value::as_str);
           let file = block.get("input").and_then(|input| input.get(TOOL_INPUT_FILE_PATH)).and_then(Value::as_str);
           if let (Some(id), Some(file)) = (id, file) {
-            reads.push((id.to_string(), file_name(file).to_string()));
+            reads.push((id.to_string(), comparable_path(Path::new(file))));
           }
         }
         Some(TOOL_RESULT) if block.get(IS_ERROR).and_then(Value::as_bool) != Some(true) => {
@@ -314,7 +340,7 @@ fn review_read_names(record: &Path) -> anyhow::Result<BTreeSet<String>> {
       }
     }
   }
-  Ok(reads.into_iter().filter(|(id, _)| succeeded.contains(id)).map(|(_, name)| name).collect())
+  Ok(reads.into_iter().filter(|(id, _)| succeeded.contains(id)).map(|(_, path)| path).collect())
 }
 
 /// Requires each window size and optionally allows supplementary sizes, naming each required size that falls short or
@@ -870,16 +896,17 @@ mod tests {
     assert_eq!(window_sizes_text(), labels.join(", "));
   }
 
-  /// A review record that reads each file in `reads`: a `Read` call on an assistant event, answered on the next user
-  /// event by a `tool_result` that is an error when the file is in `errors`.
+  /// A review record that reads each file of `dir` in `reads`: a `Read` call on an assistant event, answered on the next
+  /// user event by a `tool_result` that is an error when the file is in `errors`.
   fn review_record(dir: &Path, reads: &[&str], errors: &[&str]) -> PathBuf {
     let mut lines = Vec::new();
     let numbered_reads = reads.iter().enumerate();
     for (index, name) in numbered_reads {
       let id = format!("toolu_{index}");
+      let file = dir.join(name).display().to_string();
       lines.push(
         serde_json::json!({"type": "assistant", "message": {"content": [
-          {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": format!("/evidence/{name}")}}
+          {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": file}}
         ]}})
         .to_string(),
       );
@@ -910,7 +937,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png", "b.png"], &[]);
 
-    check_review_reads(&record, &["a.png".to_string(), "b.png".to_string()]).expect("both screenshots were read");
+    check_review_reads(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
+      .expect("both screenshots were read");
   }
 
   #[test]
@@ -918,7 +946,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &[]);
 
-    let refusal = check_review_reads(&record, &["a.png".to_string(), "b.png".to_string()])
+    let refusal = check_review_reads(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
       .expect_err("b.png was never read")
       .to_string();
 
@@ -926,11 +954,22 @@ mod tests {
   }
 
   #[test]
+  fn a_read_of_a_same_named_file_in_another_directory_is_not_a_read() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let elsewhere = tempfile::tempdir().expect("temporary directory is available");
+    let record = review_record(elsewhere.path(), &["a.png"], &[]);
+
+    let refusal = check_review_reads(&record, dir.path(), &["a.png".to_string()]).expect_err("the read is elsewhere");
+
+    assert!(refusal.to_string().contains("shows no read of a.png"), "{refusal:#}");
+  }
+
+  #[test]
   fn a_read_whose_result_is_an_error_is_not_a_read() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &["a.png"]);
 
-    assert!(check_review_reads(&record, &["a.png".to_string()]).is_err());
+    assert!(check_review_reads(&record, dir.path(), &["a.png".to_string()]).is_err());
   }
 
   #[test]
@@ -938,7 +977,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &[]);
 
-    let refusal = check_review_reads(&record, &[]).expect_err("no screenshot is named").to_string();
+    let refusal = check_review_reads(&record, dir.path(), &[]).expect_err("no screenshot is named").to_string();
 
     assert!(refusal.contains("names no screenshot file"), "{refusal}");
   }

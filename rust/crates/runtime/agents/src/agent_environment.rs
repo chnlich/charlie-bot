@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use charliebot_core::config::ServerConfig;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_registry::backend::Env;
 use charliebot_registry::context::{FeatureContext, StartupState, StartupStop};
 use futures_util::future::BoxFuture;
@@ -94,6 +95,12 @@ pub fn agent_base_environment(
   ssh_guard_dir: &Path,
 ) -> anyhow::Result<AgentBaseEnvironment> {
   agent_environment(&process_environment()?, server_bin_dir, gh_wrapper_dir, ssh_guard_dir)
+}
+
+/// Name the server's checkout in the agent environment as `CHARLIEBOT_REPO_ROOT`, unless the environment already names
+/// one. The screenshots gate of `gh pr merge` reads the CharlieBot repository's origin from that checkout.
+pub fn add_repo_root(base: &mut AgentBaseEnvironment, repo_root: &RepoRoot) {
+  base.values.entry(REPO_ROOT_ENV.to_string()).or_insert_with(|| repo_root.path().to_string_lossy().into_owned());
 }
 
 /// The agent environment of one spawn: the startup environment plus the App token command the live config holds.
@@ -293,6 +300,19 @@ mod tests {
     let rewritten = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
 
     assert_eq!(rewritten.values["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
+  }
+
+  #[test]
+  fn the_agent_environment_names_the_servers_checkout_unless_it_already_names_one() {
+    let checkout = RepoRoot::new(Some("/synthetic/checkout".into())).unwrap();
+    let mut absent = AgentBaseEnvironment { values: Env::default() };
+    add_repo_root(&mut absent, &checkout);
+    assert_eq!(absent.values[REPO_ROOT_ENV], "/synthetic/checkout");
+
+    let mut named =
+      AgentBaseEnvironment { values: Env::from([(REPO_ROOT_ENV.to_string(), "/named/checkout".to_string())]) };
+    add_repo_root(&mut named, &checkout);
+    assert_eq!(named.values[REPO_ROOT_ENV], "/named/checkout");
   }
 
   #[test]

@@ -95,9 +95,12 @@ and every region outside the change keeps room for its content. Look for overlap
 controls in every state the screenshots show. Report the landing as blocked when a screenshot is missing or shows one of
 these defects.
 
-`charliebot land` refuses a landing whose diff changes what a CharlieBot page serves, or a page template under `prompts/`,
-unless its PR body meets the requirements above. An improve round merges through `dev/improve/github-post.sh pr-merge`,
-which applies the same check to its evidence directory, `View:` line, and review record.
+A change that alters what a CharlieBot page serves, or a page template under `prompts/`, reaches main only through
+`charliebot land` or `dev/improve/github-post.sh pr-merge`, after the check that `charliebot land` runs passes on the
+screenshot files its PR body names and on a review record that shows a read of each. A change to a file in the list
+`PROTECTED_PATHS` (in the CharlieBot CLI) reaches main only through the same two routes. When such a change alters a
+page, or the list marks the file as counting as a web change, it needs screenshots. A change that only adds logging,
+comments or catch bindings, and that the caller confirms, needs no screenshots.
 
 After the release switch, compare each live screenshot that `scripts/switch-server.sh` prints for a commit with the demo
 before you report the change delivered. When the switch exits 7 with `not-visible` on a commit whose change only opens

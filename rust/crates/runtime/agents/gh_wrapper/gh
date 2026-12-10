@@ -171,6 +171,21 @@ refuse() {
   exit 1
 }
 
+# Refuse a merge or a commit status write that the screenshots gate keeps for `charliebot land` and the round's pr-merge.
+# The message names both routes; nothing was sent.
+refuse_gate() {
+  printf 'gh-wrapper: refusing %s; a web page change or a protected file reaches main only through `charliebot land` or dev/improve/github-post.sh pr-merge\n' "$1" >&2
+  exit 1
+}
+
+# Refuse a merge whose screenshots gate cannot tell whether it belongs to the CharlieBot repository. The message names the
+# identity that could not be read; nothing was sent.
+refuse_identity() {
+  printf 'gh-wrapper: refusing gh pr merge %s: cannot read %s; the screenshots gate needs both repositories\n' \
+    "$pr_selector" "$1" >&2
+  exit 1
+}
+
 # Refuse a GraphQL mutation that no source resolves. A GraphQL document names no repository and gh api takes no -R,
 # so the checkout is the only source.
 refuse_graphql_mutation() {
@@ -351,6 +366,7 @@ value_letters() {
 classify() {
   cmd=
   action=
+  pr_selector=
   repo_flag=
   api_path=
   api_method=
@@ -642,6 +658,8 @@ classify() {
       # gh api's path is the first word after the subcommand; only the api
       # branch reads it.
       api_path=$arg
+    elif [ "$words" -eq 3 ]; then
+      pr_selector=$arg
     fi
   done
 }
@@ -688,6 +706,7 @@ classify "$@"
 # The gh api endpoint with its host and leading slash removed, so a REST path
 # and an absolute URL name the same resource.
 path=
+api_merge_path=
 if [ "$cmd" = api ]; then
   path=$api_path
   case $path in
@@ -769,17 +788,163 @@ case $cmd in
       graphql_kind=$(graphql_call_kind)
       case $graphql_kind in
         query) ;;
-        mutation) is_text=1 ;;
+        mutation)
+          is_text=1
+          graphql_gate_doc=$api_query
+          if [ "$api_query_file" -eq 1 ]; then
+            graphql_gate_doc=$(cat -- "$api_query" 2>/dev/null || true)
+          fi
+          case $graphql_gate_doc in
+            *mergePullRequest*|*createCommitStatus*) refuse_gate 'this GraphQL merge or commit status write' ;;
+          esac
+          ;;
         *) refuse_graphql_operation "$graphql_kind" ;;
       esac
     else
       case $method in
         [Gg][Ee][Tt]) ;;
-        *) is_text=1 ;;
+        *)
+          is_text=1
+          case ${path%%[?#]*} in
+            repos/*/pulls/*/merge) api_merge_path=${path%%[?#]*} ;;
+            repos/*/statuses/*) refuse_gate "this REST $method of a commit status" ;;
+          esac
+          ;;
       esac
     fi
     ;;
 esac
+
+# The screenshots gate of a merge: the PR's changed paths, classified as `charliebot screenshots check` reads them.
+# Exit 3 (a protected path) and a web page change with no success status on the head are refused; exit 0 passes.
+# The PR's view in the repository the call names; the current directory's repository when it names none.
+pr_view() {
+  if [ -n "$repo_flag" ]; then
+    "$real_gh" pr view "$pr_selector" -R "$repo_flag" "$@"
+  else
+    "$real_gh" pr view "$pr_selector" "$@"
+  fi
+}
+
+# The owner/repo a GitHub URL names: an https, http, ssh or scp-style remote, or a pull request URL. Any other shape
+# prints nothing and fails.
+github_owner_repo() {
+  local rest owner repo
+  case $1 in
+    https://github.com/*) rest=${1#https://github.com/} ;;
+    http://github.com/*) rest=${1#http://github.com/} ;;
+    ssh://git@github.com/*) rest=${1#ssh://git@github.com/} ;;
+    git@github.com:*) rest=${1#git@github.com:} ;;
+    *) return 1 ;;
+  esac
+  case $rest in
+    */*) ;;
+    *) return 1 ;;
+  esac
+  owner=${rest%%/*}
+  rest=${rest#*/}
+  repo=${rest%%/*}
+  repo=${repo%.git}
+  if [ -z "$owner" ] || [ -z "$repo" ]; then
+    return 1
+  fi
+  printf '%s/%s\n' "$owner" "$repo"
+}
+
+# The CharlieBot repository: the GitHub owner/repo of the origin of the checkout CHARLIEBOT_REPO_ROOT names.
+charliebot_repo() {
+  local origin
+  if [ -z "${CHARLIEBOT_REPO_ROOT:-}" ]; then
+    return 1
+  fi
+  origin=$(git -C "$CHARLIEBOT_REPO_ROOT" remote get-url origin) || return 1
+  github_owner_repo "$origin"
+}
+
+# The owner/repo of the pull request, as gh resolves its selector and repository flag.
+pr_repo() {
+  local url
+  url=$(pr_view --json url --jq .url) || return 1
+  github_owner_repo "$url"
+}
+
+# GitHub owner and repository names compare without case.
+same_repo() {
+  [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
+}
+
+merge_gate() {
+  local base head changed status repo state charlie pull_repo
+  charlie=$(charliebot_repo) \
+    || refuse_identity "the CharlieBot repository (the GitHub origin of CHARLIEBOT_REPO_ROOT)"
+  pull_repo=$(pr_repo) || refuse_identity "the pull request's repository (its gh pr view URL)"
+  # Another repository's merge is no CharlieBot change: it runs unchanged, with no classifier, diff or status read.
+  if ! same_repo "$charlie" "$pull_repo"; then
+    return 0
+  fi
+  repo=$pull_repo
+  base=$(pr_view --json baseRefOid --jq .baseRefOid) \
+    || refuse_gate "gh pr merge $pr_selector: its base cannot be read"
+  head=$(pr_view --json headRefOid --jq .headRefOid) \
+    || refuse_gate "gh pr merge $pr_selector: its head cannot be read"
+  changed=$(mktemp "${TMPDIR:-/tmp}/gh-wrapper-changed.XXXXXX") || exit 1
+  git diff --name-only --no-renames "$base" "$head" > "$changed" \
+    || { rm -f "$changed"; refuse_gate "gh pr merge $pr_selector: its changed paths cannot be listed"; }
+  output=$(charliebot screenshots check --base "$base" --head "$head" < "$changed" 2>/dev/null)
+  status=$?
+  rm -f "$changed"
+  case $status in
+    0) return 0 ;;
+    3) refuse_gate "gh pr merge $pr_selector: the PR changes a protected file" ;;
+    # Exit 1 is a web page change only with its web page line: an empty change list also exits 1, and passes nothing.
+    1)
+      printf '%s\n' "$output" | grep -q '^web page change: ' \
+        || refuse_gate "gh pr merge $pr_selector: the screenshot classification did not run (exit 1)"
+      ;;
+    *) refuse_gate "gh pr merge $pr_selector: the screenshot classification did not run (exit $status)" ;;
+  esac
+  state=$("$real_gh" api "repos/$repo/commits/$head/statuses" \
+    --jq '[.[] | select(.context == "charliebot/screenshots")][0].state // ""') \
+    || refuse_gate "gh pr merge $pr_selector: the status of its head cannot be read"
+  if [ "$state" = success ]; then
+    return 0
+  fi
+  refuse_gate "gh pr merge $pr_selector: its web page change has no success status charliebot/screenshots on head $head"
+}
+
+# A REST merge of a pull request is refused in the CharlieBot repository only: the path names the repository, so every other
+# repository's merge passes untouched. The path's {owner}/{repo} placeholders name the current checkout's repository, as
+# gh api resolves them.
+api_merge_gate() {
+  local target=$1 charlie named
+  charlie=$(charliebot_repo) || {
+    printf 'gh-wrapper: refusing REST merge %s: cannot read the CharlieBot repository (the GitHub origin of CHARLIEBOT_REPO_ROOT)\n' \
+      "$target" >&2
+    exit 1
+  }
+  named=${target#repos/}
+  named=${named%%/pulls/*}
+  if [ "$named" = '{owner}/{repo}' ]; then
+    named=$(cwd_owner_repo) || named=
+  fi
+  case $named in
+    ''|*'{'*)
+      printf 'gh-wrapper: refusing REST merge %s: cannot read the repository the path names\n' "$target" >&2
+      exit 1
+      ;;
+  esac
+  if same_repo "$charlie" "$named"; then
+    refuse_gate "this REST merge of a pull request in the CharlieBot repository"
+  fi
+}
+
+if [ "$cmd" = pr ] && [ "$action" = merge ]; then
+  merge_gate
+fi
+
+if [ "$cmd" = api ] && [ -n "$api_merge_path" ]; then
+  api_merge_gate "$api_merge_path"
+fi
 
 if [ "$is_text" -ne 1 ]; then
   exec "$real_gh" "$@"

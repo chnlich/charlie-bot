@@ -90,6 +90,8 @@ case "$*" in
   *'--json number,state,headRefOid,mergeCommit'*)
     printf '5\t%s\t%s\t%s\n' "$state" "$head" "$(<"$GH_STATE/mcommit")"
     ;;
+  # pr-merge writes the screenshots status on the head before it merges; the case reads the list.
+  *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
   *) printf 'stub gh: unexpected call: %s\n' "$*" >&2; exit 1 ;;
 esac
 EOF

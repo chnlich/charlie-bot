@@ -10,9 +10,11 @@
 #
 # Credential checks run first: a credential hit prints the kind and the field, then exits 3; git's push then exits 1.
 # When CHARLIEBOT_CREDENTIAL_HIT_FILE names a file, the hit is also written there, so the caller of git push can pass
-# the exit code 3 through. The host-pattern and doc scans run after, through check-skills-host-leak.sh --check-list, so
-# every text of the push is scanned in two scanner processes. Exit 1 is a leak hit and exit 2 a setup refusal; both
-# stop the push.
+# the exit code 3 through. The screenshot stage runs next: a push to main that changes a web page or a protected file
+# needs the landing record that `charliebot land` names in CHARLIEBOT_SCREENSHOTS_LANDING, and the check judges that
+# record's screenshots. The host-pattern and doc scans run after, through check-skills-host-leak.sh --check-list, so
+# every text of the push is scanned in two scanner processes. Exit 1 is a leak hit or a screenshot refusal and exit 2 a
+# setup refusal; both stop the push.
 set -euo pipefail
 
 helper_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -32,6 +34,7 @@ doc_list="$tmp_dir/doc.list"
 : > "$cred_list"
 : > "$all_list"
 : > "$doc_list"
+: > "$tmp_dir/pushed-refs"
 serial=0
 index=0
 
@@ -46,6 +49,7 @@ list_shas() {  # <local ref> <local sha> <remote sha>
 while read -r local_ref local_sha remote_ref remote_sha; do
   # A deletion publishes no content.
   [[ ! "$local_sha" =~ ^0+$ ]] || continue
+  printf '%s %s %s %s\n' "$local_ref" "$local_sha" "$remote_ref" "$remote_sha" >> "$tmp_dir/pushed-refs"
   refs_file="$tmp_dir/refs-$serial"
   serial=$((serial + 1))
   printf '%s\n%s\n' "$local_ref" "$remote_ref" > "$refs_file"
@@ -74,6 +78,32 @@ elif (( status != 0 )); then
   cat -- "$tmp_dir/hit" >&2
   exit "$status"
 fi
+
+# The screenshot stage: a push to main that changes a web page or a protected file reaches main only through
+# `charliebot land`, which names its landing record for this push in CHARLIEBOT_SCREENSHOTS_LANDING.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ $remote_ref == refs/heads/main ]] || continue
+  git diff --name-only --no-renames "$remote_sha" "$local_sha" > "$tmp_dir/shot-changed" \
+    || { printf 'cannot list the changed paths of %s for the screenshot check\n' "$local_ref" >&2; exit 2; }
+  shot_status=0
+  shot_output=$(charliebot screenshots check --base "$remote_sha" --head "$local_sha" < "$tmp_dir/shot-changed") \
+    || shot_status=$?
+  if (( shot_status == 3 )) || grep -q '^web page change: ' <<< "$shot_output"; then
+    [[ -n ${CHARLIEBOT_SCREENSHOTS_LANDING-} ]] || {
+      printf 'nothing was pushed: %s changes a web page or a protected file, which reaches main only through `charliebot land`\n' \
+        "$local_ref" >&2
+      exit 1
+    }
+    charliebot screenshots check --landing "$CHARLIEBOT_SCREENSHOTS_LANDING" --base "$remote_sha" --head "$local_sha" \
+      < "$tmp_dir/shot-changed" || {
+      printf 'nothing was pushed: the screenshot check of the landing refused %s\n' "$local_ref" >&2
+      exit 1
+    }
+  elif (( shot_status != 0 )); then
+    printf '%s\nnothing was pushed: the screenshot check could not run for %s\n' "$shot_output" "$local_ref" >&2
+    exit 2
+  fi
+done < "$tmp_dir/pushed-refs"
 
 status=0
 "$scanner" --require-local-patterns --host-patterns-only --check-list "$all_list" || status=$?

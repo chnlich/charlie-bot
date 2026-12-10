@@ -111,12 +111,16 @@ live server knows, unless the line carries the `View (not-found):` marker that t
 `prompts/task_base.md` defines; a marked line's session must be one that the live server does not know. The launcher
 reads the live server's task tree, including archived rows, when the round launches and writes the sessions the tree
 lists to `live-sessions.tsv` in the round's launch directory. The tree lists the sessions that `charliebot land`
-resolves for a View line, so both checks judge "known" alike (dev/improve/live-sessions.sh). The runner keeps a copy
+resolves for a View line, so the record and the live server judge "known" alike (dev/improve/live-sessions.sh). The runner keeps a copy
 beside the other merge facts in the round's evidence directory. That record is the source of each View session that
 the round names as known: a round picks a session with long real content from it, by the session's name, and names the
 session's id in the View line. A marked line names an id that the record does not list. A web page PR whose View line
 does not judge as its marker says against the record is refused at `pr-create` and at `pr-merge`, and so is a web page
 PR that names a session when the record is missing. A View line that names no session is not checked against the record.
+The round's View checks judge each session by the record: the live-sessions record check above, and the screenshot check
+that `pr-create` and `pr-merge` run with `--live-sessions`. The round host has no server, so neither check asks the live
+server. A refusal by either check refuses the pull request or the merge, and nothing is sent or merged. The record is
+read at launch, so a session that the live server creates or removes after the launch is judged as the launch read it.
 
 ### The shared mock home
 

@@ -4,7 +4,10 @@
 //! `dev/leak-patterns.sh` and `dev/git-hooks/`.
 
 mod lock_claims;
+mod pr_create_renames;
+mod push_screenshots;
 mod round_cgroup;
+mod web_fixtures;
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -17,6 +20,7 @@ use charliebot_tasks::web_screenshots::{WindowSize, window_sizes};
 use regex::Regex;
 
 use round_cgroup::RoundCgroup;
+use web_fixtures::{DEMO_FILE, write_demo, write_png};
 
 const HOME_PATH_TEXT: &str = "the notes live under /home/someone/notes";
 const TAILNET_TEXT: &str = "measured on example.ts.net";
@@ -162,11 +166,11 @@ fn gh_log_lines(gh_log: &Path) -> Vec<String> {
 /// A work clone with a bare repository as origin, one commit ahead of origin/main on
 /// `improve/perf/topic-slug`.
 fn push_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
-  push_repo_changing(sandbox, env, "change.txt")
+  push_repo_changing(sandbox, env, "change.txt", "change\n")
 }
 
-/// `push_repo`, with the topic commit writing `path` instead of `change.txt`.
-fn push_repo_changing(sandbox: &Sandbox, env: &Env, path: &str) -> PathBuf {
+/// `push_repo`, with the topic commit writing `text` to `path` instead of `change.txt`.
+fn push_repo_changing(sandbox: &Sandbox, env: &Env, path: &str, text: &str) -> PathBuf {
   let origin = sandbox.dir("origin.git");
   let clone = sandbox.dir("clone");
   git(env, sandbox.root(), &["init", "--bare", "-q", origin.to_str().unwrap()]);
@@ -178,7 +182,7 @@ fn push_repo_changing(sandbox: &Sandbox, env: &Env, path: &str) -> PathBuf {
   git(env, &clone, &["push", "-q", "origin", "main"]);
   git(env, &clone, &["switch", "-c", "improve/perf/topic-slug"]);
   std::fs::create_dir_all(clone.join(path).parent().unwrap()).unwrap();
-  std::fs::write(clone.join(path), "change\n").unwrap();
+  std::fs::write(clone.join(path), text).unwrap();
   git(env, &clone, &["add", path]);
   git(env, &clone, &["commit", "-q", "-m", "topic change"]);
   clone
@@ -1775,16 +1779,6 @@ fn charliebot_recording_review_record(sandbox: &Sandbox) {
   sandbox.stub("charliebot", &format!("{copy}\nexec '{binary}' \"$@\"\n"));
 }
 
-/// Writes a PNG whose IHDR chunk carries `width` and `height`, as a round's capture writes one.
-fn write_png(path: &Path, width: u32, height: u32) {
-  let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-  bytes.extend_from_slice(&13u32.to_be_bytes());
-  bytes.extend_from_slice(b"IHDR");
-  bytes.extend_from_slice(&width.to_be_bytes());
-  bytes.extend_from_slice(&height.to_be_bytes());
-  std::fs::write(path, bytes).unwrap();
-}
-
 /// Writes `count` PNGs at each window size into `dir`, named as `shot_names(count)` names them.
 fn write_window_shots(dir: &Path, count: usize) {
   for &WindowSize { width, height, .. } in window_sizes() {
@@ -1805,6 +1799,7 @@ fn write_round_pair(dir: &Path) -> Vec<String> {
       names.push(name);
     }
   }
+  write_demo(dir);
   names
 }
 
@@ -1822,14 +1817,15 @@ fn write_extra_shots(evidence: &Path) {
 
 /// Writes a review record whose review read each of `reads`, at `path`, as `charliebot backend run` writes its
 /// `events.ndjson`: a `Read` call on an assistant event, answered on the next user event by its result.
-fn write_review_record(path: &Path, reads: &[String]) {
+fn write_review_record(path: &Path, evidence: &Path, reads: &[String]) {
   let mut lines = Vec::new();
   let indexed_reads = reads.iter().enumerate();
   for (index, name) in indexed_reads {
     let id = format!("toolu_{index}");
+    let file_path = evidence.join(name).display().to_string();
     lines.push(
       serde_json::json!({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": format!("/evidence/{name}")}}
+        {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": file_path}}
       ]}})
       .to_string(),
     );
@@ -1886,8 +1882,11 @@ fn a_round_pair_at_the_top_level_passes_the_screenshot_check_with_its_extra_shot
   write_extra_shots(&evidence);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, "\nView: /?session=abc\n"));
   let record = sandbox.root().join("events.ndjson");
-  write_review_record(&record, &names);
+  // A web change's review reads the approved demo as well as each named screenshot.
+  let reads: Vec<String> = names.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
+  write_review_record(&record, &evidence, &reads);
 
+  let launch_record = Path::new(&env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv");
   let run = run_screenshots_check(
     &env,
     sandbox.root(),
@@ -1899,6 +1898,8 @@ fn a_round_pair_at_the_top_level_passes_the_screenshot_check_with_its_extra_shot
       body.to_str().unwrap(),
       "--review-record",
       record.to_str().unwrap(),
+      "--live-sessions",
+      launch_record.to_str().unwrap(),
     ],
   );
 
@@ -2167,7 +2168,7 @@ fn shot_names(count: usize) -> Vec<String> {
 /// A pull request body that names each of `names` by its file name, then carries `rest`.
 fn body_naming(names: &[String], rest: &str) -> String {
   let list: String = names.iter().map(|name| format!("- {name}\n")).collect();
-  format!("## Evidence\n{list}{rest}")
+  format!("## Evidence\nDemo: {DEMO_FILE}\n{list}{rest}")
 }
 
 /// One synthetic pull request for `pr-merge`: the changed paths, the title and body, the draft state, the call log and
@@ -2376,13 +2377,15 @@ impl MergeWorld {
   /// Writes `count` PNGs at each window size into the evidence directory.
   fn write_screenshots(&self, count: usize) {
     write_window_shots(&self.evidence, count);
+    write_demo(&self.evidence);
   }
 
-  /// Writes the review record of a review that read each of `reads`, as `charliebot backend run` writes its
-  /// `events.ndjson`.
+  /// Writes the review record of a review that read each of `reads` and the approved demo, which a web change's review
+  /// reads as well, as `charliebot backend run` writes its `events.ndjson`.
   fn review_record(&self, reads: &[String]) -> PathBuf {
     let path = self.sandbox.root().join("events.ndjson");
-    write_review_record(&path, reads);
+    let reads: Vec<String> = reads.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
+    write_review_record(&path, &self.evidence, &reads);
     path
   }
 
@@ -2655,7 +2658,7 @@ fn a_pr_merge_refuses_a_view_without_a_leading_slash() {
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("PR 5046"), "{}", run.stderr);
-  assert!(run.stderr.contains("must start with `/`"), "{}", run.stderr);
+  assert!(run.stderr.contains("names diff, which is not a URL path starting with `/`"), "{}", run.stderr);
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
   assert!(!world.merge_body.exists(), "no squash message was written");
 }
@@ -2708,6 +2711,7 @@ fn a_pr_merge_refuses_the_pre_review_record_that_pr_create_built_and_takes_the_r
   let clone = web_push_repo(&creating, &env);
   let evidence = creating.dir("evidence");
   write_window_shots(&evidence, 2);
+  write_demo(&evidence);
   let body_path = body_file(&creating, "body.md", &body);
   charliebot_recording_review_record(&creating);
   let copy = creating.root().join("pre-review-record.ndjson");
@@ -4410,7 +4414,11 @@ fn a_push_refuses_a_credential_value_in_a_commit_message_for_each_kind() {
 
 /// A clone that runs the repository's pre-push hook, its scanner and its pattern loader from its own dev directory.
 fn hooked_clone(sandbox: &Sandbox, env: &Env) -> PathBuf {
-  let clone = push_repo(sandbox, env);
+  hook_clone(push_repo(sandbox, env), env)
+}
+
+/// `clone`, with the repository's pre-push hook, its scanner and its pattern loader installed from its own dev directory.
+fn hook_clone(clone: PathBuf, env: &Env) -> PathBuf {
   let hooks = clone.join("dev/git-hooks");
   std::fs::create_dir_all(&hooks).unwrap();
   let root = harness::repo_root();
@@ -5084,7 +5092,7 @@ fn a_web_pr_naming_a_session_the_launch_record_lists_is_sent_at_pr_create() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")));
@@ -5101,7 +5109,7 @@ fn a_web_pr_naming_a_session_the_launch_record_lacks_is_refused_at_pr_create() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={ABSENT_SESSION}\n")));
@@ -5120,7 +5128,7 @@ fn a_web_pr_naming_a_session_with_no_launch_record_stops_at_pr_create() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   std::fs::remove_file(Path::new(&env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv")).unwrap();
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")));
@@ -5138,7 +5146,7 @@ fn a_web_pr_naming_an_unlisted_session_with_the_not_found_marker_is_sent_at_pr_c
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let view = format!("\nView (not-found): /?session={ABSENT_SESSION}\n");
@@ -5156,7 +5164,7 @@ fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_c
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let view = format!("\nView (not-found): /?session={LIVE_SESSION}\n");
@@ -5175,7 +5183,7 @@ fn a_pr_that_alters_no_web_page_is_sent_whatever_sessions_its_views_name() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
-  let clone = push_repo_changing(&sandbox, &env, PLAIN_PATH);
+  let clone = push_repo_changing(&sandbox, &env, PLAIN_PATH, "change\n");
   let body = body_file(&sandbox, "body.md", &format!("## Evidence\nView: /?session={ABSENT_SESSION}\n"));
 
   let run = pr_create(&env, &clone, &body);
@@ -5190,7 +5198,7 @@ fn a_web_pr_whose_views_name_no_session_is_sent_without_a_launch_record() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   std::fs::remove_file(Path::new(&env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv")).unwrap();
-  let clone = push_repo_changing(&sandbox, &env, WEB_PATH);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, "\nView: /plans\n"));

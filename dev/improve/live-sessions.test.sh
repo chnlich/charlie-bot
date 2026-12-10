@@ -54,6 +54,11 @@ case "${1-}:${2-}" in
     esac
     cat -- "$TREE_DIR/${parent:-roots}${cursor:+-$cursor}.json"
     ;;
+  # The classifier's reading for the View-line check: CHECK_OUT is its output and CHECK_STATUS its exit, set by each case.
+  screenshots:check)
+    [[ -z ${CHECK_OUT-} ]] || printf '%s\n' "$CHECK_OUT"
+    exit "${CHECK_STATUS-0}"
+    ;;
   *)
     printf 'the walk ran an unexpected charliebot command: %s\n' "$*" >&2
     exit 1
@@ -192,7 +197,37 @@ check_view_lines_select_each_session_parameter() {
   printf 'ok %s: a bare session parameter is selected beside the others\n' "$case_name"
 }
 
+# web_change <changed paths file> <confirm>: live_sessions_web_change's output and exit, run as the callers run it.
+web_change() {
+  bash -c 'set -euo pipefail; source "$1"; live_sessions_web_change "$2" origin/main HEAD "$3"' _ "$MODULE" "$1" "$2"
+}
+
+# A protected path that alters no page is no web page change for the View lines: its screenshot step is pr-merge's.
+check_protected_path_without_a_page_is_no_web_change() {
+  case_name='a protected path without a page is no web change for the View lines'
+  local changed=$TMP_ROOT/changed.txt out
+  printf 'dev/improve/web-evidence.sh\n' >"$changed"
+  out=$(CHECK_STATUS=3 CHECK_OUT=$'protected path: 1 path(s)\ndev/improve/web-evidence.sh' web_change "$changed" 0)
+  [[ -z $out ]] || { printf 'FAIL %s: printed %s\n' "$case_name" "$out" >&2; exit 1; }
+  printf 'ok %s: no View line is judged\n' "$case_name"
+}
+
+# A logging-only change needs no View line when the caller confirms it, and is a web change without the confirmation.
+check_logging_only_confirmation_exempts_the_view_lines() {
+  case_name='a logging-only change needs the confirmation to skip the View lines'
+  local changed=$TMP_ROOT/changed.txt out
+  printf 'web/app.js\n' >"$changed"
+  out=$(CHECK_STATUS=0 CHECK_OUT='logging-only web page change: 1 path(s), which needs no screenshots' \
+    web_change "$changed" 1)
+  [[ -z $out ]] || { printf 'FAIL %s: confirmed, printed %s\n' "$case_name" "$out" >&2; exit 1; }
+  out=$(CHECK_STATUS=1 CHECK_OUT='the changed paths alter a web page, so this check needs --dir' web_change "$changed" 0)
+  [[ $out == web ]] || { printf 'FAIL %s: unconfirmed, printed %s\n' "$case_name" "$out" >&2; exit 1; }
+  printf 'ok %s: the confirmation exempts it, and without it the change is judged\n' "$case_name"
+}
+
 check_repaginate_once_restarts_and_writes_record
 check_repaginate_on_every_walk_fails_after_the_bound
 check_other_error_fails_without_restart
 check_view_lines_select_each_session_parameter
+check_protected_path_without_a_page_is_no_web_change
+check_logging_only_confirmation_exempts_the_view_lines

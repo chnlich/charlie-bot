@@ -562,12 +562,13 @@ struct StateParts {
 fn replace_environment() -> Result<(RepoRoot, AgentBaseEnvironment), String> {
   let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let server_bin_dir = launch_bin_dir()?;
-  let agent_base = agent_environment::agent_base_environment(
+  let mut agent_base = agent_environment::agent_base_environment(
     &server_bin_dir,
     &gh_wrapper::dir_under(repo_root.path()),
     &ssh_guard::dir_under(repo_root.path()),
   )
   .map_err(|error| format!("{error:#}"))?;
+  agent_environment::add_repo_root(&mut agent_base, &repo_root);
   Ok((repo_root, agent_base))
 }
 

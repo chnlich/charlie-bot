@@ -90,7 +90,9 @@ case "$*" in
   *'--json isDraft'*) printf 'false\n' ;;
   *'--json headRefOid --jq'*) printf '%s\n' "$head" ;;
   *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$REVIEWED_HEAD" ;;
-  *'--json body'*) printf 'No screenshot is named.\n' ;;
+  *'--json body'*)
+    if [[ -e $GH_STATE/body ]]; then cat -- "$GH_STATE/body"; else printf 'No screenshot is named.\n'; fi
+    ;;
   *'--json number --jq'*) printf '5\n' ;;
   *'--json headRefName'*) printf 'improve/test/topic\n' ;;
   *'pr merge'*)
@@ -106,6 +108,8 @@ case "$*" in
     ;;
   *'--json number,state,headRefOid,mergeCommit'*) printf '5\t%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
   *'--json state,headRefOid,mergeCommit'*) printf '%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
+  # pr-merge writes the screenshots status on the head before it merges; the case reads the list.
+  *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
   *) printf 'stub gh: unexpected call: %s\n' "$*" >&2; exit 1 ;;
 esac
 EOF
@@ -125,7 +129,16 @@ case "$*" in
     [[ -e $TURN_FILE ]] || exit 75
     ;;
   'land queue release '*) touch -- "$RELEASED_FILE" ;;
-  'screenshots check '*) ;;
+  # The classifier's reading: CHECK_OUT is its stdout and CHECK_STATUS its exit, each case's own; unset, it passes.
+  'screenshots check '*)
+    [[ -z ${CHECK_OUT-} ]] || printf '%s\n' "$CHECK_OUT"
+    exit "${CHECK_STATUS-0}"
+    ;;
+  # The live sessions check's judgement of one View line: RESOLVE_OUT is its message and RESOLVE_STATUS its exit.
+  'screenshots resolve '*)
+    [[ -z ${RESOLVE_OUT-} ]] || printf '%s\n' "$RESOLVE_OUT"
+    exit "${RESOLVE_STATUS-0}"
+    ;;
   *) printf 'stub charliebot: unexpected call: %s\n' "$*" >&2; exit 1 ;;
 esac
 EOF
@@ -154,7 +167,7 @@ fail_case() {
 # at the reviewed head with changed.txt as its one file, and the logs are empty.
 reset_case() {
   git -C "$CLONE" push -q -f origin "$BASE_SHA:refs/heads/main"
-  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG"
+  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG" "$GH_STATE/body"
   printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
   printf '%s\n' OPEN >"$GH_STATE/state"
   : >"$GH_STATE/mcommit"
@@ -329,5 +342,56 @@ run_call 60
 [[ ! -e $TMPDIR/merge-turn/$OWNER/5 ]] || fail_case "the stopped holder's directory was kept"
 grep -qF 'changes changed.txt' "$TMP_ROOT/err" || fail_case "the rerun's refusal does not name the changed file"
 
+# case 7: pr-merge writes the charliebot/screenshots success status on the merge head before it merges, which is
+# the status the agent's gh gate reads on a later merge of that PR.
+case_name='pr-merge writes the screenshots status on the head before it merges'
+reset_case
+touch -- "$TURN_FILE"
+run_call 60
+(( got == 0 )) || fail_case "the merge exits $got, want 0"
+grep -qF "POST repos/owner/repo/statuses/$REVIEWED_HEAD -f state=success -f context=charliebot/screenshots" "$GH_LOG" ||
+  fail_case "no success status on the merge head"
+status_at=$(grep -nF 'statuses/' "$GH_LOG" | head -1 | cut -d: -f1)
+merge_at=$(grep -nF 'pr merge' "$GH_LOG" | head -1 | cut -d: -f1)
+(( status_at < merge_at )) || fail_case "the status was written after the merge"
+
+# case 8: a classification that exits 3 with no web page line is a protected change that needs no screenshots: it merges.
+case_name='a protected change without a web page line merges'
+reset_case
+touch -- "$TURN_FILE"
+export CHECK_STATUS=3 CHECK_OUT=$'protected path: 1 path(s)\ndev/improve/web-evidence.sh'
+run_call 60
+unset CHECK_STATUS CHECK_OUT
+(( got == 0 )) || fail_case "the merge exits $got, want 0"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent"
+
+# case 9: the same exit 3 with a web page line alters a page, so pr-merge needs the evidence directory and refuses.
+case_name='a protected change that alters a page needs the evidence directory'
+reset_case
+touch -- "$TURN_FILE"
+export CHECK_STATUS=3 CHECK_OUT=$'web page change: 1 path(s)\nprotected path: 1 path(s)\ndev/improve/web-evidence.sh'
+run_call 60
+unset CHECK_STATUS CHECK_OUT
+(( got == 2 )) || fail_case "the merge exits $got, want 2"
+grep -qF 'needs --evidence-dir' "$TMP_ROOT/err" || fail_case "the refusal does not name --evidence-dir"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent"
+
+# case 10: a web change whose View line names a session the live sessions record does not list is refused by that check
+# before the classification: nothing merges and no status is written.
+case_name='a web change whose View names an unlisted session is refused by the live sessions check'
+reset_case
+touch -- "$TURN_FILE"
+printf 'Demo: demo.png\nView: /?session=unlisted\n' >"$GH_STATE/body"
+export CHECK_STATUS=1 CHECK_OUT='the changed paths alter a web page, so this check needs --dir naming the evidence directory'
+export RESOLVE_STATUS=1 RESOLVE_OUT='session unlisted is not in the live sessions record'
+run_call 60
+unset CHECK_STATUS CHECK_OUT RESOLVE_STATUS RESOLVE_OUT
+(( got == 2 )) || fail_case "the merge exits $got, want 2"
+grep -qF 'session unlisted is not in the live sessions record' "$TMP_ROOT/err" || fail_case "the refusal does not name the session"
+grep -qF 'nothing was merged' "$TMP_ROOT/err" || fail_case "the refusal does not say that nothing was merged"
+grep -qF 'needs --evidence-dir' "$TMP_ROOT/err" && fail_case "the classification refused before the live sessions check"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent"
+(( $(count_lines 'statuses/' "$GH_LOG") == 0 )) || fail_case "a status was written"
+
 printf 'PASS merge-turn: the turn after the bound, open readback, a head move, the queue bound, '
-printf 'and the main-movement gate\n'
+printf 'the main-movement gate, the screenshots status and classification of pr-merge, and the live sessions refusal\n'

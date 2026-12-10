@@ -32,6 +32,8 @@ pub struct LandOptions {
   pub evidence_dir: Option<PathBuf>,
   /// The calling run's token, which the CLI reads from `CHARLIEBOT_RUN_TOKEN`. `None` for a call that no run makes.
   pub caller_run_token: Option<String>,
+  /// The caller confirms that a web page change which only adds logging, comments or catch bindings needs no screenshots.
+  pub logging_only_confirmed: bool,
 }
 
 impl LandOptions {

@@ -319,7 +319,7 @@ merge_facts() {
 subcommand=$1
 shift
 orig_args=("$@")
-title='' body_file='' comment_file='' verdict_head='' verdict_requested=0 evidence_dir=''
+title='' body_file='' comment_file='' verdict_head='' verdict_requested=0 evidence_dir='' confirm_logging_only=0
 # explicit_repo: the --repo a call names, which gh receives unchanged; repository: the round's, resolved on first use.
 explicit_repo='' repository=''
 # positional_args: the call's arguments that are not flags, in order. A verb that names a pull request takes its number
@@ -362,6 +362,7 @@ while [[ $# -gt 0 ]]; do
       [[ -n "$evidence_dir" ]] || { printf 'Refused --evidence-dir without a directory.\n' >&2; exit 2; }
       shift
       ;;
+    --confirm-logging-only-web-change) confirm_logging_only=1; shift ;;
     --body|-b|--comment|-c|--title=*|--body=*|--body-file=*|--comment-file=*|--comment=*|-[btcF]?*)
       printf 'Refused an inline text argument; pass text with --title, --body-file or --comment-file.\n' >&2
       exit 2
@@ -410,7 +411,7 @@ case "$subcommand" in
     done
     side_record_check_body "$evidence_dir" "$body_file" "$draft" || exit 2
     # The claim check reads the diff the pull request will show: its head against origin/main, the round's base.
-    git diff --name-only "origin/main...$pr_head" > "$tmp_dir/changed" || {
+    git diff --name-only --no-renames "origin/main...$pr_head" > "$tmp_dir/changed" || {
       printf 'Cannot read the changed paths of %s for the claim check; nothing was sent.\n' "$pr_head" >&2
       exit 2
     }
@@ -424,12 +425,16 @@ case "$subcommand" in
       exit 2
     }
     moved_references_check "$tmp_dir" "$pr_head" "$body_file" || exit 2
-    # The pull request's base is origin/main, the base that the claim check's diff above reads.
-    web_evidence_check "$evidence_dir" "$body_file" "$tmp_dir/changed" "$tmp_dir" origin/main "$pr_head" || exit 2
-    live_sessions_check "$body_file" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" origin/main "$pr_head" || {
+    # The pull request's base is origin/main, the base that the claim check's diff above reads. The View sessions are
+    # checked against the launch record before the screenshot check, the order pr-merge uses, so a session that the
+    # record refuses is named by the record.
+    live_sessions_check "$body_file" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" origin/main "$pr_head" \
+      "$confirm_logging_only" || {
       printf 'nothing was sent.\n' >&2
       exit 2
     }
+    web_evidence_check "$evidence_dir" "$body_file" "$tmp_dir/changed" "$tmp_dir" origin/main "$pr_head" \
+      "$confirm_logging_only" "$facts_dir/live-sessions.tsv" || exit 2
     without_evidence_dir
     if [[ -z $explicit_repo ]]; then
       repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
@@ -576,6 +581,7 @@ case "$subcommand" in
           [[ -n "$review_record" ]] || { printf 'Refused --review-record without a file.\n' >&2; exit 2; }
           shift
           ;;
+        --confirm-logging-only-web-change) shift ;;
         --repo|-R)
           [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused %s without a repo value.\n' "$1" >&2; exit 2; }
           pr_repo=$2
@@ -711,7 +717,7 @@ case "$subcommand" in
       exit 2
     }
     live_sessions_check "$tmp_dir/pr-body" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" \
-      "$served_base_ref" "$merge_head" || {
+      "$served_base_ref" "$merge_head" "$confirm_logging_only" || {
       printf 'PR %s: nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -723,10 +729,14 @@ case "$subcommand" in
     # `charliebot` is the round's own build (dev/improve/remote-runner.sh builds it), so it carries
     # the window sizes this check reads.
     check_args=(screenshots check --pr-body "$tmp_dir/pr-body" --base "$served_base_ref" --head "$merge_head")
-    [[ -z "$evidence_dir" ]] || check_args+=(--dir "$evidence_dir")
+    # The round's View sessions are judged by its live sessions record: the improve host has no server to ask.
+    [[ -z "$evidence_dir" ]] || check_args+=(--dir "$evidence_dir" --live-sessions "$facts_dir/live-sessions.tsv")
     [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record")
+    (( confirm_logging_only == 0 )) || check_args+=(--confirm-logging-only-web-change)
     set +e
-    web_change=$(printf '%s\n' "$changed" | charliebot "${check_args[@]}")
+    check_output=$(printf '%s\n' "$changed" | charliebot "${check_args[@]}")
+    check_status=$?
+    web_change=$(web_evidence_merge_read "$check_output" "$check_status")
     check_status=$?
     set -e
     if [[ "$check_status" -ne 0 ]]; then
@@ -755,6 +765,12 @@ case "$subcommand" in
       printf ' nothing was merged.\n' >&2
       exit 2
     fi
+    # The merge head carries the screenshots status once every check has passed; the agent's gh gate reads it.
+    gh api "${files_host[@]}" --method POST "repos/$files_path/statuses/$merge_head" -f state=success \
+      -f context=charliebot/screenshots -f description=checked >/dev/null || {
+      printf 'PR %s: cannot write the screenshots status on %s; nothing was merged.\n' "$pr_selector" "$merge_head" >&2
+      exit 2
+    }
     merge_args=(pr merge --squash "$pr_selector" --match-head-commit "$merge_head" "${repo_args[@]}")
     if [[ -n "$web_change" ]]; then
       pr_title=$(gh pr view "$pr_selector" "${repo_args[@]}" --json title --jq .title) || {

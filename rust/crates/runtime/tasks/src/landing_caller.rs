@@ -11,10 +11,13 @@
 //! `refuse_caller` before they touch the landing queue, a PR or a trigger, so one check covers every verb that lands or
 //! merges.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_kind::RunKind;
+use charliebot_store::layout;
 use charliebot_store::metadata::{TaskSpec, TaskType};
+use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::run_records::RunRecord;
 
 use crate::caller_identity;
@@ -40,6 +43,26 @@ pub fn refuse_caller(home: &Path, caller_run_token: Option<&str>, call_session: 
     anyhow::bail!("{refusal}");
   }
   Ok(())
+}
+
+/// The review run that lands a web page change: its token must verify and its run kind must be review. Returns the run's raw
+/// event stream, which shows the reads that the screenshot check judges. A call with no token, and a call from any other
+/// run, is refused, because the landing of a web page change is the review's step after it reads the screenshots.
+pub fn require_review_caller(home: &Path, caller_run_token: Option<&str>) -> anyhow::Result<PathBuf> {
+  let token = caller_run_token.ok_or_else(|| {
+    anyhow::anyhow!(
+      "a landing of a web page change is made by the task's review run, which carries CHARLIEBOT_RUN_TOKEN; this call \
+       carries no token"
+    )
+  })?;
+  let caller = caller_identity::verify(home, token)?;
+  anyhow::ensure!(
+    caller.run.kind == RunKind::Review,
+    "run {} refuses to land a web page change: only the task's review run lands one, after it reads the screenshots",
+    caller.run.id
+  );
+  let session_dir = sessions_dir_in(home).join(&caller.claims.session_id);
+  Ok(layout::runs_dir(&session_dir).join(&caller.claims.run_id).join(RAW_LOG_NAME))
 }
 
 /// The refusal for a `charliebot land` call that a review run of a repo task makes when its work delivered no commit,

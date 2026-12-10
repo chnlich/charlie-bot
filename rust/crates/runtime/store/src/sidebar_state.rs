@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 use crate::lock::lock;
 use crate::metadata::SessionMetadata;
 
-pub const HAS_PENDING_PLAN_APPROVAL: &str = "has_pending_plan_approval";
+/// The key is spelled in `metadata`, so this module re-exports it rather than defining a second copy.
+pub use crate::metadata::HAS_PENDING_PLAN_APPROVAL;
 pub const HAS_WAITING_ITEMS: &str = "has_waiting_items";
 pub const TASK_TREE_ACTIVITY: &str = "task_tree_activity";
 /// The listener overlay of a session row: `{label, scope}` of the place it listens to. Absent when it listens to none.

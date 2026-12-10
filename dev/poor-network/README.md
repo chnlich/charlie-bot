@@ -190,8 +190,8 @@ one bench lock, which the remote-wake bench also holds while its container runs 
 during it (`trials.mjs`, a sample every 30 s), and the summary prints them.
 
 The background rows (`background-rows.mjs`) split scenario 1's bytes around the install. An install transfer is a
-request whose innermost frame is `installFetch` in `offline-shell-worker.js`, the function both the shell warm and the
-on-demand file store call. E is the end of the latest-ending install transfer of the rep. Each span is read on one
+request whose innermost frame is `installFetch` in `offline-shell-worker.js`, the function that `fetchShellAnswer` and
+`storeOnDemandFiles` call. E is the end of the latest-ending install transfer of the rep. Each span is read on one
 clock, and the report names that clock beside the span. The page-load clock counts milliseconds from the page load's
 start, which is the visible tab's first navigation (`withBackground`); the window clock counts milliseconds from the
 window's start. The install row's span is on the page-load clock, from the start of the first install transfer to E.
@@ -803,7 +803,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 
 | Files | Runs in |
 |---|---|
-| `aa`, `before-store`, `byte-records`, `chrome`, `foryou-shots`, `proxy`, `report`, `scenario-map`, `search`, `segments` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
+| `aa`, `before-store`, `byte-records`, `chrome`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |

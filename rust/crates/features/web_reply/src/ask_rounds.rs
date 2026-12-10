@@ -50,7 +50,7 @@ fn log_of(events: &[CompactValue]) -> AskLog {
     if cold_read_record::cold_read_record_name(event) != Some(cold_read::ASK) {
       continue;
     }
-    let Some(digest) = event.get(crate::status::ITEM_SHA256).and_then(CompactValue::as_str) else { continue };
+    let Some(digest) = event.get(crate::reply_shared::ITEM_SHA256).and_then(CompactValue::as_str) else { continue };
     let listed_codes =
       event.get("findings").and_then(CompactValue::as_array).is_some_and(|findings| !findings.is_empty());
     if !listed_codes {

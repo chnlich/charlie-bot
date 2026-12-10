@@ -68,6 +68,8 @@ pub fn answered_user_id(event: &impl EventFields) -> Option<String> {
 /// the agent's reason for posting it as written, is given; the reason is then recorded on the reply. User-text refusals
 /// give a correction and its purpose so the writer can fix the text. A refusal records nothing and marks nothing.
 pub const REPLY_SHA256: &str = "reply_sha256";
+/// The event field that holds an item's text digest, which the item cold reads and the status records share.
+pub const ITEM_SHA256: &str = "item_sha256";
 
 #[cfg(test)]
 mod tests {

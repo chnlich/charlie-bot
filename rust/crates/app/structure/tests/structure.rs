@@ -2814,6 +2814,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
   },
   UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/cold_read_shorthand.rs",
+    reason: "The Chinese words that a model writes on its CODES line for none, which the parser reads.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/taste/src/citation_check.rs",
     reason: "The Chinese historical-status words that a page writes beside a cited precedent, and the GPU terms.",
   },

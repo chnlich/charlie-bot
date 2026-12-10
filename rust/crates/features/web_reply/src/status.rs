@@ -38,6 +38,7 @@ use crate::remaining_reminder;
 use crate::reply;
 pub use crate::reply::WebReplyError;
 use crate::reply_history;
+use crate::reply_shared::ITEM_SHA256;
 use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
@@ -82,7 +83,6 @@ const NOT_A_WAITING_ITEM: &str = "Input should be a valid dictionary or instance
 const FIELD_REQUIRED: &str = "Field required";
 const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
 const NOW_BUDGET_CHARS: usize = 200;
-pub(crate) const ITEM_SHA256: &str = "item_sha256";
 /// The item fields that only the server writes; a set file carries neither.
 const SERVER_WRITTEN_ITEM_FIELDS: [&str; 2] = ["since", "since_exact"];
 /// The message a since field that is not a datetime raises.

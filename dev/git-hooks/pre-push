@@ -109,5 +109,3 @@ status=0
 "$scanner" --require-local-patterns --host-patterns-only --check-list "$all_list" || status=$?
 (( status == 0 )) || exit "$status"
 "$scanner" --require-local-patterns --check-list "$doc_list"
-
-# e-github-acceptance-r3 case 4: a comment-only change to this hook, not for merge.

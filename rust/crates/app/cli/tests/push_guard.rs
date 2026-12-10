@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType};
-use charliebot_tasks::push_guard_env::{HOOKS_DIR, write_hook};
+use charliebot_tasks::push_guard_env::{HOOKS_DIR, write_hooks};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -96,7 +96,7 @@ impl Venue {
     let venue = Venue { root, origin, repo, worktree, home, token };
     venue.set_task_type(TaskType::Implement);
     venue.set_run_kind("work");
-    write_hook(&venue.hooks_dir(), Path::new(env!("CARGO_BIN_EXE_charliebot"))).expect("the wrapper is written");
+    write_hooks(&venue.hooks_dir(), Path::new(env!("CARGO_BIN_EXE_charliebot"))).expect("the wrappers are written");
     venue
   }
 
@@ -163,6 +163,38 @@ impl Venue {
 
   fn push(&self, remote: &str, refspec: &[&str]) -> Output {
     self.push_command(remote, refspec).output().expect("git push runs")
+  }
+
+  /// A `git commit` command that carries the run identity and the wrapper's `core.hooksPath` entry.
+  fn commit_command(&self, message: &str) -> Command {
+    let mut command = Command::new("git");
+    command
+      .arg("-C")
+      .arg(&self.worktree)
+      .args(["commit", "-q", "-m", message])
+      .env("CHARLIEBOT_HOME", &self.home)
+      .env(RUN_TOKEN_ENV, &self.token)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .env("GIT_CONFIG_COUNT", "1")
+      .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+      .env("GIT_CONFIG_VALUE_0", self.hooks_dir());
+    command
+  }
+
+  fn commit(&self, message: &str) -> Output {
+    self.commit_command(message).output().expect("git commit runs")
+  }
+
+  /// Write `contents` to `name` in the worktree and stage it for the next commit.
+  fn stage(&self, name: &str, contents: &str) {
+    fs::write(self.worktree.join(name), contents).expect("the commit file is written");
+    git(&self.worktree, &["add", name]);
+  }
+
+  /// The subject of the worktree's `HEAD` commit.
+  fn head_subject(&self) -> String {
+    git(&self.worktree, &["log", "-1", "--format=%s"])
   }
 
   /// The origin's commit for `name`, or `None` when the bare repository has no such ref.
@@ -431,4 +463,174 @@ fn a_push_leaves_the_repository_config_and_hooks_unchanged() {
   assert!(venue.push("origin", &[&own]).status.success());
   assert_eq!(fs::read_to_string(&config).expect("the repository config is read"), before);
   assert!(!venue.repo.join(".git/hooks/pre-push").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_refusing_pre_commit_hook_blocks_the_commit_and_sees_the_repository_hooks() {
+  let venue = Venue::new();
+  let hooks = venue.worktree.join("repo-hooks");
+  let log = venue.root.path().join("pre-commit.log");
+  write_executable(
+    &hooks.join("pre-commit"),
+    &format!(
+      "#!/bin/sh\n{{ echo \"hooks=$(git rev-parse --git-path hooks)\"; echo 'pre-commit refuses' >&2; exit 3; }} > {}\n",
+      log.display()
+    ),
+  );
+  git(&venue.repo, &["config", "core.hooksPath", "repo-hooks"]);
+
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("a refused commit");
+  assert!(!output.status.success(), "the commit was allowed");
+  assert!(stderr(&output).contains("pre-commit refuses"), "{}", stderr(&output));
+  let recorded = fs::read_to_string(&log).expect("the hook wrote its record");
+  assert!(recorded.contains("repo-hooks"), "{recorded}");
+  assert!(!recorded.contains("push-guard-hooks"), "{recorded}");
+  assert_eq!(venue.head_subject(), "task");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_msg_hook_receives_the_message_file_and_its_refusal_blocks_the_commit() {
+  let venue = Venue::new();
+  let hooks = venue.worktree.join("repo-hooks");
+  let log = venue.root.path().join("commit-msg.log");
+  write_executable(
+    &hooks.join("commit-msg"),
+    &format!("#!/bin/sh\n{{ echo \"arg=$1\"; echo \"body=$(head -1 \"$1\")\"; }} > {}\nexit 5\n", log.display()),
+  );
+  git(&venue.repo, &["config", "core.hooksPath", "repo-hooks"]);
+
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("the refused message");
+  assert!(!output.status.success(), "the commit was allowed");
+  let recorded = fs::read_to_string(&log).expect("the hook wrote its record");
+  let arg = recorded.lines().find_map(|line| line.strip_prefix("arg=")).expect("the hook recorded its argument");
+  assert!(arg.ends_with("COMMIT_EDITMSG"), "{recorded}");
+  assert!(recorded.contains("body=the refused message"), "{recorded}");
+  assert_eq!(venue.head_subject(), "task");
+
+  let message_file = venue.root.path().join("message.txt");
+  fs::write(&message_file, "the refused message\n").expect("the message file is written");
+  let output = Command::new(venue.hooks_dir().join("commit-msg"))
+    .arg(&message_file)
+    .current_dir(&venue.worktree)
+    .env("CHARLIEBOT_HOME", &venue.home)
+    .env(RUN_TOKEN_ENV, &venue.token)
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_COUNT", "1")
+    .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+    .env("GIT_CONFIG_VALUE_0", venue.hooks_dir())
+    .output()
+    .expect("the wrapper runs");
+  assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+}
+
+#[test]
+#[ignore = "integration"]
+fn passing_commit_hooks_let_the_commit_through_and_keep_the_other_config_entries() {
+  let venue = Venue::new();
+  let hooks = venue.worktree.join("repo-hooks");
+  let ran = venue.root.path().join("commit-hooks-ran");
+  write_executable(
+    &hooks.join("pre-commit"),
+    &format!(
+      "#!/bin/sh\n{{ echo pre-commit; echo \"hooks=$(git config --get core.hooksPath)\"; \
+       echo \"name=$(git config --get user.name)\"; }} >> {}\n",
+      ran.display()
+    ),
+  );
+  write_executable(&hooks.join("commit-msg"), &format!("#!/bin/sh\necho \"commit-msg $1\" >> {}\n", ran.display()));
+  git(&venue.repo, &["config", "core.hooksPath", "repo-hooks"]);
+
+  venue.stage("commit.txt", "commit\n");
+  let mut command = venue.commit_command("both hooks pass");
+  command
+    .env("GIT_CONFIG_COUNT", "2")
+    .env("GIT_CONFIG_KEY_0", "user.name")
+    .env("GIT_CONFIG_VALUE_0", "Synthetic Committer")
+    .env("GIT_CONFIG_KEY_1", "core.hooksPath")
+    .env("GIT_CONFIG_VALUE_1", venue.hooks_dir());
+  let output = command.output().expect("git commit runs");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.head_subject(), "both hooks pass");
+
+  let recorded = fs::read_to_string(&ran).expect("the hooks wrote their record");
+  assert!(recorded.contains("pre-commit"), "{recorded}");
+  assert!(recorded.contains("hooks=repo-hooks"), "{recorded}");
+  assert!(recorded.contains("name=Synthetic Committer"), "{recorded}");
+  assert!(recorded.contains("commit-msg "), "{recorded}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn commit_hooks_in_the_default_hooks_directory_are_forwarded() {
+  let venue = Venue::new();
+  let ran = venue.root.path().join("default-hooks-ran");
+  write_executable(
+    &venue.repo.join(".git/hooks/pre-commit"),
+    &format!("#!/bin/sh\necho pre-commit >> {}\n", ran.display()),
+  );
+  write_executable(
+    &venue.repo.join(".git/hooks/commit-msg"),
+    &format!("#!/bin/sh\necho \"commit-msg $1\" >> {}\n", ran.display()),
+  );
+
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("default hooks run");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.head_subject(), "default hooks run");
+  let recorded = fs::read_to_string(&ran).expect("the hooks wrote their record");
+  assert!(recorded.contains("pre-commit"), "{recorded}");
+  assert!(recorded.contains("commit-msg "), "{recorded}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_without_repository_hooks_passes() {
+  let venue = Venue::new();
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("no hooks");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.head_subject(), "no hooks");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_hook_path_that_names_the_wrapper_does_not_loop_for_commit_hooks() {
+  let venue = Venue::new();
+  git(&venue.repo, &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")]);
+
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("through the wrapper path");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.head_subject(), "through the wrapper path");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unknown_or_unsafe_hook_name_fails_closed() {
+  let venue = Venue::new();
+  for name in ["../evil", "pre-push", "post-checkout", ""] {
+    let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+      .args(["push-guard", "--hook", name])
+      .current_dir(&venue.worktree)
+      .env("CHARLIEBOT_HOME", &venue.home)
+      .env(RUN_TOKEN_ENV, &venue.token)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .output()
+      .expect("push-guard runs");
+    assert!(!output.status.success(), "{name} was accepted");
+    assert!(stderr(&output).contains("forwards only"), "{name}: {}", stderr(&output));
+  }
+
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args(["push-guard", "--hook"])
+    .env("CHARLIEBOT_HOME", &venue.home)
+    .output()
+    .expect("push-guard runs");
+  assert_eq!(output.status.code(), Some(2));
 }

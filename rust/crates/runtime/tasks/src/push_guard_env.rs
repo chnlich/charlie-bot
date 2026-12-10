@@ -1,9 +1,12 @@
-//! The Git `pre-push` wrapper that every repository work run receives.
+//! The Git hook wrappers that every repository work run receives.
 //!
-//! The wrapper lives under the profile home, so no repository's `.git/config` or `.git/hooks` changes. A work run's
-//! child environment names it through `core.hooksPath` in `GIT_CONFIG_*`, which Git applies to that process tree only.
-//! A review run and a manager turn keep their environment unchanged: their scripts compare the repository's hook path
-//! and push `refs/notes/review` through hooks that the wrapper must not intercept.
+//! The wrappers live under the profile home, so no repository's `.git/config` or `.git/hooks` changes. A work run's
+//! child environment names their directory through `core.hooksPath` in `GIT_CONFIG_*`, which Git applies to that
+//! process tree only. A review run and a manager turn keep their environment unchanged: their scripts compare the
+//! repository's hook path and push `refs/notes/review` through hooks that the wrapper must not intercept.
+//!
+//! `pre-push` runs the push decision; `pre-commit` and `commit-msg` forward to the repository's own hooks, so a work
+//! run's commits keep the repository's commit-time checks (a leak scan, a message format) without a push decision.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +28,10 @@ pub const CONFIG_VALUE_PREFIX: &str = "GIT_CONFIG_VALUE_";
 pub const HOOKS_PATH_KEY: &str = "core.hooksPath";
 /// The hook Git runs before it sends a push.
 pub const HOOK_NAME: &str = "pre-push";
+/// The commit hooks `push-guard --hook` forwards to the repository's own hooks: they carry no push decision.
+pub const FORWARD_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
+/// Every hook the wrapper directory holds: the push guard's `pre-push` and each forwarded commit hook.
+const WRAPPER_HOOKS: [&str; 3] = [HOOK_NAME, FORWARD_HOOKS[0], FORWARD_HOOKS[1]];
 
 /// Add the wrapper's `core.hooksPath` entry to `env` when `run` is a repository work run. `inherited_count` is the
 /// number of `GIT_CONFIG_*` entries the child environment already carries, so the new entry extends them.
@@ -33,7 +40,7 @@ pub(crate) fn apply(env: &mut Env, home: &Path, run: &RunRecord, inherited_count
     return Ok(());
   }
   let hooks_dir = home.join(HOOKS_DIR);
-  write_hook(&hooks_dir, &cli_path()?)?;
+  write_hooks(&hooks_dir, &cli_path()?)?;
   env.insert(CONFIG_COUNT.to_string(), (inherited_count + 1).to_string());
   env.insert(format!("{CONFIG_KEY_PREFIX}{inherited_count}"), HOOKS_PATH_KEY.to_string());
   env.insert(format!("{CONFIG_VALUE_PREFIX}{inherited_count}"), hooks_dir.to_string_lossy().into_owned());
@@ -60,27 +67,39 @@ fn cli_path() -> anyhow::Result<PathBuf> {
   Ok(directory.join("charliebot"))
 }
 
-/// Write the wrapper as `<hooks_dir>/pre-push`, executable, unless it already holds this text with that mode.
-pub fn write_hook(hooks_dir: &Path, cli: &Path) -> anyhow::Result<PathBuf> {
+/// Write each wrapper as `<hooks_dir>/<hook>`, executable, unless it already holds this text with that mode.
+pub fn write_hooks(hooks_dir: &Path, cli: &Path) -> anyhow::Result<()> {
   fs::create_dir_all(hooks_dir).map_err(|error| anyhow::anyhow!("creating {}: {error}", hooks_dir.display()))?;
-  let path = hooks_dir.join(HOOK_NAME);
-  let text = hook_text(cli);
-  if fs::read_to_string(&path).is_ok_and(|existing| existing == text) && paths::is_executable(&path) {
-    return Ok(path);
+  for hook in WRAPPER_HOOKS {
+    let path = hooks_dir.join(hook);
+    let text = hook_text(hook, cli);
+    if fs::read_to_string(&path).is_ok_and(|existing| existing == text) && paths::is_executable(&path) {
+      continue;
+    }
+    fsutil::atomic_write_mode(&path, text.as_bytes(), 0o755)
+      .map_err(|error| anyhow::anyhow!("writing {}: {error}", path.display()))?;
   }
-  fsutil::atomic_write_mode(&path, text.as_bytes(), 0o755)
-    .map_err(|error| anyhow::anyhow!("writing {}: {error}", path.display()))?;
-  Ok(path)
+  Ok(())
 }
 
-/// The wrapper's shell text. It passes Git's two arguments and its stdin through to `charliebot push-guard`.
-fn hook_text(cli: &Path) -> String {
-  format!(
-    "#!/bin/sh\n\
-     # The CharlieBot pre-push wrapper of a repository work run: `charliebot push-guard` decides every ref.\n\
-     exec {} push-guard \"$@\"\n",
-    shell_quote(cli)
-  )
+/// The wrapper's shell text for `hook`. `pre-push` passes Git's two arguments and its stdin through to the push
+/// decision; a commit hook names itself so `push-guard` forwards every argument to the repository's own hook.
+fn hook_text(hook: &str, cli: &Path) -> String {
+  let cli = shell_quote(cli);
+  if hook == HOOK_NAME {
+    format!(
+      "#!/bin/sh\n\
+       # The CharlieBot pre-push wrapper of a repository work run: `charliebot push-guard` decides every ref.\n\
+       exec {cli} push-guard \"$@\"\n"
+    )
+  } else {
+    format!(
+      "#!/bin/sh\n\
+       # The CharlieBot {hook} wrapper of a repository work run: `charliebot push-guard --hook {hook}` forwards to \
+       the repository's own hook.\n\
+       exec {cli} push-guard --hook {hook} \"$@\"\n"
+    )
+  }
 }
 
 /// `path` as one POSIX shell word: single-quoted, with each embedded single quote written `'\''`.
@@ -108,7 +127,7 @@ mod tests {
   }
 
   #[test]
-  fn a_repository_work_run_receives_the_wrapper_and_its_config_entry() {
+  fn a_repository_work_run_receives_the_wrappers_and_its_config_entry() {
     let home = tempfile::tempdir().unwrap();
     let mut env = Env::new();
     apply(&mut env, home.path(), &run("work", Some("/synthetic/repo")), 0).unwrap();
@@ -117,13 +136,21 @@ mod tests {
     assert_eq!(env[CONFIG_COUNT], "1");
     assert_eq!(env[&format!("{CONFIG_KEY_PREFIX}0")], HOOKS_PATH_KEY);
     assert_eq!(env[&format!("{CONFIG_VALUE_PREFIX}0")], hooks_dir.to_string_lossy());
-    let hook = hooks_dir.join(HOOK_NAME);
-    let metadata = fs::metadata(&hook).unwrap();
-    assert!(metadata.is_file());
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
-    let text = fs::read_to_string(&hook).unwrap();
-    assert!(text.contains("push-guard \"$@\""), "{text}");
-    assert!(text.contains("charliebot"), "{text}");
+    for hook in WRAPPER_HOOKS {
+      let path = hooks_dir.join(hook);
+      let metadata = fs::metadata(&path).unwrap();
+      assert!(metadata.is_file(), "{hook} is missing");
+      assert_eq!(metadata.permissions().mode() & 0o777, 0o755, "{hook} is not executable");
+      let text = fs::read_to_string(&path).unwrap();
+      assert!(text.contains("charliebot"), "{hook}: {text}");
+      assert!(text.contains("\"$@\""), "{hook}: {text}");
+      if hook == HOOK_NAME {
+        assert!(text.contains("push-guard \"$@\""), "{hook}: {text}");
+        assert!(!text.contains("--hook"), "{hook}: {text}");
+      } else {
+        assert!(text.contains(&format!("push-guard --hook {hook} \"$@\"")), "{hook}: {text}");
+      }
+    }
   }
 
   #[test]
@@ -158,18 +185,26 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let hooks_dir = root.path().join("hooks");
     let cli = Path::new("/synthetic/a b'c/charliebot");
-    write_hook(&hooks_dir, cli).unwrap();
-    let text = fs::read_to_string(hooks_dir.join(HOOK_NAME)).unwrap();
-    assert!(text.contains("exec '/synthetic/a b'\\''c/charliebot' push-guard \"$@\""), "{text}");
+    write_hooks(&hooks_dir, cli).unwrap();
+    for hook in WRAPPER_HOOKS {
+      let text = fs::read_to_string(hooks_dir.join(hook)).unwrap();
+      assert!(text.contains("exec '/synthetic/a b'\\''c/charliebot' push-guard"), "{hook}: {text}");
+    }
   }
 
   #[test]
-  fn writing_the_wrapper_twice_keeps_one_file() {
+  fn writing_the_wrappers_twice_keeps_the_same_files() {
     let root = tempfile::tempdir().unwrap();
     let hooks_dir = root.path().join("hooks");
-    let first = write_hook(&hooks_dir, Path::new("/synthetic/charliebot")).unwrap();
-    let second = write_hook(&hooks_dir, Path::new("/synthetic/charliebot")).unwrap();
-    assert_eq!(first, second);
-    assert_eq!(fs::read_dir(&hooks_dir).unwrap().count(), 1);
+    write_hooks(&hooks_dir, Path::new("/synthetic/charliebot")).unwrap();
+    let names = |dir: &Path| {
+      let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+      names.sort();
+      names
+    };
+    let first = names(&hooks_dir);
+    write_hooks(&hooks_dir, Path::new("/synthetic/charliebot")).unwrap();
+    assert_eq!(names(&hooks_dir), first);
+    assert_eq!(first.len(), WRAPPER_HOOKS.len());
   }
 }

@@ -1,9 +1,13 @@
-//! `push-guard`: the internal subcommand of the Git `pre-push` wrapper that a repository work run receives.
+//! `push-guard`: the internal subcommand of the Git hook wrappers that a repository work run receives.
 //!
-//! Git runs the wrapper with `<remote-name> <remote-url>` and one `<local-ref> <local-sha> <remote-ref> <remote-sha>`
-//! line per pushed ref on stdin. The guard identifies its run from `CHARLIEBOT_RUN_TOKEN`, refuses a push the work-run
-//! rule forbids, and otherwise runs the repository's own `pre-push` hook with the same arguments, stdin, output and
-//! exit code.
+//! Git runs the `pre-push` wrapper with `<remote-name> <remote-url>` and one `<local-ref> <local-sha> <remote-ref>
+//! <remote-sha>` line per pushed ref on stdin. The guard identifies its run from `CHARLIEBOT_RUN_TOKEN`, refuses a
+//! push the work-run rule forbids, and otherwise runs the repository's own `pre-push` hook with the same arguments,
+//! stdin, output and exit code.
+//!
+//! `push-guard --hook <name> [args...]` is the commit hooks' entry: `pre-commit` and `commit-msg` carry no push
+//! decision, so the entry runs the repository's own hook with Git's arguments, environment and stdio, and returns
+//! the hook's exit code.
 
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -16,10 +20,10 @@ use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_tasks::caller_identity;
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
-  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, HOOK_NAME, HOOKS_DIR, HOOKS_PATH_KEY,
+  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOK_NAME, HOOKS_DIR, HOOKS_PATH_KEY,
 };
 
-/// Run one `pre-push` hook invocation and exit with the code Git reads.
+/// Run one hook invocation and exit with the code Git reads.
 pub fn main(args: &[OsString]) {
   let code = match execute(args) {
     Ok(code) => code,
@@ -32,6 +36,9 @@ pub fn main(args: &[OsString]) {
 }
 
 fn execute(args: &[OsString]) -> anyhow::Result<i32> {
+  if args.first().is_some_and(|arg| arg == "--hook") {
+    return forward_entry(&args[1..]);
+  }
   let (remote_name, remote_url) = match args {
     [remote_name, remote_url] => {
       (remote_name.to_string_lossy().into_owned(), remote_url.to_string_lossy().into_owned())
@@ -43,9 +50,7 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   };
   let mut input = Vec::new();
   std::io::stdin().read_to_end(&mut input).map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
-  let home = explicit_charliebot_home()
-    .map_err(|error| anyhow::anyhow!("{error}"))?
-    .ok_or_else(|| anyhow::anyhow!("{CHARLIEBOT_HOME_ENV} is not set, so push-guard cannot read its run record"))?;
+  let home = charliebot_home()?;
   let token = std::env::var(RUN_TOKEN_ENV)
     .map_err(|_| anyhow::anyhow!("{RUN_TOKEN_ENV} is not set, so push-guard cannot identify its run"))?;
   let caller = caller_identity::verify(&home, &token)?;
@@ -57,15 +62,31 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   forward(&home, &remote_name, &remote_url, &input)
 }
 
+/// `push-guard --hook <name> [args...]`: forward Git's call to the repository's own commit hook.
+fn forward_entry(args: &[OsString]) -> anyhow::Result<i32> {
+  let Some((name, hook_args)) = args.split_first() else {
+    eprintln!("usage: push-guard --hook <hook-name> [args...]");
+    return Ok(2);
+  };
+  let name = name.to_string_lossy().into_owned();
+  if !FORWARD_HOOKS.contains(&name.as_str()) {
+    anyhow::bail!("push-guard --hook forwards only {}, not {name:?}", FORWARD_HOOKS.join(", "));
+  }
+  forward_hook(&charliebot_home()?, &name, hook_args)
+}
+
+/// The profile home `push-guard` needs to locate its wrapper hooks and its run record.
+fn charliebot_home() -> anyhow::Result<PathBuf> {
+  explicit_charliebot_home()
+    .map_err(|error| anyhow::anyhow!("{error}"))?
+    .ok_or_else(|| anyhow::anyhow!("{CHARLIEBOT_HOME_ENV} is not set, so push-guard cannot find its run data"))
+}
+
 /// Run the repository's own `pre-push` hook, or pass when it has none, and return the hook's exit code.
 fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> anyhow::Result<i32> {
-  let Some(hook) = original_hook()? else {
+  let Some(hook) = forward_target(home, HOOK_NAME)? else {
     return Ok(0);
   };
-  let wrapper = home.join(HOOKS_DIR).join(HOOK_NAME);
-  if is_wrapper(&hook, &wrapper)? {
-    return Ok(0);
-  }
   let mut stdin = tempfile::tempfile().map_err(|error| anyhow::anyhow!("opening the hook input buffer: {error}"))?;
   stdin.write_all(input).map_err(|error| anyhow::anyhow!("buffering the hook input: {error}"))?;
   stdin.seek(SeekFrom::Start(0)).map_err(|error| anyhow::anyhow!("rewinding the hook input: {error}"))?;
@@ -76,8 +97,32 @@ fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> an
   Ok(status.code().unwrap_or(1))
 }
 
-/// The repository's own `pre-push` hook: its configured `core.hooksPath`, or the common Git directory's `hooks`.
-fn original_hook() -> anyhow::Result<Option<PathBuf>> {
+/// Run the repository's own commit hook `hook_name` with Git's `args`, or pass when it has none, and return the
+/// hook's exit code. The hook inherits the wrapper's stdin, stdout and stderr unchanged.
+fn forward_hook(home: &Path, hook_name: &str, args: &[OsString]) -> anyhow::Result<i32> {
+  let Some(hook) = forward_target(home, hook_name)? else {
+    return Ok(0);
+  };
+  let mut command = Command::new(&hook);
+  command.args(args);
+  strip_wrapper_entry(&mut command, home)?;
+  let status = command.status().map_err(|error| anyhow::anyhow!("running {}: {error}", hook.display()))?;
+  Ok(status.code().unwrap_or(1))
+}
+
+/// The repository's own `<hook_name>` hook when it is not the wrapper itself, or `None` to pass.
+fn forward_target(home: &Path, hook_name: &str) -> anyhow::Result<Option<PathBuf>> {
+  let Some(hook) = original_hook(hook_name)? else {
+    return Ok(None);
+  };
+  if is_wrapper(&hook, &home.join(HOOKS_DIR).join(hook_name))? {
+    return Ok(None);
+  }
+  Ok(Some(hook))
+}
+
+/// The repository's own `<hook_name>` hook: its configured `core.hooksPath`, or the common Git directory's `hooks`.
+fn original_hook(hook_name: &str) -> anyhow::Result<Option<PathBuf>> {
   let configured = local_config(HOOKS_PATH_KEY)?;
   let hooks_dir = match configured.as_deref() {
     Some(value) if !value.is_empty() => {
@@ -86,7 +131,7 @@ fn original_hook() -> anyhow::Result<Option<PathBuf>> {
     }
     _ => git_common_dir()?.join("hooks"),
   };
-  let hook = hooks_dir.join(HOOK_NAME);
+  let hook = hooks_dir.join(hook_name);
   Ok(paths::is_executable(&hook).then_some(hook))
 }
 

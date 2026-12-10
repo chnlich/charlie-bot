@@ -9,7 +9,7 @@ use charliebot_core::text_repr;
 use serde::Serialize;
 use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
-use std::io;
+use std::io::{self, Write};
 
 /// The fast rendering of `value`: compact separators, members in insertion order, raw UTF-8.
 ///
@@ -34,7 +34,7 @@ struct OrjsonFormatter;
 impl JsonFormatter for OrjsonFormatter {
   fn write_f64<W>(&mut self, writer: &mut W, value: f64) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     writer.write_all(orjson_float(value).as_bytes())
   }

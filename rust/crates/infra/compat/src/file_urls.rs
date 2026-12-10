@@ -1,7 +1,7 @@
 //! The host-file links the scanner accepts.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, Metadata};
 use std::io;
 use std::net::Ipv6Addr;
 use std::ops::Range;
@@ -511,7 +511,7 @@ fn scan_candidate(candidate: &Candidate, context: Option<&ScanContext>) -> io::R
 
 /// The `stat` behind the path checks. A path with an embedded NUL byte names no file,
 /// and neither do the errors that mean the path cannot name a file (ENOENT, ENOTDIR, EBADF and ELOOP).
-fn stat_path(path: &Path) -> io::Result<Option<fs::Metadata>> {
+fn stat_path(path: &Path) -> io::Result<Option<Metadata>> {
   if path.as_os_str().as_bytes().contains(&0) {
     return Ok(None);
   }

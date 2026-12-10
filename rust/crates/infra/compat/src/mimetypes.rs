@@ -6,6 +6,7 @@
 //! then looks the remaining extension up lowercased.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::mimetypes_table;
 
@@ -32,7 +33,7 @@ impl MimeTypes {
     let mut database = MimeTypes::builtin();
     for file in KNOWN_FILES {
       // A missing or unreadable file is skipped.
-      if std::path::Path::new(file).is_file()
+      if Path::new(file).is_file()
         && let Ok(bytes) = std::fs::read(file)
       {
         database.read_mime_types(&String::from_utf8_lossy(&bytes));

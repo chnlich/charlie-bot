@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::proc_identity::{
-  CMDLINE_FIELD, PROC_ROOT, list_process_dirs, parse_stat_fields, process_dir, read_cmdline, read_process_executable,
-  read_stat_text,
+  CMDLINE_FIELD, PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, process_dir, read_cmdline,
+  read_process_executable, read_stat_text,
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
@@ -801,7 +801,7 @@ fn read_process_scan() -> anyhow::Result<ProcessScan> {
 /// The outcome of a failed `/proc/<pid>/<field>` read: a vanished process is gone, a refused field is the caller's
 /// to skip, and any other failure is an error.
 fn field_read_failure(pid: u32, field: &str, error: std::io::Error) -> anyhow::Result<ProcessRead> {
-  if renderer_owner::is_missing_process_error(&error) {
+  if is_process_gone(&error) {
     Ok(ProcessRead::Gone)
   } else if error.kind() == ErrorKind::PermissionDenied {
     Ok(ProcessRead::Refused)
@@ -848,7 +848,7 @@ fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
       // A non-dumpable process, such as a Chrome crashpad handler, refuses this read to a non-root reader. Its argv
       // then decides its role.
       Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
-      Err(error) if renderer_owner::is_missing_process_error(&error) => return Ok(ProcessRead::Gone),
+      Err(error) if is_process_gone(&error) => return Ok(ProcessRead::Gone),
       Err(error) => return Err(error).with_context(|| format!("could not read /proc/{pid}/exe")),
     }
   } else {

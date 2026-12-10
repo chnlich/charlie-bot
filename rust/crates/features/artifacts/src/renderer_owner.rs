@@ -1,11 +1,11 @@
 //! The process that owns each headless renderer browser. A renderer's user-data directory is named for its owner's pid
 //! and start tick, so the startup orphan sweep ends a renderer only when that owner process is gone.
 
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_core::proc_identity::{PidStatError, ProcessStat, try_read_pid_stat};
+use charliebot_core::proc_identity::{PidStatError, ProcessStat, is_process_gone, try_read_pid_stat};
 
 /// The user-data directory prefix of every renderer browser. The owner's pid and start tick follow it, then the random
 /// suffix that `tempfile` adds.
@@ -52,7 +52,7 @@ pub(crate) fn is_gone(owner: &RendererOwner) -> anyhow::Result<bool> {
 fn owner_is_gone_per_read(owner: &RendererOwner, read: Result<ProcessStat, PidStatError>) -> anyhow::Result<bool> {
   match read {
     Ok(stat) => Ok(stat.pid_start != owner.pid_start || matches!(stat.state.as_str(), "Z" | "X")),
-    Err(PidStatError::Unreadable(error)) if is_missing_process_error(&error) => Ok(true),
+    Err(PidStatError::Unreadable(error)) if is_process_gone(&error) => Ok(true),
     Err(PidStatError::Unreadable(error)) if error.kind() == ErrorKind::PermissionDenied => {
       tracing::info!(pid = owner.pid, "headless_renderer_owner_unreadable_left_alone");
       Ok(false)
@@ -61,13 +61,9 @@ fn owner_is_gone_per_read(owner: &RendererOwner, read: Result<ProcessStat, PidSt
   }
 }
 
-/// Whether a `/proc` read failed because the process has ended.
-pub(crate) fn is_missing_process_error(error: &io::Error) -> bool {
-  error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
-}
-
 #[cfg(test)]
 mod tests {
+  use std::io;
   use std::process::Command;
   use std::thread;
   use std::time::{Duration, Instant};

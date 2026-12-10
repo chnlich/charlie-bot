@@ -10,7 +10,9 @@ use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use charliebot_core::proc_identity::{PROC_ROOT, list_process_dirs, parse_stat_fields, read_stat_text};
+use charliebot_core::proc_identity::{
+  PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, read_stat_text,
+};
 
 pub const SUPERVISOR_ARG: &str = "--host-auth-readback-supervisor";
 pub const ROUTE_ERROR_PREFIX: &str = "\0host-auth-readback-route-error: ";
@@ -67,7 +69,7 @@ fn children_of(parent: u32) -> io::Result<Vec<(u32, bool)>> {
     let (pid, _) = entry?;
     let stat = match read_stat_text(pid) {
       Ok(stat) => stat,
-      Err(error) if is_gone(&error) => continue,
+      Err(error) if is_process_gone(&error) => continue,
       Err(error) => return Err(error),
     };
     let fields =
@@ -135,18 +137,11 @@ fn descendants(root: u32) -> io::Result<Vec<u32>> {
   Ok(found)
 }
 
-/// Whether a read of a `/proc/<pid>` entry failed because the process is gone. The entry is missing once the process is
-/// reaped, and procfs answers ESRCH to a read of an entry whose task exited after the open. Every other error is a
-/// failure for the caller.
-fn is_gone(error: &io::Error) -> bool {
-  error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
-}
-
 /// The parent of `pid` from `/proc/<pid>/stat`, or `None` once the process is gone.
 fn parent_of(pid: u32) -> io::Result<Option<u32>> {
   let stat = match read_stat_text(pid) {
     Ok(stat) => stat,
-    Err(error) if is_gone(&error) => return Ok(None),
+    Err(error) if is_process_gone(&error) => return Ok(None),
     Err(error) => return Err(error),
   };
   let fields =
@@ -159,7 +154,7 @@ fn parent_of(pid: u32) -> io::Result<Option<u32>> {
 pub(crate) fn is_running(pid: u32) -> bool {
   match read_stat_text(pid) {
     Ok(stat) => parse_stat_fields(&stat).is_ok_and(|fields| fields.state != 'Z'),
-    Err(error) if is_gone(&error) => false,
+    Err(error) if is_process_gone(&error) => false,
     Err(error) => panic!("reading the stat of process {pid} failed: {error}"),
   }
 }
@@ -217,14 +212,5 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
       }
     }
-  }
-
-  #[test]
-  fn a_read_error_marks_a_process_gone_only_for_a_missing_entry_or_esrch() {
-    assert!(is_gone(&io::Error::from_raw_os_error(libc::ESRCH)), "ESRCH means the process exited");
-    assert!(is_gone(&io::Error::from(io::ErrorKind::NotFound)), "a missing entry means the process was reaped");
-    assert!(!is_gone(&io::Error::from_raw_os_error(libc::EACCES)), "a denied read is a failure");
-    assert!(!is_gone(&io::Error::from_raw_os_error(libc::EIO)), "an I/O error is a failure");
-    assert!(!is_gone(&io::Error::from(io::ErrorKind::PermissionDenied)), "a permission error is a failure");
   }
 }

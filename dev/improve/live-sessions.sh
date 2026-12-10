@@ -105,11 +105,13 @@ live_sessions_record() {
   printf '%s' "$content" > "$out" || return 1
 }
 
-# live_session_view_lines <body file>: print each View line of a PR body that may name a session, as written and
-# trimmed, in the order the body names them. A `/?` query may carry a percent-encoded `session` parameter, so the shared
-# resolver parses it; a marked line is always checked so the resolver can refuse one that names no session.
+# live_session_view_lines <body file>: print each View line of a PR body that may name a session, with its leading and
+# trailing space shed, in the order the body names them. The landing's parser sheds the same space, so an indented line
+# is checked here too. A `/?` query may carry a percent-encoded `session` parameter, so the shared resolver parses it;
+# a marked line is always checked so the resolver can refuse one that names no session.
 live_session_view_lines() {
-  sed -n -E -e '/^View \(not-found\):/p' -e '/^View:[[:space:]]*\/\?/p' -- "$1" | sed 's/[[:space:]]*$//'
+  sed -n -E -e '/^[[:space:]]*View \(not-found\):/p' -e '/^[[:space:]]*View:[[:space:]]*\/\?/p' -- "$1" \
+    | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
 }
 
 # live_sessions_web_change <changed paths file> <base rev> <head rev>: exit 0 and print `web` when a changed path alters

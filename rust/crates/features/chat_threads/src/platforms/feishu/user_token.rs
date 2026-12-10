@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::request::{self, Request, RequestArgs};
+use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs, Response};
 use charliebot_cli_common::urlencode::urlencode;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config;
@@ -18,6 +18,7 @@ use charliebot_core::oauth::{
   REFRESH_TOKEN_GRANT,
 };
 use charliebot_core::paths;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::platforms::feishu::client::BASE_URL;
@@ -83,7 +84,7 @@ pub(crate) fn execute_request(home: &Path, args: &RequestArgs, endpoints: &Endpo
   let request = args.prepare()?;
   let credentials = load(home)?;
   let access = required(&credentials, "user_access_token", home)?;
-  let client = request::HttpClient::new()?;
+  let client = HttpClient::new()?;
   let response = client.send(&request.clone().bearer(&access), &[access.as_str()])?;
   if token_expired(response.status, &response.body) {
     let refreshed = refresh(home, &credentials, endpoints, &client)?;
@@ -95,7 +96,7 @@ pub(crate) fn execute_request(home: &Path, args: &RequestArgs, endpoints: &Endpo
 }
 
 /// A 2xx body without an error code. Every other answer is an HTTP-style failure with exit 1.
-fn finish(response: request::Response, redactions: &[&str]) -> Result<Vec<u8>, CliExit> {
+fn finish(response: Response, redactions: &[&str]) -> Result<Vec<u8>, CliExit> {
   if !(200..300).contains(&response.status) {
     return Err(request::http_failure(response.status, &response.body, redactions));
   }
@@ -124,7 +125,7 @@ fn refresh(
   home: &Path,
   credentials: &Credentials,
   endpoints: &Endpoints,
-  client: &request::HttpClient,
+  client: &HttpClient,
 ) -> Result<Refreshed, CliExit> {
   let app_id = required(credentials, "app_id", home)?;
   let app_secret = required(credentials, "app_secret", home)?;
@@ -132,7 +133,7 @@ fn refresh(
   let app_token = app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], client)?;
   let redactions = [app_secret.as_str(), current_refresh.as_str(), app_token.as_str()];
   let body = json!({(GRANT_TYPE_FIELD): REFRESH_TOKEN_GRANT, (REFRESH_TOKEN_FIELD): current_refresh}).to_string();
-  let request = Request::new(reqwest::Method::POST, &endpoints.refresh_url)
+  let request = Request::new(Method::POST, &endpoints.refresh_url)
     .header(CONTENT_TYPE, APPLICATION_JSON)
     .bearer(&app_token)
     .body(body.into_bytes());
@@ -148,23 +149,17 @@ fn app_access_token(
   app_secret: &str,
   endpoints: &Endpoints,
   redactions: &[&str],
-  client: &request::HttpClient,
+  client: &HttpClient,
 ) -> Result<String, CliExit> {
   let body = json!({"app_id": app_id, "app_secret": app_secret}).to_string();
-  let request = Request::new(reqwest::Method::POST, &endpoints.app_token_url)
-    .header(CONTENT_TYPE, APPLICATION_JSON)
-    .body(body.into_bytes());
+  let request =
+    Request::new(Method::POST, &endpoints.app_token_url).header(CONTENT_TYPE, APPLICATION_JSON).body(body.into_bytes());
   let payload = open_json(&request, "Feishu app token", redactions, client)?;
   string_field(&payload, "app_access_token", "Feishu app token")
 }
 
 /// One token endpoint's JSON answer. A non-2xx status or a nonzero `code` is an exit-1 failure.
-fn open_json(
-  request: &Request,
-  operation: &str,
-  redactions: &[&str],
-  client: &request::HttpClient,
-) -> Result<Value, CliExit> {
+fn open_json(request: &Request, operation: &str, redactions: &[&str], client: &HttpClient) -> Result<Value, CliExit> {
   let response = client.send(request, redactions)?;
   if !(200..300).contains(&response.status) {
     return Err(request::http_failure(response.status, &response.body, redactions));
@@ -219,11 +214,11 @@ pub(crate) fn exchange_code(home: &Path, code: &str, endpoints: &Endpoints) -> R
   let credentials = load(home)?;
   let app_id = required(&credentials, "app_id", home)?;
   let app_secret = required(&credentials, "app_secret", home)?;
-  let client = request::HttpClient::new()?;
+  let client = HttpClient::new()?;
   let app_token = app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], &client)?;
   let redactions = [app_secret.as_str(), app_token.as_str(), code];
   let body = json!({(GRANT_TYPE_FIELD): AUTHORIZATION_CODE_GRANT, "code": code}).to_string();
-  let request = Request::new(reqwest::Method::POST, &endpoints.exchange_url)
+  let request = Request::new(Method::POST, &endpoints.exchange_url)
     .header(CONTENT_TYPE, APPLICATION_JSON)
     .bearer(&app_token)
     .body(body.into_bytes());

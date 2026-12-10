@@ -27,7 +27,9 @@
 //
 // pointerClick presses an element with real pointer input (Input.dispatchMouseEvent, or a touch tap for a touch
 // window). Before it presses, it runs the same test at the element's centre, and a cover fails the press with the
-// covering element named, as Playwright's actionability check does.
+// covering element named, as Playwright's actionability check does. pointerClickEl presses the element that a JS
+// expression names, for a control that no selector singles out. A page view may carry frameOrigin, the top-left corner
+// of the iframe that holds its document; a press then lands at that corner plus the element's place in the frame.
 // ---------------------------------------------------------------------------
 
 // The native and ARIA controls, and anything made focusable.
@@ -159,24 +161,56 @@ function locateInPage(selector, describe) {
   return {x, y};
 }
 
-// Presses the first element that `selector` names, with real pointer input at its centre. The press is refused, and
-// the covering element named, when the element at that centre is not the element or its descendant.
-async function pointerClick(page, selector, {touch = false} = {}) {
+// The comment UI rebuilds its tray and its trigger on animation frames, and a hover can show the trigger, so the page
+// settles before each measurement. A press measures the element once before the hover and once after it, and the
+// second measurement is the one it presses.
+const SETTLE_MS = 60;
+const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+
+// Measures the first element that `selector` names, scrolling it into view when needed. It returns the centre in the
+// top page's coordinates. The measurement is refused, and the covering element named, when the element at that centre
+// is not the element or its descendant.
+async function measureCentre(page, selector) {
   const spot = await page.evaluate(`(${locateInPage})(${JSON.stringify(selector)}, (${describeEl}))`);
   if (spot.error) throw new Error(`pointerClick ${selector}: ${spot.error}`);
   if (spot.covered) {
     throw new Error(`pointerClick ${selector}: the element at its centre (${Math.round(spot.x)}, ` +
       `${Math.round(spot.y)}) is covered by ${spot.covered}`);
   }
-  const {x, y} = spot;
+  const origin = page.frameOrigin ? await page.frameOrigin() : {x: 0, y: 0};
+  return {x: origin.x + spot.x, y: origin.y + spot.y};
+}
+
+// Presses the first element that `selector` names, with real pointer input at its centre. A mouse press first moves
+// the pointer onto the element, as a user's does, and the press lands where the element is after that move.
+async function pointerClick(page, selector, {touch = false} = {}) {
+  await settle();
+  let {x, y} = await measureCentre(page, selector);
   if (touch) {
     await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
     await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
     return;
   }
   await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+  await settle();
+  ({x, y} = await measureCentre(page, selector));
   await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
   await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
+}
+
+// Presses the element that `expression` evaluates to, with pointerClick. The expression is one JavaScript expression
+// that yields the element. The element takes a test attribute and the attribute leaves the element it held before, so
+// the selector names one element at a time.
+async function pointerClickEl(page, expression, options) {
+  const marked = await page.evaluate(`(() => {
+    const el = (${expression});
+    if (!el) return false;
+    document.querySelectorAll('[data-test-press]').forEach((node) => node.removeAttribute('data-test-press'));
+    el.setAttribute('data-test-press', '');
+    return true;
+  })()`);
+  if (!marked) throw new Error(`pointerClickEl: ${expression} names no element`);
+  await pointerClick(page, '[data-test-press]', options);
 }
 
 module.exports = {
@@ -187,4 +221,5 @@ module.exports = {
   hitTestControls,
   assertControlsReceivePointer,
   pointerClick,
+  pointerClickEl,
 };

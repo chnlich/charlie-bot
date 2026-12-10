@@ -22,6 +22,10 @@
 //   option pick receives pointer input at each scroll position, in the drafts state and with the editor open; page
 //   content that the expanded bottom sheet covers is exempt by the rule in web/tests/lib/hit_test.js.
 //
+// Every click in this suite is real pointer input (pointerClick and pointerClickEl in web/tests/lib/hit_test.js): a
+// press on a comment-UI control, and a press on page text that opens a comment. A press at a control's centre is
+// refused when another element covers that centre. Setting a text box's value is not a click, so it stays a script.
+//
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // CHARLIEBOT_COVER_PAGE names the plan page the cover checks open, in place of the template.
 // CHARLIEBOT_COVER_SHOTS names a file prefix: the cover checks save screenshots as <prefix>_<width>px_<state>_<label>.png.
@@ -36,7 +40,13 @@ const test = require('node:test');
 
 const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
-const {EXPANDED_SHEET, assertControlsReceivePointer, hitTestControls, pointerClick} = require('./lib/hit_test');
+const {
+  EXPANDED_SHEET,
+  assertControlsReceivePointer,
+  hitTestControls,
+  pointerClick,
+  pointerClickEl,
+} = require('./lib/hit_test');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -69,6 +79,11 @@ const FRAME_WAIT_MS = 100;
 // The page's open questions that have option buttons, in page order.
 const PICKABLE_FORKS = '(() => Array.from(document.querySelectorAll(".fork"))' +
   '.filter((fork) => fork.querySelector(".__cbc-pick")))()';
+// The first option button of the page's first open question.
+const FIRST_PICK = `${PICKABLE_FORKS}[0].querySelector(".__cbc-pick")`;
+// The page paragraphs that a press on the text opens a comment on: body text outside the forks and the comment layers.
+const PAGE_PARAGRAPHS = '(Array.from(document.querySelectorAll("p")).filter((p) =>' +
+  ' !p.closest(".fork, .__cbc-ui") && p.textContent.trim().length > 40 && p.getClientRects().length > 0))';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -158,11 +173,18 @@ async function openPage(cdp, url, viewport, ready) {
   return page;
 }
 
-// The page as a check sees it when it sits in the plan panel: each expression runs in the panel iframe's document.
+// The page as a check sees it when it sits in the plan panel: each expression runs in the panel iframe's document, with
+// the frame's own viewport size, and a press lands at the frame's content box in the top page (frameOrigin).
 function inPanelFrame(page) {
   return {
     evaluate: (expression) => page.evaluate(
-      `((document) => (${expression}))(document.getElementById("panel").contentDocument)`),
+      '((frame) => ((document, innerWidth, innerHeight) => (' + expression + '))(frame.contentDocument, ' +
+      'frame.contentWindow.innerWidth, frame.contentWindow.innerHeight))(document.getElementById("panel"))'),
+    send: page.send.bind(page),
+    // The content box starts inside the iframe's border, so the origin is the border box's corner plus the border.
+    frameOrigin: () => page.evaluate('(() => { const frame = document.getElementById("panel");' +
+      ' const r = frame.getBoundingClientRect();' +
+      ' return {x: r.left + frame.clientLeft, y: r.top + frame.clientTop}; })()'),
   };
 }
 
@@ -300,44 +322,43 @@ function withTwoQuestionPage(check, options = {}) {
   return withExtraQuestion(SECOND_QUESTION, check, options);
 }
 
+// Writes a comment on the page paragraph at `index`, with real pointer input: a press on the text opens the composer,
+// the text goes into its box, and a press on Add puts the comment in the tray.
+async function commentOnParagraph(page, index, text) {
+  await pointerClickEl(page, `${PAGE_PARAGRAPHS}[${index}]`);
+  await page.evaluate(`document.querySelector('.__cbc-popover textarea').value = ${JSON.stringify(text)}`);
+  await pointerClick(page, '.__cbc-add');
+}
+
 // Picks the first option of each of the two open questions, then writes one comment on a paragraph. Returns what
 // the tray shows: its count of trays and Send buttons, and its header.
-const TWO_PICKS_AND_A_COMMENT = `(() => {
-  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
-    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
-  const forks = Array.from(document.querySelectorAll('.fork')).filter((fork) => fork.querySelector('.__cbc-pick'));
-  forks[0].querySelector('.__cbc-pick').click();
-  forks[1].querySelector('.__cbc-pick').click();
-  paragraphs[0].click();
-  document.querySelector('.__cbc-popover textarea').value = 'Check the tray against the page text.';
-  document.querySelector('.__cbc-add').click();
-  return {
+async function pickTwoAndComment(page) {
+  await pointerClickEl(page, `${PICKABLE_FORKS}[0].querySelector(".__cbc-pick")`);
+  await pointerClickEl(page, `${PICKABLE_FORKS}[1].querySelector(".__cbc-pick")`);
+  await commentOnParagraph(page, 0, 'Check the tray against the page text.');
+  return page.evaluate(`({
     trays: document.querySelectorAll('.__cbc-tray').length,
     sends: document.querySelectorAll('.__cbc-tray-send').length,
     header: document.querySelector('.__cbc-tray-header').textContent,
-  };
-})()`;
+  })`);
+}
 
-const PICK_AND_OVERSIZED_COMMENT = `(() => {
-  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
-    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
-  document.querySelector('.__cbc-pick').click();
-  paragraphs[0].click();
-  document.querySelector('.__cbc-popover textarea').value = 'é'.repeat(32768);
-  document.querySelector('.__cbc-add').click();
-})()`;
+async function pickAndOversizedComment(page) {
+  await pointerClickEl(page, FIRST_PICK);
+  await commentOnParagraph(page, 0, 'é'.repeat(32768));
+}
 
 test('two picks and a comment share one tray and one Send, which posts one message to the comment target', async () => {
   await withTwoQuestionPage(async (page, sent) => {
     const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
-    const shown = await page.evaluate(TWO_PICKS_AND_A_COMMENT);
+    const shown = await pickTwoAndComment(page);
     // The entries are placed on the next animation frame, so the count waits for it.
     await sleep(FRAME_WAIT_MS);
     assert.deepEqual([shown.trays, shown.sends], [1, 1], 'one tray and one Send');
     assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-tray-item").length'), 3,
       'the tray holds two picks and one comment');
     assert.match(shown.header, /^Pending \(3\)/);
-    await page.evaluate('document.querySelector(".__cbc-tray-send").click()');
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'one message for the page');
@@ -359,14 +380,12 @@ const TRAY_STATUS_IS_ERROR = 'document.querySelector(".__cbc-tray-status")' +
   '.classList.contains("__cbc-tray-status-error")';
 const TRAY_ITEMS = 'document.querySelectorAll(".__cbc-tray-item").length';
 const SEND_DISABLED = 'document.querySelector(".__cbc-tray-send").disabled';
-const CLICK_SEND = 'document.querySelector(".__cbc-tray-send").click()';
-const ONE_PICK = `${PICKABLE_FORKS}[0].querySelector(".__cbc-pick").click()`;
 
 test('one Send click posts once at once, and a later pagehide adds no second post', async () => {
   await withTwoQuestionPage(async (page, sent) => {
-    await page.evaluate(TWO_PICKS_AND_A_COMMENT);
+    await pickTwoAndComment(page);
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     // No five-second window: the request leaves the page immediately.
     await sleep(300);
     assert.equal(sent.length, 1, 'the click posts at once, with no timer between click and POST');
@@ -380,14 +399,13 @@ test('one Send click posts once at once, and a later pagehide adds no second pos
 // there must send, and the tray must show the result, so Send never goes dark without a reason.
 test('a pick on a question whose answer is written in its rec line sends, and the tray shows the result', async () => {
   await withExtraQuestion(OLDER_FORM_QUESTION, async (page, sent) => {
-    await page.evaluate(`(() => { const forks = ${PICKABLE_FORKS};` +
-      ' forks[forks.length - 1].querySelector(".__cbc-pick").click(); })()');
+    await pointerClickEl(page, `${PICKABLE_FORKS}.at(-1).querySelector(".__cbc-pick")`);
     await sleep(FRAME_WAIT_MS);
     assert.equal(await page.evaluate(TRAY_ITEMS), 1);
     assert.equal(await page.evaluate(TRAY_STATUS_SHOWN), false, 'a ready Send shows no status');
     assert.equal(await page.evaluate(SEND_DISABLED), false);
 
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'one message');
@@ -406,8 +424,8 @@ test('a pick on a question whose answer is written in its rec line sends, and th
 
 test('a send the server refuses keeps the entries pending and reports the reason in the tray', async () => {
   await withTwoQuestionPage(async (page, sent) => {
-    await page.evaluate(TWO_PICKS_AND_A_COMMENT);
-    await page.evaluate(CLICK_SEND);
+    await pickTwoAndComment(page);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'the post was made');
@@ -420,8 +438,8 @@ test('a send the server refuses keeps the entries pending and reports the reason
 
 test('a message the server admits but cannot launch leaves the list and reports the reason in the tray', async () => {
   await withTwoQuestionPage(async (page, sent) => {
-    await page.evaluate(TWO_PICKS_AND_A_COMMENT);
-    await page.evaluate(CLICK_SEND);
+    await pickTwoAndComment(page);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1);
@@ -434,9 +452,8 @@ test('a message the server admits but cannot launch leaves the list and reports 
 test('Send with nothing pending is disabled and the tray says what to do', async () => {
   await withTwoQuestionPage(async (page) => {
     // The first option of the first question, picked and then taken back: the list is empty again.
-    const pick = `${PICKABLE_FORKS}[0].querySelector(".__cbc-pick").click()`;
-    await page.evaluate(pick);
-    await page.evaluate(pick);
+    await pointerClickEl(page, FIRST_PICK);
+    await pointerClickEl(page, FIRST_PICK);
     await sleep(FRAME_WAIT_MS);
 
     assert.equal(await page.evaluate(TRAY_ITEMS), 0);
@@ -454,7 +471,6 @@ const TRAY_HEIGHT_RATIO = '(() => { const r = document.querySelector(".__cbc-tra
 const PICK_ROW_DISPLAY = 'getComputedStyle(document.querySelector(".__cbc-tray-picks")).display';
 const TRAY_HEADER_TEXT = 'document.querySelector(".__cbc-tray-header").textContent';
 const TRAY_SEND_TEXT = 'document.querySelector(".__cbc-tray-send").textContent';
-const CLICK_EXPAND = 'document.querySelector(".__cbc-tray-expand").click()';
 
 for (const {label, viewport} of [
   {label: '839x800 at scale 1.875', viewport: {width: 839, height: 800, scale: 1.875}},
@@ -462,7 +478,7 @@ for (const {label, viewport} of [
 ]) {
   test(`the pending tray folds to one line and expands on tap at ${label}`, async () => {
     await withTwoQuestionPage(async (page) => {
-      await page.evaluate(TWO_PICKS_AND_A_COMMENT);
+      await pickTwoAndComment(page);
       await sleep(FRAME_WAIT_MS);
 
       assert.equal(await page.evaluate(TRAY_MODE), 'collapsed', 'the bottom sheet starts folded to one line');
@@ -473,12 +489,12 @@ for (const {label, viewport} of [
       assert.ok((await page.evaluate(TRAY_HEADER_TEXT)).includes('Viewing session'),
         'the one line names the target session');
 
-      await page.evaluate(CLICK_EXPAND);
+      await pointerClick(page, '.__cbc-tray-expand');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(TRAY_MODE), 'expanded', 'the Show list control opens the list');
       assert.equal(await page.evaluate(TRAY_ITEMS), 3, 'the expanded list keeps every card');
 
-      await page.evaluate(CLICK_EXPAND);
+      await pointerClick(page, '.__cbc-tray-expand');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(TRAY_MODE), 'collapsed', 'Hide list folds it again');
     }, {viewport});
@@ -488,7 +504,7 @@ for (const {label, viewport} of [
 test('with every question picked neither the no-pick line nor Rest as recommended shows, at either width', async () => {
   for (const viewport of [{width: 1536, height: 900, scale: 1}, {width: 390, height: 844, scale: 1}]) {
     await withTwoQuestionPage(async (page) => {
-      await page.evaluate(TWO_PICKS_AND_A_COMMENT);
+      await pickTwoAndComment(page);
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(PICK_ROW_DISPLAY), 'none',
         'the pick row with its Rest as recommended button is hidden');
@@ -523,9 +539,9 @@ test('the header names the target session by its readable name with nothing pend
 
 test('an oversized batch posts as one normal request', async () => {
   await withTwoQuestionPage(async (page, sent) => {
-    await page.evaluate(PICK_AND_OVERSIZED_COMMENT);
+    await pickAndOversizedComment(page);
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'the send posts the whole batch');
@@ -539,10 +555,12 @@ test('an oversized batch posts as one normal request', async () => {
 test('Rest as recommended picks only the questions that have no pick', async () => {
   await withTwoQuestionPage(async (page, sent) => {
     // The first question's second option is not its recommendation, so Rest must leave this pick alone.
-    await page.evaluate(`${PICKABLE_FORKS}[0].querySelectorAll(".__cbc-pick")[1].click()`);
+    await pointerClickEl(page, `${PICKABLE_FORKS}[0].querySelectorAll(".__cbc-pick")[1]`);
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate('Array.from(document.querySelectorAll(".__cbc-tray-action"))' +
-      '.find((button) => button.textContent.includes("Rest as recommended")).click()');
+    // Rest as recommended is in the list, which a bottom sheet folds to one line: the list opens first, as a user does.
+    if ((await page.evaluate(TRAY_MODE)) === 'collapsed') await pointerClick(page, '.__cbc-tray-expand');
+    await pointerClickEl(page, 'Array.from(document.querySelectorAll(".__cbc-tray-action"))' +
+      '.find((button) => button.textContent.includes("Rest as recommended"))');
     await sleep(FRAME_WAIT_MS);
 
     assert.equal(await page.evaluate(TRAY_ITEMS), 2, 'the earlier pick and the one Rest added');
@@ -587,9 +605,9 @@ for (const genre of NAQ_GENRES) {
 test('a not-a-question pick sends its question and the full recommendation line as one answer', async () => {
   await withPlanPage(async (page, sent) => {
     const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
-    await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+    await pointerClick(page, '.__cbc-pick-naq');
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'one message for the page');
@@ -608,24 +626,24 @@ test('the not-a-question pick is mutually exclusive with an option pick and togg
       const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
       const comment = 'document.querySelector(".__cbc-tray-item-comment").textContent';
       const naqPressed = 'document.querySelector(".__cbc-pick-naq").getAttribute("aria-pressed")';
-      await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+      await pointerClick(page, '.__cbc-pick-naq');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(TRAY_ITEMS), 1);
       assert.equal(await page.evaluate(comment), `${NAQ_PREFIX}${recommendedOptionOf(fixture).text}`);
       assert.equal(await page.evaluate(naqPressed), 'true');
 
-      await page.evaluate('document.querySelectorAll(".__cbc-picks button")[0].click()');
+      await pointerClickEl(page, 'document.querySelectorAll(".__cbc-picks button")[0]');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(TRAY_ITEMS), 1, 'the option pick replaces the not-a-question pick');
       assert.equal(await page.evaluate(comment), fixture[0].options[0].text);
       assert.equal(await page.evaluate(naqPressed), 'false');
 
-      await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+      await pointerClick(page, '.__cbc-pick-naq');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(comment), `${NAQ_PREFIX}${recommendedOptionOf(fixture).text}`);
       assert.equal(await page.evaluate(naqPressed), 'true');
 
-      await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+      await pointerClick(page, '.__cbc-pick-naq');
       await sleep(FRAME_WAIT_MS);
       assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the second click takes the pick back');
     });
@@ -650,10 +668,10 @@ const HIGH_CONSEQUENCE_QUESTION = `    <section class="plan-section">
 
 test('a not-a-question pick on a high-consequence recommendation carries the full recommendation text', async () => {
   await withExtraQuestion(HIGH_CONSEQUENCE_QUESTION, async (page, sent) => {
-    await page.evaluate(`(() => { const buttons = document.querySelectorAll(".__cbc-pick-naq");` +
-      ' buttons[buttons.length - 1].click(); })()');
+    await pointerClickEl(page, '(() => { const buttons = document.querySelectorAll(".__cbc-pick-naq");' +
+      ' return buttons[buttons.length - 1]; })()');
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'one message for the page');
@@ -666,9 +684,9 @@ test('a not-a-question pick on a high-consequence recommendation carries the ful
 
 test('a send from a page opened on its own reaches its archived session and the tray reports the send', async () => {
   await withPlanPage(async (page, sent) => {
-    await page.evaluate(ONE_PICK);
+    await pointerClickEl(page, FIRST_PICK);
     await sleep(FRAME_WAIT_MS);
-    await page.evaluate(CLICK_SEND);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.equal(sent.length, 1, 'one message is posted');
@@ -681,14 +699,16 @@ test('a send from a page opened on its own reaches its archived session and the 
 
 test('picks and a comment from a page in the plan panel reach the session the app shows, not the page owner', async () => {
   await withTwoQuestionPage(async (page, sent) => {
-    await page.evaluate(TWO_PICKS_AND_A_COMMENT);
-    await page.evaluate('document.querySelector(".__cbc-tray-send").click()');
+    await pickTwoAndComment(page);
+    await pointerClick(page, '.__cbc-tray-send');
     await sleep(SEND_WAIT_MS);
 
     assert.deepEqual(sent.map((entry) => entry.session), [LIVE], 'one message, to the session the app shows');
   }, {url: PANEL_PATH, ready: PANEL_READY, inFrame: true});
 });
 
+// The tray is the side rail from this width up; below it the tray is the bottom sheet, which folds to one line.
+const SIDE_RAIL_MIN_WIDTH = 900;
 // The widths and the scroll positions of the cover checks. The shots name the three positions a reader meets.
 const COVER_WIDTHS = [1570, 1280, 390];
 const COVER_VIEWPORT_HEIGHT = 800;
@@ -704,37 +724,30 @@ const SCROLL_TO_NOT_A_QUESTION = `(() => {
   return button.getAttribute('aria-pressed');
 })()`;
 
-const ADD_SCREENSHOT_COMMENT = `(() => {
-  const paragraph = Array.from(document.querySelectorAll('p')).find((node) =>
-    !node.closest('.fork, .__cbc-ui') && node.textContent.trim().length > 40 && node.getClientRects().length > 0);
-  paragraph.click();
-  const textarea = document.querySelector('.__cbc-popover textarea');
-  textarea.value = 'The selected recommendation is ready to send with this note.';
-  document.querySelector('.__cbc-add').click();
-  document.querySelector('.__cbc-pick-naq').closest('.fork').scrollIntoView({block: 'center'});
-  return document.querySelector('.__cbc-tray-send').disabled;
-})()`;
+// The first paragraph's comment is written, the pick row's not-a-question button is scrolled into view, and Send's
+// disabled state is returned.
+async function addScreenshotComment(page) {
+  await commentOnParagraph(page, 0, 'The selected recommendation is ready to send with this note.');
+  return page.evaluate(`(() => {
+    document.querySelector('.__cbc-pick-naq').closest('.fork').scrollIntoView({block: 'center'});
+    return document.querySelector('.__cbc-tray-send').disabled;
+  })()`);
+}
 
 // One pick and one pending comment, typed into the composer and sent to the tray, then the trigger shown by a hover.
-const PICK_AND_COMMENT = `(() => {
-  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
-    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
-  document.querySelector('.__cbc-pick').click();
-  paragraphs[0].click();
-  document.querySelector('.__cbc-popover textarea').value = 'Check the tray against the page text.';
-  document.querySelector('.__cbc-add').click();
-  paragraphs[2].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
-  return {pickLabel: document.querySelector('.__cbc-tray-picks-label').textContent,
-    trigger: document.querySelector('.__cbc-trigger').style.display};
-})()`;
+async function pickAndComment(page) {
+  await pointerClick(page, '.__cbc-pick');
+  await commentOnParagraph(page, 0, 'Check the tray against the page text.');
+  await page.evaluate(`${PAGE_PARAGRAPHS}[2].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))`);
+  return page.evaluate(`({pickLabel: document.querySelector('.__cbc-tray-picks-label').textContent,
+    trigger: document.querySelector('.__cbc-trigger').style.display})`);
+}
 
-// The composer open on a block, as a click on page text opens it.
-const OPEN_COMPOSER = `(() => {
-  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
-    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
-  paragraphs[4].click();
-  return document.querySelector('.__cbc-popover') !== null;
-})()`;
+// The composer open on a block, as a press on page text opens it.
+async function openComposer(page) {
+  await pointerClickEl(page, `${PAGE_PARAGRAPHS}[4]`);
+  return page.evaluate('document.querySelector(".__cbc-popover") !== null');
+}
 
 // Runs in the page. It reads the page's floating controls and its content boxes from the layout the browser computed,
 // clips each content box to the part of the page a reader sees, and reports each control box that covers a content
@@ -848,7 +861,7 @@ async function coverFindings(page, width, state) {
 for (const width of COVER_WIDTHS) {
   test(`with a pick and a pending comment open, no floating control covers page content at ${width}px`, async () => {
     await withPlanPage(async (page) => {
-      const state = await page.evaluate(PICK_AND_COMMENT);
+      const state = await pickAndComment(page);
       // The tray's cards are built on the next animation frame, so the count waits for it.
       await sleep(100);
       const pending = await page.evaluate('document.querySelectorAll(".__cbc-tray-item").length');
@@ -856,7 +869,15 @@ for (const width of COVER_WIDTHS) {
       assert.equal(pending, 2, 'one pick and one comment are pending');
       assert.equal(state.trigger, 'flex', 'the comment trigger shows over the hovered block');
       const findings = await coverFindings(page, width, 'tray');
-      assert.equal(await page.evaluate(OPEN_COMPOSER), true, 'the composer opens');
+      if (width >= SIDE_RAIL_MIN_WIDTH) {
+        // The card follows its paragraph, and the scan to the page's end moved it out of the column, so the paragraph
+        // comes back into view first. The card column sits under the rail's dock, so the press must reach the card.
+        await page.evaluate(`${PAGE_PARAGRAPHS}[0].scrollIntoView({block: 'center'})`);
+        await sleep(FRAME_WAIT_MS);
+        await pointerClick(page, '.__cbc-gutter .__cbc-tray-edit-btn');
+        assert.equal(await page.evaluate('document.activeElement.tagName'), 'TEXTAREA', 'Edit opens the card editor');
+      }
+      assert.equal(await openComposer(page), true, 'the composer opens');
       findings.push(...await coverFindings(page, width, 'composer'));
       assert.deepEqual(findings, []);
     }, {viewport: {width, height: COVER_VIEWPORT_HEIGHT}, source: COVER_PAGE_PATH});
@@ -866,7 +887,8 @@ for (const width of COVER_WIDTHS) {
 if (TASK_A_SHOTS_PREFIX) {
   for (const viewport of TASK_A_VIEWPORTS) {
     test(`Task A screenshot evidence at ${viewport.width}x${viewport.height}`, async () => {
-      assert.notEqual(COVER_PAGE_PATH, TEMPLATE_PATH, 'Task A evidence uses the approved real plan page');
+      assert.notEqual(fs.realpathSync(COVER_PAGE_PATH), fs.realpathSync(TEMPLATE_PATH),
+        'Task A evidence uses the approved real plan page');
       await withPlanPage(async (page) => {
         assert.equal(await page.evaluate(SCROLL_TO_NOT_A_QUESTION), 'false', 'the recommendation starts unselected');
         await sleep(60);
@@ -874,7 +896,7 @@ if (TASK_A_SHOTS_PREFIX) {
         assertCoverClear(unselectedReport, 'unselected state');
         await saveTaskAShot(page, viewport, 'unselected');
 
-        await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+        await pointerClick(page, '.__cbc-pick-naq');
         await sleep(FRAME_WAIT_MS);
         assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").getAttribute("aria-pressed")'),
           'true', 'the not-a-question recommendation is selected');
@@ -885,14 +907,14 @@ if (TASK_A_SHOTS_PREFIX) {
         assertCoverClear(selectedReport, 'selected state');
         await saveTaskAShot(page, viewport, 'selected');
 
-        assert.equal(await page.evaluate(ADD_SCREENSHOT_COMMENT), false, 'Send is ready with the pick and comment');
+        assert.equal(await addScreenshotComment(page), false, 'Send is ready with the pick and comment');
         await sleep(FRAME_WAIT_MS);
         assert.equal(await page.evaluate(TRAY_ITEMS), 2, 'the ready tray contains the pick and comment');
         const readyReport = await page.evaluate(`(${coverProbe})()`);
         assertCoverClear(readyReport, 'ready-to-send state');
         await saveTaskAShot(page, viewport, 'ready-to-send');
 
-        await page.evaluate(CLICK_SEND);
+        await pointerClick(page, '.__cbc-tray-send');
         await sleep(SEND_WAIT_MS);
         assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the send delivers the pick and the comment');
         assert.match(await page.evaluate(TRAY_STATUS), /^Sent 2 to /);
@@ -904,11 +926,11 @@ if (TASK_A_SHOTS_PREFIX) {
       }, {viewport, source: COVER_PAGE_PATH});
 
       await withPlanPage(async (page, sent) => {
-        await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
+        await pointerClick(page, '.__cbc-pick-naq');
         await sleep(FRAME_WAIT_MS);
         assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").getAttribute("aria-pressed")'),
           'true', 'the not-a-question pick is selected before the archived send');
-        await page.evaluate(CLICK_SEND);
+        await pointerClick(page, '.__cbc-tray-send');
         await sleep(SEND_WAIT_MS);
         assert.equal(sent.length, 1, 'the send posts to the archived session');
         assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the sent pick leaves the tray');
@@ -937,8 +959,6 @@ if (TASK_A_SHOTS_PREFIX) {
 // page, with two probes under the sheet's first card.
 // ---------------------------------------------------------------------------
 const HIT_TEST_SIZES = require('../../dev/window-sizes.json');
-// The tray is the side rail from this width up; below it the tray is the bottom sheet, which folds to one line.
-const HIT_SIDE_RAIL_MIN_WIDTH = 900;
 const HIT_FIRST = 'first draft comment';
 const HIT_SECOND = 'second draft comment';
 
@@ -1057,7 +1077,7 @@ for (const size of HIT_TEST_SIZES) {
   test(`every comment-UI control and option pick receives pointer input at ${label}`, async () => {
     await withPlanPage(async (page) => {
       const touch = Boolean(size.touch);
-      const side = size.width >= HIT_SIDE_RAIL_MIN_WIDTH;
+      const side = size.width >= SIDE_RAIL_MIN_WIDTH;
       assert.equal(await page.evaluate(HIT_MARK_ANCHORS), true, 'the template has three long body paragraphs');
       await addPointerComment(page, 'A', HIT_FIRST, touch);
       await addPointerComment(page, 'B', HIT_SECOND, touch);

@@ -31,12 +31,11 @@ use charliebot_registry::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 use time::OffsetDateTime;
-use walkdir::WalkDir;
 
 use super::login_dirs;
 use super::time_stamps::{to_utc_datetime, unix_seconds};
+use crate::shared::usage_io;
 
-pub const POOL_DOMAIN: &str = "pool";
 pub const WARNING_UTILIZATION: f64 = usage::WARNING_UTILIZATION;
 pub const GUARD_REFUSAL_MARKER: &str = "refusing to overwrite newer transcript";
 pub const PROBE_TAIL_BYTES: u64 = 16 * 1024;
@@ -505,16 +504,8 @@ fn refusal_detail(src: &Path, dst: &Path) -> anyhow::Result<String> {
 }
 
 fn walk_files(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let mut files = Vec::new();
-  for entry in WalkDir::new(root).follow_links(false) {
-    let entry = entry.with_context(|| format!("reading sidecar {}", root.display()))?;
-    if entry.depth() == 0 || entry.path().is_dir() {
-      continue;
-    }
-    if entry.path().is_file() {
-      files.push(entry.into_path());
-    }
-  }
+  let mut files = usage_io::walk_files(root, |entry| entry.path().is_file())
+    .with_context(|| format!("reading sidecar {}", root.display()))?;
   files.sort();
   Ok(files)
 }

@@ -1,16 +1,18 @@
 //! The gemini command and child environment.
 
+use crate::shared::ndjson::NdjsonTranslator;
 use std::path::Path;
 
-use charliebot_registry::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
+use charliebot_registry::backend::{Env, LaunchArgs, Translate, TransportKind};
 
 use super::translate::GeminiTranslator;
+use crate::shared::cli_driver::CliDriver;
 use charliebot_agents::cli_base::{framed_prompt, strip_google_api_keys};
 
 /// Gemini appends this short query to the prompt text it reads from stdin.
 const STDIN_PROMPT_QUERY: &str = "Follow the task prompt supplied on stdin.";
 
-/// The `gemini` stream-json backend of one launch.
+/// The `gemini` stream-json command of one launch, run through `CliBackend`.
 pub struct GeminiBackend {
   gemini_bin: String,
   model: String,
@@ -53,21 +55,13 @@ impl GeminiBackend {
   }
 }
 
-impl AgentBackend for GeminiBackend {
-  fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
-    None
-  }
-
-  fn prepare_transport(&mut self, _log_dir: &Path) -> anyhow::Result<()> {
-    Ok(())
-  }
-
-  fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
+impl CliDriver for GeminiBackend {
+  fn command(&self, _prompt: &str, _transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
     Ok(self.argv())
   }
 
   /// The environment with the Google API keys stripped, so the CLI bills through its OAuth login.
-  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
+  fn child_env(&self, env: Env) -> anyhow::Result<Env> {
     Ok(strip_google_api_keys(&env))
   }
 
@@ -76,7 +70,7 @@ impl AgentBackend for GeminiBackend {
   }
 
   fn translator(&self) -> Box<dyn Translate> {
-    Box::new(GeminiTranslator::new())
+    Box::new(NdjsonTranslator(GeminiTranslator::new()))
   }
 
   fn transport(&self) -> TransportKind {
@@ -117,7 +111,7 @@ mod tests {
     ];
     assert_eq!(backend.argv(), expected);
     assert_eq!(
-      AgentBackend::stdin_prompt(&backend, "Hello").as_deref(),
+      CliDriver::stdin_prompt(&backend, "Hello").as_deref(),
       Some("<system-instructions>\nUse concise answers.\n</system-instructions>\n\nHello")
     );
   }
@@ -127,12 +121,12 @@ mod tests {
     const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
     let prompt = "\u{fc}".repeat(100 * 1024);
     let backend = backend(LaunchArgs::default());
-    let argv = AgentBackend::build_command(&backend, &prompt).unwrap();
+    let argv = CliDriver::command(&backend, &prompt, None).unwrap();
     assert_eq!(argv[3], "-p");
     assert_eq!(argv[4], STDIN_PROMPT_QUERY);
     assert!(argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{argv:?}");
     assert!(argv.iter().all(|argument| !argument.contains(&prompt)), "{argv:?}");
-    assert_eq!(AgentBackend::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
+    assert_eq!(CliDriver::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
   }
 
   /// A 200 KiB prompt reaches the launcher stub unchanged on stdin, and no argv element exceeds 128 KiB.
@@ -153,8 +147,8 @@ mod tests {
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     let backend = GeminiBackend::from_launch(stub.display().to_string(), "gemini-test-model", LaunchArgs::default());
     let prompt = "\u{fc}".repeat(100 * 1024);
-    let argv = AgentBackend::build_command(&backend, &prompt).unwrap();
-    let stdin_prompt = AgentBackend::stdin_prompt(&backend, &prompt).unwrap();
+    let argv = CliDriver::command(&backend, &prompt, None).unwrap();
+    let stdin_prompt = CliDriver::stdin_prompt(&backend, &prompt).unwrap();
     let mut child = Command::new(&argv[0])
       .args(&argv[1..])
       .env("ARGV_CAPTURE", &argv_file)
@@ -174,13 +168,13 @@ mod tests {
   }
 
   #[test]
-  fn prepare_env_strips_both_google_keys_and_keeps_the_rest() {
+  fn child_env_strips_both_google_keys_and_keeps_the_rest() {
     let env = Env::from([
       ("PATH".to_string(), "/usr/bin".to_string()),
       ("GEMINI_API_KEY".to_string(), "gemini-key".to_string()),
       ("GOOGLE_API_KEY".to_string(), "google-key".to_string()),
     ]);
-    let prepared = backend(LaunchArgs::default()).prepare_env(env).unwrap();
+    let prepared = CliDriver::child_env(&backend(LaunchArgs::default()), env).unwrap();
     assert_eq!(prepared, Env::from([("PATH".to_string(), "/usr/bin".to_string())]));
   }
 }

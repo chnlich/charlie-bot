@@ -24,10 +24,6 @@ pub struct CodexOptions {
 }
 
 /// The validation of one backend option's codex fields at config load (`register_option_model`).
-pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  parse(fields).map(|_| ())
-}
-
 /// The codex fields parsed from one option's mapping. A key that is not a codex field fails.
 pub fn parse(fields: &Mapping) -> Result<CodexOptions, String> {
   option_model::validate_field_names(fields, SCHEMA, backend_types::CODEX, UnknownOptionFieldStyle::Unknown)?;
@@ -70,8 +66,8 @@ mod tests {
 
   #[test]
   fn refuses_unknown_keys_and_non_positive_limits() {
-    assert!(option_model(&mapping("effort: high")).unwrap_err().contains("unknown codex option field"));
-    assert!(option_model(&mapping("model_auto_compact_token_limit: 0")).is_err());
-    assert!(option_model(&mapping("model_reasoning_effort: 5")).is_err());
+    assert!(parse(&mapping("effort: high")).unwrap_err().contains("unknown codex option field"));
+    assert!(parse(&mapping("model_auto_compact_token_limit: 0")).is_err());
+    assert!(parse(&mapping("model_reasoning_effort: 5")).is_err());
   }
 }

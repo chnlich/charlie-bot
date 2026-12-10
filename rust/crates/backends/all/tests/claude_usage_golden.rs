@@ -16,10 +16,14 @@ use charliebot_backends::drivers::claude_code::{ClaudeHost, usage_sweep};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_registry::Registry;
-use charliebot_registry::usage::{RecordKind, SessionFacts, SourceSweep, SweepScope, UsageRecord, UsageSourceImpl};
+use charliebot_registry::usage::{SessionFacts, SourceSweep, SweepScope, UsageSourceImpl};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+
+#[path = "support/usage_record.rs"]
+mod usage_record;
+use usage_record::record_json;
 
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/claude_usage_golden.json");
 
@@ -71,26 +75,6 @@ fn golden_reference(mode: &str, data: &Value) -> Value {
 fn quota_http() -> QuotaHttp {
   let client = http_client::client(&Settings::default()).unwrap();
   QuotaHttp::with_endpoints(client, usage_quota::USAGE_URL, usage_quota::TOKEN_REFRESH_URL)
-}
-
-fn record_json(record: &UsageRecord) -> Value {
-  json!({
-    "record_id": record.record_id,
-    "kind": match record.kind {
-      RecordKind::Native => "native",
-      RecordKind::Fallback => "fallback",
-    },
-    "source": record.source,
-    "model": record.model,
-    "account": record.account,
-    "ts": record.ts,
-    "in_fresh": record.in_fresh,
-    "cache_write": record.cache_write,
-    "cache_read": record.cache_read,
-    "output": record.output,
-    "in_unsplit": record.in_unsplit,
-    "sessions": record.sessions,
-  })
 }
 
 fn transcript_text(lines: &[&str]) -> String {

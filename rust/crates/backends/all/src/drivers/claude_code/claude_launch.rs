@@ -299,10 +299,8 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
 #[cfg(test)]
 mod tests {
   use super::review_non_text_read_rules;
-  use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+  use crate::drivers::claude_code::test_support::default_backend;
   use charliebot_registry::backend::LaunchArgs;
-
-  use crate::drivers::claude_code::ClaudeCodeBackend;
 
   #[test]
   fn review_rules_deny_each_image_and_pdf_extension_in_both_cases() {
@@ -329,21 +327,10 @@ mod tests {
   /// The launch command of a review run on a backend whose option sets `enable_review_image_reads` to this value.
   fn review_launch_command(enable_review_image_reads: bool) -> Vec<String> {
     let launch = LaunchArgs {
-      extra_flags: Vec::new(),
-      buffer_limit: None,
-      instructions_content: None,
-      instructions_file: None,
-      resume_session_id: None,
-      log_dir: None,
       cgroup_session_id: Some("review-session".to_string()),
-      remote_launch: None,
       backend_kwargs: serde_json::json!({"run_id": "review-run", "run_kind": "review"}).as_object().unwrap().clone(),
-      manager_turn: false,
+      ..Default::default()
     };
-    ClaudeCodeBackend::from_launch(None, None, false, false, None, launch, SessionCgroupConfig::disabled())
-      .unwrap()
-      .with_enable_review_image_reads(enable_review_image_reads)
-      .build_command("prompt")
-      .unwrap()
+    default_backend(launch).with_enable_review_image_reads(enable_review_image_reads).build_command("prompt").unwrap()
   }
 }

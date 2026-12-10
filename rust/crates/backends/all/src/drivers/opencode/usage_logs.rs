@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 use super::sqlite::open_read_only;
 use super::usage_quota::{OpenCodeQuotaAccount, OpenCodeQuotaState};
 use super::usage_sweep;
+use crate::shared::quota::PanelAccount;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
 pub const USAGE_SOURCE: &str = "opencode";
@@ -40,13 +41,13 @@ static TOKENS_KEY: LazyLock<Regex> =
 pub struct OpencodeLogs {
   db: PathBuf,
   proc_root: PathBuf,
-  quota: Arc<OpenCodeQuotaAccount>,
+  quota: Arc<PanelAccount<OpenCodeQuotaAccount>>,
 }
 
 impl OpencodeLogs {
   /// A source over `db`, with its shared quota account. `proc_root` is the process directory the sweep counts live writers in.
   pub fn new(db: PathBuf, proc_root: PathBuf, quota_state: Arc<OpenCodeQuotaState>) -> Self {
-    let quota = Arc::new(OpenCodeQuotaAccount::new(db.clone(), quota_state));
+    let quota = Arc::new(PanelAccount(OpenCodeQuotaAccount::new(db.clone(), quota_state)));
     Self { db, proc_root, quota }
   }
 }

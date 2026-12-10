@@ -59,28 +59,16 @@ mod tests {
 
   use super::*;
   use crate::shared::accounts::SingleLoginProvider;
+  use crate::shared::test_support::at;
+  use crate::shared::test_support::backend_option;
   use charliebot_core::config::{BackendOption, PoolBilling};
   use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_core::utc_datetime::UtcDateTime;
   use charliebot_registry::account_usage::{AccountProvider, ProviderAccount};
 
   const GO_MODEL: &str = "opencode-go/kimi-k2";
 
   fn option(id: &str, model: &str, billing: Option<PoolBilling>) -> BackendOption {
-    BackendOption {
-      id: id.to_string(),
-      label: id.to_string(),
-      model: model.to_string(),
-      prompt_overlay: None,
-      billing,
-      backend_type: OpenCodeLogin::PROVIDER_ID.to_string(),
-      type_fields: Default::default(),
-      visible: true,
-    }
-  }
-
-  fn at(text: &str) -> UtcDateTime {
-    UtcDateTime::parse(text).unwrap()
+    backend_option(id, OpenCodeLogin::PROVIDER_ID, model, billing)
   }
 
   /// A provider whose state holds one successful usage response, sampled at 08:00 on 2026-11-07. Its rolling window

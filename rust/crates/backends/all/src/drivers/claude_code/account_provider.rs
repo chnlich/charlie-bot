@@ -207,6 +207,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::shared::test_support::at;
 
   /// Loads a config with `options` as its `backends.options` entries and `accounts_yaml` as its `accounts:` section.
   fn load(options: &str, accounts_yaml: &str) -> Result<CharlieBotConfig, ConfigError> {
@@ -232,10 +233,6 @@ mod tests {
   fn provider() -> (ClaudeAccounts, Arc<ClaudeAccountState>) {
     let state = Arc::new(ClaudeAccountState::new());
     (ClaudeAccounts::new(Arc::clone(&state)), state)
-  }
-
-  fn at(text: &str) -> UtcDateTime {
-    UtcDateTime::parse(text).unwrap()
   }
 
   fn accounts_yaml(main_dir: &Path, ext_dir: &Path) -> String {

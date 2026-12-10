@@ -1,15 +1,13 @@
 //! OpenCode Go's quota account and the shared state its Auto member readings use.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
-use anyhow::{Context, anyhow, bail};
-use charliebot_compat::http_client::{self, Policy};
+use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, WEEKLY_WINDOW_MINUTES,
+  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -18,22 +16,14 @@ use serde_json::{Map, Value, json};
 use tokio::task;
 
 use crate::drivers::opencode::sqlite::open_read_only;
+use crate::shared::quota::{CachedQuotaState, QuotaRound, send_usage, usage_client};
 
 const PROVIDER: &str = "opencode";
 const PROVIDER_LABEL: &str = "OpenCode Go";
 const USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 
-/// The state shared by the OpenCode panel account and its Auto member reader.
-#[derive(Default)]
-pub struct OpenCodeQuotaState {
-  current: Mutex<QuotaState>,
-}
-
-#[derive(Default)]
-struct QuotaState {
-  last_error: String,
-  reading: Option<Map<String, Value>>,
-}
+/// The state shared by the OpenCode panel account and its Auto member reader: the last usage response.
+pub type OpenCodeQuotaState = CachedQuotaState<Option<Map<String, Value>>>;
 
 /// The read-only credential and usage reader for OpenCode Go.
 pub struct OpenCodeQuotaAccount {
@@ -52,7 +42,7 @@ impl OpenCodeQuotaAccount {
   /// later absence logs again.
   fn credential_store_missing(&self) -> Option<Map<String, Value>> {
     let note = "no credential store";
-    let mut state = self.state.current.lock().expect("the OpenCode quota state is not poisoned");
+    let mut state = self.state.lock();
     if state.last_error != note {
       let reason = format!("the OpenCode credential store {} does not exist", self.db.display());
       tracing::error!(provider = PROVIDER, account = DEFAULT_ACCOUNT_LABEL, error = %reason, "{}", POLL_ERROR_EVENT);
@@ -61,7 +51,7 @@ impl OpenCodeQuotaAccount {
     None
   }
 
-  async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
+  async fn read_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
     if !self.db.try_exists().context("checking the OpenCode credential store")? {
       return Ok(self.credential_store_missing());
     }
@@ -69,18 +59,8 @@ impl OpenCodeQuotaAccount {
     let access = task::spawn_blocking(move || read_access_token(&db))
       .await
       .context("the OpenCode credential read task failed")??;
-    let client = http_client::client_with(Policy::Reqwest { follow_redirects: true })
-      .context("building the OpenCode Go usage HTTP client")?;
-    let response = client
-      .get(USAGE_URL)
-      .timeout(Duration::from_secs(30))
-      .bearer_auth(access)
-      .send()
-      .await
-      .map_err(|_| anyhow!("OpenCode Go usage request failed"))?;
-    if !response.status().is_success() {
-      bail!("OpenCode Go usage returned HTTP {}", response.status());
-    }
+    let client = usage_client("OpenCode Go usage")?;
+    let response = send_usage(client.get(USAGE_URL).bearer_auth(access), "OpenCode Go usage").await?;
     let data: Value = response.json().await.map_err(|_| anyhow!("OpenCode Go response was not JSON"))?;
     let entry = parse_usage(&data, UtcDateTime::now())?;
     self.state.install_reading(entry.clone());
@@ -88,28 +68,19 @@ impl OpenCodeQuotaAccount {
   }
 }
 
-impl QuotaAccount for OpenCodeQuotaAccount {
-  fn provider(&self) -> &str {
-    PROVIDER
-  }
-
-  fn provider_label(&self) -> &str {
-    PROVIDER_LABEL
-  }
-
-  fn label(&self) -> &str {
-    DEFAULT_ACCOUNT_LABEL
-  }
+impl QuotaRound for OpenCodeQuotaAccount {
+  const PROVIDER: &'static str = PROVIDER;
+  const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
 
   fn last_error(&self) -> String {
-    self.state.current.lock().expect("the OpenCode quota state is not poisoned").last_error.clone()
+    self.state.last_error()
   }
 
-  fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>> {
+  fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
     Box::pin(async move {
-      let result = self.fetch_round().await;
+      let result = self.read_round().await;
       if let Err(error) = &result {
-        self.state.current.lock().expect("the OpenCode quota state is not poisoned").last_error = format!("{error:#}");
+        self.state.lock().last_error = format!("{error:#}");
       }
       result
     })
@@ -119,7 +90,7 @@ impl QuotaAccount for OpenCodeQuotaAccount {
 impl OpenCodeQuotaState {
   /// Store a successful usage response and clear the last error, as a fetch round does.
   pub(crate) fn install_reading(&self, entry: Map<String, Value>) {
-    let mut current = self.current.lock().expect("the OpenCode quota state is not poisoned");
+    let mut current = self.lock();
     current.reading = Some(entry);
     current.last_error.clear();
   }
@@ -139,7 +110,7 @@ pub(crate) fn plan_windows(
   if !draws_on_go_plan(option) {
     return Ok(None);
   }
-  let current = state.current.lock().expect("the OpenCode quota state is not poisoned");
+  let current = state.lock();
   let Some(entry) = current.reading.as_ref() else { return Ok(None) };
   let sampled = entry
     .get(PANEL_FETCHED_AT)
@@ -214,7 +185,10 @@ fn parse_usage(data: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<Stri
 mod tests {
   use serde_json::json;
 
+  use charliebot_registry::usage::QuotaAccount;
+
   use super::*;
+  use crate::shared::quota::PanelAccount;
 
   #[test]
   fn parses_the_official_usage_shape_and_keeps_month_length_unspecified() {
@@ -241,7 +215,7 @@ mod tests {
   async fn a_missing_credential_store_is_reported_once_with_its_reason_and_not_created() {
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("opencode/data/opencode/opencode.db");
-    let account = OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default()));
+    let account = PanelAccount(OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default())));
     let events = charliebot_core::test_support::RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(events.clone()));
     let reports = |events: &charliebot_core::test_support::RecordedEvents| {
@@ -258,7 +232,7 @@ mod tests {
     assert!(logged[0]["error"].contains(&format!("{} does not exist", db.display())), "the one report names the path");
     assert!(!root.path().join("opencode").exists(), "the missing store is not created");
     // A successful read clears the reason, so the next absence is a new outage and is reported again.
-    account.state.current.lock().unwrap().last_error.clear();
+    account.0.state.lock().last_error.clear();
     assert!(account.fetch().await.unwrap().is_none());
     assert_eq!(reports(&events), 2);
   }

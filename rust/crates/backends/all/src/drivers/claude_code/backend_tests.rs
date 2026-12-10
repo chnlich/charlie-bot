@@ -1,4 +1,5 @@
 use super::*;
+use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{inherited_env, recorded_env, recorded_lines, stage_fake_claude};
 use charliebot_core::event_types::SKILL_TOOL;
 
@@ -65,19 +66,12 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
     true,
     None,
     LaunchArgs {
-      extra_flags: Vec::new(),
-      buffer_limit: None,
-      instructions_content: None,
-      instructions_file: None,
-      resume_session_id: None,
-      log_dir: None,
       cgroup_session_id: Some("manager-session".to_string()),
-      remote_launch: None,
       backend_kwargs: serde_json::json!({"run_kind": "manager_turn", "run_id": "manager-run", "can_delegate": true})
         .as_object()
         .unwrap()
         .clone(),
-      manager_turn: false,
+      ..Default::default()
     },
     SessionCgroupConfig::disabled(),
   )
@@ -218,19 +212,10 @@ fn worker_settings_name_the_run_in_the_compaction_context_hook_and_require_it() 
 
 #[test]
 fn manager_turn_settings_require_the_charliebot_session_id() {
-  let backend = ClaudeCodeBackend::from_launch(
-    None,
-    None,
-    false,
-    false,
-    None,
-    LaunchArgs {
-      backend_kwargs: serde_json::json!({"run_kind": "manager_turn"}).as_object().unwrap().clone(),
-      ..Default::default()
-    },
-    SessionCgroupConfig::disabled(),
-  )
-  .unwrap();
+  let backend = default_backend(LaunchArgs {
+    backend_kwargs: serde_json::json!({"run_kind": "manager_turn"}).as_object().unwrap().clone(),
+    ..Default::default()
+  });
   let error = backend.build_command("hi").unwrap_err();
   assert!(format!("{error:#}").contains("require a CharlieBot session id"), "{error:#}");
 }
@@ -325,16 +310,7 @@ async fn one_shot_text_spawns_claude_without_the_gateway_variables() {
   }
   base_env.insert("CLAUDE_CODE_EXTRA_BODY".to_string(), "inherited-gateway-value".to_string());
   base_env.insert("UNRELATED_INHERITED_VAR".to_string(), "kept".to_string());
-  let mut backend = ClaudeCodeBackend::from_launch(
-    Some("claude-haiku-5-5".to_string()),
-    None,
-    false,
-    false,
-    None,
-    LaunchArgs::default(),
-    zero_limits(),
-  )
-  .unwrap();
+  let mut backend = haiku_backend(None);
 
   assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
 
@@ -355,16 +331,7 @@ async fn one_shot_text_runs_on_the_entry_account_dir() {
   let root = tempfile::tempdir().unwrap();
   let (bin, _argv, env_file) = stage_fake_claude(root.path());
   let base_env = inherited_env(&bin);
-  let mut backend = ClaudeCodeBackend::from_launch(
-    Some("claude-haiku-5-5".to_string()),
-    None,
-    false,
-    false,
-    Some("/synthetic/account-dir".to_string()),
-    LaunchArgs::default(),
-    zero_limits(),
-  )
-  .unwrap();
+  let mut backend = haiku_backend(Some("/synthetic/account-dir".to_string()));
 
   assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
   assert_eq!(recorded_env(&env_file)["CLAUDE_CONFIG_DIR"], "/synthetic/account-dir");
@@ -379,16 +346,7 @@ async fn one_shot_text_sends_a_200_kib_prompt_on_stdin_and_the_system_prompt_by_
   let root = tempfile::tempdir().unwrap();
   let (bin, argv, _env_file) = stage_fake_claude(root.path());
   let base_env = inherited_env(&bin);
-  let mut backend = ClaudeCodeBackend::from_launch(
-    Some("claude-haiku-5-5".to_string()),
-    None,
-    false,
-    false,
-    None,
-    LaunchArgs::default(),
-    zero_limits(),
-  )
-  .unwrap();
+  let mut backend = haiku_backend(None);
   let prompt = "\u{fc}".repeat(100 * 1024);
   let system = "\u{e9}".repeat(100 * 1024);
 
@@ -402,6 +360,20 @@ async fn one_shot_text_sends_a_200_kib_prompt_on_stdin_and_the_system_prompt_by_
 
 fn zero_limits() -> SessionCgroupConfig {
   SessionCgroupConfig::disabled()
+}
+
+/// The haiku-model backend of the default launch, in the Claude config directory `claude_config_dir`.
+fn haiku_backend(claude_config_dir: Option<String>) -> ClaudeCodeBackend {
+  ClaudeCodeBackend::from_launch(
+    Some("claude-haiku-5-5".to_string()),
+    None,
+    false,
+    false,
+    claude_config_dir,
+    LaunchArgs::default(),
+    zero_limits(),
+  )
+  .unwrap()
 }
 
 #[test]
@@ -551,20 +523,11 @@ fn a_200_kib_system_prompt_is_read_from_a_file_and_no_argv_element_carries_it() 
 /// tool changes neither command.
 #[test]
 fn claude_code_commands_carry_the_headless_and_one_shot_tool_lists() {
-  let backend = ClaudeCodeBackend::from_launch(
-    None,
-    None,
-    false,
-    false,
-    None,
-    LaunchArgs {
-      cgroup_session_id: Some("worker-session".to_string()),
-      backend_kwargs: worker_run_kwargs(),
-      ..Default::default()
-    },
-    SessionCgroupConfig::disabled(),
-  )
-  .unwrap();
+  let backend = default_backend(LaunchArgs {
+    cgroup_session_id: Some("worker-session".to_string()),
+    backend_kwargs: worker_run_kwargs(),
+    ..Default::default()
+  });
   let worker_settings = format!(
     concat!(
       r#"{{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"disableBundledSkills":true,"hooks":{{{}"#,

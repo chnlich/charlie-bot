@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
+use charliebot_registry::backend::{BackendTraits, ResumeStyle};
 use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
@@ -16,6 +16,7 @@ use crate::drivers::codex::resolver;
 use crate::drivers::codex::rollout;
 use crate::drivers::codex::usage_logs::{CodexLogs, USAGE_SOURCE};
 use crate::shared::accounts::SingleLoginProvider;
+use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.codex";
@@ -28,42 +29,34 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(), RegistryError> {
-  registry.backend_type(BackendTypeRegistration {
-    type_name: backend_types::CODEX,
-    traits: BackendTraits {
-      resume: ResumeStyle::NativeId,
-      restart_reattach: true,
-      preassigned_session_id: false,
-      family_prefix: Some("codex"),
-      manual_compact: false,
-      compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
-      resume_reloads_instructions: true,
-    },
-    option_model: options::option_model,
-    factory: Arc::new(CodexFactory::new(host.clone())),
-    lifecycle: None,
-    translate_fallback: false,
-  })?;
-  registry.option_schema(backend_types::CODEX, options::SCHEMA)?;
   let sessions_dir = codex_home(host).join(rollout::CODEX_SESSIONS_DIR_NAME);
-  registry.account_provider(
-    backend_types::CODEX,
-    Arc::new(SingleLoginProvider::new(CodexLogin::new(sessions_dir.clone()))),
-  )?;
   let codex_home_dir = codex_home(host);
-  registry.usage_resolver(
-    backend_types::CODEX,
-    Arc::new(move |usage_host| resolver::usage_resolver(codex_home_dir.clone(), usage_host)),
-  )?;
-  registry.usage_source(UsageSource {
-    name: USAGE_SOURCE,
-    id_prefixes: &["codex-"],
-    run_logs_only: false,
-    native_input: NativeInput::Inclusive,
-    native_scope: NativeScope::PerRun,
-    native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(CodexLogs::new(codex_home(host)))),
-  })?;
-  registry.attribute_backend_type(backend_types::CODEX, USAGE_SOURCE)?;
-  Ok(())
+  register_type(
+    registry,
+    TypeRegistration {
+      type_name: backend_types::CODEX,
+      traits: BackendTraits {
+        restart_reattach: true,
+        family_prefix: Some("codex"),
+        compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
+        ..default_traits(ResumeStyle::NativeId)
+      },
+      option_model: |fields| options::parse(fields).map(|_| ()),
+      schema: options::SCHEMA,
+      factory: Arc::new(CodexFactory::new(host.clone())),
+      lifecycle: None,
+      translate_fallback: false,
+      account_provider: Some(Arc::new(SingleLoginProvider::new(CodexLogin::new(sessions_dir)))),
+      usage_resolver: Some(Arc::new(move |usage_host| resolver::usage_resolver(codex_home_dir.clone(), usage_host))),
+      usage: Usage::Own(UsageSource {
+        name: USAGE_SOURCE,
+        id_prefixes: &["codex-"],
+        run_logs_only: false,
+        native_input: NativeInput::Inclusive,
+        native_scope: NativeScope::PerRun,
+        native_cache_read: NativeCacheRead::CachedTokens,
+        implementation: Some(Arc::new(CodexLogs::new(codex_home(host)))),
+      }),
+    },
+  )
 }

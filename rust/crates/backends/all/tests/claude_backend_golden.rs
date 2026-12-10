@@ -3,54 +3,18 @@ use std::sync::Arc;
 
 use charliebot_agents::backend_types;
 use charliebot_backends::drivers::claude_code;
-use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, ServerConfig, TelegramConfig, UiConfig,
-};
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{Env, LaunchArgs};
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as YamlValue};
 
+mod common;
+
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/claude_backend_golden.json");
 
 fn main_module() -> CharlieBotConfig {
-  CharlieBotConfig {
-    charliebot_home: PathBuf::from("/synthetic/home"),
-    headless_chrome_bin: String::new(),
-    server: ServerConfig {
-      host: "127.0.0.1".to_string(),
-      port: 18498,
-      subprocess_buffer_limit_mb: 1024,
-      session_memory_max_mb: 0,
-      session_swap_max_mb: 0,
-      public_url: None,
-      session_tasks_max: 4096,
-      min_free_disk_gib: 10,
-      enable_session_cpu_weight: true,
-      enable_session_io_weight: true,
-      enable_local_work_guard: false,
-      enable_foreground_guard_alert: false,
-      enable_offline_shell: false,
-    },
-    paths: PathsConfig {
-      workspace_dirs: Vec::new(),
-      worktree_dir: "/synthetic/worktrees".to_string(),
-      scratch_dir: "/synthetic/scripts".to_string(),
-    },
-    backends: BackendsConfig {
-      routing: None,
-      options: Vec::new(),
-      pools: Vec::new(),
-      calls: charliebot_core::config::CallsConfig::default(),
-    },
-    ui: UiConfig { home_services: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
-    github: Default::default(),
-    linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
-    sections: charliebot_core::config::Sections::default(),
-  }
+  common::main_module(18498)
 }
 
 fn cases() -> Vec<Value> {

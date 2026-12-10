@@ -10,13 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use charliebot_agents::backend_pool::{BackendPool, insert_owners};
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME};
-use charliebot_registry::backend::Env;
+use charliebot_registry::backend::{Env, LaunchArgs};
 use charliebot_registry::{Registry, RegistryError, StartupState};
 
+use crate::drivers::claude_code::ClaudeCodeBackend;
 use crate::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use crate::drivers::claude_code::entry::register_with_state;
 use crate::drivers::claude_code::usage_quota::QuotaHttp;
@@ -25,6 +27,11 @@ use crate::drivers::claude_code::{ClaudeHost, PACKAGE, register_with_host, usage
 pub fn synthetic_host() -> ClaudeHost {
   let home = PathBuf::from("/synthetic/home");
   ClaudeHost { claude_config_dir: home.join(CLAUDE_CONFIG_DIR_NAME), home }
+}
+
+/// The claude backend of `launch` with no model or effort, the default flags and no session cgroup.
+pub fn default_backend(launch: LaunchArgs) -> ClaudeCodeBackend {
+  ClaudeCodeBackend::from_launch(None, None, false, false, None, launch, SessionCgroupConfig::disabled()).unwrap()
 }
 
 /// A cached HTTP client for quota tests that do not send requests through its production endpoints.

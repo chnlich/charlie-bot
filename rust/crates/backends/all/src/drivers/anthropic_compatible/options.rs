@@ -12,6 +12,7 @@ use serde_yaml::{Mapping, Value};
 use crate::drivers::claude_code::options::{
   self, EFFORT_KEY, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
 };
+use crate::shared::options::{self as shared_options, required_text};
 
 /// The backend type name these option fields and their errors are keyed by.
 pub const TYPE_NAME: &str = backend_types::CC_ANTHROPIC_COMPATIBLE;
@@ -54,12 +55,10 @@ pub struct CcAnthropicCompatibleOption {
 impl CcAnthropicCompatibleOption {
   pub fn from_fields(fields: &Mapping) -> Result<Self, String> {
     option_model::validate_field_names(fields, SCHEMA, TYPE_NAME, UnknownOptionFieldStyle::Unknown)?;
-    let api_base = match fields.get(API_BASE_KEY) {
-      None => return Err(format!("{TYPE_NAME} option api_base is required")),
-      Some(Value::String(api_base)) if !api_base.is_empty() => api_base.clone(),
-      Some(Value::String(_)) => return Err(format!("{TYPE_NAME} option api_base must not be empty")),
-      Some(_) => return Err(format!("{TYPE_NAME} option api_base must be a string")),
-    };
+    let api_base = required_text(fields, TYPE_NAME, API_BASE_KEY)?;
+    if api_base.is_empty() {
+      return Err(format!("{TYPE_NAME} option api_base must not be empty"));
+    }
     if api_base.trim_end_matches('/').ends_with("/v1") {
       return Err(format!("{TYPE_NAME} api_base must be the endpoint root without /v1"));
     }
@@ -93,34 +92,22 @@ impl CcAnthropicCompatibleOption {
       }
       Some(_) => return Err(format!("{TYPE_NAME} option headers must be a mapping of strings")),
     };
-    let extra_body = match fields.get(EXTRA_BODY_KEY) {
-      None => Map::new(),
-      Some(Value::Mapping(mapping)) => charliebot_core::config::yaml_mapping_to_json(mapping)
-        .map_err(|error| format!("{TYPE_NAME} option extra_body: {error}"))?,
-      Some(_) => return Err(format!("{TYPE_NAME} option extra_body must be a mapping")),
-    };
+    let extra_body = shared_options::extra_body(fields, TYPE_NAME)?;
     Ok(Self { api_base, context_window, credential, effort, enable_review_image_reads, headers, extra_body })
   }
 }
 
 /// The option model that validates the fields of a `cc-anthropic-compatible` config entry.
-pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  CcAnthropicCompatibleOption::from_fields(fields).map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn fields(text: &str) -> Mapping {
-    serde_yaml::from_str(text).expect("the fixture is YAML")
-  }
+  use crate::shared::options::fixture_fields;
 
   #[test]
   fn a_launcher_or_host_key_fails_the_option_model_by_name() {
     let base = "api_base: https://upstream.example\ncontext_window: 200000\n";
     for key in ["cli_binary", "host_auth_alias"] {
-      let error = option_model(&fields(&format!("{base}{key}: x\n"))).unwrap_err();
+      let error = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}{key}: x\n"))).unwrap_err();
       assert!(error.contains(key), "{error}");
     }
   }

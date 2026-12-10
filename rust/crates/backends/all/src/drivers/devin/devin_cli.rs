@@ -16,14 +16,13 @@ use charliebot_agents::foreground::devin_config::{
   devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
-use charliebot_registry::backend::{
-  AgentBackend, Env, FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
-};
+use charliebot_registry::backend::{FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind};
 use regex::Regex;
 use serde_json::Value;
 use time::{Date, Month, OffsetDateTime, Time};
 
 use super::export;
+use crate::shared::cli_driver::CliDriver;
 
 /// The prompt file of a turn, in the run's log directory.
 const PROMPT_FILE_NAME: &str = "devin_prompt.md";
@@ -49,9 +48,6 @@ pub struct DevinBackend {
   instructions_content: Option<String>,
   resume_session_id: Option<String>,
   extra_flags: Vec<String>,
-  /// The turn's log directory. `prepare_transport` names it for a live launch. A recovered capture names it through
-  /// its launch, because no transport runs again for it.
-  run_dir: Option<PathBuf>,
   /// The user's Devin config that the per-launch config extends. Its lookup error fails each turn's launch.
   user_config: io::Result<PathBuf>,
   /// The Devin session store the silence rule reads. A test points it at a temporary store.
@@ -67,14 +63,9 @@ impl DevinBackend {
       instructions_content: launch.instructions_content.filter(|content| !content.is_empty()),
       resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
       extra_flags: launch.extra_flags,
-      run_dir: launch.log_dir,
       user_config: user_devin_config_path(),
       session_database: devin_session_database(),
     }
-  }
-
-  fn run_dir(&self) -> anyhow::Result<&Path> {
-    self.run_dir.as_deref().context("the devin turn has no log directory")
   }
 
   /// The print-mode command of one turn. Each value is bound with `=`, so the optional-value flags `--export`,
@@ -101,11 +92,11 @@ impl DevinBackend {
 
   /// The events and guard of a finished turn. A nonzero exit carries Devin's stderr, which holds its quota and login
   /// errors. A zero exit reads the export. Any failure there becomes the turn's guard error, which fails the run.
-  fn finish(&self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
+  fn finish(&self, transport_dir: Option<&Path>, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
     if exit_code != 0 {
       return finished(vec![make_error_event(&nonzero_exit_message(stderr, exit_code))], exit_code, None);
     }
-    match self.turn_events(str_methods::strip(stdout)) {
+    match self.turn_events(transport_dir, str_methods::strip(stdout)) {
       Ok(events) => finished(events, exit_code, None),
       Err(error) => {
         let message = format!("{error:#}");
@@ -114,8 +105,9 @@ impl DevinBackend {
     }
   }
 
-  fn turn_events(&self, answer: &str) -> anyhow::Result<Vec<Value>> {
-    let export_file = self.run_dir()?.join(EXPORT_FILE_NAME);
+  fn turn_events(&self, transport_dir: Option<&Path>, answer: &str) -> anyhow::Result<Vec<Value>> {
+    let run_dir = transport_dir.context("the devin turn has no log directory")?;
+    let export_file = run_dir.join(EXPORT_FILE_NAME);
     let text = fs::read_to_string(&export_file)
       .with_context(|| format!("devin export file {} cannot be read", export_file.display()))?;
     export::turn_events(&text, answer)
@@ -123,25 +115,16 @@ impl DevinBackend {
   }
 }
 
-impl AgentBackend for DevinBackend {
+impl CliDriver for DevinBackend {
   fn retry_after(&self, error_text: &str) -> Option<RetryAfter> {
     retry_after_error(error_text)
-  }
-
-  fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
-    None
-  }
-
-  fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
-    self.run_dir = Some(log_dir.to_path_buf());
-    Ok(())
   }
 
   /// The command that reads the framed prompt file written into the run's log directory. The prompt file is
   /// the only carrier of the instructions: the type writes no instructions file in the working directory. The
   /// per-launch config is written beside it, from the user's Devin config and the foreground cap's hook.
-  fn build_command(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
-    let run_dir = self.run_dir()?;
+  fn command(&self, prompt: &str, transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
+    let run_dir = transport_dir.context("the devin turn has no log directory")?;
     let prompt_file = run_dir.join(PROMPT_FILE_NAME);
     fs::write(&prompt_file, framed_prompt(self.instructions_content.as_deref(), prompt))
       .with_context(|| format!("writing the devin prompt file {}", prompt_file.display()))?;
@@ -151,14 +134,6 @@ impl AgentBackend for DevinBackend {
     write_devin_config(&config_file, user_config)
       .with_context(|| format!("writing the devin config {}", config_file.display()))?;
     Ok(self.argv(&prompt_file, &run_dir.join(EXPORT_FILE_NAME), &config_file))
-  }
-
-  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
-    Ok(env)
-  }
-
-  fn stdin_prompt(&self, _prompt: &str) -> Option<String> {
-    None
   }
 
   fn translator(&self) -> Box<dyn Translate> {
@@ -178,8 +153,14 @@ impl AgentBackend for DevinBackend {
     Some(&self.model)
   }
 
-  fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
-    self.finish(stdout, stderr, exit_code)
+  fn finish_final_stdout(
+    &self,
+    transport_dir: Option<&Path>,
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+  ) -> FinalStdoutOutcome {
+    self.finish(transport_dir, stdout, stderr, exit_code)
   }
 }
 
@@ -260,6 +241,7 @@ mod tests {
   use charliebot_registry::Registry;
 
   use super::*;
+  use crate::shared::cli_driver::CliBackend;
 
   const FIXTURE: &str = include_str!("../../../tests/fixtures/export.json");
   const ANSWER: &str = "The number is 41.";
@@ -269,6 +251,12 @@ mod tests {
     let mut backend = DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch);
     backend.session_database = Ok(PathBuf::from("/synthetic/devin/sessions.db"));
     backend
+  }
+
+  /// The backend of one launch as the runner drives it: the driver with the launch's log directory.
+  fn cli(launch: LaunchArgs) -> CliBackend<DevinBackend> {
+    let transport_dir = launch.log_dir.clone();
+    CliBackend::new(backend(launch), transport_dir)
   }
 
   fn launch(log_dir: Option<&Path>, resume: Option<&str>) -> LaunchArgs {
@@ -329,7 +317,7 @@ mod tests {
     let mut backend = DevinBackend::from_launch(devin_bin, "swe-2-test", launch.clone());
     backend.user_config = Ok(user_config);
     backend.session_database = Ok(root.join("devin-sessions.db"));
-    let runner = AgentRunner::new("devin", Box::new(backend), launch);
+    let runner = AgentRunner::new("devin", Box::new(CliBackend::new(backend, launch.log_dir.clone())), launch);
     let mut request = RunRequest::new(
       "Pick the number in number.txt.".into(),
       root.to_path_buf(),
@@ -443,8 +431,7 @@ mod tests {
     let user_config = root.path().join("user_devin_config.json");
     instructed.user_config = Ok(user_config.clone());
     instructed.session_database = Ok(root.path().join("devin-sessions.db"));
-    instructed.prepare_transport(&run_dir).unwrap();
-    let argv = instructed.build_command("do the work").unwrap();
+    let argv = CliDriver::command(&instructed, "do the work", Some(&run_dir)).unwrap();
     assert_eq!(fs::read_to_string(&prompt_file).unwrap(), frame_system_prompt("Build stuff.", "do the work"));
     assert_eq!(argv[1], format!("--prompt-file={}", prompt_file.display()));
     assert_eq!(
@@ -454,8 +441,7 @@ mod tests {
 
     let mut plain = backend(launch(None, None));
     plain.user_config = Ok(user_config);
-    plain.prepare_transport(&run_dir).unwrap();
-    plain.build_command("just the message").unwrap();
+    CliDriver::command(&plain, "just the message", Some(&run_dir)).unwrap();
     assert_eq!(fs::read_to_string(&prompt_file).unwrap(), "just the message");
   }
 
@@ -637,7 +623,7 @@ mod tests {
     fs::write(root.path().join(EXPORT_FILE_NAME), FIXTURE).unwrap();
     fs::write(root.path().join(charliebot_store::run_records::STDOUT_LOG_NAME), ANSWER).unwrap();
     fs::write(root.path().join(charliebot_store::run_records::STDERR_LOG_NAME), "").unwrap();
-    let mut recovered = backend(launch(Some(root.path()), None));
+    let mut recovered = cli(launch(Some(root.path()), None));
     let outcome = final_stdout::materialize(&mut recovered, root.path(), Some(0)).unwrap();
     assert_eq!(outcome.guard_error, None);
     assert_eq!(outcome.events, export::turn_events(FIXTURE, ANSWER).unwrap());

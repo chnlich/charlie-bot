@@ -24,6 +24,7 @@ use super::protocol;
 use super::server;
 use super::server::{OpenCodeHost, OpenCodeServer, OpenCodeServerPool, ServerTimeouts};
 use super::{OpenCodeBackend, OpenCodeOption, OpenCodeTranslator};
+use crate::shared::test_support::backend_option;
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -54,16 +55,7 @@ fn fake_opencode_binary() -> PathBuf {
 }
 
 fn adoption_option() -> BackendOption {
-  BackendOption {
-    id: "opencode-test".to_string(),
-    label: "OpenCode test".to_string(),
-    model: MODEL.to_string(),
-    prompt_overlay: None,
-    billing: None,
-    backend_type: "opencode".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
-    visible: true,
-  }
+  BackendOption { label: "OpenCode test".to_string(), ..backend_option("opencode-test", "opencode", MODEL, None) }
 }
 
 fn adoption_option_with_context_limit(context_limit: u64) -> BackendOption {
@@ -71,6 +63,16 @@ fn adoption_option_with_context_limit(context_limit: u64) -> BackendOption {
   option.type_fields =
     serde_yaml::from_str(&format!("context_limit: {context_limit}\n")).expect("test option context limit is valid");
   option
+}
+
+/// Server timeouts with the idle exit, the heavy checkpoint and its RSS limit set; the others keep their defaults.
+fn server_timeouts(
+  idle_exit: Duration,
+  heavy_check: Duration,
+  heavy_rss_mb: f64,
+  heavy_rss_override: Option<f64>,
+) -> ServerTimeouts {
+  ServerTimeouts { idle_exit, heavy_check, heavy_rss_mb, heavy_rss_override, ..Default::default() }
 }
 
 #[test]
@@ -408,6 +410,26 @@ impl Harness {
     });
   }
 
+  /// The wait until a logged request path ends with `suffix`.
+  async fn wait_for_path_suffix(&self, suffix: &str) {
+    self
+      .wait_for_log(|logs| {
+        logs.iter().any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with(suffix)))
+      })
+      .await;
+  }
+
+  /// The wait until the server process exits, which must happen within `within` and fail with `message` otherwise.
+  async fn wait_until_server_stops(&self, within: Duration, message: &str) {
+    tokio::time::timeout(within, async {
+      while self.server.process_alive() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .expect(message);
+  }
+
   async fn wait_for_raw_cursor(&self, run_directory: &Path) {
     let raw_path = run_directory.join(charliebot_store::run_records::RAW_LOG_NAME);
     let cursor_path = run_directory.join(charliebot_store::run_records::CURSOR_NAME);
@@ -474,6 +496,12 @@ impl Harness {
 
   fn clear_finished_turn_pids(&self) {
     self.turn_processes.lock().expect("test turn process list is not poisoned").clear();
+  }
+
+  /// Stops every server the test started and clears the records of its finished turns.
+  async fn finish(&self) {
+    self.stop().await.unwrap();
+    self.clear_finished_turn_pids();
   }
 }
 
@@ -552,6 +580,13 @@ fn launch_with_instructions(content: Option<&str>, file: Option<PathBuf>, resume
 
 fn collected_events(events: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
   events.lock().expect("test event list is not poisoned").clone()
+}
+
+/// The last event of a failed run, which must be an error event.
+fn last_error_event(events: &Arc<Mutex<Vec<Value>>>) -> Value {
+  let error = collected_events(events).last().unwrap().clone();
+  assert_eq!(error["type"], event_types::ERROR);
+  error
 }
 
 fn session_id_for_prompt(logs: &[Value], prompt: &str) -> String {
@@ -675,16 +710,7 @@ fn process_rss_reads_the_process_own_resident_memory() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn heavy_server_stops_at_the_checkpoint_when_its_rss_is_above_the_limit() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_secs(3600),
-    heavy_check: Duration::from_millis(10),
-    heavy_rss_mb: 400.0,
-    heavy_rss_override: Some(401.0),
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_secs(3600), Duration::from_millis(10), 400.0, Some(401.0));
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
   let (_, _, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
@@ -704,16 +730,7 @@ async fn heavy_server_stops_at_the_checkpoint_when_its_rss_is_above_the_limit() 
 #[ignore = "integration"]
 #[tokio::test]
 async fn server_at_the_rss_limit_runs_on_to_the_idle_exit() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_millis(80),
-    heavy_check: Duration::from_millis(10),
-    heavy_rss_mb: 400.0,
-    heavy_rss_override: Some(400.0),
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_millis(80), Duration::from_millis(10), 400.0, Some(400.0));
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
   let (_, _, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
@@ -727,37 +744,18 @@ async fn server_at_the_rss_limit_runs_on_to_the_idle_exit() {
   .expect("heavy checkpoint did not leave the server alive before the test deadline");
   assert_eq!(harness.server.heavy_check_count_test(), 1);
   assert!(harness.server.process_alive());
-  tokio::time::timeout(Duration::from_secs(2), async {
-    while harness.server.process_alive() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await
-  .expect("server did not reach the idle exit");
+  harness.wait_until_server_stops(Duration::from_secs(2), "server did not reach the idle exit").await;
   harness.clear_finished_turn_pids();
 }
 
 #[ignore = "integration"]
 #[tokio::test]
 async fn a_claimed_directory_keeps_the_server_running() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_millis(50),
-    heavy_check: Duration::from_millis(10),
-    heavy_rss_mb: 0.0,
-    heavy_rss_override: None,
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_millis(50), Duration::from_millis(10), 0.0, None);
   let harness = Harness::with_settings(held_script(&["held"]), None, timeouts, None);
   let directory = harness.root.path().join("work").display().to_string();
   let (runner, _, task) = harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
-  harness
-    .wait_for_log(|logs| {
-      logs.iter().any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt")))
-    })
-    .await;
+  harness.wait_for_path_suffix("/prompt").await;
   assert_eq!(harness.server.claim_count_test(&directory), 1);
   assert_eq!(harness.server.heavy_check_count_test(), 0);
   assert!(harness.server.process_alive());
@@ -782,16 +780,7 @@ async fn a_claimed_directory_keeps_the_server_running() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn dropping_the_last_claim_rearms_the_idle_exit() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_millis(100),
-    heavy_check: Duration::from_millis(10),
-    heavy_rss_mb: 1_000_000.0,
-    heavy_rss_override: None,
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_millis(100), Duration::from_millis(10), 1_000_000.0, None);
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   let directory = harness.root.path().join("claimed").display().to_string();
   harness.server.claim_test(&directory).await;
@@ -800,29 +789,16 @@ async fn dropping_the_last_claim_rearms_the_idle_exit() {
   assert!(harness.server.process_alive());
 
   harness.server.release_claim_test(&directory).await.unwrap();
-  tokio::time::timeout(Duration::from_secs(2), async {
-    while harness.server.process_alive() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await
-  .expect("server did not exit after the last claim was released");
+  harness
+    .wait_until_server_stops(Duration::from_secs(2), "server did not exit after the last claim was released")
+    .await;
   harness.clear_finished_turn_pids();
 }
 
 #[ignore = "integration"]
 #[tokio::test]
 async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_secs(3600),
-    heavy_check: Duration::from_millis(10),
-    heavy_rss_mb: 0.0,
-    heavy_rss_override: None,
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_secs(3600), Duration::from_millis(10), 0.0, None);
   let harness = Harness::with_settings(
     json!({"prompts": {"first": {"events": [text_event("one")]}, "next": {"events": [text_event("two")]}}}),
     None,
@@ -1059,8 +1035,7 @@ async fn turn_translates_events_sets_the_environment_and_ends_with_result() {
   assert_eq!(additions["NO_PROXY"], "internal.test,localhost,127.0.0.1");
   let create = logs.iter().find(|entry| entry["method"] == "POST" && entry["path"] == "/api/session").unwrap();
   assert_eq!(create["body"]["model"], json!({"id": "fake-model", "providerID": "fakeprov"}));
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1187,8 +1162,7 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
   })
   .await
   .expect("the adopted serve stops after its last turn ends");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1319,8 +1293,7 @@ async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finish
   assert!(collected_events(&recovered).iter().any(|event| {
     event["type"] == event_types::ASSISTANT && event["message"]["content"][0]["text"] == "old answer after restart"
   }));
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1387,8 +1360,7 @@ async fn a_turn_ending_during_downtime_delivers_its_answer_by_the_dead_process_r
   assert_eq!(exit_code, 0);
   assert_eq!(result.unwrap()["type"], event_types::RESULT);
   assert_eq!(collected_events(&initial_events).last().unwrap()["message"]["content"][0]["text"], "before downtime");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1445,8 +1417,7 @@ async fn stopping_an_adopted_turn_interrupts_through_its_connection_record_and_e
   })
   .await
   .expect("the adopted serve stops after its interrupted turn ends");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1474,8 +1445,7 @@ async fn adopted_serve_stops_when_relay_exits_without_a_terminal_event() {
   })
   .await
   .expect("the adopted serve stops when its last relay exits without a terminal event");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1496,8 +1466,7 @@ async fn reused_run_directory_sends_only_the_new_prompt() {
   }));
   let prompts = harness.logs().into_iter().filter_map(|entry| entry.get("prompt_text").cloned()).collect::<Vec<_>>();
   assert_eq!(prompts, vec![json!("first"), json!("second")]);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1536,8 +1505,7 @@ async fn turn_end_steps_run_in_order_and_remove_the_session_shells() {
     .collect::<Vec<_>>();
   assert_eq!(released, vec![harness.root.path().join("work").display().to_string()]);
   assert!(harness.server.process_alive());
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1602,13 +1570,11 @@ async fn failed_release_is_reported_as_a_turn_error_event() {
   let directory = harness.root.path().join("work").display().to_string();
   let (_, output, task) = harness.start_run("work", LaunchArgs::default(), None, vec![], Env::new());
   let outcome = task.await.unwrap().unwrap();
-  let error = collected_events(&output).last().unwrap().clone();
-  assert_eq!(error["type"], event_types::ERROR);
+  let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains(&directory));
   assert!(error["message"].as_str().unwrap().contains("HTTP 500"));
   assert_eq!(outcome.exit_code, Some(1));
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1628,8 +1594,7 @@ async fn concurrent_turns_share_one_server_process() {
   assert_eq!(collected_events(&second_events).last().unwrap()["type"], event_types::RESULT);
   let pids = harness.logs().iter().filter_map(|entry| entry["pid"].as_u64()).collect::<std::collections::HashSet<_>>();
   assert_eq!(pids.len(), 1);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1685,8 +1650,7 @@ async fn cancel_signals_only_its_turn_and_the_other_turn_completes() {
   assert_eq!(other_task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&other_events).last().unwrap()["type"], event_types::RESULT);
   assert!(harness.server.process_alive());
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1704,8 +1668,7 @@ async fn permission_request_fails_only_its_turn() {
   assert_eq!(risky_error["type"], event_types::ERROR);
   assert!(risky_error["message"].as_str().unwrap().contains("interactive permission"));
   assert_eq!(collected_events(&calm_events).last().unwrap()["type"], event_types::RESULT);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1732,8 +1695,7 @@ async fn manager_turn_reloads_locations_before_the_prompt() {
   assert!(reload < prompt);
   assert_eq!(session_id_for_prompt(&logs, "manage"), logs[prompt]["path"].as_str().unwrap().split('/').nth(3).unwrap());
   assert_eq!(logs[prompt]["body"]["text"], "manage");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1743,11 +1705,7 @@ async fn stream_loss_ends_running_turns_before_the_server_stops() {
     "prompts": {"stuck": {"events": [], "shells": [{}], "hold": true}}
   }));
   let (_, output, task) = harness.start_run("stuck", LaunchArgs::default(), None, vec![], Env::new());
-  harness
-    .wait_for_log(|logs| {
-      logs.iter().any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt")))
-    })
-    .await;
+  harness.wait_for_path_suffix("/prompt").await;
   harness.control(json!({"drop_stream": true})).await.unwrap();
   let result = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
   let errors =
@@ -1755,13 +1713,7 @@ async fn stream_loss_ends_running_turns_before_the_server_stops() {
   assert_eq!(result.exit_code, Some(1));
   assert!(!errors.is_empty());
   assert!(errors[0]["message"].as_str().unwrap().contains("event stream"));
-  tokio::time::timeout(Duration::from_secs(5), async {
-    while harness.server.process_alive() {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-  })
-  .await
-  .expect("the server shuts down after its event stream is lost");
+  harness.wait_until_server_stops(Duration::from_secs(5), "the server shuts down after its event stream is lost").await;
   assert!(!harness.server.process_alive());
   let deletes = harness.logs().into_iter().filter(|entry| entry["method"] == "DELETE").collect::<Vec<_>>();
   assert_eq!(deletes.len(), 1);
@@ -1779,11 +1731,7 @@ async fn server_crash_fails_the_turn_with_its_exit_code_and_the_next_turn_restar
     "after": {"events": [text_event("back")]}
   }}));
   let (_, output, task) = harness.start_run("crash", LaunchArgs::default(), None, vec![], Env::new());
-  harness
-    .wait_for_log(|logs| {
-      logs.iter().any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt")))
-    })
-    .await;
+  harness.wait_for_path_suffix("/prompt").await;
   let first_pid = harness.server.pid().unwrap();
   harness.control(json!({"exit": 7})).await.unwrap();
   let outcome = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
@@ -1802,35 +1750,19 @@ async fn server_crash_fails_the_turn_with_its_exit_code_and_the_next_turn_restar
   assert_eq!(second_task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&second_events).last().unwrap()["type"], event_types::RESULT);
   assert_ne!(harness.server.pid().unwrap(), first_pid);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
 #[tokio::test]
 async fn idle_server_exits_after_the_idle_limit() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: Duration::from_millis(80),
-    heavy_check: Duration::from_millis(50),
-    heavy_rss_mb: 1_000_000.0,
-    heavy_rss_override: None,
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-  };
+  let timeouts = server_timeouts(Duration::from_millis(80), Duration::from_millis(50), 1_000_000.0, None);
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
   let (_, output, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
-  tokio::time::timeout(Duration::from_secs(2), async {
-    while harness.server.process_alive() {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-  })
-  .await
-  .expect("idle server did not stop");
+  harness.wait_until_server_stops(Duration::from_secs(2), "idle server did not stop").await;
   harness.clear_finished_turn_pids();
 }
 
@@ -1840,8 +1772,7 @@ async fn wrong_major_version_fails_the_turn_naming_the_binary() {
   let harness = Harness::with_settings(json!({"prompts": {}}), Some("1.18.18"), ServerTimeouts::default(), None);
   let (_, output, task) = harness.start_run("x", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(1));
-  let error = collected_events(&output).last().unwrap().clone();
-  assert_eq!(error["type"], event_types::ERROR);
+  let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains("1.18.18"));
   assert!(error["message"].as_str().unwrap().contains(&harness.host.program.display.display().to_string()));
   assert!(!harness.server.process_alive());
@@ -1868,8 +1799,7 @@ async fn missing_resume_session_fails_the_turn_naming_the_id() {
   let (_, output, task) =
     harness.start_run("x", launch_with_instructions(None, None, Some("ses_gone")), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(1));
-  let error = collected_events(&output).last().unwrap().clone();
-  assert_eq!(error["type"], event_types::ERROR);
+  let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains("ses_gone"));
   assert!(error["message"].as_str().unwrap().contains(&harness.host.data_dir().display().to_string()));
   assert!(!harness.logs().iter().any(|entry| entry["method"] == "POST" && entry["path"] == "/api/session"));
@@ -1881,8 +1811,7 @@ async fn missing_resume_session_fails_the_turn_naming_the_id() {
     .collect::<Vec<_>>();
   assert_eq!(releases, vec![directory.clone()]);
   assert_eq!(harness.server.claim_count_test(&directory), 0);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1897,12 +1826,10 @@ async fn missing_join_script_fails_before_the_environment_is_set() {
   );
   let (_, output, task) = harness.start_run("x", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(1));
-  let error = collected_events(&output).last().unwrap().clone();
-  assert_eq!(error["type"], event_types::ERROR);
+  let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains("join script is missing"));
   assert!(!harness.logs().iter().any(|entry| entry["method"] == "PUT"));
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -1921,21 +1848,14 @@ async fn prompt_waits_for_an_earlier_interrupt_to_settle() {
     .control(json!({"emit": {"type": "session.execution.started", "data": {"sessionID": session_id}}}))
     .await
     .unwrap();
-  harness
-    .wait_for_log(|logs| {
-      logs
-        .iter()
-        .any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/interrupt")))
-    })
-    .await;
+  harness.wait_for_path_suffix("/interrupt").await;
   let started = tokio::time::Instant::now();
   let (_, output, task) =
     harness.start_run("next", launch_with_instructions(None, None, Some(&session_id)), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert!(tokio::time::Instant::now().duration_since(started) >= Duration::from_millis(100));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[tokio::test]
@@ -2051,14 +1971,8 @@ const ONE_SHOT_LIMITED: &str =
 
 fn opencode_option(id: &str, model: &str, type_fields: &str) -> BackendOption {
   BackendOption {
-    id: id.to_string(),
-    label: id.to_string(),
-    model: model.to_string(),
-    prompt_overlay: None,
-    billing: None,
-    backend_type: "opencode".to_string(),
     type_fields: serde_yaml::from_str(type_fields).unwrap(),
-    visible: true,
+    ..backend_option(id, "opencode", model, None)
   }
 }
 
@@ -2183,8 +2097,7 @@ async fn opencode_prepare_cwd_writes_agents_md_even_when_config_exists() {
   );
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(fs::read_to_string(work.join("AGENTS.md")).unwrap(), "# Instructions");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -2227,8 +2140,7 @@ async fn opencode_worker_prompt_is_framed_and_manager_prompt_stays_bare() {
     .collect::<Vec<_>>();
   assert_eq!(prompts[0]["body"]["text"], framed);
   assert_eq!(prompts[1]["body"]["text"], "manage");
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -2238,8 +2150,7 @@ async fn opencode_prepare_cwd_skips_agents_md_when_instructions_are_unset() {
   let (_, _, task) = harness.start_run("plain", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert!(!harness.root.path().join("work/AGENTS.md").exists());
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
+  harness.finish().await;
 }
 
 #[ignore = "integration"]
@@ -2265,13 +2176,7 @@ async fn unclaimed_execution_is_interrupted() {
   let session_id = response["data"]["id"].as_str().unwrap().to_string();
   harness.control(json!({"activate": session_id})).await.unwrap();
   harness.server.dispatch_test_event(json!({"type": "session.execution.started", "data": {"sessionID": session_id}}));
-  harness
-    .wait_for_log(|logs| {
-      logs
-        .iter()
-        .any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/interrupt")))
-    })
-    .await;
+  harness.wait_for_path_suffix("/interrupt").await;
   harness.server.wait_interrupts_settled(&session_id).await.unwrap();
   harness.stop().await.unwrap();
 }
@@ -2279,16 +2184,7 @@ async fn unclaimed_execution_is_interrupted() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn earlier_interrupt_wait_times_out_with_the_session_id() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: opencode_limits::OPENCODE_SERVER_IDLE_EXIT_SECONDS,
-    heavy_check: opencode_limits::OPENCODE_SERVER_HEAVY_CHECK_SECONDS,
-    heavy_rss_mb: opencode_limits::OPENCODE_SERVER_HEAVY_RSS_MB,
-    heavy_rss_override: None,
-    interrupt_settle: Duration::from_millis(20),
-  };
+  let timeouts = ServerTimeouts { interrupt_settle: Duration::from_millis(20), ..Default::default() };
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   harness.server.add_pending_test("ses_x");
   let error = harness.server.wait_interrupts_settled("ses_x").await.unwrap_err();

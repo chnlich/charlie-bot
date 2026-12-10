@@ -44,6 +44,7 @@ use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
+use crate::shared::quota::{PanelAccount, QuotaRound};
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_core::accounts::ClaudeAccount;
 
@@ -113,7 +114,7 @@ impl Default for Round {
 pub struct QuotaAccounts {
   state: Arc<ClaudeAccountState>,
   http: Arc<QuotaHttp>,
-  by_dir: Mutex<HashMap<PathBuf, Arc<ClaudeQuotaAccount>>>,
+  by_dir: Mutex<HashMap<PathBuf, Arc<PanelAccount<ClaudeQuotaAccount>>>>,
 }
 
 impl QuotaAccounts {
@@ -139,17 +140,17 @@ impl QuotaAccounts {
     let mut live = HashSet::new();
     for (label, dir) in logins {
       let account = match by_dir.get(&dir) {
-        Some(existing) if existing.label == label => Arc::clone(existing),
-        Some(existing) => Arc::new(existing.relabeled(&label)),
-        None => Arc::new(ClaudeQuotaAccount::new(
+        Some(existing) if existing.0.label == label => Arc::clone(existing),
+        Some(existing) => Arc::new(PanelAccount(existing.0.relabeled(&label))),
+        None => Arc::new(PanelAccount(ClaudeQuotaAccount::new(
           &label,
           dir.join(CREDENTIALS_FILE),
           Arc::clone(&self.state),
           Arc::clone(&ledger),
           Arc::clone(&self.http),
-        )),
+        ))),
       };
-      account.set_login_dir(pool_dirs.get(&label).cloned());
+      account.0.set_login_dir(pool_dirs.get(&label).cloned());
       accounts.push(Arc::clone(&account) as Arc<dyn QuotaAccount>);
       by_dir.insert(dir.clone(), account);
       live.insert(dir);
@@ -237,7 +238,7 @@ impl ClaudeQuotaAccount {
 
   /// One round. The usage is fetched. A 401 renews the token once and retries once. A second 401, a 429 or a 5xx backs
   /// off.
-  async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
+  async fn read_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
     if self.in_backoff() {
       return Ok(None);
     }
@@ -408,14 +409,9 @@ impl ClaudeQuotaAccount {
   }
 }
 
-impl QuotaAccount for ClaudeQuotaAccount {
-  fn provider(&self) -> &str {
-    PROVIDER_ID
-  }
-
-  fn provider_label(&self) -> &str {
-    PROVIDER_LABEL
-  }
+impl QuotaRound for ClaudeQuotaAccount {
+  const PROVIDER: &'static str = PROVIDER_ID;
+  const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
 
   fn label(&self) -> &str {
     &self.label
@@ -425,8 +421,8 @@ impl QuotaAccount for ClaudeQuotaAccount {
     self.round.lock().expect("the account round is not poisoned").last_error.clone()
   }
 
-  fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>> {
-    Box::pin(async move { self.fetch_round().await })
+  fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
+    Box::pin(self.read_round())
   }
 
   /// Marks the entry when the login needs a login: its credentials are absent, or its authentication was refused and

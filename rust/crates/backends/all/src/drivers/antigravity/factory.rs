@@ -5,6 +5,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::antigravity_cli::AntigravityBackend;
+use crate::shared::cli_driver::{CliBackend, resolve_binary};
 use charliebot_agents::cli_base::CliHost;
 
 /// The factory that builds one antigravity backend per launch.
@@ -27,13 +28,10 @@ impl BackendFactory for AntigravityFactory {
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let option = option.context("the antigravity backend type needs its backends.options entry")?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
-    let agy_bin = self
-      .host
-      .resolve_binary("agy")?
-      .into_os_string()
-      .into_string()
-      .map_err(|path| anyhow::anyhow!("the agy binary path is not valid Unicode: {path:?}"))?;
+    let agy_bin = resolve_binary(&self.host, "agy")?;
     let user_local_bin = self.host.user_local_bin().to_string_lossy().into_owned();
-    Ok(Box::new(AntigravityBackend::from_launch(agy_bin, user_local_bin, &model, launch)?))
+    let transport_dir = launch.log_dir.clone();
+    let backend = AntigravityBackend::from_launch(agy_bin, user_local_bin, &model, launch)?;
+    Ok(Box::new(CliBackend::new(backend, transport_dir)))
   }
 }

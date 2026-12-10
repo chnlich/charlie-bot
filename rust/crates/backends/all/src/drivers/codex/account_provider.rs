@@ -65,29 +65,17 @@ mod tests {
   use super::*;
   use crate::drivers::codex::rollout::CODEX_SESSIONS_DIR_NAME;
   use crate::shared::accounts::SingleLoginProvider;
+  use crate::shared::test_support::at;
+  use crate::shared::test_support::backend_option;
   use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_core::utc_datetime::UtcDateTime;
   use charliebot_registry::account_usage::{AccountProvider, ProviderAccount};
 
   fn option(id: &str, billing: Option<PoolBilling>) -> BackendOption {
-    BackendOption {
-      id: id.to_string(),
-      label: id.to_string(),
-      model: "gpt-synthetic".to_string(),
-      prompt_overlay: None,
-      billing,
-      backend_type: "codex".to_string(),
-      type_fields: Default::default(),
-      visible: true,
-    }
+    backend_option(id, "codex", "gpt-synthetic", billing)
   }
 
   fn cfg() -> CharlieBotConfig {
     synthetic_config("/synthetic/home")
-  }
-
-  fn at(text: &str) -> UtcDateTime {
-    UtcDateTime::parse(text).unwrap()
   }
 
   fn epoch(iso: &str) -> f64 {

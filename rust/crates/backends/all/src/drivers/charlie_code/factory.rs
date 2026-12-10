@@ -7,6 +7,7 @@ use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::charlie_code_cli::CharlieCodeBackend;
 use super::options::CharlieCodeOption;
+use crate::shared::cli_driver::CliBackend;
 use charliebot_agents::cli_base::CliHost;
 
 /// The factory that builds one charlie-code backend per launch, resolving the binary from the package's host.
@@ -34,8 +35,9 @@ impl BackendFactory for CharlieCodeFactory {
       Some(section) => Some(credentials::load_credentials(&cfg.charliebot_home)?.require_api_key(section)?),
       None => None,
     };
+    let transport_dir = launch.log_dir.clone();
     let backend = CharlieCodeBackend::from_launch(&self.host, &model, fields, api_key, launch)?;
-    Ok(Box::new(backend))
+    Ok(Box::new(CliBackend::new(backend, transport_dir)))
   }
 }
 
@@ -45,17 +47,13 @@ mod tests {
   use charliebot_registry::Registry;
 
   use super::*;
+  use crate::shared::test_support::backend_option;
 
   fn option(fields: &str) -> BackendOption {
     BackendOption {
-      id: "clc".to_string(),
       label: "CLC".to_string(),
-      model: "synthetic-model".to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: "charlie-code".to_string(),
       type_fields: serde_yaml::from_str(fields).unwrap(),
-      visible: true,
+      ..backend_option("clc", "charlie-code", "synthetic-model", None)
     }
   }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::{home, proc_identity};
-use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle};
+use charliebot_registry::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
 use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, SNAPSHOT_READING_KIND, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
@@ -16,6 +16,7 @@ use crate::drivers::opencode::usage_logs::{OpencodeLogs, USAGE_SOURCE};
 use crate::drivers::opencode::usage_quota::OpenCodeQuotaState;
 use crate::drivers::opencode::{opencode_limits, options};
 use crate::shared::accounts::SingleLoginProvider;
+use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.opencode";
@@ -46,23 +47,25 @@ pub(crate) fn register_backend_type(
   timeouts: ServerTimeouts,
 ) -> Result<(), RegistryError> {
   let pool = OpenCodeServerPool::new(host.clone(), timeouts);
-  registry.backend_type(BackendTypeRegistration {
-    type_name: "opencode",
-    traits: BackendTraits {
-      resume: ResumeStyle::NativeId,
-      restart_reattach: true,
-      preassigned_session_id: false,
-      family_prefix: None,
-      manual_compact: false,
-      compact_hint: None,
-      resume_reloads_instructions: true,
+  register_type(
+    registry,
+    TypeRegistration {
+      type_name: "opencode",
+      traits: BackendTraits {
+        // The switch helper's scan reads this line from the source; see `default_traits`.
+        restart_reattach: true,
+        ..default_traits(ResumeStyle::NativeId)
+      },
+      option_model: |fields| options::OpenCodeOption::from_fields(fields).map(|_| ()),
+      schema: options::SCHEMA,
+      factory: Arc::new(OpenCodeFactory::new(host, pool)),
+      lifecycle: Some(Arc::new(OpenCodeLifecycle) as Arc<dyn BackendLifecycle>),
+      translate_fallback: false,
+      account_provider: None,
+      usage_resolver: None,
+      usage: Usage::None,
     },
-    option_model: options::option_model,
-    factory: Arc::new(OpenCodeFactory::new(host, pool)),
-    lifecycle: Some(Arc::new(OpenCodeLifecycle) as Arc<dyn BackendLifecycle>),
-    translate_fallback: false,
-  })?;
-  registry.option_schema("opencode", options::SCHEMA)
+  )
 }
 
 /// The registration of the opencode usage source, which attributes the `opencode` backend type to it. The database

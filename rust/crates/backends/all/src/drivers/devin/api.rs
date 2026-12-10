@@ -4,15 +4,23 @@
 use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
+use charliebot_registry::backend::{BackendTraits, ResumeStyle};
+use charliebot_registry::option_model::no_fields;
 use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
+use serde_yaml::Mapping;
 
 use crate::drivers::devin::account_provider::DevinLogin;
 use crate::drivers::devin::factory::DevinFactory;
-use crate::drivers::devin::options;
 use crate::drivers::devin::usage_quota::{DevinQuotaAccount, DevinQuotaState, DevinUsageSource};
 use crate::shared::accounts::SingleLoginProvider;
+use crate::shared::quota::PanelAccount;
+use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
+
+/// The option model of the `devin` type: it has no type-specific field, so every key of its option is refused.
+fn option_model(fields: &Mapping) -> Result<(), String> {
+  no_fields(fields, "devin")
+}
 
 /// The ledger's source value and the usage page's card title for devin's usage.
 pub const USAGE_SOURCE: &str = "Devin";
@@ -28,39 +36,38 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
   let state = Arc::new(DevinQuotaState::default());
-  let account = Arc::new(DevinQuotaAccount::new(
+  let account = Arc::new(PanelAccount(DevinQuotaAccount::new(
     Arc::clone(&state),
     host.home.join(".local/share/devin/credentials.toml"),
     host.clone(),
-  ));
-  registry.backend_type(BackendTypeRegistration {
-    type_name: "devin",
-    traits: BackendTraits {
-      resume: ResumeStyle::NativeId,
-      restart_reattach: true,
-      preassigned_session_id: false,
-      family_prefix: None,
-      manual_compact: false,
-      compact_hint: None,
-      resume_reloads_instructions: true,
+  )));
+  register_type(
+    registry,
+    TypeRegistration {
+      type_name: "devin",
+      traits: BackendTraits {
+        // The switch helper's scan reads this line from the source; see `default_traits`.
+        restart_reattach: true,
+        ..default_traits(ResumeStyle::NativeId)
+      },
+      option_model,
+      schema: &[],
+      factory: Arc::new(DevinFactory::new(host)),
+      lifecycle: None,
+      translate_fallback: false,
+      account_provider: Some(Arc::new(SingleLoginProvider::new(DevinLogin::new(Arc::clone(&state))))),
+      usage_resolver: None,
+      usage: Usage::Own(UsageSource {
+        name: USAGE_SOURCE,
+        id_prefixes: &["devin-"],
+        run_logs_only: true,
+        native_input: NativeInput::Inclusive,
+        native_scope: NativeScope::PerRun,
+        native_cache_read: NativeCacheRead::CacheReadInputTokens,
+        implementation: Some(Arc::new(DevinUsageSource::new(account))),
+      }),
     },
-    option_model: options::option_model,
-    factory: Arc::new(DevinFactory::new(host)),
-    lifecycle: None,
-    translate_fallback: false,
-  })?;
-  registry.option_schema("devin", options::SCHEMA)?;
-  registry.account_provider("devin", Arc::new(SingleLoginProvider::new(DevinLogin::new(Arc::clone(&state)))))?;
-  registry.usage_source(UsageSource {
-    name: USAGE_SOURCE,
-    id_prefixes: &["devin-"],
-    run_logs_only: true,
-    native_input: NativeInput::Inclusive,
-    native_scope: NativeScope::PerRun,
-    native_cache_read: NativeCacheRead::CacheReadInputTokens,
-    implementation: Some(Arc::new(DevinUsageSource::new(account))),
-  })?;
-  registry.attribute_backend_type("devin", USAGE_SOURCE)
+  )
 }
 
 #[cfg(test)]
@@ -69,6 +76,13 @@ mod tests {
   use std::path::PathBuf;
 
   use super::*;
+
+  #[test]
+  fn an_option_with_no_fields_is_accepted_and_any_field_is_refused() {
+    assert!(option_model(&Mapping::new()).is_ok());
+    let extra: Mapping = serde_yaml::from_str("effort: high\n").unwrap();
+    assert_eq!(option_model(&extra).unwrap_err(), "unknown devin option field \"effort\"");
+  }
 
   /// The Devin registration over a synthetic host. The host path holds no credentials file.
   fn register_synthetic(registry: &mut Registry) -> Result<(), RegistryError> {

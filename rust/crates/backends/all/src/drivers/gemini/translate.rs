@@ -1,11 +1,11 @@
 //! The gemini stream-json translator. Assistant text accumulates until a non-delta message, or a tool, error or result
 //! event, flushes it as one text event.
 
+use crate::shared::ndjson::NdjsonEvents;
 use anyhow::bail;
 use charliebot_core::event_types;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::text_repr::{is_truthy, value_str};
-use charliebot_registry::backend::Translate;
 use serde_json::{Map, Value, json};
 
 use charliebot_agents::cli_base::{int_field, str_field};
@@ -26,11 +26,52 @@ impl GeminiTranslator {
     Self { text_buffer: String::new(), last_message: String::new() }
   }
 
+  /// A user message is dropped without a flush. An assistant message joins the buffer, and a message without `delta`
+  /// flushes it. A system message only flushes the buffer, and any other role is an error.
+  fn message(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
+    match str_field(event, "role", "")? {
+      "user" => Ok(Vec::new()),
+      "assistant" => {
+        self.text_buffer.push_str(str_field(event, "content", "")?);
+        if event.get("delta").is_some_and(is_truthy) {
+          return Ok(Vec::new());
+        }
+        Ok(self.flush())
+      }
+      "system" => Ok(self.flush()),
+      other => {
+        bail!("gemini message role must be \"user\", \"assistant\" or \"system\", got {other:?}")
+      }
+    }
+  }
+
+  fn flush(&mut self) -> Vec<Value> {
+    if self.text_buffer.is_empty() {
+      return Vec::new();
+    }
+    let text = std::mem::take(&mut self.text_buffer);
+    self.last_message.clone_from(&text);
+    vec![make_text_event(&text)]
+  }
+}
+
+/// The text of a failed tool call: the `message` of an object that carries one, else `value_str`'s rendering of the error.
+fn error_message(error: &Value) -> anyhow::Result<String> {
+  match error {
+    Value::Object(fields) => match fields.get("message") {
+      None => Ok(value_str(error)),
+      Some(Value::String(message)) => Ok(message.clone()),
+      Some(other) => bail!("gemini tool error message must be a string, got {other}"),
+    },
+    other => Ok(value_str(other)),
+  }
+}
+
+impl NdjsonEvents for GeminiTranslator {
+  const DRIVER: &'static str = "gemini";
+
   /// One stream-json event translated. A type this translator does not handle flushes the buffer.
-  pub fn translate_event(&mut self, event: &Value) -> anyhow::Result<Vec<Value>> {
-    let Some(event) = event.as_object() else {
-      bail!("gemini event is not a JSON object: {event}");
-    };
+  fn translate_object(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
     match event.get("type").and_then(Value::as_str) {
       Some("init") => {
         let session_id = str_field(event, "session_id", "")?;
@@ -89,52 +130,6 @@ impl GeminiTranslator {
         Ok(self.flush())
       }
     }
-  }
-
-  /// A user message is dropped without a flush. An assistant message joins the buffer, and a message without `delta`
-  /// flushes it. A system message only flushes the buffer, and any other role is an error.
-  fn message(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
-    match str_field(event, "role", "")? {
-      "user" => Ok(Vec::new()),
-      "assistant" => {
-        self.text_buffer.push_str(str_field(event, "content", "")?);
-        if event.get("delta").is_some_and(is_truthy) {
-          return Ok(Vec::new());
-        }
-        Ok(self.flush())
-      }
-      "system" => Ok(self.flush()),
-      other => {
-        bail!("gemini message role must be \"user\", \"assistant\" or \"system\", got {other:?}")
-      }
-    }
-  }
-
-  fn flush(&mut self) -> Vec<Value> {
-    if self.text_buffer.is_empty() {
-      return Vec::new();
-    }
-    let text = std::mem::take(&mut self.text_buffer);
-    self.last_message.clone_from(&text);
-    vec![make_text_event(&text)]
-  }
-}
-
-impl Translate for GeminiTranslator {
-  fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
-    self.translate_event(&raw)
-  }
-}
-
-/// The text of a failed tool call: the `message` of an object that carries one, else `value_str`'s rendering of the error.
-fn error_message(error: &Value) -> anyhow::Result<String> {
-  match error {
-    Value::Object(fields) => match fields.get("message") {
-      None => Ok(value_str(error)),
-      Some(Value::String(message)) => Ok(message.clone()),
-      Some(other) => bail!("gemini tool error message must be a string, got {other}"),
-    },
-    other => Ok(value_str(other)),
   }
 }
 

@@ -4,7 +4,6 @@
 mod api;
 pub mod factory;
 mod gemini_cli;
-mod options;
 mod translate;
 
 pub use api::{PACKAGE, register, register_with_host};

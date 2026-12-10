@@ -64,6 +64,7 @@ mod tests {
 
   use super::*;
   use crate::drivers::claude_code::{GATEWAY_CUSTOM_HEADERS_ENV, GATEWAY_EXTRA_BODY_ENV};
+  use crate::shared::test_support::backend_option;
 
   #[test]
   fn factory_declares_its_native_one_shot_tool_less() {
@@ -72,14 +73,9 @@ mod tests {
 
   fn option(type_fields: &str) -> BackendOption {
     BackendOption {
-      id: "anthropic".to_string(),
       label: "Anthropic compatible".to_string(),
-      model: "synthetic-model".to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: TYPE_NAME.to_string(),
       type_fields: serde_yaml::from_str(type_fields).unwrap(),
-      visible: true,
+      ..backend_option("anthropic", TYPE_NAME, "synthetic-model", None)
     }
   }
 

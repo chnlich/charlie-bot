@@ -3,18 +3,15 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
-use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES,
-  mark_expired_windows,
+  PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
+  PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -23,24 +20,23 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 use tokio::process::Command;
 
+use crate::shared::quota::{CachedQuotaState, PanelAccount, QuotaRound, send_usage, usage_client};
+
 const PROVIDER: &str = "devin";
 const PROVIDER_LABEL: &str = "Devin";
 const STATUS_URL_PATH: &str = "/exa.seat_management_pb.SeatManagementService/GetUserStatus";
 const MODEL_CATALOG_ARGS: [&str; 4] = ["models", "list", "--format", "json"];
 const DAILY_WINDOW_MINUTES: i64 = 1_440;
 
-/// The state shared by the Devin panel account and its pool-member reader.
+/// The status reading and the free models of the Devin login: what the panel account and the pool-member reader share.
 #[derive(Default)]
-pub struct DevinQuotaState {
-  current: Mutex<QuotaState>,
-}
-
-#[derive(Default)]
-struct QuotaState {
-  last_error: String,
-  reading: Option<Map<String, Value>>,
+pub struct DevinReading {
+  status: Option<Map<String, Value>>,
   free_models: HashSet<String>,
 }
+
+/// The state shared by the Devin panel account and its pool-member reader.
+pub type DevinQuotaState = CachedQuotaState<DevinReading>;
 
 /// The Devin CLI's plan account.
 pub struct DevinQuotaAccount {
@@ -54,7 +50,7 @@ impl DevinQuotaAccount {
     Self { state, credentials_path, host }
   }
 
-  async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
+  async fn read_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
     let result = self.fetch_sources().await;
     match result {
       Ok((entry, free_models)) => {
@@ -62,7 +58,7 @@ impl DevinQuotaAccount {
         Ok(Some(entry))
       }
       Err(error) => {
-        self.state.current.lock().expect("the Devin quota state is not poisoned").last_error = format!("{error:#}");
+        self.state.lock().last_error = format!("{error:#}");
         Err(error)
       }
     }
@@ -72,8 +68,7 @@ impl DevinQuotaAccount {
     let credentials_text = std::fs::read_to_string(&self.credentials_path).context("reading Devin CLI credentials")?;
     let credentials: DevinCredentials =
       toml::from_str(&credentials_text).map_err(|_| anyhow!("parsing Devin CLI credentials failed"))?;
-    let client = http_client::client_with(Policy::Reqwest { follow_redirects: true })
-      .context("building the Devin usage HTTP client")?;
+    let client = usage_client("Devin usage")?;
     let request = json!({
       "metadata": {
         "apiKey": credentials.windsurf_api_key,
@@ -85,17 +80,14 @@ impl DevinQuotaAccount {
       }
     });
     // `.json` sets `Content-Type: application/json` when the request carries none.
-    let response = client
-      .post(format!("{}{}", credentials.api_server_url.trim_end_matches('/'), STATUS_URL_PATH))
-      .timeout(Duration::from_secs(30))
-      .header("Connect-Protocol-Version", "1")
-      .json(&request)
-      .send()
-      .await
-      .map_err(|_| anyhow!("Devin GetUserStatus request failed"))?;
-    if !response.status().is_success() {
-      bail!("Devin GetUserStatus returned HTTP {}", response.status());
-    }
+    let response = send_usage(
+      client
+        .post(format!("{}{}", credentials.api_server_url.trim_end_matches('/'), STATUS_URL_PATH))
+        .header("Connect-Protocol-Version", "1")
+        .json(&request),
+      "Devin GetUserStatus",
+    )
+    .await?;
     let status: Value = response.json().await.map_err(|_| anyhow!("Devin GetUserStatus response was not JSON"))?;
     let entry = parse_status(&status, UtcDateTime::now())?;
     let devin_bin = self.host.resolve_binary("devin")?;
@@ -114,6 +106,19 @@ impl DevinQuotaAccount {
     let free_models = free_models(&catalog)?;
     Ok((entry, free_models))
   }
+}
+
+impl QuotaRound for DevinQuotaAccount {
+  const PROVIDER: &'static str = PROVIDER;
+  const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
+
+  fn last_error(&self) -> String {
+    self.state.last_error()
+  }
+
+  fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
+    Box::pin(self.read_round())
+  }
 
   fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
     let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
@@ -121,55 +126,28 @@ impl DevinQuotaAccount {
   }
 }
 
-impl QuotaAccount for DevinQuotaAccount {
-  fn provider(&self) -> &str {
-    PROVIDER
-  }
-
-  fn provider_label(&self) -> &str {
-    PROVIDER_LABEL
-  }
-
-  fn label(&self) -> &str {
-    DEFAULT_ACCOUNT_LABEL
-  }
-
-  fn last_error(&self) -> String {
-    self.state.current.lock().expect("the Devin quota state is not poisoned").last_error.clone()
-  }
-
-  fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>> {
-    Box::pin(self.fetch_round())
-  }
-
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    DevinQuotaAccount::mark_expired(self, entry, now)
-  }
-}
-
 /// The usage source's account registration and the shared reading closure.
 pub struct DevinUsageSource {
-  account: Arc<DevinQuotaAccount>,
+  account: Arc<PanelAccount<DevinQuotaAccount>>,
 }
 
 impl DevinQuotaState {
   /// Whether the catalog names `model` a free model, which carries no quota window. A model is paid until a catalog
   /// names it free.
   pub(crate) fn is_free_model(&self, model: &str) -> bool {
-    self.current.lock().expect("the Devin quota state is not poisoned").free_models.contains(&model_key(model))
+    self.lock().reading.free_models.contains(&model_key(model))
   }
 
   /// Store a successful status reading and the catalog's free models, and clear the last error.
   pub(crate) fn install_reading(&self, entry: Map<String, Value>, free_models: HashSet<String>) {
-    let mut current = self.current.lock().expect("the Devin quota state is not poisoned");
-    current.reading = Some(entry);
-    current.free_models = free_models;
+    let mut current = self.lock();
+    current.reading = DevinReading { status: Some(entry), free_models };
     current.last_error.clear();
   }
 }
 
 impl DevinUsageSource {
-  pub fn new(account: Arc<DevinQuotaAccount>) -> Self {
+  pub fn new(account: Arc<PanelAccount<DevinQuotaAccount>>) -> Self {
     Self { account }
   }
 }
@@ -193,11 +171,11 @@ pub(crate) fn model_windows(
   if option.billing != Some(PoolBilling::Subscription) {
     return Ok(None);
   }
-  let current = state.current.lock().expect("the Devin quota state is not poisoned");
-  if current.free_models.contains(&model_key(&option.model)) {
+  let current = state.lock();
+  if current.reading.free_models.contains(&model_key(&option.model)) {
     return Ok(None);
   }
-  let Some(entry) = current.reading.as_ref() else { return Ok(None) };
+  let Some(entry) = current.reading.status.as_ref() else { return Ok(None) };
   let sampled = entry
     .get(PANEL_FETCHED_AT)
     .and_then(Value::as_str)
@@ -358,7 +336,7 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let state = Arc::new(DevinQuotaState::default());
     let host = charliebot_agents::cli_base::CliHost { path: String::new(), home: root.path().to_path_buf() };
-    let account = DevinQuotaAccount::new(state, root.path().join("credentials"), host);
+    let account = PanelAccount(DevinQuotaAccount::new(state, root.path().join("credentials"), host));
     let sampled = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap();
     let mut success = Map::new();
     success.insert(PANEL_FETCHED_AT.to_string(), Value::String(sampled.to_str()));

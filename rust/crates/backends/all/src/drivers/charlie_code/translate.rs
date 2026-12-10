@@ -4,11 +4,11 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 
+use crate::shared::ndjson::NdjsonEvents;
 use anyhow::{Context, bail};
 use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{format_g, is_truthy, value_str};
-use charliebot_registry::backend::Translate;
 use serde_json::{Map, Value, json};
 
 use charliebot_agents::cli_base::{int_field, required_str, str_field};
@@ -31,58 +31,6 @@ impl CharlieCodeTranslator {
   /// A translator for one stream, with no command text recorded yet.
   pub fn new() -> Self {
     Self { commands_by_id: HashMap::new(), last_thought: String::new() }
-  }
-
-  pub fn translate_event(&mut self, event: &Value) -> anyhow::Result<Vec<Value>> {
-    let Some(event) = event.as_object() else {
-      bail!("charlie-code event is not a JSON object: {event}");
-    };
-    match event.get("type").and_then(Value::as_str) {
-      Some("session") => {
-        Ok(vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": required_str(event, "session_id")?})])
-      }
-      Some("thought") => {
-        let text = required_str(event, "text")?;
-        self.last_thought = text.to_string();
-        Ok(vec![make_text_event(text)])
-      }
-      Some("command") => self.command(event),
-      Some(event_types::COMMAND_PROGRESS) => self.command_progress(event),
-      Some("observation") => {
-        let mut translated = make_tool_result_event(SHELL_TOOL, str_field(event, "output", "")?);
-        translated[event_types::TOOL_USE_ID] = json!(required_str(event, "id")?);
-        Ok(vec![translated])
-      }
-      Some("result") => {
-        let empty = Map::new();
-        let usage = match event.get("usage") {
-          None => &empty,
-          Some(Value::Object(usage)) => usage,
-          Some(other) => bail!("charlie-code result usage must be a JSON object, got {other}"),
-        };
-        let mut result = make_result_event(
-          int_field(usage, event_types::USAGE_INPUT_TOKENS)?,
-          int_field(usage, event_types::USAGE_OUTPUT_TOKENS)?,
-          0,
-          0,
-          Value::Null,
-          None,
-        );
-        // The stream's result carries no text, so the run's final answer is its latest thought.
-        result["result"] = json!(self.last_thought);
-        Ok(vec![result])
-      }
-      Some("error") => Ok(vec![make_error_event(str_field(event, "message", "")?)]),
-      Some("compact") => Ok(vec![make_compact_boundary_event(
-        required_str(event, "trigger")?,
-        nullable_int(event, event_types::COMPACT_PRE_TOKENS)?,
-      )]),
-      Some("context") => Ok(vec![context_reading(event)?]),
-      other => {
-        tracing::debug!(target: AGENTS_LOG_TARGET, event_type = ?other, "charlie_code_unknown_event");
-        Ok(Vec::new())
-      }
-    }
   }
 
   fn command(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
@@ -118,12 +66,6 @@ impl CharlieCodeTranslator {
         value_str(pid)
       ),
     })])
-  }
-}
-
-impl Translate for CharlieCodeTranslator {
-  fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
-    self.translate_event(&raw)
   }
 }
 
@@ -185,6 +127,59 @@ fn duration_label(seconds: f64) -> String {
 /// The command with its whitespace runs collapsed to single spaces, cut to its first 80 characters.
 fn command_note(raw: &str) -> String {
   str_methods::split_whitespace(raw).join(" ").chars().take(COMMAND_NOTE_CHARS).collect()
+}
+
+impl NdjsonEvents for CharlieCodeTranslator {
+  const DRIVER: &'static str = "charlie-code";
+
+  fn translate_object(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
+    match event.get("type").and_then(Value::as_str) {
+      Some("session") => {
+        Ok(vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": required_str(event, "session_id")?})])
+      }
+      Some("thought") => {
+        let text = required_str(event, "text")?;
+        self.last_thought = text.to_string();
+        Ok(vec![make_text_event(text)])
+      }
+      Some("command") => self.command(event),
+      Some(event_types::COMMAND_PROGRESS) => self.command_progress(event),
+      Some("observation") => {
+        let mut translated = make_tool_result_event(SHELL_TOOL, str_field(event, "output", "")?);
+        translated[event_types::TOOL_USE_ID] = json!(required_str(event, "id")?);
+        Ok(vec![translated])
+      }
+      Some("result") => {
+        let empty = Map::new();
+        let usage = match event.get("usage") {
+          None => &empty,
+          Some(Value::Object(usage)) => usage,
+          Some(other) => bail!("charlie-code result usage must be a JSON object, got {other}"),
+        };
+        let mut result = make_result_event(
+          int_field(usage, event_types::USAGE_INPUT_TOKENS)?,
+          int_field(usage, event_types::USAGE_OUTPUT_TOKENS)?,
+          0,
+          0,
+          Value::Null,
+          None,
+        );
+        // The stream's result carries no text, so the run's final answer is its latest thought.
+        result["result"] = json!(self.last_thought);
+        Ok(vec![result])
+      }
+      Some("error") => Ok(vec![make_error_event(str_field(event, "message", "")?)]),
+      Some("compact") => Ok(vec![make_compact_boundary_event(
+        required_str(event, "trigger")?,
+        nullable_int(event, event_types::COMPACT_PRE_TOKENS)?,
+      )]),
+      Some("context") => Ok(vec![context_reading(event)?]),
+      other => {
+        tracing::debug!(target: AGENTS_LOG_TARGET, event_type = ?other, "charlie_code_unknown_event");
+        Ok(Vec::new())
+      }
+    }
+  }
 }
 
 #[cfg(test)]

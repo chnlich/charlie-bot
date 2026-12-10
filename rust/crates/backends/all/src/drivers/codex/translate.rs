@@ -3,13 +3,13 @@
 //! The translator holds the run's state: the text each item has emitted so far, so a cumulative item yields only its
 //! new part.
 
+use crate::shared::ndjson::NdjsonEvents;
 use anyhow::{Context, bail};
 use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
 use charliebot_core::web_search::TOOL_NAME;
-use charliebot_registry::backend::Translate;
 use charliebot_registry::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -63,39 +63,6 @@ impl CodexTranslator {
       last_agent_text: HashMap::new(),
       last_reasoning_text: HashMap::new(),
       last_todo_text: HashMap::new(),
-    }
-  }
-
-  /// Translates one event. An event whose shape the translator rejects fails here.
-  pub fn translate_event(&mut self, event: &Value) -> anyhow::Result<Vec<Value>> {
-    let Some(event) = event.as_object() else {
-      bail!("codex event is not a JSON object: {event}");
-    };
-    let event_type = text_of(event, "type").unwrap_or("");
-    match event_type {
-      CODEX_THREAD_STARTED => {
-        let thread_id = event.get("thread_id").cloned().unwrap_or_else(|| json!(""));
-        self.thread_id = thread_id.as_str().filter(|id| !id.is_empty()).map(str::to_string);
-        Ok(vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": thread_id})])
-      }
-      // The codex exec event schema no longer names `session.created`, and the translator reads only `thread.started`.
-      // A stored log from an older codex still carries this type, so it folds to nothing.
-      "session.created" => Ok(Vec::new()),
-      "turn.started" => Ok(Vec::new()),
-      CODEX_TURN_COMPLETED => self.turn_completed(event),
-      "turn.failed" | "error" => Ok(vec![make_error_event(&failure_message(event_type, event))]),
-      "item.started" | "item.updated" | "item.completed" => self.translate_item(event),
-      // This fold reads stored raw logs as well as live output, so an unnamed type is logged and skipped. The log
-      // names the type and the thread the run has reached.
-      _ => {
-        tracing::error!(
-          target: AGENTS_LOG_TARGET,
-          r#type = event_type,
-          thread_id = ?self.thread_id,
-          "codex_event_unhandled"
-        );
-        Ok(Vec::new())
-      }
     }
   }
 
@@ -258,12 +225,6 @@ impl CodexTranslator {
       self.last_todo_text.insert(item_id, text.clone());
     }
     Ok(vec![make_text_event(&text)])
-  }
-}
-
-impl Translate for CodexTranslator {
-  fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
-    self.translate_event(&raw)
   }
 }
 
@@ -441,6 +402,40 @@ fn full_event(event: &Map<String, Value>) -> String {
   json_dumps(&Value::Object(event.clone()), &DEFAULT_JSON)
 }
 
+impl NdjsonEvents for CodexTranslator {
+  const DRIVER: &'static str = "codex";
+
+  /// Translates one event. An event whose shape the translator rejects fails here.
+  fn translate_object(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
+    let event_type = text_of(event, "type").unwrap_or("");
+    match event_type {
+      CODEX_THREAD_STARTED => {
+        let thread_id = event.get("thread_id").cloned().unwrap_or_else(|| json!(""));
+        self.thread_id = thread_id.as_str().filter(|id| !id.is_empty()).map(str::to_string);
+        Ok(vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": thread_id})])
+      }
+      // The codex exec event schema no longer names `session.created`, and the translator reads only `thread.started`.
+      // A stored log from an older codex still carries this type, so it folds to nothing.
+      "session.created" => Ok(Vec::new()),
+      "turn.started" => Ok(Vec::new()),
+      CODEX_TURN_COMPLETED => self.turn_completed(event),
+      "turn.failed" | "error" => Ok(vec![make_error_event(&failure_message(event_type, event))]),
+      "item.started" | "item.updated" | "item.completed" => self.translate_item(event),
+      // This fold reads stored raw logs as well as live output, so an unnamed type is logged and skipped. The log
+      // names the type and the thread the run has reached.
+      _ => {
+        tracing::error!(
+          target: AGENTS_LOG_TARGET,
+          r#type = event_type,
+          thread_id = ?self.thread_id,
+          "codex_event_unhandled"
+        );
+        Ok(Vec::new())
+      }
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -597,7 +592,7 @@ mod tests {
     ];
     for event in invalid_events {
       let mut translator = CodexTranslator::new("gpt-5.5");
-      assert!(translator.translate(event).is_err());
+      assert!(translator.translate_event(&event).is_err());
     }
   }
 }

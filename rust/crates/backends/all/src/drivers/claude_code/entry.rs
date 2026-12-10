@@ -7,7 +7,7 @@ use charliebot_core::backend_types;
 use charliebot_core::config::ConfigSection;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_registry::backend::{
-  BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
+  BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
 };
 use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
@@ -24,6 +24,7 @@ use crate::drivers::claude_code::usage_quota::QuotaHttp;
 use crate::drivers::claude_code::{
   ClaudeHost, USAGE_SOURCE, claude_child_env, claude_config, claude_reading_limits, options,
 };
+use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.claude_code";
@@ -49,24 +50,34 @@ pub fn register_with_state(
   http: QuotaHttp,
   state: Arc<ClaudeAccountState>,
 ) -> Result<(), RegistryError> {
-  registry.backend_type(BackendTypeRegistration {
-    type_name: backend_types::CC_CLAUDE,
-    traits: BackendTraits {
-      resume: ResumeStyle::CliFlag,
-      restart_reattach: true,
-      preassigned_session_id: true,
-      family_prefix: None,
-      manual_compact: true,
-      compact_hint: None,
-      resume_reloads_instructions: true,
+  register_type(
+    registry,
+    TypeRegistration {
+      type_name: backend_types::CC_CLAUDE,
+      traits: BackendTraits {
+        restart_reattach: true,
+        preassigned_session_id: true,
+        manual_compact: true,
+        ..default_traits(ResumeStyle::CliFlag)
+      },
+      option_model,
+      schema: options::SCHEMA,
+      factory: Arc::new(ClaudeCodeFactory),
+      lifecycle: Some(Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state))) as Arc<dyn BackendLifecycle>),
+      translate_fallback: true,
+      account_provider: Some(Arc::new(ClaudeAccounts::new(Arc::clone(&state)))),
+      usage_resolver: None,
+      usage: Usage::Own(UsageSource {
+        name: USAGE_SOURCE,
+        id_prefixes: &["claude-"],
+        run_logs_only: false,
+        native_input: NativeInput::Inclusive,
+        native_scope: NativeScope::PerRun,
+        native_cache_read: NativeCacheRead::CachedTokens,
+        implementation: Some(Arc::new(ClaudeLogs::new(host, Arc::clone(&state), Arc::new(http)))),
+      }),
     },
-    option_model,
-    factory: Arc::new(ClaudeCodeFactory),
-    lifecycle: Some(Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state))) as Arc<dyn BackendLifecycle>),
-    translate_fallback: true,
-  })?;
-  registry.option_schema(backend_types::CC_CLAUDE, options::SCHEMA)?;
-  registry.account_provider(backend_types::CC_CLAUDE, Arc::new(ClaudeAccounts::new(Arc::clone(&state))))?;
+  )?;
   registry.config_check("check_option_accounts", account_provider::check_option_accounts)?;
   registry.config_section(ConfigSection {
     key: "claude_code",
@@ -91,16 +102,6 @@ pub fn register_with_state(
   })?;
   registry.child_env("claude_child_env", claude_child_env)?;
   registry.reading_limits(CLAUDE_READING_KIND, claude_reading_limits)?;
-  registry.usage_source(UsageSource {
-    name: USAGE_SOURCE,
-    id_prefixes: &["claude-"],
-    run_logs_only: false,
-    native_input: NativeInput::Inclusive,
-    native_scope: NativeScope::PerRun,
-    native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(ClaudeLogs::new(host, Arc::clone(&state), Arc::new(http)))),
-  })?;
-  registry.attribute_backend_type(backend_types::CC_CLAUDE, USAGE_SOURCE)?;
   registry.turn_contribution("claude_code", Arc::new(ClaudeCodeTurnContribution))
 }
 

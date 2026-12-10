@@ -60,29 +60,17 @@ mod tests {
 
   use super::*;
   use crate::shared::accounts::SingleLoginProvider;
+  use crate::shared::test_support::at;
+  use crate::shared::test_support::backend_option;
   use charliebot_core::config::{BackendOption, PoolBilling};
   use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_core::utc_datetime::UtcDateTime;
   use charliebot_registry::account_usage::{AccountProvider, ProviderAccount};
 
   const FREE_MODEL: &str = "free-model";
   const PAID_MODEL: &str = "paid-model";
 
   fn option(id: &str, model: &str, billing: Option<PoolBilling>) -> BackendOption {
-    BackendOption {
-      id: id.to_string(),
-      label: id.to_string(),
-      model: model.to_string(),
-      prompt_overlay: None,
-      billing,
-      backend_type: DevinLogin::PROVIDER_ID.to_string(),
-      type_fields: Default::default(),
-      visible: true,
-    }
-  }
-
-  fn at(text: &str) -> UtcDateTime {
-    UtcDateTime::parse(text).unwrap()
+    backend_option(id, DevinLogin::PROVIDER_ID, model, billing)
   }
 
   /// A provider whose state holds one successful status read, sampled at 08:19 on 2026-11-07. The daily window resets

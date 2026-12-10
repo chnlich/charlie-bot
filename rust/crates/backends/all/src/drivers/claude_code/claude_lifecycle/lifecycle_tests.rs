@@ -7,6 +7,7 @@ mod relay_regressions {
 }
 
 mod resumed_turn_tests {
+
   include!("resumed_turn_tests.rs");
 }
 
@@ -23,12 +24,9 @@ use serde_json::json;
 use super::*;
 use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
+use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
-use crate::drivers::claude_code::{ClaudeCodeBackend, event_types, turn_contribution};
-
-fn disabled_cgroup() -> charliebot_agents::transport::cgroup::SessionCgroupConfig {
-  charliebot_agents::transport::cgroup::SessionCgroupConfig::disabled()
-}
+use crate::drivers::claude_code::{event_types, turn_contribution};
 
 /// The owners of a Claude home whose logins are `accounts`, over the `fable` option.
 fn owners(home: &Path, accounts: &[(&str, &Path)]) -> PoolFixture {
@@ -298,10 +296,9 @@ async fn pooled_tasks_carry_no_running_turn_callback() {
   assert_eq!(launch.account_label.as_deref(), Some("a"));
 }
 
-/// A task context keyed to an improve host, so its launch picks a login with enough access-token life.
-fn keyed_task_context(cfg: Arc<CharlieBotConfig>) -> LaunchContext {
-  let ctx = context(cfg, LaunchKind::Task, None, None, None);
-  ctx.session_meta.lock().unwrap().task = Some(TaskSpec {
+/// The task of a run keyed to an improve host.
+fn keyed_task() -> TaskSpec {
+  TaskSpec {
     goal: String::new(),
     repo_path: None,
     base_branch: None,
@@ -310,7 +307,13 @@ fn keyed_task_context(cfg: Arc<CharlieBotConfig>) -> LaunchContext {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: Some("remote-test-host".to_string()),
-  });
+  }
+}
+
+/// A task context keyed to an improve host, so its launch picks a login with enough access-token life.
+fn keyed_task_context(cfg: Arc<CharlieBotConfig>) -> LaunchContext {
+  let ctx = context(cfg, LaunchKind::Task, None, None, None);
+  ctx.session_meta.lock().unwrap().task = Some(keyed_task());
   ctx
 }
 
@@ -467,16 +470,7 @@ async fn a_keyed_task_keeps_its_held_conversation_on_the_pooled_path() {
 
   // A keyed run keeps the id: its transcript is on the improve host, and the run forwards a chosen login's token.
   let keyed = context(cfg, LaunchKind::Task, None, Some(held), None);
-  keyed.session_meta.lock().unwrap().task = Some(TaskSpec {
-    goal: String::new(),
-    repo_path: None,
-    base_branch: None,
-    task_type: None,
-    keep_worktree: false,
-    cold_read: None,
-    approver: TaskApprover::User,
-    improve_host: Some("remote-test-host".to_string()),
-  });
+  keyed.session_meta.lock().unwrap().task = Some(keyed_task());
   let launch = bound(&fixture).place(&keyed).await.unwrap();
   assert_eq!(launch.resume_id.as_deref(), Some(held));
   assert!(launch.account_label.is_some(), "the keyed task picks its login by the ordinary pool choice");
@@ -517,16 +511,7 @@ fn a_keyed_run_keeps_its_held_conversation_on_the_plain_path() {
   assert_eq!(ClaudeCliLifecycle.checked_resume_id_for(&ctx, &config_dir).unwrap(), None);
 
   // A keyed run keeps the id: its transcript is on the improve host, so no local search decides.
-  ctx.session_meta.lock().unwrap().task = Some(TaskSpec {
-    goal: String::new(),
-    repo_path: None,
-    base_branch: None,
-    task_type: None,
-    keep_worktree: false,
-    cold_read: None,
-    approver: TaskApprover::User,
-    improve_host: Some("remote-test-host".to_string()),
-  });
+  ctx.session_meta.lock().unwrap().task = Some(keyed_task());
   assert_eq!(ClaudeCliLifecycle.checked_resume_id_for(&ctx, &config_dir).unwrap().as_deref(), Some(held));
 }
 
@@ -548,16 +533,7 @@ fn current_launch(
 ) -> (LaunchContext, Launch) {
   let ctx = context(Arc::clone(&fixture.cfg), LaunchKind::Task, None, None, None);
   if keyed {
-    ctx.session_meta.lock().unwrap().task = Some(TaskSpec {
-      goal: String::new(),
-      repo_path: None,
-      base_branch: None,
-      task_type: None,
-      keep_worktree: false,
-      cold_read: None,
-      approver: TaskApprover::User,
-      improve_host: Some("remote-test-host".to_string()),
-    });
+    ctx.session_meta.lock().unwrap().task = Some(keyed_task());
   }
   let account = charliebot_core::accounts::ClaudeAccount {
     label: "current".to_string(),
@@ -836,20 +812,11 @@ async fn thread_turn_takes_the_stream_json_input_path_like_a_web_turn() {
     let launch = lifecycle.place(&ctx).await.unwrap();
     assert_eq!(launch.backend_kwargs["midturn_delivery"], json!(true), "{field}: the thread turn is gated");
     assert_eq!(launch.backend_kwargs["midturn_run_id"], json!(ctx.run_id.clone().unwrap()), "{field}");
-    let backend = ClaudeCodeBackend::from_launch(
-      None,
-      None,
-      false,
-      false,
-      None,
-      LaunchArgs {
-        cgroup_session_id: Some(meta.id.clone()),
-        backend_kwargs: launch.backend_kwargs.clone(),
-        ..Default::default()
-      },
-      disabled_cgroup(),
-    )
-    .unwrap();
+    let backend = default_backend(LaunchArgs {
+      cgroup_session_id: Some(meta.id.clone()),
+      backend_kwargs: launch.backend_kwargs.clone(),
+      ..Default::default()
+    });
     let command = backend.build_command("prompt").unwrap();
     assert!(command.iter().any(|value| value == "--input-format"), "{field}: {command:?}");
     assert!(command.iter().any(|value| value == "--replay-user-messages"), "{field}: {command:?}");

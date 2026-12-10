@@ -9,10 +9,10 @@ use anyhow::{Context, bail};
 use charliebot_core::fsutil;
 use memchr::memrchr;
 use serde_json::{Map, Value};
-use walkdir::WalkDir;
 
 use super::text::{object_or_empty, text_of};
 use super::usage_fields;
+use crate::shared::usage_io;
 
 /// The directory under the Codex home that holds the rollout files. Codex names it, so the name stays here.
 pub const CODEX_SESSIONS_DIR_NAME: &str = "sessions";
@@ -143,17 +143,7 @@ pub fn parse_event_line(line: &[u8], path: &Path, log_event: &str) -> anyhow::Re
 /// The records of every file under `root` whose name `keep` accepts. A directory is not a record, and a symlinked
 /// directory is not entered.
 pub fn walk_files(root: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
-  let mut found = Vec::new();
-  for entry in WalkDir::new(root).follow_links(false) {
-    let entry = entry.map_err(walk_error)?;
-    if entry.depth() == 0 || entry.file_type().is_dir() {
-      continue;
-    }
-    if keep(&entry.file_name().to_string_lossy()) {
-      found.push(entry.into_path());
-    }
-  }
-  Ok(found)
+  usage_io::walk_files(root, |entry| keep(&entry.file_name().to_string_lossy())).map_err(walk_error)
 }
 
 fn walk_error(error: walkdir::Error) -> io::Error {

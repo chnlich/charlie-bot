@@ -19,17 +19,22 @@ use charliebot_backends::drivers::codex::pricing;
 use charliebot_backends::drivers::codex::resolver::{CodexSessionHost, CodexUsageResolver};
 use charliebot_backends::drivers::codex::usage_logs::CodexLogs;
 use charliebot_backends::drivers::codex::usage_quota::CodexQuotaAccount;
-use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
-};
+use charliebot_backends::shared::quota::PanelAccount;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::backend::{AgentBackend, BackendFactory, Env, LaunchArgs, UsageResolver};
-use charliebot_registry::usage::{PANEL_FETCHED_AT, QuotaAccount, RecordKind, UsageRecord, UsageSourceImpl};
+use charliebot_registry::usage::{PANEL_FETCHED_AT, QuotaAccount, UsageSourceImpl};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+
+#[path = "support/usage_record.rs"]
+mod usage_record;
+use usage_record::record_json;
+
+mod common;
 
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/codex_golden.json");
 
@@ -120,43 +125,7 @@ fn codex_matches_the_package_on_synthetic_inputs() {
 }
 
 fn main_module() -> CharlieBotConfig {
-  CharlieBotConfig {
-    charliebot_home: PathBuf::from("/synthetic/home"),
-    headless_chrome_bin: String::new(),
-    server: ServerConfig {
-      host: "127.0.0.1".to_string(),
-      port: 18499,
-      subprocess_buffer_limit_mb: 1024,
-      session_memory_max_mb: 0,
-      session_swap_max_mb: 0,
-      public_url: None,
-      session_tasks_max: 4096,
-      min_free_disk_gib: 10,
-      enable_session_cpu_weight: true,
-      enable_session_io_weight: true,
-      enable_local_work_guard: false,
-      enable_foreground_guard_alert: false,
-      enable_offline_shell: false,
-    },
-    paths: PathsConfig {
-      workspace_dirs: Vec::new(),
-      worktree_dir: "/synthetic/worktrees".to_string(),
-      scratch_dir: "/synthetic/scripts".to_string(),
-    },
-    backends: BackendsConfig {
-      routing: None,
-      options: Vec::new(),
-      pools: Vec::new(),
-      calls: charliebot_core::config::CallsConfig::default(),
-    },
-    ui: UiConfig { home_services: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
-    github: Default::default(),
-    linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
-    sections: Sections::default(),
-  }
+  common::main_module(18499)
 }
 
 fn request(fx: &Fixture) -> Value {
@@ -673,7 +642,7 @@ fn check_quota(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec
   expect_eq(failures, "quota case count", &json!(cases.len()), &json!(expected.len()));
   let case_pairs = cases.iter().zip(expected);
   for (case, python_case) in case_pairs {
-    let account = CodexQuotaAccount::new(Path::new(text(&case["codex_home"])));
+    let account = PanelAccount(CodexQuotaAccount::new(Path::new(text(&case["codex_home"]))));
     let fetch = runtime.block_on(account.fetch()).expect("the rollout listing succeeds");
     let marked =
       fetch.as_ref().map(|entry| account.mark_expired(entry, UtcDateTime::parse(&rfc3339(fx.now)).unwrap()).unwrap());
@@ -731,27 +700,6 @@ fn launch_of(case: &Value) -> LaunchArgs {
     remote_launch: None,
     backend_kwargs: serde_json::Map::new(),
   }
-}
-
-fn record_json(record: &UsageRecord) -> Value {
-  let kind = match record.kind {
-    RecordKind::Native => "native",
-    RecordKind::Fallback => "fallback",
-  };
-  json!({
-    "record_id": record.record_id,
-    "kind": kind,
-    "source": record.source,
-    "model": record.model,
-    "account": record.account,
-    "ts": record.ts,
-    "in_fresh": record.in_fresh,
-    "cache_write": record.cache_write,
-    "cache_read": record.cache_read,
-    "output": record.output,
-    "in_unsplit": record.in_unsplit,
-    "sessions": record.sessions,
-  })
 }
 
 fn without_fetched_at(entry: Option<&Map<String, Value>>) -> Value {

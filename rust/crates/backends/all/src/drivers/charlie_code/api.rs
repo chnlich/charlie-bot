@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, ResumeStyle};
+use charliebot_registry::backend::{BackendTraits, ResumeStyle};
 use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
@@ -12,6 +12,7 @@ use charliebot_agents::cli_base::CliHost;
 
 use crate::drivers::charlie_code::factory::CharlieCodeFactory;
 use crate::drivers::charlie_code::options;
+use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The ledger's source value and the usage page's card title for Charlie Code's usage.
 pub const USAGE_SOURCE: &str = "CLC";
@@ -29,31 +30,31 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
-  registry.backend_type(BackendTypeRegistration {
-    type_name: TYPE_NAME,
-    traits: BackendTraits {
-      resume: ResumeStyle::NativeId,
-      restart_reattach: true,
-      preassigned_session_id: false,
-      family_prefix: None,
-      manual_compact: false,
-      compact_hint: None,
-      resume_reloads_instructions: false,
+  register_type(
+    registry,
+    TypeRegistration {
+      type_name: TYPE_NAME,
+      traits: BackendTraits {
+        restart_reattach: true,
+        resume_reloads_instructions: false,
+        ..default_traits(ResumeStyle::NativeId)
+      },
+      option_model: |fields| options::CharlieCodeOption::from_fields(fields).map(|_| ()),
+      schema: options::SCHEMA,
+      factory: Arc::new(CharlieCodeFactory::new(host)),
+      lifecycle: None,
+      translate_fallback: false,
+      account_provider: None,
+      usage_resolver: None,
+      usage: Usage::Own(UsageSource {
+        name: USAGE_SOURCE,
+        id_prefixes: &["charlie-code-", "clc-"],
+        run_logs_only: true,
+        native_input: NativeInput::Inclusive,
+        native_scope: NativeScope::PerRun,
+        native_cache_read: NativeCacheRead::CachedTokens,
+        implementation: None,
+      }),
     },
-    option_model: options::option_model,
-    factory: Arc::new(CharlieCodeFactory::new(host)),
-    lifecycle: None,
-    translate_fallback: false,
-  })?;
-  registry.option_schema(TYPE_NAME, options::SCHEMA)?;
-  registry.usage_source(UsageSource {
-    name: USAGE_SOURCE,
-    id_prefixes: &["charlie-code-", "clc-"],
-    run_logs_only: true,
-    native_input: NativeInput::Inclusive,
-    native_scope: NativeScope::PerRun,
-    native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: None,
-  })?;
-  registry.attribute_backend_type(TYPE_NAME, USAGE_SOURCE)
+  )
 }

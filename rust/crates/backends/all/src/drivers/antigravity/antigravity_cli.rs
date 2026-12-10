@@ -3,7 +3,7 @@
 //! one session (`charliebot_acp`). agy's output goes to the raw log, which the follower translates line by line, and its
 //! input is the run's named pipe.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
@@ -11,12 +11,14 @@ use charliebot_acp::codec::{AcpCodec, SharedSession};
 use charliebot_acp::handshake::{self, HandshakeSpec, SessionStart};
 use charliebot_agents::cli_base::{SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys};
 use charliebot_agents::foreground::agy_hooks::{agy_hooks_path, ensure_cap_hook};
-use charliebot_registry::backend::{AgentBackend, Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
+use charliebot_registry::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
 use charliebot_registry::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::io::AsyncWrite;
+
+use crate::shared::cli_driver::CliDriver;
 
 /// The `agy acp` backend of one launch.
 pub struct AntigravityBackend {
@@ -29,8 +31,6 @@ pub struct AntigravityBackend {
   midturn_run_id: Option<String>,
   session: SharedSession,
   midturn: Arc<DeliveryState>,
-  /// The run's log directory, set by `prepare_transport` before the first write.
-  log_dir: Option<PathBuf>,
 }
 
 impl AntigravityBackend {
@@ -54,7 +54,6 @@ impl AntigravityBackend {
       midturn_run_id,
       session,
       midturn,
-      log_dir: None,
     })
   }
 
@@ -67,34 +66,29 @@ impl AntigravityBackend {
 
   /// The child env: the Google API keys stripped, so the CLI bills through its OAuth login, and the user-local bin on
   /// PATH.
-  fn child_env(&self, env: Env) -> Env {
+  fn launch_env(&self, env: Env) -> Env {
     let mut env = strip_google_api_keys(&env);
     prepend_path_dir(&mut env, &self.user_local_bin);
     env
   }
 }
 
-impl AgentBackend for AntigravityBackend {
-  fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
-    None
-  }
-
+impl CliDriver for AntigravityBackend {
   /// Ensure the global foreground-cap hook before each launch. agy reads its hook file at each launch and takes no
   /// per-launch hook argument, so the cap's entry lives in the user-level file.
-  fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
-    self.log_dir = Some(log_dir.to_path_buf());
+  fn prepare_transport(&self, _log_dir: &Path) -> anyhow::Result<()> {
     let hooks_path = agy_hooks_path()?;
     ensure_cap_hook(&hooks_path)
       .with_context(|| format!("ensuring the foreground cap hook in {}", hooks_path.display()))?;
     Ok(())
   }
 
-  fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
+  fn command(&self, _prompt: &str, _transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
     Ok(self.argv())
   }
 
-  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
-    Ok(self.child_env(env))
+  fn child_env(&self, env: Env) -> anyhow::Result<Env> {
+    Ok(self.launch_env(env))
   }
 
   /// The initial prompt goes over ACP on stdin, after the handshake (`write_stdin_prompt`).
@@ -122,8 +116,9 @@ impl AgentBackend for AntigravityBackend {
     exited: ExitedProbe,
     prompt: &str,
     cwd: &Path,
+    transport_dir: Option<&Path>,
   ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
-    let log_dir = self.log_dir.clone().expect("prepare_transport sets the log directory before the first write");
+    let log_dir = transport_dir.expect("the run's log directory is set before the first write");
     let raw_path = log_dir.join(RAW_LOG_NAME);
     let start = match &self.resume_session_id {
       Some(id) => SessionStart::Load(id.clone()),
@@ -164,7 +159,7 @@ mod tests {
   #[test]
   fn the_turn_runs_agy_acp_with_the_permission_flag_and_no_prompt_argument() {
     let argv = backend(LaunchArgs { extra_flags: vec!["--verbose".to_string()], ..LaunchArgs::default() })
-      .build_command("hello")
+      .command("hello", None)
       .unwrap();
     assert_eq!(argv, ["/opt/agy", "acp", SKIP_PERMISSIONS_FLAG, "--verbose"]);
   }
@@ -191,7 +186,7 @@ mod tests {
   fn the_child_env_loses_the_google_keys_and_gains_the_user_local_bin() {
     let env =
       Env::from([("GOOGLE_API_KEY".to_string(), "k".to_string()), ("PATH".to_string(), "/usr/bin".to_string())]);
-    let env = backend(LaunchArgs::default()).child_env(env);
+    let env = backend(LaunchArgs::default()).launch_env(env);
     assert!(!env.contains_key("GOOGLE_API_KEY"));
     assert!(env["PATH"].starts_with("/home/u/.local/bin"), "{}", env["PATH"]);
   }

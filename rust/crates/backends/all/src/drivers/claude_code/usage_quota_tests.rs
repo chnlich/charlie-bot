@@ -154,21 +154,21 @@ fn a_login_that_stays_keeps_its_account_and_backoff_and_a_dropped_one_is_forgott
   let with_invite = pool_config(root.path(), &[("invite-1", &invite_dir)]);
   accounts.derive(&host, &with_invite).unwrap();
   let invite = accounts.by_dir.lock().unwrap().get(&invite_dir).cloned().unwrap();
-  invite.arm_backoff();
-  let armed_until = invite.round.lock().unwrap().backoff_until;
+  invite.0.arm_backoff();
+  let armed_until = invite.0.round.lock().unwrap().backoff_until;
 
   accounts.derive(&host, &with_invite).unwrap();
   let again = accounts.by_dir.lock().unwrap().get(&invite_dir).cloned().unwrap();
   assert!(Arc::ptr_eq(&invite, &again));
   assert!(armed_until > 0.0);
-  assert_eq!(again.round.lock().unwrap().backoff_until, armed_until);
+  assert_eq!(again.0.round.lock().unwrap().backoff_until, armed_until);
 
   accounts.derive(&host, &pool_config(root.path(), &[])).unwrap();
   assert!(!accounts.by_dir.lock().unwrap().contains_key(&invite_dir));
   accounts.derive(&host, &with_invite).unwrap();
   let readded = accounts.by_dir.lock().unwrap().get(&invite_dir).cloned().unwrap();
   assert!(!Arc::ptr_eq(&invite, &readded));
-  assert_eq!(readded.round.lock().unwrap().backoff_until, 0.0);
+  assert_eq!(readded.0.round.lock().unwrap().backoff_until, 0.0);
 }
 
 #[test]

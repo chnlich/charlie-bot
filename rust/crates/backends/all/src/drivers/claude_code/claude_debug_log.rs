@@ -22,31 +22,21 @@ pub fn debug_file_flags(run_dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+  use crate::drivers::claude_code::test_support::default_backend;
   use std::path::Path;
 
-  use charliebot_agents::transport::cgroup::SessionCgroupConfig;
   use charliebot_registry::backend::{AgentBackend, LaunchArgs};
   use serde_json::json;
 
   use super::DEBUG_LOG_NAME;
-  use crate::drivers::claude_code::backend::ClaudeCodeBackend;
 
   #[test]
   fn run_command_names_the_debug_record_in_the_run_directory() {
-    let mut backend = ClaudeCodeBackend::from_launch(
-      None,
-      None,
-      false,
-      false,
-      None,
-      LaunchArgs {
-        cgroup_session_id: Some("debug-session".to_string()),
-        backend_kwargs: json!({"run_id": "debug-run"}).as_object().unwrap().clone(),
-        ..Default::default()
-      },
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let mut backend = default_backend(LaunchArgs {
+      cgroup_session_id: Some("debug-session".to_string()),
+      backend_kwargs: json!({"run_id": "debug-run"}).as_object().unwrap().clone(),
+      ..Default::default()
+    });
     let without_run_dir = backend.build_command("prompt").unwrap();
     assert!(!without_run_dir.iter().any(|value| value == "--debug-file"));
 

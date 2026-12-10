@@ -31,12 +31,12 @@ use charliebot_registry::usage::{
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
-use walkdir::WalkDir;
 
 use super::claude_accounts::ClaudeAccountState;
 use super::login_dirs::{ClaudeHost, PROJECTS_DIR_NAME};
 use super::usage_quota::{QuotaAccounts, QuotaHttp};
 use super::usage_sweep;
+use crate::shared::usage_io;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
 pub const USAGE_SOURCE: &str = "Claude Code";
@@ -121,17 +121,8 @@ fn labeled_login_dirs(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
 /// Every `.jsonl` file under `root`. A directory is not a transcript, and a symlinked directory is not entered
 /// (`ndjson.iter_jsonl_files`).
 fn walk_jsonl(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let mut found = Vec::new();
-  for entry in WalkDir::new(root).follow_links(false) {
-    let entry = entry.with_context(|| format!("listing {}", root.display()))?;
-    if entry.depth() == 0 || entry.path().is_dir() {
-      continue;
-    }
-    if entry.file_name().to_string_lossy().ends_with(".jsonl") {
-      found.push(entry.into_path());
-    }
-  }
-  Ok(found)
+  usage_io::walk_files(root, |entry| !entry.path().is_dir() && entry.file_name().to_string_lossy().ends_with(".jsonl"))
+    .with_context(|| format!("listing {}", root.display()))
 }
 
 /// One transcript's records and its `<mtime_ns>:<size>` signature, taken before the read.

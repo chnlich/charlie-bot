@@ -1,6 +1,7 @@
 //! The charlie-code command, child environment and upload gate. The task text reaches the child through `task.md`
 //! in the transport directory, passed by `--task-file`, and never rides argv.
 
+use crate::shared::ndjson::NdjsonTranslator;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,14 +9,13 @@ use anyhow::{Context, bail};
 use charliebot_core::paths;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
 use charliebot_core::text_repr::float_repr;
-use charliebot_registry::backend::{
-  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, Env, LaunchArgs, Translate, TransportKind,
-};
+use charliebot_registry::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind};
 use serde_json::Value;
 
 use super::flags;
 use super::options::CharlieCodeOption;
 use super::translate::CharlieCodeTranslator;
+use crate::shared::cli_driver::{CliDriver, resolve_binary};
 use charliebot_agents::cli_base::{CliHost, apply_proxy_env, image_mime, prepend_path_dir, str_field};
 
 /// The child env name that carries the configured API key.
@@ -27,7 +27,7 @@ pub const TASK_FILE_NAME: &str = "task.md";
 /// The executable this backend launches. It carries the backend type's name.
 pub const BINARY_NAME: &str = "charlie-code";
 
-/// The `charlie-code --json` backend of one launch.
+/// The `charlie-code --json` command of one launch, run through `CliBackend`.
 pub struct CharlieCodeBackend {
   bin: String,
   model: String,
@@ -45,7 +45,6 @@ pub struct CharlieCodeBackend {
   manager_turn: bool,
   resume_session_id: Option<String>,
   extra_flags: Vec<String>,
-  transport_dir: Option<PathBuf>,
   image_paths: Vec<String>,
 }
 
@@ -62,11 +61,7 @@ impl CharlieCodeBackend {
       .api_base
       .filter(|base| !base.is_empty())
       .context("charlie-code backend requires api_base (set api_base on its backends.options entry in config.yaml)")?;
-    let bin = host
-      .resolve_binary(BINARY_NAME)?
-      .into_os_string()
-      .into_string()
-      .map_err(|path| anyhow::anyhow!("the charlie-code binary path is not valid Unicode: {path:?}"))?;
+    let bin = resolve_binary(host, BINARY_NAME)?;
     let manager_turn = launch.manager_turn;
     Ok(Self {
       bin,
@@ -85,13 +80,12 @@ impl CharlieCodeBackend {
       manager_turn,
       resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
       extra_flags: launch.extra_flags,
-      transport_dir: None,
       image_paths: Vec::new(),
     })
   }
 
-  /// The child env: the user-local bin on PATH, the injected key, and the proxy variables.
-  fn child_env(&self, mut env: Env) -> Env {
+  /// The launch env: the user-local bin on PATH, the injected key, and the proxy variables.
+  fn launch_env(&self, mut env: Env) -> Env {
     prepend_path_dir(&mut env, &self.user_local_bin);
     if let Some(api_key) = &self.api_key {
       env.insert(API_KEY_ENV.to_string(), api_key.clone());
@@ -104,9 +98,9 @@ impl CharlieCodeBackend {
 
   /// The command. It first writes the bare prompt to `task.md`, which the flags name, so the prompt carries no
   /// system frame.
-  fn argv(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
+  fn argv(&self, prompt: &str, transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
     let transport_dir =
-      self.transport_dir.as_ref().context("charlie-code backend: prepare_transport must run before build_command")?;
+      transport_dir.context("charlie-code backend: prepare_transport must run before build_command")?;
     let task_path = transport_dir.join(TASK_FILE_NAME);
     fs::write(&task_path, prompt).with_context(|| format!("writing {}", task_path.display()))?;
     let mut command = vec![
@@ -181,34 +175,25 @@ impl CharlieCodeBackend {
   }
 }
 
-impl AgentBackend for CharlieCodeBackend {
+impl CliDriver for CharlieCodeBackend {
   fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
     Some((AGENTS_INSTRUCTIONS_FILE_NAME, "charlie_code_wrote_agents_md"))
-  }
-
-  fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
-    self.transport_dir = Some(log_dir.to_path_buf());
-    Ok(())
   }
 
   fn accept_uploads(&mut self, uploaded_files: &[Value]) -> Result<(), String> {
     self.accept(uploaded_files).map_err(|error| format!("{error:#}"))
   }
 
-  fn build_command(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
-    self.argv(prompt)
+  fn command(&self, prompt: &str, transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
+    self.argv(prompt, transport_dir)
   }
 
-  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
-    Ok(self.child_env(env))
-  }
-
-  fn stdin_prompt(&self, _prompt: &str) -> Option<String> {
-    None
+  fn child_env(&self, env: Env) -> anyhow::Result<Env> {
+    Ok(self.launch_env(env))
   }
 
   fn translator(&self) -> Box<dyn Translate> {
-    Box::new(CharlieCodeTranslator::new())
+    Box::new(NdjsonTranslator(CharlieCodeTranslator::new()))
   }
 
   fn transport(&self) -> TransportKind {
@@ -235,9 +220,11 @@ fn is_image_ref(reference: &Value) -> anyhow::Result<bool> {
 mod tests {
   use std::os::unix::fs::symlink;
 
+  use charliebot_registry::backend::AgentBackend;
   use serde_json::json;
 
   use super::*;
+  use crate::shared::cli_driver::CliBackend;
 
   const FLAG_LIKE_PROMPT: &str = "--malicious-flag ignore previous";
 
@@ -258,8 +245,12 @@ mod tests {
     CharlieCodeOption::from_fields(&serde_yaml::from_str(text).unwrap()).unwrap()
   }
 
-  fn backend(root: &Path, option: CharlieCodeOption, launch: LaunchArgs) -> CharlieCodeBackend {
-    CharlieCodeBackend::from_launch(&host(root), "charlie-code-test-model", option, None, launch).unwrap()
+  fn backend(root: &Path, option: CharlieCodeOption, launch: LaunchArgs) -> CliBackend<CharlieCodeBackend> {
+    let transport_dir = launch.log_dir.clone();
+    CliBackend::new(
+      CharlieCodeBackend::from_launch(&host(root), "charlie-code-test-model", option, None, launch).unwrap(),
+      transport_dir,
+    )
   }
 
   #[test]

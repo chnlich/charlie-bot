@@ -8,6 +8,8 @@ use charliebot_core::config::{
 use charliebot_registry::option_model::{self, UnknownOptionFieldStyle, optional_text};
 use serde_yaml::{Mapping, Value};
 
+use crate::shared::options::{flag, optional_positive_integer};
+
 const IMAGE_INPUT: &str = "image_input";
 const STREAM: &str = "stream";
 const TIMEOUT_SECONDS: &str = "timeout_seconds";
@@ -57,12 +59,22 @@ impl CharlieCodeOption {
     option_model::validate_field_names(fields, SCHEMA, backend_types::CHARLIE_CODE, UnknownOptionFieldStyle::Unknown)?;
     Ok(Self {
       api_base: optional_text(fields, backend_types::CHARLIE_CODE, API_BASE_KEY)?,
-      context_window: optional_positive_int(fields, CONTEXT_WINDOW_KEY)?,
+      context_window: optional_positive_integer(
+        fields,
+        backend_types::CHARLIE_CODE,
+        CONTEXT_WINDOW_KEY,
+        "an integer greater than 0, or null",
+      )?,
       credential: optional_text(fields, backend_types::CHARLIE_CODE, CREDENTIAL_KEY)?,
       proxy_url: optional_text(fields, backend_types::CHARLIE_CODE, PROXY_URL_KEY)?,
-      image_input: flag(fields, IMAGE_INPUT, true)?,
-      stream: flag(fields, STREAM, true)?,
-      timeout_seconds: optional_positive_int(fields, TIMEOUT_SECONDS)?,
+      image_input: flag(fields, backend_types::CHARLIE_CODE, IMAGE_INPUT, true)?,
+      stream: flag(fields, backend_types::CHARLIE_CODE, STREAM, true)?,
+      timeout_seconds: optional_positive_integer(
+        fields,
+        backend_types::CHARLIE_CODE,
+        TIMEOUT_SECONDS,
+        "an integer greater than 0, or null",
+      )?,
       top_p: optional_float(fields, TOP_P, |value| value > 0.0 && value <= 1.0, "a number in (0, 1]")?,
       temperature: optional_float(fields, TEMPERATURE, |value| value >= 0.0, "a number of at least 0")?,
     })
@@ -70,23 +82,9 @@ impl CharlieCodeOption {
 }
 
 /// The option model the registry runs over each `charlie-code` entry at config load.
-pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  CharlieCodeOption::from_fields(fields).map(|_| ())
-}
-
 /// The field's value when the option sets it to a value. A null field reads as absent.
 fn present<'a>(fields: &'a Mapping, name: &str) -> Option<&'a Value> {
   fields.get(name).filter(|value| !value.is_null())
-}
-
-fn optional_positive_int(fields: &Mapping, name: &str) -> Result<Option<i64>, String> {
-  match present(fields, name) {
-    None => Ok(None),
-    Some(value) => match value.as_i64() {
-      Some(count) if count > 0 => Ok(Some(count)),
-      _ => Err(format!("{} option {name} must be an integer greater than 0, or null", backend_types::CHARLIE_CODE)),
-    },
-  }
 }
 
 fn optional_float(
@@ -104,32 +102,20 @@ fn optional_float(
   }
 }
 
-/// A boolean field with its default. A null is refused.
-fn flag(fields: &Mapping, name: &str, default: bool) -> Result<bool, String> {
-  match fields.get(name) {
-    None => Ok(default),
-    Some(Value::Bool(flag)) => Ok(*flag),
-    Some(_) => Err(format!("{} option {name} must be a boolean", backend_types::CHARLIE_CODE)),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn fields(text: &str) -> Mapping {
-    serde_yaml::from_str(text).unwrap()
-  }
+  use crate::shared::options::fixture_fields;
 
   #[test]
   fn defaults_match_the_model_and_its_bounds_are_enforced() {
-    let option = CharlieCodeOption::from_fields(&fields("api_base: http://test.invalid/v1\n")).unwrap();
+    let option = CharlieCodeOption::from_fields(&fixture_fields("api_base: http://test.invalid/v1\n")).unwrap();
     assert_eq!(option.api_base.as_deref(), Some("http://test.invalid/v1"));
     assert!(option.image_input && option.stream);
     assert_eq!(option.top_p, None);
-    assert!(CharlieCodeOption::from_fields(&fields("top_p: 1.5\n")).is_err());
-    assert!(CharlieCodeOption::from_fields(&fields("timeout_seconds: 0\n")).is_err());
-    assert!(CharlieCodeOption::from_fields(&fields("image_input: null\n")).is_err());
-    assert!(CharlieCodeOption::from_fields(&fields("api_base: x\nextra: 1\n")).is_err());
+    assert!(CharlieCodeOption::from_fields(&fixture_fields("top_p: 1.5\n")).is_err());
+    assert!(CharlieCodeOption::from_fields(&fixture_fields("timeout_seconds: 0\n")).is_err());
+    assert!(CharlieCodeOption::from_fields(&fixture_fields("image_input: null\n")).is_err());
+    assert!(CharlieCodeOption::from_fields(&fixture_fields("api_base: x\nextra: 1\n")).is_err());
   }
 }

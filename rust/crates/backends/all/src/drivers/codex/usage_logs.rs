@@ -24,6 +24,7 @@ use super::text::{count_or_zero, is_truthy, object_or_empty, text_of};
 use super::usage_fields;
 use super::usage_quota::CodexQuotaAccount;
 use super::usage_sweep;
+use crate::shared::quota::PanelAccount;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
 pub const USAGE_SOURCE: &str = "Codex";
@@ -42,7 +43,7 @@ pub struct CodexLogs {
 
 impl CodexLogs {
   pub fn new(codex_home: PathBuf) -> Self {
-    let quota: Arc<dyn QuotaAccount> = Arc::new(CodexQuotaAccount::new(&codex_home));
+    let quota: Arc<dyn QuotaAccount> = Arc::new(PanelAccount(CodexQuotaAccount::new(&codex_home)));
     Self { codex_home, quota }
   }
 

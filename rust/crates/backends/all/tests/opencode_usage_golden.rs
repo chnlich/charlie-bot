@@ -10,10 +10,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use charliebot_backends::drivers::opencode::usage_logs::read;
-use charliebot_registry::usage::{RecordKind, UsageRecord};
+use charliebot_registry::usage::UsageRecord;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+#[path = "support/usage_record.rs"]
+mod usage_record;
+use usage_record::record_json;
 
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/opencode_usage_golden.json");
 
@@ -233,26 +237,6 @@ fn golden_reference(request: &Value) -> Value {
     expected["steps"][index]["signature"] = json!(fields.join(":"));
   }
   expected
-}
-
-fn record_json(record: &UsageRecord) -> Value {
-  json!({
-    "record_id": record.record_id,
-    "kind": match record.kind {
-      RecordKind::Native => "native",
-      RecordKind::Fallback => "fallback",
-    },
-    "source": record.source,
-    "model": record.model,
-    "account": record.account,
-    "ts": record.ts,
-    "in_fresh": record.in_fresh,
-    "cache_write": record.cache_write,
-    "cache_read": record.cache_read,
-    "output": record.output,
-    "in_unsplit": record.in_unsplit,
-    "sessions": record.sessions,
-  })
 }
 
 /// Each store's main file: its bytes and mtime, which no read may change.

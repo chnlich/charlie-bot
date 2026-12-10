@@ -2,10 +2,11 @@
 
 use charliebot_core::backend_types;
 use charliebot_core::config::{API_BASE_KEY, CREDENTIAL_KEY, OptionField, OptionFieldDefault};
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
-use serde_yaml::{Mapping, Value};
+use charliebot_registry::option_model::{self, UnknownOptionFieldStyle, optional_text};
+use serde_yaml::Mapping;
 
 use crate::drivers::claude_code::options::{self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};
+use crate::shared::options::required_text;
 
 /// The `cc-openai-compatible` option's type-specific fields, in the order this crate declares them, each with the
 /// value it holds when an entry omits it. `charliebot config get backends` renders them.
@@ -35,39 +36,22 @@ impl CcOpenAiOption {
       backend_types::CC_OPENAI_COMPATIBLE,
       UnknownOptionFieldStyle::Unknown,
     )?;
-    let api_base = match fields.get(API_BASE_KEY) {
-      None => return Err(format!("{} option api_base is required", backend_types::CC_OPENAI_COMPATIBLE)),
-      Some(Value::String(api_base)) => api_base.clone(),
-      Some(_) => return Err(format!("{} option api_base must be a string", backend_types::CC_OPENAI_COMPATIBLE)),
-    };
-    let credential = match fields.get(CREDENTIAL_KEY) {
-      None | Some(Value::Null) => None,
-      Some(Value::String(credential)) => Some(credential.clone()),
-      Some(_) => {
-        return Err(format!("{} option credential must be a string or null", backend_types::CC_OPENAI_COMPATIBLE));
-      }
-    };
+    let api_base = required_text(fields, backend_types::CC_OPENAI_COMPATIBLE, API_BASE_KEY)?;
+    let credential = optional_text(fields, backend_types::CC_OPENAI_COMPATIBLE, CREDENTIAL_KEY)?;
     let enable_review_image_reads = options::enable_review_image_reads(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
     Ok(Self { api_base, credential, enable_review_image_reads })
   }
 }
 
 /// The option model the registry runs over each `cc-openai-compatible` entry at config load.
-pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  CcOpenAiOption::from_fields(fields).map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn fields(text: &str) -> Mapping {
-    serde_yaml::from_str(text).unwrap()
-  }
+  use crate::shared::options::fixture_fields;
 
   #[test]
   fn api_base_is_required_and_credential_is_optional() {
-    let option = CcOpenAiOption::from_fields(&fields("api_base: https://upstream.example/v1\n")).unwrap();
+    let option = CcOpenAiOption::from_fields(&fixture_fields("api_base: https://upstream.example/v1\n")).unwrap();
     assert_eq!(
       option,
       CcOpenAiOption {
@@ -76,16 +60,17 @@ mod tests {
         enable_review_image_reads: true,
       }
     );
-    let option = CcOpenAiOption::from_fields(&fields("api_base: x\ncredential: upstream\n")).unwrap();
+    let option = CcOpenAiOption::from_fields(&fixture_fields("api_base: x\ncredential: upstream\n")).unwrap();
     assert_eq!(option.credential.as_deref(), Some("upstream"));
-    let option = CcOpenAiOption::from_fields(&fields("api_base: x\nenable_review_image_reads: false\n")).unwrap();
+    let option =
+      CcOpenAiOption::from_fields(&fixture_fields("api_base: x\nenable_review_image_reads: false\n")).unwrap();
     assert!(!option.enable_review_image_reads);
     assert_eq!(
-      CcOpenAiOption::from_fields(&fields("credential: upstream\n")).unwrap_err(),
+      CcOpenAiOption::from_fields(&fixture_fields("credential: upstream\n")).unwrap_err(),
       "cc-openai-compatible option api_base is required"
     );
     assert_eq!(
-      CcOpenAiOption::from_fields(&fields("api_base: x\nextra: 1\n")).unwrap_err(),
+      CcOpenAiOption::from_fields(&fixture_fields("api_base: x\nextra: 1\n")).unwrap_err(),
       "unknown cc-openai-compatible option field \"extra\""
     );
   }

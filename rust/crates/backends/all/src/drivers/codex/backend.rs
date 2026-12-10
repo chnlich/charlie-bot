@@ -1,5 +1,6 @@
 //! The codex command, child environment, and CLI-native one-shot text.
 
+use crate::shared::ndjson::{NdjsonEvents, NdjsonTranslator};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -17,7 +18,7 @@ use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::value_str;
 use charliebot_registry::backend::{
-  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind,
+  AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind,
 };
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
@@ -31,6 +32,7 @@ use uuid::Uuid;
 use super::options::CodexOptions;
 use super::text::is_truthy;
 use super::translate::{CodexTranslator, FILE_WRITE};
+use crate::shared::cli_driver::{CliBackend, CliDriver};
 use charliebot_agents::cli_base::prepend_path_dir;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::one_shot::{assistant_text, frame_system_prompt};
@@ -107,7 +109,8 @@ impl CodexBackend {
     options: &CodexOptions,
     launch: LaunchArgs,
     cgroup_config: SessionCgroupConfig,
-  ) -> anyhow::Result<Self> {
+  ) -> anyhow::Result<CliBackend<Self>> {
+    let transport_dir = launch.log_dir.clone();
     let codex_bin = codex_bin
       .into_os_string()
       .into_string()
@@ -118,22 +121,25 @@ impl CodexBackend {
       .as_ref()
       .and(launch.instructions_content.as_ref())
       .map(|_| format!("charliebot-{}", Uuid::new_v4().simple()));
-    Ok(Self {
-      model: model.to_string(),
-      codex_bin,
-      model_reasoning_effort: options.model_reasoning_effort.clone().unwrap_or_else(|| "xhigh".to_string()),
-      model_auto_compact_token_limit: options.model_auto_compact_token_limit,
-      user_local_bin: user_local_bin.to_string_lossy().into_owned(),
-      cgroup_session_id: launch.cgroup_session_id,
-      cgroup_config,
-      extra_flags: launch.extra_flags,
-      instructions_content: launch.instructions_content,
-      instructions_file: launch.instructions_file,
-      instructions_profile_name,
-      instructions_profile_file: Mutex::new(None),
-      manager_turn,
-      resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
-    })
+    Ok(CliBackend::new(
+      Self {
+        model: model.to_string(),
+        codex_bin,
+        model_reasoning_effort: options.model_reasoning_effort.clone().unwrap_or_else(|| "xhigh".to_string()),
+        model_auto_compact_token_limit: options.model_auto_compact_token_limit,
+        user_local_bin: user_local_bin.to_string_lossy().into_owned(),
+        cgroup_session_id: launch.cgroup_session_id,
+        cgroup_config,
+        extra_flags: launch.extra_flags,
+        instructions_content: launch.instructions_content,
+        instructions_file: launch.instructions_file,
+        instructions_profile_name,
+        instructions_profile_file: Mutex::new(None),
+        manager_turn,
+        resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
+      },
+      transport_dir,
+    ))
   }
 
   /// The config flags that carry a worker or review run's instructions. A manager turn carries none.
@@ -338,20 +344,16 @@ impl CodexBackend {
   }
 }
 
-impl AgentBackend for CodexBackend {
+impl CliDriver for CodexBackend {
   fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
     Some((AGENTS_INSTRUCTIONS_FILE_NAME, INSTRUCTIONS_WRITTEN_EVENT))
   }
 
-  fn prepare_transport(&mut self, _log_dir: &Path) -> anyhow::Result<()> {
-    Ok(())
-  }
-
-  fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
+  fn command(&self, _prompt: &str, _transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
     CodexBackend::build_command(self)
   }
 
-  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
+  fn child_env(&self, env: Env) -> anyhow::Result<Env> {
     let env = CodexBackend::prepare_env(self, env);
     self.prepare_instructions_profile(&env)?;
     Ok(env)
@@ -362,7 +364,7 @@ impl AgentBackend for CodexBackend {
   }
 
   fn translator(&self) -> Box<dyn Translate> {
-    Box::new(CodexTranslator::new(&self.model))
+    Box::new(NdjsonTranslator(CodexTranslator::new(&self.model)))
   }
 
   fn transport(&self) -> TransportKind {
@@ -370,7 +372,7 @@ impl AgentBackend for CodexBackend {
   }
 
   fn one_shot_text<'a>(
-    &'a mut self,
+    &'a self,
     base_env: &'a Env,
     prompt: &'a str,
     system: &'a str,
@@ -509,6 +511,20 @@ mod tests {
   use charliebot_agents::event_builders::make_text_event;
   use serde_json::json;
 
+  /// The codex backend on the `binary` and `local_bin` paths, with the default options and no session cgroup.
+  fn backend_with(binary: PathBuf, local_bin: &Path, launch: LaunchArgs) -> CodexBackend {
+    CodexBackend::from_launch(
+      binary,
+      local_bin,
+      "gpt-5.5",
+      &CodexOptions::default(),
+      launch,
+      SessionCgroupConfig::disabled(),
+    )
+    .unwrap()
+    .into_driver()
+  }
+
   #[test]
   fn only_an_agent_message_adds_to_the_answer() {
     let mut parts = Vec::new();
@@ -575,15 +591,7 @@ mod tests {
 
   #[test]
   fn one_shot_disables_sub_agents() {
-    let backend = CodexBackend::from_launch(
-      PathBuf::from("/synthetic/codex"),
-      Path::new("/synthetic/bin"),
-      "gpt-5.5",
-      &CodexOptions::default(),
-      LaunchArgs::default(),
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let backend = backend_with(PathBuf::from("/synthetic/codex"), Path::new("/synthetic/bin"), LaunchArgs::default());
     let command = backend.exec_command_head();
     assert!(command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]), "{command:?}");
     assert!(command.windows(2).any(|args| args == ["--disable", "multi_agent_v2"]), "{command:?}");
@@ -593,17 +601,8 @@ mod tests {
   #[test]
   fn a_manager_turn_installs_the_session_memo_hook_and_a_worker_run_does_not() {
     let root = tempfile::tempdir().unwrap();
-    let backend = |launch: LaunchArgs| {
-      CodexBackend::from_launch(
-        root.path().join("codex"),
-        Path::new("/synthetic/home/.local/bin"),
-        "gpt-5.5",
-        &CodexOptions::default(),
-        launch,
-        SessionCgroupConfig::disabled(),
-      )
-      .unwrap()
-    };
+    let backend =
+      |launch: LaunchArgs| backend_with(root.path().join("codex"), Path::new("/synthetic/home/.local/bin"), launch);
 
     let manager_argv = backend(LaunchArgs { manager_turn: true, ..Default::default() }).build_command().unwrap();
     let hooks: Vec<&String> =
@@ -625,20 +624,12 @@ mod tests {
     fs::create_dir(&codex_home).unwrap();
     let launch =
       LaunchArgs { instructions_file: Some(PathBuf::from("/synthetic/instructions.md")), ..Default::default() };
-    let backend = CodexBackend::from_launch(
-      PathBuf::from("/synthetic/bin/codex"),
-      Path::new("/synthetic/home/.local/bin"),
-      "gpt-5.5",
-      &CodexOptions::default(),
-      launch,
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let backend = backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
     let command = backend.build_command().unwrap();
     assert!(command.iter().any(|argument| argument == "developer_instructions=null"), "{command:?}");
     assert!(!command.iter().any(|argument| argument == "--profile"), "{command:?}");
 
-    AgentBackend::prepare_env(
+    CliDriver::child_env(
       &backend,
       Env::from([
         ("HOME".to_string(), root.path().to_string_lossy().into_owned()),
@@ -658,21 +649,17 @@ mod tests {
     let codex_home = root.path().join(".codex");
     fs::create_dir(&codex_home).unwrap();
     let instructions = "\u{fc}".repeat(100 * 1024);
-    let backend = CodexBackend::from_launch(
+    let backend = backend_with(
       PathBuf::from("/synthetic/bin/codex"),
       Path::new("/synthetic/home/.local/bin"),
-      "gpt-5.5",
-      &CodexOptions::default(),
       LaunchArgs {
         instructions_content: Some(instructions.clone()),
         instructions_file: Some(PathBuf::from("/synthetic/instructions.md")),
         ..Default::default()
       },
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    );
     let command = backend.build_command().unwrap();
-    AgentBackend::prepare_env(
+    CliDriver::child_env(
       &backend,
       Env::from([
         ("HOME".to_string(), root.path().to_string_lossy().into_owned()),
@@ -696,20 +683,16 @@ mod tests {
   #[test]
   fn resumed_run_with_instructions_places_profile_before_resume() {
     let session_id = "0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f";
-    let backend = CodexBackend::from_launch(
+    let backend = backend_with(
       PathBuf::from("/synthetic/bin/codex"),
       Path::new("/synthetic/home/.local/bin"),
-      "gpt-5.5",
-      &CodexOptions::default(),
       LaunchArgs {
         instructions_content: Some("Worker rules.".to_string()),
         instructions_file: Some(PathBuf::from("/synthetic/instructions.md")),
         resume_session_id: Some(session_id.to_string()),
         ..Default::default()
       },
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    );
 
     let command = backend.build_command().unwrap();
     let profile_index = command.iter().position(|argument| argument == "--profile").unwrap();
@@ -732,19 +715,12 @@ mod tests {
     let resume =
       LaunchArgs { resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()), ..Default::default() };
     for launch in [LaunchArgs::default(), resume] {
-      let backend = CodexBackend::from_launch(
-        PathBuf::from("/synthetic/bin/codex"),
-        Path::new("/synthetic/home/.local/bin"),
-        "gpt-5.5",
-        &CodexOptions::default(),
-        launch,
-        SessionCgroupConfig::disabled(),
-      )
-      .unwrap();
-      let argv = AgentBackend::build_command(&backend, &prompt).unwrap();
+      let backend =
+        backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
+      let argv = CliDriver::command(&backend, &prompt, None).unwrap();
       assert_eq!(argv.last().map(String::as_str), Some("-"), "{argv:?}");
       assert!(argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "an argv element is over 128 KiB");
-      assert_eq!(AgentBackend::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
+      assert_eq!(CliDriver::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
     }
   }
 
@@ -782,15 +758,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
     ]);
-    let mut backend = CodexBackend::from_launch(
-      codex,
-      &local_bin,
-      "gpt-5.5",
-      &CodexOptions::default(),
-      LaunchArgs::default(),
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let backend = backend_with(codex, &local_bin, LaunchArgs::default());
     let prompt = "\u{fc}".repeat(100 * 1024);
     let system = "Reply with ok.";
 
@@ -838,15 +806,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper_dir.join("gh").display().to_string()),
     ]);
-    let mut backend = CodexBackend::from_launch(
-      codex,
-      &local_bin,
-      "gpt-5.5",
-      &CodexOptions::default(),
-      LaunchArgs::default(),
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let backend = backend_with(codex, &local_bin, LaunchArgs::default());
 
     assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
 
@@ -889,15 +849,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
     ]);
-    let mut backend = CodexBackend::from_launch(
-      codex,
-      &local_bin,
-      "gpt-5.5",
-      &CodexOptions::default(),
-      LaunchArgs::default(),
-      SessionCgroupConfig::disabled(),
-    )
-    .unwrap();
+    let backend = backend_with(codex, &local_bin, LaunchArgs::default());
 
     assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
   }

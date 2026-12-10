@@ -251,6 +251,7 @@ pub fn insert_launch_kwargs(backend_kwargs: &mut Map<String, Value>, ctx: &Launc
 
 #[cfg(test)]
 mod tests {
+  use crate::drivers::claude_code::test_support::default_backend;
   use std::sync::{Arc, Mutex};
   use std::time::Duration;
 
@@ -261,7 +262,6 @@ mod tests {
 
   use super::{ClaudeMidturnCodec, initial_line_uuid};
 
-  use crate::drivers::claude_code::backend::ClaudeCodeBackend;
   use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::runner::{AgentRunner, RunRequest};
   use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -269,10 +269,6 @@ mod tests {
   /// The PATH of a run whose `claude` is the stub at `stub`: the stub's directory, then the system directories.
   fn stub_path(stub: &std::path::Path) -> String {
     format!("{}:/usr/bin:/bin", stub.parent().expect("a stub sits in a directory").display())
-  }
-
-  fn disabled_cgroup() -> SessionCgroupConfig {
-    SessionCgroupConfig::disabled()
   }
 
   fn midturn_launch_kwargs(run_id: &str) -> LaunchArgs {
@@ -350,16 +346,8 @@ mod tests {
         "printf '%s\\n' '{\"type\":\"result\",\"result\":\"second\",\"usage\":{}}'\n",
       ),
     );
-    let backend = ClaudeCodeBackend::from_launch(
-      None,
-      None,
-      false,
-      false,
-      None,
-      LaunchArgs { log_dir: Some(root.path().join("run")), ..midturn_launch_kwargs(run_id) },
-      disabled_cgroup(),
-    )
-    .unwrap();
+    let backend =
+      default_backend(LaunchArgs { log_dir: Some(root.path().join("run")), ..midturn_launch_kwargs(run_id) });
     bind_process(backend.midturn_state().expect("a gated Claude run has delivery state"));
     let events = Arc::new(Mutex::new(Vec::<Value>::new()));
     std::fs::create_dir_all(root.path().join("cwd")).unwrap();
@@ -438,31 +426,16 @@ mod tests {
     prompt: &str,
     overlay: Env,
   ) -> charliebot_agents::runner::RunOutcome {
-    let backend = ClaudeCodeBackend::from_launch(
-      None,
-      None,
-      false,
-      false,
-      None,
-      LaunchArgs {
-        extra_flags: Vec::new(),
-        buffer_limit: None,
-        instructions_content: None,
-        instructions_file: None,
-        resume_session_id: None,
-        log_dir: Some(root.join("run")),
-        cgroup_session_id: Some("midturn-session".to_string()),
-        remote_launch: None,
-        backend_kwargs: serde_json::Map::from_iter([
-          ("midturn_delivery".to_string(), Value::Bool(true)),
-          ("midturn_run_id".to_string(), Value::String(run_id.to_string())),
-          ("run_id".to_string(), Value::String(run_id.to_string())),
-        ]),
-        manager_turn: false,
-      },
-      disabled_cgroup(),
-    )
-    .unwrap();
+    let backend = default_backend(LaunchArgs {
+      log_dir: Some(root.join("run")),
+      cgroup_session_id: Some("midturn-session".to_string()),
+      backend_kwargs: serde_json::Map::from_iter([
+        ("midturn_delivery".to_string(), Value::Bool(true)),
+        ("midturn_run_id".to_string(), Value::String(run_id.to_string())),
+        ("run_id".to_string(), Value::String(run_id.to_string())),
+      ]),
+      ..Default::default()
+    });
     bind_process(backend.midturn_state().expect("a gated Claude run has delivery state"));
     std::fs::create_dir_all(root.join("cwd")).unwrap();
     let mut request = RunRequest::new(

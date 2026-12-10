@@ -2,16 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
-  WEEKLY_WINDOW_MINUTES, mark_expired_windows,
+  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
+  PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES,
+  mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -19,6 +19,7 @@ use tokio::process::Command;
 
 use super::envelope;
 use super::options::TYPE_NAME;
+use crate::shared::quota::{CachedQuotaState, PanelAccount, QuotaRound};
 
 const PROVIDER: &str = "antigravity";
 const PROVIDER_LABEL: &str = "Antigravity";
@@ -34,19 +35,17 @@ pub(crate) struct ModelReading {
 type ModelReadings = HashMap<String, ModelReading>;
 type ParsedUsage = (Map<String, Value>, ModelReadings);
 
-/// The state shared by the panel account and the registered model readers.
+/// What the panel account and the registered model readers share: the models the config names, the last successful
+/// response's panel entry and model readings.
 #[derive(Default)]
-pub struct AntigravityQuotaState {
-  current: Mutex<QuotaState>,
-}
-
-#[derive(Default)]
-struct QuotaState {
-  last_error: String,
+pub struct AntigravityReading {
   configured_models: Vec<String>,
   readings: ModelReadings,
   panel_entry: Option<Map<String, Value>>,
 }
+
+/// The state shared by the panel account and the registered model readers.
+pub type AntigravityQuotaState = CachedQuotaState<AntigravityReading>;
 
 /// The CLI account that reads `/usage` without opening a model turn.
 pub struct AntigravityQuotaAccount {
@@ -69,11 +68,11 @@ impl AntigravityQuotaAccount {
       .collect();
     models.sort();
     models.dedup();
-    self.state.lock().configured_models = models;
+    self.state.lock().reading.configured_models = models;
   }
 
-  async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
-    let models = self.state.lock().configured_models.clone();
+  async fn read_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
+    let models = self.state.lock().reading.configured_models.clone();
     if models.is_empty() {
       return Ok(None);
     }
@@ -107,6 +106,19 @@ impl AntigravityQuotaAccount {
     let (entry, readings) = parse_usage(&response, models, UtcDateTime::now())?;
     Ok((entry, readings))
   }
+}
+
+impl QuotaRound for AntigravityQuotaAccount {
+  const PROVIDER: &'static str = PROVIDER;
+  const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
+
+  fn last_error(&self) -> String {
+    self.state.last_error()
+  }
+
+  fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
+    Box::pin(self.read_round())
+  }
 
   fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
     let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
@@ -122,54 +134,24 @@ impl AntigravityQuotaAccount {
   }
 }
 
-impl QuotaAccount for AntigravityQuotaAccount {
-  fn provider(&self) -> &str {
-    PROVIDER
-  }
-
-  fn provider_label(&self) -> &str {
-    PROVIDER_LABEL
-  }
-
-  fn label(&self) -> &str {
-    DEFAULT_ACCOUNT_LABEL
-  }
-
-  fn last_error(&self) -> String {
-    self.state.lock().last_error.clone()
-  }
-
-  fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>> {
-    Box::pin(self.fetch_round())
-  }
-
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    AntigravityQuotaAccount::mark_expired(self, entry, now)
-  }
-}
-
 impl AntigravityQuotaState {
-  fn lock(&self) -> MutexGuard<'_, QuotaState> {
-    self.current.lock().expect("the Antigravity quota state is not poisoned")
-  }
-
   /// The Auto member reader backed only by the last successful `/usage` response.
   /// Store a successful response's panel entry and its model readings, as a fetch round does.
   pub(crate) fn install_reading(&self, entry: Map<String, Value>, readings: ModelReadings) {
     let mut current = self.lock();
-    current.panel_entry = Some(entry);
-    current.readings = readings;
+    current.reading.panel_entry = Some(entry);
+    current.reading.readings = readings;
     current.last_error.clear();
   }
 }
 
 /// The source implementation registers the CLI quota account.
 pub struct AntigravityUsageSource {
-  account: Arc<AntigravityQuotaAccount>,
+  account: Arc<PanelAccount<AntigravityQuotaAccount>>,
 }
 
 impl AntigravityUsageSource {
-  pub fn new(account: Arc<AntigravityQuotaAccount>) -> Self {
+  pub fn new(account: Arc<PanelAccount<AntigravityQuotaAccount>>) -> Self {
     Self { account }
   }
 }
@@ -180,8 +162,8 @@ impl UsageSourceImpl for AntigravityUsageSource {
   }
 
   fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    self.account.set_models(cfg);
-    if self.account.state.lock().configured_models.is_empty() {
+    self.account.0.set_models(cfg);
+    if self.account.0.state.lock().reading.configured_models.is_empty() {
       return Ok(Vec::new());
     }
     Ok(vec![Arc::clone(&self.account) as Arc<dyn QuotaAccount>])
@@ -194,7 +176,7 @@ pub(crate) fn model_reading(state: &AntigravityQuotaState, option: &BackendOptio
   if option.billing != Some(PoolBilling::Subscription) {
     return None;
   }
-  state.lock().readings.get(&option.model).cloned()
+  state.lock().reading.readings.get(&option.model).cloned()
 }
 
 fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> anyhow::Result<ParsedUsage> {
@@ -391,7 +373,7 @@ mod tests {
     let state = Arc::new(AntigravityQuotaState::default());
     state.lock().last_error = "Antigravity model \"unknown\" matched no quota group".into();
     let host = CliHost { path: String::new(), home: std::path::PathBuf::new() };
-    let account = AntigravityQuotaAccount::new(host, state);
+    let account = PanelAccount(AntigravityQuotaAccount::new(host, state));
     let entry = Map::from_iter([(PANEL_WINDOWS.to_string(), json!([]))]);
     let marked = account.mark_expired(&entry, UtcDateTime::now()).unwrap();
     assert_eq!(marked[PANEL_WINDOWS], json!([]));

@@ -7,6 +7,8 @@ use anyhow::bail;
 use charliebot_core::config::{BackendOption, EXTRA_BODY_KEY, OptionField, OptionFieldDefault, PROXY_URL_KEY};
 use charliebot_core::text_repr;
 use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
+
+use crate::shared::options as shared_options;
 use serde_json::{Map, Value as JsonValue, json};
 use serde_yaml::{Mapping, Value};
 
@@ -35,11 +37,7 @@ pub struct OpenCodeOption {
 impl OpenCodeOption {
   pub fn from_fields(fields: &Mapping) -> Result<Self, String> {
     option_model::validate_field_names(fields, SCHEMA, "opencode", UnknownOptionFieldStyle::Unsupported)?;
-    let proxy_url = match fields.get(PROXY_URL_KEY) {
-      None | Some(Value::Null) => None,
-      Some(Value::String(value)) => Some(value.clone()),
-      Some(_) => return Err("opencode option proxy_url must be a string or null".to_string()),
-    };
+    let proxy_url = option_model::optional_text(fields, "opencode", PROXY_URL_KEY)?;
     let context_limit = match fields.get(CONTEXT_LIMIT) {
       None | Some(Value::Null) => None,
       Some(Value::Number(value)) => match value.as_u64() {
@@ -48,21 +46,12 @@ impl OpenCodeOption {
       },
       Some(_) => return Err("opencode option context_limit must be an integer greater than 0".to_string()),
     };
-    let extra_body = match fields.get(EXTRA_BODY_KEY) {
-      None => Map::new(),
-      Some(Value::Mapping(mapping)) => charliebot_core::config::yaml_mapping_to_json(mapping)
-        .map_err(|error| format!("opencode option extra_body: {error}"))?,
-      Some(_) => return Err("opencode option extra_body must be a mapping".to_string()),
-    };
+    let extra_body = shared_options::extra_body(fields, "opencode")?;
     Ok(Self { proxy_url, context_limit, extra_body })
   }
 }
 
 /// The option model the registry runs over each opencode entry at config load.
-pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  OpenCodeOption::from_fields(fields).map(|_| ())
-}
-
 /// The config keys that the options' `context_limit` and `extra_body` values add. The keys are
 /// `{"providers": {provider: {"models": {model: {"limit": {"context": n}, "body": {...}}}}}}`, or an empty map when no
 /// option sets either field. Options for one model must agree on each field they both set. A disagreement fails with
@@ -134,42 +123,31 @@ fn declare(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::shared::options::fixture_fields;
+  use crate::shared::test_support::backend_option;
 
   const MODEL: &str = "fakeprov/fake-model";
 
-  fn fields(text: &str) -> Mapping {
-    serde_yaml::from_str(text).unwrap()
-  }
-
   fn option(id: &str, model: &str, type_fields: &str) -> BackendOption {
-    BackendOption {
-      id: id.to_string(),
-      label: id.to_string(),
-      model: model.to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: "opencode".to_string(),
-      type_fields: fields(type_fields),
-      visible: true,
-    }
+    BackendOption { type_fields: fixture_fields(type_fields), ..backend_option(id, "opencode", model, None) }
   }
 
   #[test]
   fn option_model_accepts_proxy_url_and_rejects_other_fields() {
     assert_eq!(
-      OpenCodeOption::from_fields(&fields("proxy_url: http://proxy.test:8080\n")).unwrap().proxy_url,
+      OpenCodeOption::from_fields(&fixture_fields("proxy_url: http://proxy.test:8080\n")).unwrap().proxy_url,
       Some("http://proxy.test:8080".to_string())
     );
-    assert_eq!(OpenCodeOption::from_fields(&fields("proxy_url: null\n")).unwrap(), OpenCodeOption::default());
-    assert!(OpenCodeOption::from_fields(&fields("other: value\n")).unwrap_err().contains("other"));
-    assert!(OpenCodeOption::from_fields(&fields("proxy_url: 4\n")).unwrap_err().contains("proxy_url"));
+    assert_eq!(OpenCodeOption::from_fields(&fixture_fields("proxy_url: null\n")).unwrap(), OpenCodeOption::default());
+    assert!(OpenCodeOption::from_fields(&fixture_fields("other: value\n")).unwrap_err().contains("other"));
+    assert!(OpenCodeOption::from_fields(&fixture_fields("proxy_url: 4\n")).unwrap_err().contains("proxy_url"));
   }
 
   #[test]
   fn option_model_accepts_a_positive_context_limit_and_rejects_zero_and_negative() {
-    assert!(OpenCodeOption::from_fields(&fields("context_limit: 420000\n")).is_ok());
-    assert!(OpenCodeOption::from_fields(&fields("context_limit: 0\n")).is_err());
-    assert!(OpenCodeOption::from_fields(&fields("context_limit: -1\n")).is_err());
+    assert!(OpenCodeOption::from_fields(&fixture_fields("context_limit: 420000\n")).is_ok());
+    assert!(OpenCodeOption::from_fields(&fixture_fields("context_limit: 0\n")).is_err());
+    assert!(OpenCodeOption::from_fields(&fixture_fields("context_limit: -1\n")).is_err());
   }
 
   #[test]

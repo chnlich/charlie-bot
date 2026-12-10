@@ -20,6 +20,7 @@ use charliebot_backends::drivers::claude_code::claude_accounts::{self, ClaudeAcc
 use charliebot_backends::drivers::claude_code::test_support::fake_program_bin;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
 use charliebot_backends::drivers::claude_code::usage_quota::{ClaudeQuotaAccount, QuotaAccounts, QuotaHttp};
+use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_registry::Registry;
@@ -112,13 +113,19 @@ impl Fixture {
     Arc::new(QuotaHttp::with_endpoints(client, &format!("{}/usage", self.base), &format!("{}/token", self.base)))
   }
 
-  fn account(&self, label: &str) -> ClaudeQuotaAccount {
+  fn account(&self, label: &str) -> PanelAccount<ClaudeQuotaAccount> {
     self.account_with(label, self.http())
   }
 
   /// A login on a shared client, as the pool's accounts share one, so one endpoint outage is seen by all of them.
-  fn account_with(&self, label: &str, http: Arc<QuotaHttp>) -> ClaudeQuotaAccount {
-    ClaudeQuotaAccount::new(label, self.credentials.clone(), Arc::clone(&self.state), Arc::clone(&self.ledger), http)
+  fn account_with(&self, label: &str, http: Arc<QuotaHttp>) -> PanelAccount<ClaudeQuotaAccount> {
+    PanelAccount(ClaudeQuotaAccount::new(
+      label,
+      self.credentials.clone(),
+      Arc::clone(&self.state),
+      Arc::clone(&self.ledger),
+      http,
+    ))
   }
 
   /// Runs `body` with `PATH` naming only the fake `claude`, so the version probe never starts a real CLI.

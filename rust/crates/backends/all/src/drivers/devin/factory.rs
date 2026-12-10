@@ -6,6 +6,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::devin_cli::DevinBackend;
+use crate::shared::cli_driver::{CliBackend, resolve_binary};
 
 /// The factory that builds one devin backend per launch.
 pub struct DevinFactory {
@@ -27,12 +28,8 @@ impl BackendFactory for DevinFactory {
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let option = option.context("the devin backend type needs its backends.options entry")?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
-    let devin_bin = self
-      .host
-      .resolve_binary("devin")?
-      .into_os_string()
-      .into_string()
-      .map_err(|path| anyhow::anyhow!("the devin binary path is not valid Unicode: {path:?}"))?;
-    Ok(Box::new(DevinBackend::from_launch(devin_bin, &model, launch)))
+    let devin_bin = resolve_binary(&self.host, "devin")?;
+    let transport_dir = launch.log_dir.clone();
+    Ok(Box::new(CliBackend::new(DevinBackend::from_launch(devin_bin, &model, launch), transport_dir)))
   }
 }

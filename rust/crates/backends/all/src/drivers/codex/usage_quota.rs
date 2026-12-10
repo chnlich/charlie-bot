@@ -17,8 +17,7 @@ use charliebot_core::str_methods;
 use charliebot_core::timefmt::{self, utc_now_iso};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, as_utilization, mark_expired_windows,
-  utc_isoformat,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, UNKNOWN_LIMIT_SHAPE_EVENT, as_utilization, mark_expired_windows, utc_isoformat,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -32,6 +31,7 @@ use super::pricing;
 use super::rollout::{self, token_count_payload, walk_files};
 use super::text::{empty_object, is_truthy, object_or_empty, splitlines, text_of};
 use super::usage_fields;
+use crate::shared::quota::QuotaRound;
 
 const PROVIDER: &str = "codex";
 const PROVIDER_LABEL: &str = "Codex";
@@ -69,24 +69,15 @@ impl CodexQuotaAccount {
   }
 }
 
-impl QuotaAccount for CodexQuotaAccount {
-  fn provider(&self) -> &str {
-    PROVIDER
-  }
-
-  fn provider_label(&self) -> &str {
-    PROVIDER_LABEL
-  }
-
-  fn label(&self) -> &str {
-    DEFAULT_ACCOUNT_LABEL
-  }
+impl QuotaRound for CodexQuotaAccount {
+  const PROVIDER: &'static str = PROVIDER;
+  const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
 
   fn last_error(&self) -> String {
     self.inner.last_error.lock().expect("the codex quota error is not poisoned").clone()
   }
 
-  fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>> {
+  fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
     let inner = Arc::clone(&self.inner);
     Box::pin(async move { inner.fetch().await })
   }

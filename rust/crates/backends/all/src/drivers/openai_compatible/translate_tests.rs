@@ -7,6 +7,21 @@ fn request(payload: Value) -> ValueResult<Value> {
   anthropic_to_openai_chat_request(&payload, "upstream-model")
 }
 
+/// The `tool_use` blocks that `events` start, and the `input_json_delta` fragments of their arguments, in order.
+fn streamed_tool_blocks(events: &[Event]) -> (Vec<Value>, Vec<Value>) {
+  let starts = events
+    .iter()
+    .filter(|(name, data)| *name == "content_block_start" && data["content_block"]["type"] == "tool_use")
+    .map(|(_, data)| data["content_block"].clone())
+    .collect();
+  let arguments = events
+    .iter()
+    .filter(|(name, data)| *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta")
+    .map(|(_, data)| data["delta"]["partial_json"].clone())
+    .collect();
+  (starts, arguments)
+}
+
 #[test]
 fn a_non_object_payload_raises_an_attribute_error() {
   assert_eq!(
@@ -181,16 +196,7 @@ fn test_stream_tool_call_without_index_uses_zero_for_idless_continuations() {
   events.extend(continuation.unwrap());
   events.extend(stream.finish_events().unwrap());
 
-  let tool_starts: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_start" && data["content_block"]["type"] == "tool_use")
-    .map(|(_, data)| data["content_block"].clone())
-    .collect();
-  let arguments: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta")
-    .map(|(_, data)| data["delta"]["partial_json"].clone())
-    .collect();
+  let (tool_starts, arguments) = streamed_tool_blocks(&events);
   assert_eq!(tool_starts, vec![json!({"type": "tool_use", "id": "call-1", "name": "Bash", "input": {}})]);
   assert_eq!(arguments, vec![json!("{"), json!("\"cmd\":\"pwd\"}")]);
 }
@@ -407,16 +413,7 @@ fn test_gemini_stream_index_less_delta_with_signature_yields_one_tool_block() {
   assert!(result.is_ok(), "Gemini's index-less signed call should translate: {result:?}");
   let mut events = result.unwrap();
   events.extend(stream.finish_events().unwrap());
-  let tool_starts: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_start" && data["content_block"]["type"] == "tool_use")
-    .map(|(_, data)| data["content_block"].clone())
-    .collect();
-  let arguments: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta")
-    .map(|(_, data)| data["delta"]["partial_json"].clone())
-    .collect();
+  let (tool_starts, arguments) = streamed_tool_blocks(&events);
   assert_eq!(
     tool_starts,
     vec![json!({
@@ -452,16 +449,7 @@ fn test_gemini_stream_two_index_less_calls_split_by_id() {
   }
   events.extend(stream.finish_events().unwrap());
 
-  let tool_starts: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_start" && data["content_block"]["type"] == "tool_use")
-    .map(|(_, data)| data["content_block"].clone())
-    .collect();
-  let arguments: Vec<Value> = events
-    .iter()
-    .filter(|(name, data)| *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta")
-    .map(|(_, data)| data["delta"]["partial_json"].clone())
-    .collect();
+  let (tool_starts, arguments) = streamed_tool_blocks(&events);
   assert_eq!(
     tool_starts,
     vec![

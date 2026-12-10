@@ -684,16 +684,20 @@ The evidence's `inflight-files.txt` stays the round's record: no merge's claim c
 `dev/improve/merge-outside-round-fresh.sh --evidence-dir <dir> [--review-record <file>] <PR>` is the one way to merge outside a round.
 Run it on the host that holds the task worktrees, where the round launches run `dev/improve/inflight-files.sh`.
 It builds the in-flight list as it stands at the merge, with the local-only packs, and writes beside the list `inflight-files.record`, which names the list's sha256 and build time, and `repository`.
-It then sends that directory to the round host in one ssh call, and the round host's `dev/improve/merge-outside-round.sh --claims-dir <dir>` checks the merge with it.
-The merge's output names the list it checked after pr-merge's readback (`claim list checked: ... sha256 ..., built ...`).
+It then sends that directory to the round host in one ssh call, and the round host's kit for this checkout's revision, `~/improve/runner/bin/<revision>/kit/dev/improve/merge-outside-round.sh --claims-dir <dir>`, checks the merge with it.
+The revision is this checkout's HEAD, the release that built the list; a checkout whose `dev/improve` differs from HEAD refuses.
+A round host with no kit for that revision refuses the merge before any GitHub call and names the revision: a round launch at that revision installs the kit, and the merge waits for it. The launch fetches the revision from origin, so a revision that origin lacks waits for its push.
+The merge never reads the runner's `bin/charliebot` link and never moves it, so a merge after a release switch runs the released kit even while the live rounds run the previous one.
+The merge's output names the list it checked after pr-merge's readback (`claim list checked: ... sha256 ..., built ...`), and then the kit revision it ran (`kit revision: <revision>`).
 A failed build stops the merge with the builder's error and sends nothing: a merge never falls back to the launch list.
 The pr-create outside a round still checks its claims against the evidence's in-flight list.
 The round host is the improve host that ran the round.
 A merge outside a round checks its round skill reads against the skills tree of the evidence's kit revision, read from the round host's runner checkout (`~/improve/runner/charlie-bot`, whose git content holds each kit revision the runner built); a revision whose tree the checkout lacks stops the merge and names it, and no other revision's skills stand in for it.
 A merge outside a round runs its checks on the round host and reads the evidence directory there.
-Outside a round, every github-post.sh verb other than pr-merge goes through the kit entry point `dev/improve/github-post-outside-round.sh <verb> ...`. Every merge goes through `merge-outside-round-fresh.sh`, which runs the round host's `dev/improve/merge-outside-round.sh`; that script and `github-post-outside-round.sh` share one setup, `dev/improve/outside-round.sh`.
-The entry points run the call in the round's environment: `CHARLIEBOT_HOME` is the round profile home, which holds the one leak patterns file, and the live revision's charliebot, gh and kit do the call.
-The live revision is the one that the runner's `bin/charliebot` link names, the revision of the latest launch.
+Outside a round, every github-post.sh verb other than pr-merge goes through the kit entry point `dev/improve/github-post-outside-round.sh <verb> ...`. Every merge goes through `merge-outside-round-fresh.sh`, which runs the round host's `merge-outside-round.sh` of the checkout's revision; that script and `github-post-outside-round.sh` share one setup, `dev/improve/outside-round.sh`.
+The entry points run the call in the round's environment: `CHARLIEBOT_HOME` is the round profile home, which holds the one leak patterns file, and the charliebot, gh and kit of one revision do the call.
+A merge's revision is the kit it runs from, `bin/<revision>/`, and a merge run from any other directory refuses by name.
+The other entries use the live revision, the one that the runner's `bin/charliebot` link names, the revision of the latest launch.
 Before any call to GitHub, the entry point checks each item the call needs, including the round profile home and its leak patterns file, and a missing item stops it with a named refusal.
 A merge's landing-queue entry is pushed over SSH, as a round's push is: `merge-outside-round.sh` checks that the clone's origin names a GitHub repository and that `ssh -G` names a readable identity key for its host, then sets the clone's SSH push URL for that one call, so no config or credential is written.
 A pr-create outside a round names the evidence directory with `--evidence-dir`, which supplies its repository fact.

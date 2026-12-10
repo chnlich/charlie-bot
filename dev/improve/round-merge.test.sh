@@ -9,7 +9,9 @@
 #
 # The last cases run merge-outside-round-fresh.sh, which builds the claim list at merge time from a checkout and ships
 # it to the round host's merge-outside-round.sh: a claim that the launch list named and that a merged pull request has
-# dropped does not refuse the merge, a claim made after the launch does, and a failed build sends nothing.
+# dropped does not refuse the merge, a claim made after the launch does, and a failed build sends nothing. The merge
+# runs the kit of the checkout's revision: when the runner's live link names an older revision, the merge runs the
+# checkout's kit or refuses by name, and it never runs the older kit or moves the link.
 #
 #   dev/improve/round-merge.test.sh
 set -euo pipefail
@@ -173,14 +175,51 @@ grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refu
 [[ ! -e $GH_LOG ]] || fail_case "gh was called before the evidence check"
 
 case_name='merge-outside-round.sh keeps its own refusals with the switch off'
+# A run from a checkout is refused by name: the kit names its revision by its place in the runner's bin.
 got=0
 env -u ENABLE_ROUND_MERGE -u IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE=0 \
   "$MERGE_OUTSIDE" --claims-dir "$TMP_ROOT/no-such-claims" --evidence-dir "$evidence" 5 \
   >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
 (( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'the kit runs only from' "$TMP_ROOT/stderr" || fail_case "a run from the checkout is not refused by name"
+grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refused the outside merge"
+# A runner kit whose home has no round profile home refuses at that check.
+bare=$TMP_ROOT/bare-home
+kit=$bare/improve/runner/bin/0123456789abcdef0123456789abcdef01234567/kit/dev/improve
+mkdir -p -- "$kit"
+for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh; do
+  ln -s -- "$SCRIPT_DIR/$name" "$kit/$name"
+done
+got=0
+env -u ENABLE_ROUND_MERGE -u IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE=0 HOME=$bare \
+  "$kit/merge-outside-round.sh" --claims-dir "$TMP_ROOT/no-such-claims" --evidence-dir "$evidence" 5 \
+  >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 2 )) || fail_case "exit $got, want 2"
 grep -qF 'round profile home is missing' "$TMP_ROOT/stderr" \
   || fail_case "the outside merge did not reach its own setup check"
-grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refused the outside merge"
+
+# A link entry refuses a live charliebot that is not the link's target before it runs that charliebot. The link names one
+# revision, whose charliebot points at another revision's stub; the stub leaves a marker when it runs.
+case_name='the link entry refuses before it runs a live charliebot that is not the link target'
+link_home=$TMP_ROOT/link-home
+runner=$link_home/improve/runner
+link_rev=1111111111111111111111111111111111111111
+other_rev=2222222222222222222222222222222222222222
+mkdir -p -- "$link_home/improve/home" "$runner/bin/$link_rev/kit/dev/improve" "$runner/bin/$other_rev"
+cp -- "$CHARLIEBOT_HOME/skills_leak_patterns.local.txt" "$link_home/improve/home/"
+printf '#!/bin/sh\nexit 0\n' >"$runner/bin/charliebot-$link_rev"
+printf '#!/bin/sh\n: >"%s"\n' "$TMP_ROOT/link-ran" >"$runner/bin/charliebot-$other_rev"
+printf '#!/bin/sh\nexit 0\n' >"$runner/bin/$link_rev/kit/dev/improve/github-post.sh"
+chmod 755 -- "$runner/bin/charliebot-$link_rev" "$runner/bin/charliebot-$other_rev" \
+  "$runner/bin/$link_rev/kit/dev/improve/github-post.sh"
+ln -s -- "charliebot-$link_rev" "$runner/bin/charliebot"
+ln -s -- "../charliebot-$other_rev" "$runner/bin/$link_rev/charliebot"
+got=0
+env -u IMPROVE_LAUNCH_DIR HOME=$link_home "$SCRIPT_DIR/github-post-outside-round.sh" pr-comment 5 \
+  >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'does not resolve to the live link' "$TMP_ROOT/stderr" || fail_case "the refusal is not named"
+[[ ! -e $TMP_ROOT/link-ran ]] || fail_case "the live charliebot ran before the refusal"
 
 # claim_dir_from <dir> <list> <packs>: write the claim directory that merge-outside-round-fresh.sh sends for a list: the
 # list, its local-only packs, the repository fact and the record of the list's sha256.
@@ -227,6 +266,11 @@ printf '%s\n' "$*" >"$LIVE_LOG"
 env | sed -n '/^GIT_CONFIG_/p' >>"$LIVE_LOG"
 EOF
   chmod 755 -- "$runner/bin/$rev/kit/dev/improve/github-post.sh"
+  # The kit runs its own merge script, which sources the repository's files beside it.
+  local name
+  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh; do
+    ln -s -- "$SCRIPT_DIR/$name" "$runner/bin/$rev/kit/dev/improve/$name"
+  done
 
   : >"$root/evidence/inflight-files.txt"
   : >"$root/evidence/round-events.ndjson"
@@ -260,10 +304,12 @@ EOF
 }
 
 # run_outside_merge <name>: run merge-outside-round.sh for PR 5 from the case's clone, with the case's home first on
-# PATH. The status goes to got, the stderr to $TMP_ROOT/stderr, and the gh and live-script records to the case's logs.
-# The environment is set in a subshell, so the rewrite of the origin does not reach the test's own git calls.
+# PATH. The script is the kit of the case's revision in the runner, as the fresh entry runs it. The status goes to got,
+# the stderr to $TMP_ROOT/stderr, and the gh and live-script records to the case's logs. The environment is set in a
+# subshell, so the rewrite of the origin does not reach the test's own git calls.
 run_outside_merge() {
-  local root=$TMP_ROOT/$1
+  local root=$TMP_ROOT/$1 kit
+  kit=$(<"$root/evidence/kit-revision")
   got=0
   rm -f -- "$root/gh.log" "$root/live.log"
   (
@@ -273,7 +319,8 @@ run_outside_merge() {
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0="url.$root/origin.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/chnlich/charlie-bot
     unset ENABLE_ROUND_MERGE IMPROVE_LAUNCH_DIR
-    "$MERGE_OUTSIDE" --claims-dir "$root/claims" --evidence-dir "$root/evidence" 5
+    "$root/home/improve/runner/bin/$kit/kit/dev/improve/merge-outside-round.sh" \
+      --claims-dir "$root/claims" --evidence-dir "$root/evidence" 5
   ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
 }
 
@@ -292,6 +339,8 @@ mkdir -p -- "$TMP_ROOT/identity/home/.ssh"
 printf 'test key\n' >"$TMP_ROOT/identity/home/.ssh/id_ed25519"
 run_outside_merge identity
 (( got == 0 )) || fail_case "exit $got, want 0"
+grep -qxF "kit revision: $(<"$TMP_ROOT/identity/evidence/kit-revision")" "$TMP_ROOT/stdout" \
+  || fail_case "the readback does not name the kit revision the merge ran"
 live=$TMP_ROOT/identity/live.log
 grep -qx 'GIT_CONFIG_COUNT=2' "$live" || fail_case "the call's git environment does not count its push URL entry"
 grep -qx 'GIT_CONFIG_KEY_1=remote.origin.pushurl' "$live" || fail_case "the live script lacks the push URL key"
@@ -317,6 +366,8 @@ grep -qF 'names no GitHub repository' "$TMP_ROOT/stderr" || fail_case "the refus
 # origin.git stands in for GitHub: main holds f.txt, and PR 5's head changes f.txt.
 DEV_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
 MERGE_COMMIT=1234567890123456789012345678901234567890
+# A kit revision older than the checkout's: the runner's live link names it in the stale-link cases.
+OLDER_REVISION=0123456789abcdef0123456789abcdef01234567
 world=
 
 # test_commit <repo> <message>: commit every change under a fixed identity.
@@ -346,6 +397,8 @@ fresh_world() {
   git init -q --bare -b main "$root/origin.git"
   git init -q -b main "$host"
   printf 'base\n' >"$host/f.txt"
+  mkdir -p -- "$host/skills"
+  printf 'skill\n' >"$host/skills/readme.md"
   cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/github-repo.sh" \
     "$host/dev/improve/"
   test_commit "$host" base
@@ -360,10 +413,9 @@ fresh_world() {
   git clone -q -- "$root/origin.git" "$home/improve/perf/charlie-bot"
   git -C "$home/improve/perf/charlie-bot" remote set-url origin https://github.com/chnlich/charlie-bot
 
-  git init -q "$runner/charlie-bot"
-  mkdir -p -- "$runner/charlie-bot/skills"
-  printf 'skill\n' >"$runner/charlie-bot/skills/readme.md"
-  test_commit "$runner/charlie-bot" kit
+  # The runner's checkout is a clone of the launcher's checkout, so the launcher's HEAD is a kit revision that the
+  # runner holds, with its skills tree.
+  git clone -q -- "$host" "$runner/charlie-bot"
   rev=$(git -C "$runner/charlie-bot" rev-parse HEAD)
   printf '#!/bin/sh\nexit 0\n' >"$runner/bin/charliebot-$rev"
   chmod 755 -- "$runner/bin/charliebot-$rev"
@@ -491,6 +543,26 @@ fresh_call() {
   ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
 }
 
+# host_revision <world>: the checkout's revision, which the fresh entry runs the kit of.
+host_revision() {
+  git -C "$1/host/charlie-bot" rev-parse HEAD
+}
+
+# stale_link <world>: point the runner's live link at OLDER_REVISION, whose kit fails loudly when a merge runs it: its
+# merge script and github-post.sh print a marker and exit 9.
+stale_link() {
+  local runner=$1/home/improve/runner name
+  mkdir -p -- "$runner/bin/$OLDER_REVISION/kit/dev/improve"
+  printf '#!/bin/sh\nexit 0\n' >"$runner/bin/charliebot-$OLDER_REVISION"
+  chmod 755 -- "$runner/bin/charliebot-$OLDER_REVISION"
+  ln -sfn -- "charliebot-$OLDER_REVISION" "$runner/bin/charliebot"
+  ln -s -- "../charliebot-$OLDER_REVISION" "$runner/bin/$OLDER_REVISION/charliebot"
+  for name in merge-outside-round.sh github-post.sh; do
+    printf '#!/bin/sh\necho "OLD KIT RAN: $0" >&2\nexit 9\n' >"$runner/bin/$OLDER_REVISION/kit/dev/improve/$name"
+    chmod 755 -- "$runner/bin/$OLDER_REVISION/kit/dev/improve/$name"
+  done
+}
+
 case_name='a claim of a merged branch that the launch list still names does not refuse the fresh merge'
 fresh_world reproduce
 ev=$world/home/improve/perf/evidence/R1
@@ -559,10 +631,39 @@ got=0
 (( got == 1 )) || fail_case "exit $got, want 1"
 grep -qF 'CHARLIEBOT_HOME is unset' "$TMP_ROOT/stderr" || fail_case "the builder's error is not named"
 grep -qF 'could not be built; nothing was merged' "$TMP_ROOT/stderr" || fail_case "the stop is not named"
-[[ ! -e $world/ssh.log ]] || fail_case "the call reached ssh"
+[[ ! -e $world/home/improve/outside-round/claims ]] || fail_case "the call sent a claim directory"
 if [[ -e $world/gh.log ]] && grep -qF 'pr merge' "$world/gh.log"; then
   fail_case "gh was asked to merge"
 fi
+
+case_name='the fresh merge runs the checkout revision kit when the runner link names an older revision'
+fresh_world stale-link
+ev=$world/home/improve/perf/evidence/R1
+stale_link "$world"
+rev=$(host_revision "$world")
+link_before=$(readlink -- "$world/home/improve/runner/bin/charliebot")
+fresh_call "$world" --evidence-dir "$ev" 5
+(( got == 0 )) || fail_case "the fresh merge gave exit $got, want 0"
+grep -qF 'OLD KIT RAN' "$TMP_ROOT/stderr" && fail_case "the older kit ran"
+grep -qF 'pr merge --squash 5' "$world/gh.log" || fail_case "the fresh merge sent no merge"
+grep -qxF "kit revision: $rev" "$TMP_ROOT/stdout" || fail_case "the readback does not name the kit revision it ran"
+[[ $(readlink -- "$world/home/improve/runner/bin/charliebot") == "$link_before" ]] \
+  || fail_case "the merge moved the runner's live link"
+
+case_name='the fresh merge refuses by name when the round host has no kit for the checkout revision'
+fresh_world missing-kit
+ev=$world/home/improve/perf/evidence/R1
+stale_link "$world"
+rev=$(host_revision "$world")
+rm -- "$world/home/improve/runner/bin/$rev/kit/dev"
+link_before=$(readlink -- "$world/home/improve/runner/bin/charliebot")
+fresh_call "$world" --evidence-dir "$ev" 5
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF "revision $rev" "$TMP_ROOT/stderr" || fail_case "the refusal does not name the revision"
+grep -qF 'OLD KIT RAN' "$TMP_ROOT/stderr" && fail_case "the older kit ran"
+[[ ! -e $world/gh.log ]] || fail_case "gh was called before the refusal"
+[[ $(readlink -- "$world/home/improve/runner/bin/charliebot") == "$link_before" ]] \
+  || fail_case "the refusal moved the runner's live link"
 
 case_name='the round host refuses a claim directory whose record names another list, and a merge without one'
 fresh_world mismatch

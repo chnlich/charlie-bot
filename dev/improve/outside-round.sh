@@ -21,10 +21,23 @@
 # Those two directories are the round host's, and no other host of the operator's holds both, so the check refuses a
 # run on any other host before it reads an input or starts anything.
 #
-# outside_round_enter: refuse by name when the round profile home, its leak patterns file or the live revision's
-# tools are missing or do not run. Otherwise set CHARLIEBOT_HOME to the round profile home, put the live revision's
-# tool directory first on PATH, set live_revision, live_dir, live_kit_dir, live_skills_dir and live_script, and call it
-# before any text leaves the host.
+# outside_round_enter: the live revision is the one that the link names. It sets link_revision by
+# outside_round_link_revision, then calls outside_round_enter_revision with it. github-post-outside-round.sh and
+# side-outside-round.sh enter this way.
+#
+# outside_round_link_revision: set link_revision to the revision that ~/improve/runner/bin/charliebot names, or refuse
+# by name when the link is missing, names no revision, or the revision's charliebot is not the link's target. The check
+# runs before any of the revision's binaries does.
+#
+# outside_round_own_revision <kit directory>: set own_revision to the revision whose kit the directory is,
+# ~/improve/runner/bin/<revision>/kit/dev/improve, or refuse by name when it is any other directory. A merge's kit runs
+# the tools of its own revision, so its place in the runner names the revision it runs.
+#
+# outside_round_enter_revision <revision>: refuse by name when the round profile home, its leak patterns file or the
+# revision's tools are missing or do not run. Otherwise set CHARLIEBOT_HOME to the round profile home, put the
+# revision's tool directory first on PATH, set live_revision, live_dir, live_kit_dir, live_skills_dir and live_script
+# for that revision, and call it before any text leaves the host. The names keep "live" for the revision that runs the
+# call.
 #
 # outside_round_side_tree <origin> <commit>: set side_tree to a checkout of <commit> pinned by that full sha. The
 # checkout is a worktree of this entry's own bare mirror under ~/improve/outside-round/repo.git, never a direction's
@@ -85,6 +98,35 @@ outside_round_require_round_host() {
 }
 
 outside_round_enter() {
+  outside_round_link_revision
+  outside_round_enter_revision "$link_revision"
+}
+
+outside_round_link_revision() {
+  local live_link="$OUTSIDE_ROUND_RUNNER_ROOT/bin/charliebot" live_target link_binary
+  [[ -L $live_link ]] || refuse "the live charliebot link is missing: $live_link"
+  live_target=$(readlink -- "$live_link")
+  link_revision=${live_target#charliebot-}
+  [[ $live_target == "charliebot-$link_revision" && $link_revision =~ ^[0-9a-f]{40}$ ]] \
+    || refuse "the live charliebot link names no kit revision: $live_link -> $live_target"
+  # The link's charliebot is checked before enter runs it, so a binary that is not the link's target runs nowhere.
+  link_binary="$OUTSIDE_ROUND_RUNNER_ROOT/bin/$link_revision/charliebot"
+  [[ -x $link_binary ]] || refuse "the live revision $link_revision has no charliebot: $link_binary"
+  [[ $(readlink -f -- "$link_binary") == "$(readlink -f -- "$live_link")" ]] \
+    || refuse "the live revision's charliebot does not resolve to the live link: $link_binary"
+}
+
+outside_round_own_revision() {
+  local dir=$1 bin="$OUTSIDE_ROUND_RUNNER_ROOT/bin/" name
+  name=${dir#"$bin"}
+  name=${name%%/*}
+  [[ $dir == "$bin$name/kit/dev/improve" && $name =~ ^[0-9a-f]{40}$ ]] \
+    || refuse "the kit runs only from ${bin}<revision>/kit/dev/improve, and it runs from $dir"
+  own_revision=$name
+}
+
+outside_round_enter_revision() {
+  local live=$1
   [[ -z ${IMPROVE_LAUNCH_DIR-} ]] \
     || refuse "IMPROVE_LAUNCH_DIR names a round, and this entry point runs outside a round"
 
@@ -94,24 +136,15 @@ outside_round_enter() {
   local patterns="$round_home/skills_leak_patterns.local.txt"
   [[ -r $patterns ]] || refuse "the round profile home lacks its leak patterns file: $patterns"
 
-  local live_link="$runner_root/bin/charliebot"
-  [[ -L $live_link ]] || refuse "the live charliebot link is missing: $live_link"
-  local live_target live live_binary
-  live_target=$(readlink -- "$live_link")
-  live=${live_target#charliebot-}
-  [[ $live_target == "charliebot-$live" && $live =~ ^[0-9a-f]{40}$ ]] \
-    || refuse "the live charliebot link names no kit revision: $live_link -> $live_target"
   live_dir="$runner_root/bin/$live"
   live_binary="$live_dir/charliebot"
   [[ -x $live_binary ]] || refuse "the live revision $live has no charliebot: $live_binary"
-  [[ $(readlink -f -- "$live_binary") == "$(readlink -f -- "$live_link")" ]] \
-    || refuse "the live revision's charliebot does not resolve to the live link: $live_binary"
   "$live_binary" screenshots sizes > /dev/null || refuse "the live charliebot does not run: $live_binary"
 
   live_script="$live_dir/kit/dev/improve/github-post.sh"
   [[ -x $live_script ]] || refuse "the live revision $live has no kit script: $live_script"
 
-  # The kit and skills of the live revision, and the revision itself, so a side outside a round takes the same values a
+  # The kit and skills of the revision, and the revision itself, so a side outside a round takes the same values a
   # round's side takes for IMPROVE_KIT_DIR, IMPROVE_SKILLS_DIR and IMPROVE_KIT_REVISION.
   live_revision=$live
   live_kit_dir="$live_dir/kit"

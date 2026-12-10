@@ -3539,9 +3539,10 @@ fn an_in_round_pr_merge_reenters_at_its_original_key_after_its_entry_disappears(
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
-/// The entry point that merges outside a round, in this repository.
-fn merge_outside_round() -> PathBuf {
-  harness::repo_root().join("dev/improve/merge-outside-round.sh")
+/// The entry point that merges outside a round: the merge script of the live revision's kit under `home`. A kit names
+/// its revision by its place in the runner's bin, so the entry runs it from there and never from the checkout.
+fn merge_outside_round(home: &Path) -> PathBuf {
+  home.join("improve/runner/bin").join(LIVE_REVISION).join("kit/dev/improve/merge-outside-round.sh")
 }
 
 /// The live revision of the round host in the entry point tests: the revision that its latest launch linked.
@@ -3651,6 +3652,10 @@ impl RoundHost {
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
+    // The kit runs the repository's merge script and the files it sources, so each is linked beside the stub.
+    for name in ["merge-outside-round.sh", "outside-round.sh", "side-env.sh", "kit-skills.sh", "github-repo.sh"] {
+      std::os::unix::fs::symlink(harness::repo_root().join("dev/improve").join(name), kit_dir.join(name)).unwrap();
+    }
     let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
     let local_origin = pr_head_clone(&sandbox, &env);
     merge_push_auth_env(&mut env, &local_origin);
@@ -3671,7 +3676,7 @@ impl RoundHost {
   fn merge(&self) -> Run {
     let mut command = harness::command("bash", &self.env);
     command
-      .arg(merge_outside_round())
+      .arg(merge_outside_round(self.sandbox.root()))
       .arg("--claims-dir")
       .arg(self.sandbox.root().join("claims"))
       .arg("--evidence-dir")
@@ -3735,12 +3740,15 @@ fn a_merge_outside_a_round_refuses_a_round_host_without_its_leak_patterns_file()
 
 #[test]
 #[ignore = "integration"]
-fn a_merge_outside_a_round_refuses_a_round_host_without_its_live_charliebot_link() {
+fn a_merge_outside_a_round_does_not_read_the_live_link_and_runs_its_own_kit_without_it() {
   let host = RoundHost::new();
   let link = host.bin.join("charliebot");
   std::fs::remove_file(&link).unwrap();
   let run = host.merge();
-  assert_refused(&host, &run, &link);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains(&format!("kit revision: {LIVE_REVISION}")), "{}", run.describe());
+  assert!(!host.calls().is_empty(), "the merge reached its kit:\n{}", run.describe());
+  assert!(!link.exists() && !link.is_symlink(), "the merge recreated the live link");
 }
 
 #[test]
@@ -3797,7 +3805,7 @@ fn a_merge_outside_a_round_refuses_to_run_inside_a_round() {
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), host.evidence.display().to_string());
   let mut command = harness::command("bash", &env);
   command
-    .arg(merge_outside_round())
+    .arg(merge_outside_round(host.sandbox.root()))
     .arg("--claims-dir")
     .arg(host.sandbox.root().join("claims"))
     .arg("--evidence-dir")
@@ -4068,7 +4076,7 @@ fn run_merge_entry(world: &MergeWorld, args: &[&str]) -> Run {
   let mut env = world.env.clone();
   merge_push_auth_env(&mut env, &local_origin);
   let mut command = harness::command("bash", &env);
-  command.arg(merge_outside_round()).args(args);
+  command.arg(merge_outside_round(world.sandbox.root())).args(args);
   run_in(&mut command, world.sandbox.root())
 }
 

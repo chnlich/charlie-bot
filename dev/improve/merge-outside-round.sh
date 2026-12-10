@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# The one way to merge a pull request outside a round. Run it on the round host:
+# The one way to merge a pull request outside a round. Run it on the round host, from the runner's kit of the revision
+# that merges, ~/improve/runner/bin/<revision>/kit/dev/improve/merge-outside-round.sh:
 #
 #   merge-outside-round.sh --claims-dir <dir> --evidence-dir <dir> [--review-record <file>] <PR>
+#
+# The kit names its revision by that place, and the revision's tools run the call: the charliebot, gh and github-post.sh
+# come from the same bin, never from the runner's live link. merge-outside-round-fresh.sh runs the kit of the checkout's
+# revision, so a merge after a release switch runs the released kit before any round launches. A script run from any
+# other directory refuses by name.
 #
 # The claim directory is the in-flight list that the caller built at merge time (merge-outside-round-fresh.sh, on the
 # host with the task worktrees): inflight-files.txt, its repository fact, the local-only packs, and
@@ -10,7 +16,7 @@
 # list stays the round's record: no claim check reads it.
 #
 # The evidence's skills come from the runner checkout's git content (kit-skills.sh), so no skills directory of a
-# revision is kept there. outside-round.sh sets up the call: the round profile home as CHARLIEBOT_HOME, and the live
+# revision is kept there. outside-round.sh sets up the call: the round profile home as CHARLIEBOT_HOME, and this kit's
 # revision's tool directory first on PATH.
 #
 # The evidence directory resolves to an absolute path first: a relative one resolves against the current directory, and
@@ -87,7 +93,8 @@ evidence_dir=$resolved_path
 outside_round_absolute --claims-dir "$claims_dir"
 claims_dir=$resolved_path
 
-outside_round_enter
+outside_round_own_revision "$script_dir"
+outside_round_enter_revision "$own_revision"
 
 for fact in inflight-files.txt round-events.ndjson kit-revision repository; do
   [[ -r $evidence_dir/$fact ]] || refuse "the evidence directory lacks $evidence_dir/$fact"
@@ -135,4 +142,5 @@ status=0
 # The record follows pr-merge's readback, so the merge's output names the list it checked, whatever the merge's result.
 printf 'claim list checked: %s (sha256 %s, built %s)\n' \
   "$claims_dir/inflight-files.txt" "$checked_sha" "$recorded_built"
+printf 'kit revision: %s\n' "$own_revision"
 exit "$status"

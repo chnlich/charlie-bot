@@ -105,7 +105,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - The plan carries the understanding page's file path as a header meta chip;
   section 1 states the goal in its own words, and each term in it is explained where it first appears. Terms the user
   wrote pass.
-- Page layers follow the canonical first-draft contract in `prompts/master.md` under
+- Page height and folding follow `prompts/master.md` under
   "Explaining to the user" → "Length"; each divergence keeps its question, options, and consequences visible, with
   its full rationale in the folded explainer.
 

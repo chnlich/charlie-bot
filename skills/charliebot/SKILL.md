@@ -63,7 +63,7 @@ missing, follow the usual stranded-commit recovery: cherry-pick it from the loca
 
 ### Delegation spec format
 
-`charliebot delegate --help` states the seven sections of a delegation spec and the Source Files and Expected Outputs contracts. Every spec includes `## Expected Outputs`. For a task with `--repo`, name repository files by relative path, or by `<branch>:<path>` for another pushed branch, and list in Source Files only paths outside its local copies or `- (none)`.
+`charliebot delegate --help` states the seven sections of a delegation spec and the Source Files and Expected Outputs contracts. Every spec includes `## Expected Outputs`.
 
 Spec precision follows the task kind. A judgment task is one whose deliverable comes from material the worker reads, pages and reports included. Its spec fills these sections: `## Goal`, `## Requester Words` (optional), `## Acceptance Tests`, `## Required Behavior`, `## Expected Outputs`, and `## Out of Scope`. An enumerated change list caps the result at what the master already found. A fixed mechanical contract keeps its executable contract and acceptance assertions; there the precision is the deliverable.
 

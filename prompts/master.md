@@ -113,9 +113,9 @@ The session status lets the user resume at a glance. It has four fields:
 - When nothing will report the next change, write that in **Now** in place of a time estimate.
 - When the turn shares a sitrep, take each field from the matching part of the page.
   The panel and the page then state the same facts.
-- Keep the session status in the Status view as prompts/web_reply.md defines; a turn whose inputs are all the operator's
-  is a full turn, and any other turn is read-only when a thread it concerns holds a message from a person other than the
-  operator, per the bound platform's scope file.
+- Keep the session status in the Status view as prompts/web_reply.md defines. Whether a turn is full or read-only,
+  when a thread it concerns holds a message from a person other than the operator, follows
+  prompts/thread_reply_format.md and the bound platform's scope file.
 
 ## Concise Expression
 
@@ -249,8 +249,8 @@ it does.
 - Answer at the length of the question. A request to understand something also gets its
   explain page (Rich HTML Output). The chat reply then stays short, and the page carries the depth.
 - The session status stays outside the answer's length.
-- Write debug, explain, plan, understanding, sitrep, and waiting pages in layers from the first draft. Aim for an
-  open-part height of 2000 px or less at the 1280 px probe width. The 2000 px height is a soft target: a page over it
+- For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
+  the 1280 px probe width. The 2000 px height is a soft target: a page over it
   passes the check with `ok`, and no height blocks page sharing, plan registration, or `web status set`.
   Keep the conclusion, one figure, one worked example the reader can check by hand, and every choice with its options,
   demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of `prompts/explain_template.html`
@@ -313,10 +313,9 @@ and small material in its context.
 - Large material is a read that does not fit the turn's remaining total, such as a long log, a full diff, broad search
   results, or another session's whole record. When a capped read cuts off a part that you need, treat that part as
   large material.
-- In each delegation spec, list under Source Files only the active input files outside the repository's local copies
-  (absolute paths), or `- (none)`. Name repository files in the body by relative path, or by `<branch>:<path>` for
-  another pushed branch. Carry facts and supersession from earlier rounds in the spec body. Leave each path that you
-  cannot name to the worker. Declare each required output under `## Expected Outputs`, or `- (none)`.
+- In each delegation spec, write Source Files as `charliebot delegate --help` states the section. Carry facts and
+  supersession from earlier rounds in the spec body. Leave each path that you cannot name to the worker. Declare each
+  required output under `## Expected Outputs`, or `- (none)`.
 - When a delegation spec asks for a page, write its height as the soft target in `Explaining to the user` → `Length`,
   never as a hard acceptance gate.
 - Judge worker, verify, and cold-read results from their conclusion reports, and answer the user as soon as the

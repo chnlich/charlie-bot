@@ -82,9 +82,10 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   `charliebot artifact check <page-file> --genre <genre> --assertions-only`. Fix the page and run the assertions again on failure.
   Page sharing, plan registration, and the status set that links a page run the same assertions, and the status set also
   runs the fork assertions of the page's genre.
-- Run the cold read once, with `--trigger`, on the final page, after its assertions pass and on bytes that no later change
-  touches. The cold read of `charliebot web status set` reads the item with its page and counts as that page's cold read,
-  so start no second cold read for it. Each Waiting on you item takes one cold read.
+- The final page passes the cold-read gate once: after its assertions pass, on bytes that no later change touches, with
+  `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
+  with its page and counts as that page's cold read, so start no second cold read for it. Each Waiting on you item takes
+  one cold read.
 - The cold read is one model pass without context. It reads only the page and answers the eight questions in
   `prompts/cold_read.md`. Its trigger is the chat message that started the page. For a plan, use the understanding page's
   goal sentence verbatim; without an understanding page, use the originating request.
@@ -94,9 +95,7 @@ of the final page. The PII scan keeps paths in workspace form and names people b
 - A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
   A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
   bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
-- The 2000 px page height is a soft target. A page over it reports `ok` with exit 0 and names its three tallest open blocks.
-  Height and measurement availability never block page sharing, plan registration, or `web status set`. Apply the canonical
-  Length contract when a gloss contributes to an overage.
+- Page height follows `prompts/master.md` under "Explaining to the user" → "Length".
 - Revise the page in place when a cold-read signal appears:
   - answers 1, 2, or 3 differ from intent; answer 2 also signals when its epistemic state conflicts with the page labels;
   - answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger;
@@ -131,9 +130,9 @@ the facts.
 Every page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) passes a read-only taste-match
 check before it reaches the user.
 
-- Start the taste-match check in the same turn, in parallel with `verify`, the Source Check, or the cold read.
 - `taste_check_spec.md` in this skill's directory defines the worker contract (`Scope: taste-match`) for every page genre.
-- The page checker dispatches the taste-match worker with the cold read on a non-assertions-only check of an open-fork page.
+- An open-decision page reaches the user after its taste-match check has run; on a non-assertions-only check, the page
+  checker dispatches that check with the cold read.
   A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. A page
   whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
 - A pure merge revision that adds or modifies no open decision reuses its lineage's taste-match check, when that check is

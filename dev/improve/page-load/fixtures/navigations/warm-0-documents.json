@@ -1,0 +1,2151 @@
+{
+ "provenance": "Trimmed from the base chat warm sample 0 of the capture of 2026-12-09 at 19:27Z (netlog-base-chat-warm-0.json and matching-deltas-base.json). The NetLog keeps the events of the 16 URL requests for the document URL (the 15 navigations' main-frame requests and the service worker's 200 HTML fetch of navigation 1), only of the event types that the reader reads, with the constants they use. The DevTools requests kept are those for the document URL in each navigation; each navigation's document request has request_id equal to its loader_id. The other requests and events of the record are not kept, so the clock offsets that this fixture gives come from document pairs only, and no test asserts on an offset. The netlog writer already strips the authorization and cookie values. The origin is the bench's loopback origin.",
+ "origin": "https://localhost:34577",
+ "documentPath": "/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+ "constants": {
+  "logEventTypes": {
+   "REQUEST_ALIVE": 2,
+   "URL_REQUEST_START_JOB": 136,
+   "HTTP_TRANSACTION_READ_RESPONSE_HEADERS": 245,
+   "URL_REQUEST_JOB_BYTES_READ": 149,
+   "URL_REQUEST_JOB_FILTERED_BYTES_READ": 150,
+   "HTTP_TRANSACTION_SEND_REQUEST_HEADERS": 240,
+   "HTTP_TRANSACTION_HTTP2_SEND_REQUEST_HEADERS": 242
+  },
+  "logSourceType": {
+   "URL_REQUEST": 1
+  },
+  "logEventPhase": {
+   "PHASE_BEGIN": 1,
+   "PHASE_END": 2
+  }
+ },
+ "events": [
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 63171670,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759797473",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759797473",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798148",
+   "type": 242
+  },
+  {
+   "params": {
+    "headers": [
+     "HTTP/1.1 200",
+     "content-type: text/html; charset=utf-8",
+     "content-length: 86046",
+     "content-encoding: br",
+     "vary: Accept-Encoding, Service-Worker-Navigation-Preload",
+     "etag: \"c7f5dcd1beb4e2529913559d2e46db13-br\"",
+     "cache-control: no-cache",
+     "date: Wed, 09 Dec 2026 19:37:58 GMT"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798674",
+   "type": 245
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798674",
+   "type": 136
+  },
+  {
+   "params": {
+    "byte_count": 1177
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798676",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 2363
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798864",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 5277
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759798864",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 3549
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759799193",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 23664
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759799193",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 4735
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759799537",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 27445
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759799537",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 5921
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759800033",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 34095
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759800033",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 7107
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759800593",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 45244
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759800593",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 8293
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759801334",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 28772
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759801334",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 9479
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759802030",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 35910
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759802030",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 10665
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759802936",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 44396
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759802936",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 11851
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759803848",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 51109
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759803849",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 121
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759803931",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 621
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759803931",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 14223
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759805009",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 60587
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759805009",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 6562
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759805540",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 34187
+   },
+   "phase": 0,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759805541",
+   "type": 150
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 51,
+    "start_time": "5759797473",
+    "type": 1
+   },
+   "time": "5759805623",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815024",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815024",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "if-none-match: \"c7f5dcd1beb4e2529913559d2e46db13-br\"",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815025",
+   "type": 242
+  },
+  {
+   "params": {
+    "headers": [
+     "HTTP/1.1 204",
+     "cache-control: no-store",
+     "date: Wed, 09 Dec 2026 19:38:15 GMT"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815469",
+   "type": 245
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815469",
+   "type": 136
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 193,
+    "start_time": "5759815024",
+    "type": 1
+   },
+   "time": "5759815469",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 101845102,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759815828",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "https://localhost:34577",
+    "load_flags": 73728,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "other",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759815828",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua-platform: \"Linux\"",
+     "authorization: [71 bytes were stripped]",
+     "accept-language: en-US,en;q=0.9",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "upgrade-insecure-requests: 1",
+     "sec-ch-ua-mobile: ?0",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "sec-fetch-site: same-origin",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-dest: empty",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759815828",
+   "type": 242
+  },
+  {
+   "params": {
+    "headers": [
+     "HTTP/1.1 200",
+     "content-type: text/html; charset=utf-8",
+     "content-length: 86046",
+     "content-encoding: br",
+     "vary: Accept-Encoding, Service-Worker-Navigation-Preload",
+     "etag: \"c7f5dcd1beb4e2529913559d2e46db13-br\"",
+     "cache-control: no-cache",
+     "date: Wed, 09 Dec 2026 19:38:16 GMT"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759817539",
+   "type": 245
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759817540",
+   "type": 136
+  },
+  {
+   "params": {
+    "byte_count": 16375
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759817542",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 65536
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759817542",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 14290
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759817542",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 16375
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759818791",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 65536
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759818792",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 17586
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759818792",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 16375
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759820192",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 63003
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759820192",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 16136
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759821414",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 65536
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759821414",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 5046
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759821414",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 16375
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759822815",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 65536
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759822815",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 5734
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759822815",
+   "type": 150
+  },
+  {
+   "params": {
+    "byte_count": 4410
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759823092",
+   "type": 149
+  },
+  {
+   "params": {
+    "byte_count": 23504
+   },
+   "phase": 0,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759823093",
+   "type": 150
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 204,
+    "start_time": "5759815828",
+    "type": 1
+   },
+   "time": "5759823095",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 304,
+    "start_time": "5759831978",
+    "type": 1
+   },
+   "time": "5759831978",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 304,
+    "start_time": "5759831978",
+    "type": 1
+   },
+   "time": "5759831979",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 304,
+    "start_time": "5759831978",
+    "type": 1
+   },
+   "time": "5759831979",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 304,
+    "start_time": "5759831978",
+    "type": 1
+   },
+   "time": "5759831992",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 422,
+    "start_time": "5759845898",
+    "type": 1
+   },
+   "time": "5759845898",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 422,
+    "start_time": "5759845898",
+    "type": 1
+   },
+   "time": "5759845898",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 422,
+    "start_time": "5759845898",
+    "type": 1
+   },
+   "time": "5759845898",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 422,
+    "start_time": "5759845898",
+    "type": 1
+   },
+   "time": "5759845928",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 505,
+    "start_time": "5759849378",
+    "type": 1
+   },
+   "time": "5759849378",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 505,
+    "start_time": "5759849378",
+    "type": 1
+   },
+   "time": "5759849378",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 505,
+    "start_time": "5759849378",
+    "type": 1
+   },
+   "time": "5759849378",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 505,
+    "start_time": "5759849378",
+    "type": 1
+   },
+   "time": "5759849393",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 588,
+    "start_time": "5759853076",
+    "type": 1
+   },
+   "time": "5759853076",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 588,
+    "start_time": "5759853076",
+    "type": 1
+   },
+   "time": "5759853076",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 588,
+    "start_time": "5759853076",
+    "type": 1
+   },
+   "time": "5759853077",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 588,
+    "start_time": "5759853076",
+    "type": 1
+   },
+   "time": "5759853088",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 671,
+    "start_time": "5759856444",
+    "type": 1
+   },
+   "time": "5759856444",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 671,
+    "start_time": "5759856444",
+    "type": 1
+   },
+   "time": "5759856444",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 671,
+    "start_time": "5759856444",
+    "type": 1
+   },
+   "time": "5759856444",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 671,
+    "start_time": "5759856444",
+    "type": 1
+   },
+   "time": "5759856461",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 764,
+    "start_time": "5759860375",
+    "type": 1
+   },
+   "time": "5759860375",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 764,
+    "start_time": "5759860375",
+    "type": 1
+   },
+   "time": "5759860375",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 764,
+    "start_time": "5759860375",
+    "type": 1
+   },
+   "time": "5759860375",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 764,
+    "start_time": "5759860375",
+    "type": 1
+   },
+   "time": "5759860388",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 850,
+    "start_time": "5759863754",
+    "type": 1
+   },
+   "time": "5759863754",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 850,
+    "start_time": "5759863754",
+    "type": 1
+   },
+   "time": "5759863754",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 850,
+    "start_time": "5759863754",
+    "type": 1
+   },
+   "time": "5759863755",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 850,
+    "start_time": "5759863754",
+    "type": 1
+   },
+   "time": "5759863769",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 933,
+    "start_time": "5759867127",
+    "type": 1
+   },
+   "time": "5759867127",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 933,
+    "start_time": "5759867127",
+    "type": 1
+   },
+   "time": "5759867127",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 933,
+    "start_time": "5759867127",
+    "type": 1
+   },
+   "time": "5759867127",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 933,
+    "start_time": "5759867127",
+    "type": 1
+   },
+   "time": "5759867139",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1016,
+    "start_time": "5759870514",
+    "type": 1
+   },
+   "time": "5759870514",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1016,
+    "start_time": "5759870514",
+    "type": 1
+   },
+   "time": "5759870514",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 1016,
+    "start_time": "5759870514",
+    "type": 1
+   },
+   "time": "5759870514",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 1016,
+    "start_time": "5759870514",
+    "type": 1
+   },
+   "time": "5759870541",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1099,
+    "start_time": "5759873903",
+    "type": 1
+   },
+   "time": "5759873903",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1099,
+    "start_time": "5759873903",
+    "type": 1
+   },
+   "time": "5759873903",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 1099,
+    "start_time": "5759873903",
+    "type": 1
+   },
+   "time": "5759873903",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 1099,
+    "start_time": "5759873903",
+    "type": 1
+   },
+   "time": "5759873935",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1182,
+    "start_time": "5759877297",
+    "type": 1
+   },
+   "time": "5759877298",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1182,
+    "start_time": "5759877297",
+    "type": 1
+   },
+   "time": "5759877298",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 1182,
+    "start_time": "5759877297",
+    "type": 1
+   },
+   "time": "5759877298",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 1182,
+    "start_time": "5759877297",
+    "type": 1
+   },
+   "time": "5759877325",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1265,
+    "start_time": "5759880734",
+    "type": 1
+   },
+   "time": "5759880734",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1265,
+    "start_time": "5759880734",
+    "type": 1
+   },
+   "time": "5759880734",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 1265,
+    "start_time": "5759880734",
+    "type": 1
+   },
+   "time": "5759880734",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 1265,
+    "start_time": "5759880734",
+    "type": 1
+   },
+   "time": "5759880750",
+   "type": 2
+  },
+  {
+   "params": {
+    "priority": "HIGHEST",
+    "traffic_annotation": 129872904,
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1348,
+    "start_time": "5759884102",
+    "type": 1
+   },
+   "time": "5759884102",
+   "type": 2
+  },
+  {
+   "params": {
+    "initiator": "not an origin",
+    "load_flags": 98560,
+    "method": "GET",
+    "network_isolation_key": "https://localhost https://localhost",
+    "request_type": "main frame",
+    "site_for_cookies": "SiteForCookies: {site=https://localhost; schemefully_same=true}",
+    "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402"
+   },
+   "phase": 1,
+   "source": {
+    "id": 1348,
+    "start_time": "5759884102",
+    "type": 1
+   },
+   "time": "5759884102",
+   "type": 136
+  },
+  {
+   "params": {
+    "headers": [
+     ":method: GET",
+     ":authority: localhost:34577",
+     ":scheme: https",
+     ":path: /?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "sec-ch-ua: \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"",
+     "sec-ch-ua-mobile: ?0",
+     "sec-ch-ua-platform: \"Linux\"",
+     "accept-language: en-US,en;q=0.9",
+     "upgrade-insecure-requests: 1",
+     "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+     "authorization: [71 bytes were stripped]",
+     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+     "service-worker-navigation-preload: true",
+     "sec-fetch-site: none",
+     "sec-fetch-mode: navigate",
+     "sec-fetch-user: ?1",
+     "sec-fetch-dest: document",
+     "accept-encoding: gzip, deflate, br, zstd",
+     "cookie: [86 bytes were stripped]",
+     "priority: u=0, i"
+    ]
+   },
+   "phase": 0,
+   "source": {
+    "id": 1348,
+    "start_time": "5759884102",
+    "type": 1
+   },
+   "time": "5759884102",
+   "type": 242
+  },
+  {
+   "phase": 2,
+   "source": {
+    "id": 1348,
+    "start_time": "5759884102",
+    "type": 1
+   },
+   "time": "5759884118",
+   "type": 2
+  }
+ ],
+ "devtoolsNavigations": [
+  {
+   "navigation": 0,
+   "loaderId": "9A9F3CF0A9357C8A42562C77D452061C",
+   "requests": [
+    {
+     "request_id": "9A9F3CF0A9357C8A42562C77D452061C",
+     "loader_id": "9A9F3CF0A9357C8A42562C77D452061C",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759797472.804,
+     "end_ms": 5759805623.164,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": false,
+     "from_disk_cache": false
+    }
+   ]
+  },
+  {
+   "navigation": 1,
+   "loaderId": "9BB994233F5B10356FF95E4E44382A0F",
+   "requests": [
+    {
+     "request_id": "9BB994233F5B10356FF95E4E44382A0F",
+     "loader_id": "9BB994233F5B10356FF95E4E44382A0F",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759815012.679,
+     "end_ms": 5759823095.992,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": false
+    }
+   ]
+  },
+  {
+   "navigation": 2,
+   "loaderId": "7A07B5FAA93CC73370C0C16F6D1657A3",
+   "requests": [
+    {
+     "request_id": "7A07B5FAA93CC73370C0C16F6D1657A3",
+     "loader_id": "7A07B5FAA93CC73370C0C16F6D1657A3",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759831978.241,
+     "end_ms": 5759831981.712,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 3,
+   "loaderId": "C54C7FF22DF6E356BA3DD3B3C4D9AD92",
+   "requests": [
+    {
+     "request_id": "C54C7FF22DF6E356BA3DD3B3C4D9AD92",
+     "loader_id": "C54C7FF22DF6E356BA3DD3B3C4D9AD92",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759845897.741,
+     "end_ms": 5759845903.475,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 4,
+   "loaderId": "53632D03E8610596A5CE6185AF64FDE1",
+   "requests": [
+    {
+     "request_id": "53632D03E8610596A5CE6185AF64FDE1",
+     "loader_id": "53632D03E8610596A5CE6185AF64FDE1",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759849377.674,
+     "end_ms": 5759849381.715,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 5,
+   "loaderId": "5BFDA6E0446D666FD856F2ABF5F9FB60",
+   "requests": [
+    {
+     "request_id": "5BFDA6E0446D666FD856F2ABF5F9FB60",
+     "loader_id": "5BFDA6E0446D666FD856F2ABF5F9FB60",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759853076.154,
+     "end_ms": 5759853079.612,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 6,
+   "loaderId": "F1CCBCAAD8F5BC09B02EFC7534AAA8AF",
+   "requests": [
+    {
+     "request_id": "F1CCBCAAD8F5BC09B02EFC7534AAA8AF",
+     "loader_id": "F1CCBCAAD8F5BC09B02EFC7534AAA8AF",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759856443.108,
+     "end_ms": 5759856449.962,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 7,
+   "loaderId": "3FA41DCE44AEDC9FBA3EB4B26DD7DF70",
+   "requests": [
+    {
+     "request_id": "3FA41DCE44AEDC9FBA3EB4B26DD7DF70",
+     "loader_id": "3FA41DCE44AEDC9FBA3EB4B26DD7DF70",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759860374.675,
+     "end_ms": 5759860379.443,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 8,
+   "loaderId": "7C446429DCCC6C77940B075FF4C4FCFE",
+   "requests": [
+    {
+     "request_id": "7C446429DCCC6C77940B075FF4C4FCFE",
+     "loader_id": "7C446429DCCC6C77940B075FF4C4FCFE",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759863753.439,
+     "end_ms": 5759863759.214,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 9,
+   "loaderId": "82503A8BA5FA528ACA9E6FD97CBBAEF1",
+   "requests": [
+    {
+     "request_id": "82503A8BA5FA528ACA9E6FD97CBBAEF1",
+     "loader_id": "82503A8BA5FA528ACA9E6FD97CBBAEF1",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759867126.53,
+     "end_ms": 5759867131.344,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 10,
+   "loaderId": "A9344FA81CC5B1BF59FD32AEA3F86C70",
+   "requests": [
+    {
+     "request_id": "A9344FA81CC5B1BF59FD32AEA3F86C70",
+     "loader_id": "A9344FA81CC5B1BF59FD32AEA3F86C70",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759870513.183,
+     "end_ms": 5759870519.669,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 11,
+   "loaderId": "2C2837B0965A91E8192240A21B8C28B8",
+   "requests": [
+    {
+     "request_id": "2C2837B0965A91E8192240A21B8C28B8",
+     "loader_id": "2C2837B0965A91E8192240A21B8C28B8",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759873903.146,
+     "end_ms": 5759873906.337,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 12,
+   "loaderId": "7ADA4ADDE7165ACA3DD41A08E460CC55",
+   "requests": [
+    {
+     "request_id": "7ADA4ADDE7165ACA3DD41A08E460CC55",
+     "loader_id": "7ADA4ADDE7165ACA3DD41A08E460CC55",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759877297.084,
+     "end_ms": 5759877303.033,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 13,
+   "loaderId": "1C3F58152D435AD79CE2BC4D4BF76B24",
+   "requests": [
+    {
+     "request_id": "1C3F58152D435AD79CE2BC4D4BF76B24",
+     "loader_id": "1C3F58152D435AD79CE2BC4D4BF76B24",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759880733.734,
+     "end_ms": 5759880739.802,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  },
+  {
+   "navigation": 14,
+   "loaderId": "80BE680EB665F8F9E1756488B647790C",
+   "requests": [
+    {
+     "request_id": "80BE680EB665F8F9E1756488B647790C",
+     "loader_id": "80BE680EB665F8F9E1756488B647790C",
+     "url": "https://localhost:34577/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+     "method": "GET",
+     "start_ms": 5759884101.236,
+     "end_ms": 5759884107.759,
+     "end_event": "Network.loadingFinished",
+     "from_service_worker": true,
+     "from_disk_cache": true
+    }
+   ]
+  }
+ ]
+}

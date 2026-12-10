@@ -1,6 +1,7 @@
-// Tests of the page-load interval read from a browser netlog: the value of the recorded fixture, and synthetic netlogs
-// for the overlap, window, byte, document and refusal rules, and the driver's evidence for a refusal: the gate dump and
-// the matching-delta file. The netlogs use the event shapes that Chrome writes; no browser starts.
+// Tests of the page-load interval read from a browser netlog: the value of the recorded fixture, the documents of the
+// warm-0 record (a trimmed fixture), and synthetic netlogs for the overlap, window, byte, document and refusal rules,
+// and the driver's evidence for a refusal: the gate dump and the matching-delta file. The netlogs use the event shapes
+// that Chrome writes; no browser starts.
 //   node --test dev/improve/page-load/netlog-page-load-interval.test.mjs
 
 import assert from 'node:assert/strict';
@@ -263,6 +264,60 @@ test('a preload 204 that starts first, then the service worker\'s 200 HTML: the 
   assert.equal(value.document_ms, 380 - 120);
   assert.equal(value.bytes, 359 + 300);
   assert.equal(value.last_path, '/');
+});
+
+// The warm-0 documents of a base chat page (fixtures/navigations/warm-0-documents.json). A warm load's navigation
+// request is its navigation-preload leg: the worker answered from its cache, so the request has no status, and the page
+// read the cached response that DevTools reports. The fixture keeps only what the document decision reads.
+const WARM_DOCUMENTS = fileURLToPath(new URL('./fixtures/navigations/warm-0-documents.json', import.meta.url));
+
+function warmDocumentsOf() {
+  const fixture = JSON.parse(fs.readFileSync(WARM_DOCUMENTS, 'utf8'));
+  const documentHref = new URL(fixture.documentPath, fixture.origin).href;
+  const devtoolsNavigations = fixture.devtoolsNavigations.map(({ loaderId, requests }) => ({
+    loaderId,
+    requests: requests.map((request) => ({
+      requestId: request.request_id, loaderId: request.loader_id, href: request.url, method: request.method,
+      type: request.request_id === loaderId && request.url === documentHref ? 'Document' : 'Other',
+      startMs: request.start_ms, endMs: request.end_ms, fromServiceWorker: request.from_service_worker,
+      serviceWorkerResponseSource: null, fromDiskCache: request.from_disk_cache, fromPrefetchCache: false,
+      servedFromCache: false, finished: request.end_event === 'Network.loadingFinished',
+      failed: request.end_event === 'Network.loadingFailed',
+    })),
+  }));
+  return {
+    origin: fixture.origin,
+    documentPath: fixture.documentPath,
+    netlog: { constants: fixture.constants, events: fixture.events, polledData: {} },
+    devtoolsNavigations,
+  };
+}
+
+test('warm-0 loads 2 to 14 read the cached response that the page used, not the navigation-preload leg', () => {
+  const { netlog, origin, documentPath, devtoolsNavigations } = warmDocumentsOf();
+  for (let load = 2; load <= 14; load += 1) {
+    const { sample, matches: [match] } = readLoadFromNetlog(netlog, {
+      origin, documentPath, counted: [documentPath], background: [], load, devtoolsNavigations,
+      clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+    });
+    const cached = devtoolsNavigations[load].requests.find((request) => request.type === 'Document');
+    assert.equal(match.match, 'devtools-cache', `load ${load} reads a DevTools cached answer`);
+    assert.equal(match.devtools_start_ms, cached.startMs, `load ${load} reads the response DevTools reports`);
+    const span = roundedMs(cached.endMs - cached.startMs);
+    assert.equal(roundedMs(sample.document_ms), span, `load ${load}'s document span`);
+    assert.equal(sample.bytes, 0, `load ${load} has no network bytes`);
+  }
+});
+
+test('warm-0 load 1 reads the worker\'s 200 HTML fetch as its document, not the preload leg that answers 204', () => {
+  const { netlog, origin, documentPath, devtoolsNavigations } = warmDocumentsOf();
+  const { sample, matches: [match] } = readLoadFromNetlog(netlog, {
+    origin, documentPath, counted: [documentPath], background: [], load: 1, devtoolsNavigations,
+    clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+  });
+  assert.equal(match.match, 'matched');
+  assert.equal(match.netlog_begin_ms, 5759815828);
+  assert.equal(sample.document_ms, 7267);
 });
 
 test('a network 200 HTML navigation without a service worker is its own document', () => {

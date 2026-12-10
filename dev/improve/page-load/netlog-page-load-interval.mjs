@@ -14,7 +14,7 @@ import {
   beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
   matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
-import { USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
+import { isPreloadLeg, isServiceWorkerDocumentAnswer, USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
 import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -118,8 +118,10 @@ function requestMatchesNavigation(request, navigation, correlation) {
 // A navigation's NetLog requests are the route requests from its main-frame start to the next main-frame start, or to
 // the end of the netlog for the last navigation. DevTools loader ids remove a late request from an earlier page from
 // that span. A route 200 HTML fetched by a service worker answers the navigation only when its main-frame Document
-// response came from that worker. Every navigation must resolve to exactly one document. `correlation` holds each
-// navigation's clock, in navigation order.
+// response came from that worker. A status-less navigation-preload leg is never the document, because NetLog holds no
+// response for it. When the worker answered that leg from its cache, the document is the cached response, which
+// DevTools reports with its own times (pairing-rule.mjs, part 2). Every navigation must resolve to exactly one
+// document. `correlation` holds each navigation's clock, in navigation order.
 function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
   const { devtoolsNavigations, clocks } = correlation;
   const mainFrame = routed.filter((request) => request.requestType === MAIN_FRAME);
@@ -139,15 +141,22 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
     const documents = issued.filter((request) => {
       if (request === navigation) {
         return request.status === 304 || isHtmlAnswer(request)
-          || (request.status === null && devtoolsDocument.fromServiceWorker);
+          || (request.status === null && devtoolsDocument.fromServiceWorker && !isPreloadLeg(request));
       }
       return request.requestType !== MAIN_FRAME && isHtmlAnswer(request) && devtoolsDocument.fromServiceWorker;
     });
-    if (documents.length !== 1) {
-      throw new Error(`navigation ${index} of ${documentPath} has ${documents.length} documents, not one`);
+    const cachedDocuments = documents.length === 0 && navigation.status === null && isPreloadLeg(navigation)
+      && isServiceWorkerDocumentAnswer(devtoolsDocument, trace) ? [{
+        href: documentHref, begin: devtoolsDocument.startMs + offsetMs, end: devtoolsDocument.endMs + offsetMs,
+        devtoolsStartMs: devtoolsDocument.startMs, status: devtoolsDocument.status, hasCoded: false, codedBytes: 0,
+        filteredBytes: 0, fromDevToolsCache: true,
+      }] : [];
+    const found = [...documents, ...cachedDocuments];
+    if (found.length !== 1) {
+      throw new Error(`navigation ${index} of ${documentPath} has ${found.length} documents, not one`);
     }
     return {
-      begin: navigation.begin, document: documents[0], trace, loaderId: trace.loaderId, clock: clocks[index],
+      begin: navigation.begin, document: found[0], trace, loaderId: trace.loaderId, clock: clocks[index],
     };
   });
 }

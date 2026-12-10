@@ -6,6 +6,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+use crate::recording::{OnlineBackendFactory, RecordingError};
 use crate::{decode, recording};
 
 /// The transcript of one audio file, through `voice.default_backend` with the voice vocabulary and languages.
@@ -13,7 +14,7 @@ pub async fn transcribe_file(path: &Path, cfg: &CharlieBotConfig, credentials: &
   let pcm = decode::load_pcm(path)?;
   let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
   let transcript = recording::transcribe_recording(
-    &recording::OnlineBackendFactory,
+    &OnlineBackendFactory,
     &pcm,
     None,
     voice,
@@ -23,9 +24,7 @@ pub async fn transcribe_file(path: &Path, cfg: &CharlieBotConfig, credentials: &
   )
   .await
   .map_err(|error| match error {
-    recording::RecordingError::BackendSelection(message) | recording::RecordingError::TranscriptionFailed(message) => {
-      message
-    }
+    RecordingError::BackendSelection(message) | RecordingError::TranscriptionFailed(message) => message,
   })?;
   Ok(transcript.text)
 }

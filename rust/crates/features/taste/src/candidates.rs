@@ -9,12 +9,14 @@
 //! was recommended. A plan note also carries the predecessor page's Trade-off lines, which name the options.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{layout, metadata};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -134,7 +136,7 @@ where
 {
   let entries = match std::fs::read_dir(sessions_root) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("list {}", sessions_root.display())),
   };
   let mut session_dirs: Vec<PathBuf> = entries
@@ -180,7 +182,7 @@ fn is_manager_session(session_dir: &Path) -> anyhow::Result<bool> {
     return Ok(false);
   }
   let value = metadata::read_metadata_value(&path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
-  Ok(value.get("profile").and_then(Value::as_str) == Some(metadata::TaskProfile::Manager.as_str()))
+  Ok(value.get("profile").and_then(Value::as_str) == Some(TaskProfile::Manager.as_str()))
 }
 
 /// The session's round ratings: each rated event id with its thumbs-down flag.
@@ -221,7 +223,7 @@ fn scan_chat_log(session_dir: &Path, ratings: &[Rating]) -> anyhow::Result<ChatS
   let path = layout::chat_events_path(session_dir);
   let lines = match chat_events::read_lines(&path, LineRule::Lines) {
     Ok(lines) => lines,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Ok(ChatScan { users: Vec::new(), web_replies: Vec::new(), ratings: Vec::new() });
     }
     Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
@@ -412,7 +414,7 @@ fn predecessor_options(session_dir: &Path, version: &Value) -> anyhow::Result<Op
   let path = session_dir.join(relative);
   match std::fs::read_to_string(&path) {
     Ok(html) => Ok(Some(trade_off_lines(&html))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
   }
 }

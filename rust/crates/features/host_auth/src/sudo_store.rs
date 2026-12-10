@@ -4,6 +4,7 @@
 //! over the record, so a reader sees either the old record or the new one.
 
 use std::fs::{self, DirBuilder, Permissions};
+use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -49,7 +50,7 @@ pub fn read(home: &Path, id: &str) -> anyhow::Result<Option<SudoRecord>> {
       let record = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
       Ok(Some(record))
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
 }
@@ -59,7 +60,7 @@ pub fn list(home: &Path) -> anyhow::Result<Vec<SudoRecord>> {
   let dir = dir_of(home);
   let entries = match fs::read_dir(&dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("listing {}", dir.display())),
   };
   let mut records = Vec::new();
@@ -81,7 +82,7 @@ pub fn remove(home: &Path, id: &str) -> anyhow::Result<()> {
   let path = file_of(home, id);
   match fs::remove_file(&path) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
   }
 }

@@ -16,9 +16,11 @@ use anyhow::Context as _;
 use super::ci_gate::{self, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, WorkflowJobs, elapsed_secs, is_green};
 use super::junit::{self, TestId};
 use super::record::{
-  LandingRecord, NewFailure, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_WAITING,
+  LandingRecord, NewFailure, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
+  STATE_LANDING_ERROR, STATE_WAITING,
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
+use super::{QueueEnd, read_landing_record, write_queued_record};
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue::{self, Cadence};
@@ -154,6 +156,66 @@ pub(crate) async fn observe<R: LandRemote>(
   Ok(with_checks(written, state, &head))
 }
 
+/// Checks, before a commit is written to main, that its required checks can be read at the commit: the required list
+/// names checks, and each one is the job of a push or pull_request workflow. The observation after the write reads the
+/// same things, so a failure here refuses the write. A repository without the CI gate has no required checks to read.
+pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool) -> anyhow::Result<()> {
+  if !gated {
+    return Ok(());
+  }
+  expectation_at(ctx, sha).await.map(|_| ())
+}
+
+/// The `landing-error` record of a landing that stopped on the commit of `template`, with its cause named.
+pub(crate) fn errored(template: LandingRecord, error: &anyhow::Error) -> LandingRecord {
+  LandingRecord { state: STATE_LANDING_ERROR.to_string(), error: Some(format!("{error:#}")), ..template }
+}
+
+/// The verdict of `observe`, or the `landing-error` record of an observation that failed after the write. The commit is
+/// on main either way, and the record names the cause, so it never stays `waiting`.
+pub(crate) async fn observe_or_error<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  written: LandingRecord,
+  cadence: Cadence,
+) -> LandingRecord {
+  let sha = written.sha.clone();
+  match observe(remote, ctx, written.clone(), cadence).await {
+    Ok(record) => record,
+    Err(error) => {
+      let cause = format!("{error:#}");
+      tracing::error!(target: "charliebot_tasks", sha = %sha, cause = %cause, "land_observe_failed");
+      errored(written, &error)
+    }
+  }
+}
+
+/// The end of a queued command that failed or was stopped after its write reached main, while its `waiting` record still
+/// names the written commit (`pushed_at` is set). That record becomes `landing-error` with the cause, so no record stays
+/// `waiting` once the command ends. Any other end, and a record that a newer call replaced, keeps the end it had.
+pub(crate) fn end_after_write(
+  ctx: &TaskLanding,
+  queued: &str,
+  end: anyhow::Result<QueueEnd>,
+) -> anyhow::Result<QueueEnd> {
+  let Err(error) = &end else {
+    return end;
+  };
+  let Some(record) = read_landing_record(&ctx.session_dir)? else {
+    return end;
+  };
+  if record.state != STATE_WAITING || record.sha != queued || record.pushed_at.is_none() {
+    return end;
+  }
+  let cause = format!("{error:#}");
+  tracing::error!(target: "charliebot_tasks", sha = %queued, cause = %cause, "land_observation_ended_unobserved");
+  let record = errored(record, error);
+  if !write_queued_record(ctx, queued, &record)? {
+    return Ok(QueueEnd::Superseded);
+  }
+  Ok(QueueEnd::Record(Box::new(record)))
+}
+
 /// The new failures of a `ci-failed` record, read back from GitHub: the judgment `observe` made, over the runs that the
 /// record's commit and its parent hold now. It fails while an expected run of either commit is missing or running.
 pub(crate) async fn new_failures_of<R: LandRemote>(
@@ -271,6 +333,7 @@ fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> La
     ci_passed_at: runs.iter().filter_map(|run| run.completed_at.clone()).max(),
     queue_ref: None,
     new_failures: None,
+    error: None,
     ..template
   }
 }

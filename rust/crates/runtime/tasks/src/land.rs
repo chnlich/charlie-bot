@@ -88,7 +88,7 @@ mod write_credential;
 pub use ci_gate::CheckRow;
 pub use record::{
   LandingRecord, NewFailure, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
-  STATE_LANDED, STATE_LANDED_NO_CI, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING,
+  STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING,
 };
 pub use shared::LandOptions;
 pub(crate) use shared::TaskLanding;
@@ -123,6 +123,7 @@ pub enum LandState {
   CiNotStarted,
   CiTimeout,
   PrMergeRequired,
+  LandingError,
 }
 
 impl LandState {
@@ -137,6 +138,7 @@ impl LandState {
       Self::CiNotStarted => STATE_CI_NOT_STARTED,
       Self::CiTimeout => STATE_CI_TIMEOUT,
       Self::PrMergeRequired => STATE_PR_MERGE_REQUIRED,
+      Self::LandingError => STATE_LANDING_ERROR,
     }
   }
 
@@ -152,6 +154,7 @@ impl LandState {
       Self::CiNotStarted => 5,
       Self::CiTimeout => 6,
       Self::PrMergeRequired => 7,
+      Self::LandingError => 9,
     }
   }
 }
@@ -170,6 +173,7 @@ impl TryFrom<&str> for LandState {
       STATE_CI_NOT_STARTED => Ok(Self::CiNotStarted),
       STATE_CI_TIMEOUT => Ok(Self::CiTimeout),
       STATE_PR_MERGE_REQUIRED => Ok(Self::PrMergeRequired),
+      STATE_LANDING_ERROR => Ok(Self::LandingError),
       other => Err(format!("unknown landing state {other}")),
     }
   }
@@ -771,6 +775,7 @@ async fn land_in<R: LandRemote>(
         fix_rounds,
         new_failures: None,
         screenshot_check: Some(screenshot_check.clone()),
+        error: None,
       };
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(record);
@@ -787,6 +792,8 @@ async fn land_in<R: LandRemote>(
   carry_view_trailers(&ctx.worktree, &views).await?;
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
+  // Refused here, before any record or queued command names the head, so no `waiting` record outlives the refusal.
+  post_merge::check_before_write(ctx, &sha, gated).await?;
   let head_pushed_at = carried_pushed_at(prev.as_ref(), &sha, &now_rfc3339());
   let queue_ref = prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
   let (pr_url, pr_number) = if gated {
@@ -815,6 +822,7 @@ async fn land_in<R: LandRemote>(
     fix_rounds,
     new_failures: None,
     screenshot_check: Some(screenshot_check),
+    error: None,
   };
   // The record comes first: the queued command reads it before it writes main, and a repeat call re-arms from it when
   // the registration failed.
@@ -906,7 +914,8 @@ struct Round {
 }
 
 /// The queued landing of one task, over the remote `R`, in a scratch worktree of its own at `start_sha`. A SIGTERM or
-/// SIGINT ends it with an error. The scratch worktree is removed when this returns, on every exit path.
+/// SIGINT ends it with an error, or with a `landing-error` record once its write reached main. The scratch worktree is
+/// removed when this returns, on every exit path.
 async fn queued_landing<R: LandRemote>(
   ctx: &TaskLanding,
   registry: &Registry,
@@ -926,7 +935,7 @@ async fn queued_landing<R: LandRemote>(
     _ = interrupt.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGINT")),
   };
   drop(scratch);
-  end
+  post_merge::end_after_write(ctx, start_sha, end)
 }
 
 /// The body of a queued landing, which runs in `ctx.worktree`: the scratch worktree that `queued_landing` made.
@@ -1031,6 +1040,7 @@ fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> LandingRecord 
     fix_rounds: lane.prev.fix_rounds,
     new_failures: None,
     screenshot_check: lane.prev.screenshot_check.clone(),
+    error: None,
   }
 }
 
@@ -1044,7 +1054,6 @@ async fn hold_and_publish<R: LandRemote>(
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
-  let base_ref = remote_ref(&published);
   let site = ctx.queue_site();
   for _ in 0..MAX_LANDING_ROUNDS {
     if superseded(ctx, lane.queued)? {
@@ -1052,7 +1061,10 @@ async fn hold_and_publish<R: LandRemote>(
       return Ok(QueueEnd::Superseded);
     }
     fetch_base(&ctx.worktree, &published).await?;
-    match rebase_onto_base(&ctx.worktree, &base_ref).await? {
+    // One read of main for the round: the rebase, the squash and the write's lease all name this sha, so the write
+    // lands on the base the head was built on, and a main that moved since the read refuses the write.
+    let tested_base = squash::pinned_base(&ctx.worktree, &published).await?;
+    match rebase_onto_base(&ctx.worktree, &tested_base).await? {
       RebaseStep::Conflict => {
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
@@ -1065,7 +1077,7 @@ async fn hold_and_publish<R: LandRemote>(
       RebaseStep::UpToDate => {}
       RebaseStep::Rewrote | RebaseStep::Squash => round.retries += 1,
     }
-    squash::squash_queued(ctx, &published, lane.prev.pr_url.as_deref(), remote).await?;
+    squash::squash_queued(ctx, &tested_base, lane.prev.pr_url.as_deref(), remote).await?;
     let head = head_sha(&ctx.worktree).await?;
     if head != round.sha {
       push_task_branch(ctx, &ctx.branch_name).await?;
@@ -1083,16 +1095,21 @@ async fn hold_and_publish<R: LandRemote>(
         return Ok(QueueEnd::Superseded);
       }
     }
-    backend_literal_check(lane.registry, lane.home, &ctx.worktree, &base_ref).await?;
-    outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, None).await?;
-    let tested_base = git::git_rev_parse(&ctx.worktree, &base_ref)
-      .await
-      .ok_or_else(|| anyhow::anyhow!("{base_ref} does not resolve in {}", ctx.worktree.display()))?;
+    backend_literal_check(lane.registry, lane.home, &ctx.worktree, &tested_base).await?;
+    outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &tested_base, None).await?;
+    if let Err(error) = post_merge::check_before_write(ctx, &round.sha, lane.gated).await {
+      claim.release().await?;
+      let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
+      if !write_queued_record(ctx, lane.queued, &record)? {
+        return Ok(QueueEnd::Superseded);
+      }
+      return Ok(QueueEnd::Record(Box::new(record)));
+    }
 
     if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {
       return Ok(end);
     }
-    review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &base_ref, &round.sha).await?;
+    review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &tested_base, &round.sha).await?;
     match write_credential::status_route(ctx.origin_on_github, lane.registry, lane.home)? {
       StatusRoute::Write(commands) => {
         push_task_branch(ctx, &ctx.branch_name).await?;
@@ -1134,9 +1151,9 @@ async fn hold_and_publish<R: LandRemote>(
 
 /// The verdict of a landing whose commit is on main, after the turn is released. A landing of a repository without
 /// the CI gate records `landed-no-ci`. A gated landing waits for the CI of the written commit
-/// (`post_merge::observe`), which records `landed`, `ci-failed` with its new failures, or a not-started or timeout
-/// state. A newer call that replaced the record keeps the session's record, and this call still returns the verdict of
-/// the commit that main holds.
+/// (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new failures, a not-started or timeout
+/// state, or `landing-error` with its cause when the observation itself fails. A newer call that replaced the record
+/// keeps the session's record, and this call still returns the verdict of the commit that main holds.
 async fn settle_written<R: LandRemote>(
   lane: &Lane<'_>,
   remote: &R,
@@ -1152,7 +1169,7 @@ async fn settle_written<R: LandRemote>(
   };
   let record = if lane.gated {
     write_queued_record(ctx, lane.queued, &written)?;
-    post_merge::observe(remote, ctx, written, lane.cadence).await?
+    post_merge::observe_or_error(remote, ctx, written, lane.cadence).await
   } else {
     LandingRecord { state: STATE_LANDED_NO_CI.to_string(), ..written }
   };
@@ -1241,7 +1258,7 @@ async fn report_body(worktree: &Path, published_base: &str, options: &LandOption
   if let Some(body) = &options.body {
     return Ok(Some(body.clone()));
   }
-  let commits = commits_ahead(worktree, published_base).await?;
+  let commits = commits_ahead(worktree, &remote_ref(published_base)).await?;
   Ok(match commits.as_slice() {
     [single] => Some(single.body.clone()),
     _ => None,
@@ -1463,7 +1480,7 @@ async fn resolve_draft_pr_text(
 ) -> anyhow::Result<ResolvedPrText> {
   options.validate()?;
   let commits = if options.title.is_none() || options.body.is_none() {
-    commits_ahead(worktree, published_base).await?
+    commits_ahead(worktree, &remote_ref(published_base)).await?
   } else {
     Vec::new()
   };

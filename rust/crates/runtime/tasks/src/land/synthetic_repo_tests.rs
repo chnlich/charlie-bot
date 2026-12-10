@@ -670,6 +670,67 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
   assert_eq!(head(&repo), before);
 }
 
+/// The title and body of a landing of the feature branch, which has several commits and so needs both.
+fn squash_options() -> LandOptions {
+  LandOptions { title: Some("feature".to_string()), body: Some("the feature".to_string()), ..LandOptions::default() }
+}
+
+/// A branch of several commits that main has moved past, with main's change to a file the branch never touched. The
+/// squash keeps that change: its parent is main, and its tree holds main's file next to the branch's own files.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_squash_of_a_branch_behind_main_keeps_main_change_to_a_file_the_branch_never_touched() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "feature-one.txt", "one\n");
+  commit(&repo, "feature-two.txt", "two\n");
+  move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
+  fetch_main(&repo).await;
+  let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
+
+  squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &squash_options())
+    .await
+    .expect("the squash lands the branch on the moved base");
+
+  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^"]), new_base, "the squash commit's parent is main");
+  assert_eq!(git_output(&repo, &["show", "HEAD:main-one.txt"]), "main one", "main's change survives the squash");
+  assert_eq!(
+    git_output(&repo, &["diff", "--name-only", "origin/main", "HEAD"]),
+    "feature-one.txt\nfeature-two.txt",
+    "the squash changes only the branch's own files"
+  );
+}
+
+/// The race of a landing in one repository: the rebase decision reads main at the branch's base, then another landing
+/// pushes main and moves the shared `origin/main` before the squash reads it. The squash must not commit the branch's
+/// own tree on the moved main, since that reverts main's change to a file the branch never touched.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "feature-one.txt", "one\n");
+  commit(&repo, "feature-two.txt", "two\n");
+  fetch_main(&repo).await;
+  let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
+  assert_eq!(step, RebaseStep::UpToDate, "the branch holds main's tip when it decides");
+  move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
+  fetch_main(&repo).await;
+  let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
+
+  squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &squash_options())
+    .await
+    .expect("the squash lands the branch on the moved base");
+
+  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^"]), new_base, "the squash commit's parent is main");
+  assert_eq!(git_output(&repo, &["show", "HEAD:main-one.txt"]), "main one", "main's change survives the squash");
+  assert_eq!(
+    git_output(&repo, &["diff", "--name-only", "origin/main", "HEAD"]),
+    "feature-one.txt\nfeature-two.txt",
+    "the squash changes only the branch's own files"
+  );
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_gate_reads_the_default_branch_workflows() {
@@ -1026,6 +1087,7 @@ fn queue_record(pr: u64, sha: &str) -> LandingRecord {
       review_record: None,
       logging_only_confirmed: false,
     }),
+    error: None,
   }
 }
 
@@ -1127,6 +1189,8 @@ struct QueueRemote {
   work: PathBuf,
   /// The title and body the scripted draft PR holds; a read of PR text with none set fails.
   pr_text: Option<(String, String)>,
+  /// The message that every check-run read fails with once set: GitHub refuses the reads after the write.
+  observe_error: Mutex<Option<String>>,
 }
 
 impl QueueRemote {
@@ -1139,7 +1203,13 @@ impl QueueRemote {
       worktrees: Mutex::new(Vec::new()),
       work: work.to_path_buf(),
       pr_text: None,
+      observe_error: Mutex::new(None),
     }
+  }
+
+  /// Makes every check-run read fail with `message`, as a GitHub refusal would.
+  fn fail_observation(&self, message: &str) {
+    *self.observe_error.lock().expect("the observe lock") = Some(message.to_string());
   }
 
   /// Scripts the check-run reads of `sha`: each read takes the next run list, and the last one repeats. A run's url
@@ -1169,6 +1239,9 @@ impl QueueRemote {
 
 impl LandRemote for QueueRemote {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>> {
+    if let Some(message) = self.observe_error.lock().expect("the observe lock").clone() {
+      anyhow::bail!("{message}");
+    }
     self.worktrees.lock().expect("the worktrees lock").push(ctx.worktree.clone());
     let count = {
       let mut reads = self.reads.lock().expect("the reads lock");
@@ -1403,6 +1476,11 @@ const SESSION_CI_FAILED: &str = "00000000-0000-4000-8000-000000000015";
 const SESSION_SIGNAL: &str = "00000000-0000-4000-8000-000000000016";
 const SESSION_LANDED_REPEAT: &str = "00000000-0000-4000-8000-000000000017";
 const SESSION_WORKTREE_GONE: &str = "00000000-0000-4000-8000-000000000018";
+const SESSION_NO_LIST: &str = "00000000-0000-4000-8000-000000000019";
+const SESSION_BAD_WORKFLOW: &str = "00000000-0000-4000-8000-000000000020";
+const SESSION_OBSERVE_FAILS: &str = "00000000-0000-4000-8000-000000000021";
+const SESSION_STOPPED_AFTER_WRITE: &str = "00000000-0000-4000-8000-000000000022";
+const SESSION_STOPPED_BEFORE_WRITE: &str = "00000000-0000-4000-8000-000000000023";
 /// The environment that hands `queued_landing_child` its paths: the profile home, the queued sha, the remote's work
 /// clone, and the file the child writes its outcome to. A set `CHILD_ORIGIN_GITHUB_ENV` makes the child's origin
 /// GitHub, because the synthetic origin is a file URL.
@@ -1701,10 +1779,18 @@ fn scratch_worktrees(home: &Path) -> Vec<PathBuf> {
 /// the session's landing record. The task's repository fetches the commit, as the repository that a production
 /// worktree is cut from holds it. Returns the profile home, the session worktree and the queued sha.
 async fn queued_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, String) {
+  queued_task_changed(root, session_id, |_| {}).await
+}
+
+/// A queued task whose clone takes `change` before the head is recorded. The change amends the task's one commit, so
+/// the head is a single commit ahead of main and needs no squash text.
+async fn queued_task_changed(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> (PathBuf, PathBuf, String) {
   let repo = gated_repo(root, "main");
   let origin_url = format!("file://{}", root.join("origin.git").display());
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
   let work = task_clone(root, "task");
+  change(&work);
+  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
   git_ok(&repo, &["fetch", "-q", "origin", "task"]);
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
@@ -1814,6 +1900,130 @@ async fn a_queued_landing_writes_a_red_head_and_records_its_new_failure() {
     assert!(read.starts_with(landing_worktree::root_in(&home)), "CI ran in {}, not a scratch worktree", read.display());
   }
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
+}
+
+/// The queued landing of a head that `change` makes unreadable for the required checks: nothing reaches main, the
+/// record is `landing-error` with its cause, and no check run is read. Returns that record.
+async fn refused_before_its_write(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> LandingRecord {
+  let (home, _work, sha) = queued_task_changed(root, session_id, change).await;
+  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let outside = task_clone(root, "outside");
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let remote = QueueRemote::new(&outside);
+  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let record = landed_record(end, "the queued landing");
+  assert_eq!(record.state, STATE_LANDING_ERROR, "the refusal is a landing error");
+  assert_eq!(record.pushed_at, None, "nothing reached main");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
+  assert_eq!(remote.reads_of(&sha), 0, "no check run is read");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
+  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  record
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_without_the_required_list_is_refused_before_its_write_to_main() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let record = refused_before_its_write(root.path(), SESSION_NO_LIST, |work| {
+    git_ok(work, &["rm", "-q", "dev/required-checks.txt"]);
+    git_ok(
+      work,
+      &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--amend", "--no-edit"],
+    );
+  })
+  .await;
+  let cause = record.error.unwrap_or_default();
+  assert!(cause.contains("dev/required-checks.txt"), "the record names the missing list: {cause}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_whose_workflow_does_not_parse_is_refused_before_its_write_to_main() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let record = refused_before_its_write(root.path(), SESSION_BAD_WORKFLOW, |work| {
+    fs::write(work.join(".github/workflows/ci.yml"), "jobs: [\n").expect("the workflow is written");
+    git_ok(work, &["add", "."]);
+    git_ok(
+      work,
+      &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--amend", "--no-edit"],
+    );
+  })
+  .await;
+  let cause = record.error.unwrap_or_default();
+  assert!(cause.contains("is not valid YAML"), "the record names the unparseable workflow: {cause}");
+}
+
+/// A write that reached main whose observation then fails ends in a `landing-error` record that names the cause: main
+/// holds the commit, and the record does not stay `waiting`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names_its_cause() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_OBSERVE_FAILS).await;
+  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_FAILS).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.fail_observation("GitHub refused the check-run read");
+
+  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+
+  let record = landed_record(end, "the queued landing");
+  assert_eq!(record.state, STATE_LANDING_ERROR);
+  assert!(record.pushed_at.is_some(), "the commit reached main before its observation failed");
+  let cause = record.error.clone().unwrap_or_default();
+  assert!(cause.contains("GitHub refused the check-run read"), "the record names the cause: {cause}");
+  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "main holds the commit");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
+  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+}
+
+/// A queued command that a stop ends after its write reached main, while the observation is unfinished, leaves a
+/// `waiting` record on the written commit. The record becomes `landing-error` naming the stop, and keeps the write's
+/// fields.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_names_the_stop() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_AFTER_WRITE).await;
+  let ctx = TaskLanding::load(&home, SESSION_STOPPED_AFTER_WRITE).await.expect("the task session loads");
+  let written =
+    LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(sha.clone()), ..queue_record(701, &sha) };
+  write_landing_record(&ctx.session_dir, &written).expect("the written record is stored");
+  let stop = anyhow::anyhow!("the queued landing of {sha} was stopped by SIGTERM");
+
+  let record = landed_record(post_merge::end_after_write(&ctx, &sha, Err(stop)), "the stopped command");
+
+  assert_eq!(record.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
+  let cause = record.error.clone().unwrap_or_default();
+  assert!(cause.contains("stopped by SIGTERM"), "the record names the stop: {cause}");
+  assert_eq!(record.pushed_at, written.pushed_at, "the record keeps the write's time");
+  assert_eq!(record.base_before, written.base_before, "the record keeps the write's base");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
+}
+
+/// A queued command that a stop ends before its write keeps its error, and its `waiting` record stays: nothing reached
+/// main, and a later call re-arms that record.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_command_stopped_before_its_write_keeps_its_error_and_its_waiting_record() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_BEFORE_WRITE).await;
+  let ctx = TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE).await.expect("the task session loads");
+  let stop = anyhow::anyhow!("the queued landing of {sha} was stopped by SIGTERM");
+
+  let error = match post_merge::end_after_write(&ctx, &sha, Err(stop)) {
+    Err(error) => error,
+    Ok(_) => panic!("a stop before the write ends as an error"),
+  };
+  assert!(format!("{error:#}").contains("stopped by SIGTERM"), "the error is the stop: {error:#}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_WAITING, "the record stays waiting, which a later call re-arms");
 }
 
 /// Task completion can remove the session's worktree while its landing waits. The queued landing reads the task record

@@ -295,6 +295,7 @@ fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> 
     fix_rounds: 0,
     new_failures: None,
     screenshot_check: None,
+    error: None,
   }
 }
 
@@ -403,6 +404,7 @@ fn landing_states_carry_distinct_exit_codes_with_the_landings_at_zero() {
     (STATE_CI_NOT_STARTED, 5),
     (STATE_CI_TIMEOUT, 6),
     (STATE_PR_MERGE_REQUIRED, 7),
+    (STATE_LANDING_ERROR, 9),
   ];
   let mut codes = Vec::new();
   for (state, expected) in states {
@@ -411,7 +413,7 @@ fn landing_states_carry_distinct_exit_codes_with_the_landings_at_zero() {
     codes.push(code);
   }
   let nonzero: HashSet<i32> = codes.into_iter().filter(|code| *code != 0).collect();
-  assert_eq!(nonzero.len(), 6);
+  assert_eq!(nonzero.len(), 7);
 }
 
 #[test]
@@ -442,6 +444,7 @@ fn the_landing_record_round_trips_through_landing_json() {
       url: Some("https://runs/1".to_string()),
     }]),
     screenshot_check: None,
+    error: Some("GitHub refused the check-run read".to_string()),
   };
   write_landing_record(session.path(), &record).expect("the record is written");
   assert_eq!(read_landing_record(session.path()).expect("the record is read"), Some(record));

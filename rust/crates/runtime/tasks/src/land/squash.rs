@@ -1,21 +1,22 @@
 //! Squash a branch into one commit on its base.
 //!
-//! A linear branch of several commits lands as one commit. The commit's tree is the branch head's tree, its parent is
-//! the base tip, and its message is the landing's title, its body, the subjects of the commits it replaces (oldest
-//! first), and each `View:` trailer those commits carry, once. A branch of one commit keeps its history.
+//! A branch of several commits lands as one commit. Its parent is the base tip, its tree is the branch merged onto that
+//! base (the tree `git merge --squash` gives), and its message is the landing's title, its body, the subjects of the
+//! commits it replaces (oldest first), and each `View:` trailer those commits carry, once. A branch of one commit keeps
+//! its history.
 //!
-//! A branch that holds a merge keeps its history while the base has not moved. Once the base has moved, the branch
-//! lands as one commit the same way, but its tree is the head merged into the base, the tree `git merge --squash`
-//! gives. The head is not rebased then, since a rebase would replay the merges. A conflict in that merge refuses the
-//! landing, naming each conflicting file. The merge commits name no subject of their own, so the message lists the
-//! work commits.
+//! The tree is never the branch's own tree. A branch that started from an older base would take the base's files back
+//! to the versions it started from, reverting each change the base made to a file the branch never touched. The merge
+//! keeps those changes. A conflict in the merge refuses the landing, naming each conflicting file.
+//!
+//! A branch that holds a merge keeps its history while the base has not moved past it. A rebase would replay its merges,
+//! so the head is not rebased then. The merge commits name no subject of their own, so the message lists the work commits.
 //!
 //! The CI gate tests the squash commit, so the commit that passed CI is the commit that reaches the base.
 //!
-//! `squash_landing` runs in the `land` call after its rebase step, with the title and body the call gives.
-//! `squash_queued` runs in a queued landing after its rebase step: a head that still needs a squash takes the title and
-//! body of its draft PR. A head with no draft PR takes the title of its one work commit; a head of several commits has
-//! no text to squash under, so it is refused.
+//! Each call reads its base once and uses that sha for every step, so the parent and the tree of one commit name the
+//! same base. `squash_landing` reads main for a session's call. `squash_queued` takes the base that its queued round
+//! pinned, so the write names the same base as its lease.
 
 use std::path::Path;
 
@@ -24,73 +25,70 @@ use serde_json::Value;
 
 use super::history;
 use super::shared::{
-  CommitMessage, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandOptions, LandRemote, ResolvedPrText, TaskLanding,
-  commits_ahead, gh_json, resolve_pr_text,
+  CommitMessage, GIT_WRITE_TIMEOUT, LandOptions, LandRemote, ResolvedPrText, TaskLanding, commits_ahead, gh_json,
+  resolve_pr_text,
 };
 use crate::git;
 use crate::web_screenshots;
 
-/// The squash the head takes: the work commits it replaces, and the merged tree its one commit takes when the base has
-/// moved past a merge.
+/// The squash the head takes onto its base: the work commits it replaces, and the tree of its one commit.
 struct Squash {
   /// The work commits ahead of the base, newest first.
   commits: Vec<CommitMessage>,
-  /// The head merged into the base. `None` when the squash takes the head's own tree.
-  merged_tree: Option<String>,
+  /// The head merged onto the base: the tree the squash commit takes.
+  merged_tree: String,
 }
 
-/// The squash the head takes, or `None` when it keeps its history: a branch of one commit, or a branch with a merge
-/// whose base has not moved.
-async fn squash_of(worktree: &Path, published: &str) -> anyhow::Result<Option<Squash>> {
-  let base_ref = remote_ref(published);
-  let commits = commits_ahead(worktree, published).await?;
-  if history::has_merge(worktree, &base_ref).await? {
-    if history::holds_base_tip(worktree, &base_ref).await? {
+/// The squash the head takes onto `base`, or `None` when it keeps its history: a branch of one commit, or a branch with a
+/// merge that already holds the base's tip.
+async fn squash_of(worktree: &Path, base: &str) -> anyhow::Result<Option<Squash>> {
+  let commits = commits_ahead(worktree, base).await?;
+  if history::has_merge(worktree, base).await? {
+    if history::holds_base_tip(worktree, base).await? {
       return Ok(None);
     }
-    let merged_tree = merged_tree(worktree, &base_ref).await?;
-    return Ok(Some(Squash { commits, merged_tree: Some(merged_tree) }));
-  }
-  if commits.len() <= 1 {
+  } else if commits.len() <= 1 {
     return Ok(None);
   }
-  Ok(Some(Squash { commits, merged_tree: None }))
+  let merged_tree = merged_tree(worktree, base).await?;
+  Ok(Some(Squash { commits, merged_tree }))
 }
 
-/// Squashes the branch's commits past `published` into one commit under the title and body of `options`. A branch of
-/// one commit, or a branch with a merge whose base has not moved, keeps its history. A branch of several commits needs
-/// both values.
+/// Squashes the branch's commits past `published` into one commit under the title and body of `options`. A branch of one
+/// commit, or a branch with a merge that holds the base's tip, keeps its history. A branch of several commits needs both
+/// values. The base is read once, at this call.
 pub(crate) async fn squash_landing(ctx: &TaskLanding, published: &str, options: &LandOptions) -> anyhow::Result<()> {
-  let Some(squash) = squash_of(&ctx.worktree, published).await? else {
+  let base = pinned_base(&ctx.worktree, published).await?;
+  let Some(squash) = squash_of(&ctx.worktree, &base).await? else {
     return Ok(());
   };
   let text = resolve_pr_text(&squash.commits, options)?;
-  write_squash(&ctx.worktree, published, &squash, &text).await
+  write_squash(&ctx.worktree, &base, &squash, &text).await
 }
 
-/// Squashes a queued head that still needs a squash under the title and body of its draft PR. A head with no draft PR
-/// takes the title of its one work commit; a head of several commits is refused by name: the session must land it
-/// again with `--title` and `--body` or `--body-file`.
+/// Squashes a queued head that still needs a squash onto `base`, the main tip its round pinned, under the title and body
+/// of its draft PR. A head with no draft PR takes the title of its one work commit; a head of several commits is refused
+/// by name: the session must land it again with `--title` and `--body` or `--body-file`.
 pub(crate) async fn squash_queued<R: LandRemote>(
   ctx: &TaskLanding,
-  published: &str,
+  base: &str,
   pr_url: Option<&str>,
   remote: &R,
 ) -> anyhow::Result<()> {
-  let Some(squash) = squash_of(&ctx.worktree, published).await? else {
+  let Some(squash) = squash_of(&ctx.worktree, base).await? else {
     return Ok(());
   };
   let text = match pr_url {
     Some(pr_url) => remote.pr_text(ctx, pr_url).await?,
     None if squash.commits.len() <= 1 => resolve_pr_text(&squash.commits, &LandOptions::default())?,
     None => anyhow::bail!(
-      "task session {} has a queued head of {} commits ahead of {published} and no draft PR that names its squash \
+      "task session {} has a queued head of {} commits ahead of {base} and no draft PR that names its squash \
        text; `charliebot land` must run again with --title and --body or --body-file",
       ctx.session_id,
       squash.commits.len()
     ),
   };
-  write_squash(&ctx.worktree, published, &squash, &text).await
+  write_squash(&ctx.worktree, base, &squash, &text).await
 }
 
 /// The title and body of a draft PR, as GitHub holds them. An empty body may read as null, which is an empty body here.
@@ -108,12 +106,20 @@ pub(crate) async fn read_pr_text(worktree: &Path, pr_url: &str) -> anyhow::Resul
   Ok(ResolvedPrText { title, body })
 }
 
-/// The tree `git merge --squash` gives for the head merged into `base_ref`, computed without touching the worktree. A
+/// The main tip a squash lands on: `published`'s remote-tracking ref at this call.
+pub(crate) async fn pinned_base(worktree: &Path, published: &str) -> anyhow::Result<String> {
+  let base_ref = remote_ref(published);
+  git::git_rev_parse(worktree, &base_ref)
+    .await
+    .ok_or_else(|| anyhow::anyhow!("{base_ref} does not resolve in {}", worktree.display()))
+}
+
+/// The tree `git merge --squash` gives for the head merged onto `base`, computed without touching the worktree. A
 /// conflict refuses the landing and names each conflicting file.
-async fn merged_tree(worktree: &Path, base_ref: &str) -> anyhow::Result<String> {
+async fn merged_tree(worktree: &Path, base: &str) -> anyhow::Result<String> {
   let (ok, out, err) = git::git_stdout(
     worktree,
-    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base_ref, "HEAD"],
+    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, "HEAD"],
     GIT_WRITE_TIMEOUT,
     "git merge-tree",
   )
@@ -121,7 +127,7 @@ async fn merged_tree(worktree: &Path, base_ref: &str) -> anyhow::Result<String> 
   let mut lines = out.lines();
   let tree = lines.next().unwrap_or_default().trim().to_string();
   if tree.len() != 40 || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-    anyhow::bail!("merging the branch into {base_ref} failed in {}: {err}", worktree.display());
+    anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
   }
   if ok {
     return Ok(tree);
@@ -129,20 +135,18 @@ async fn merged_tree(worktree: &Path, base_ref: &str) -> anyhow::Result<String> 
   // A conflicting merge exits 1 and lists each conflicting file after the tree, one per line.
   let files: Vec<&str> = lines.map(str::trim_end).filter(|file| !file.is_empty()).collect();
   if files.is_empty() {
-    anyhow::bail!("merging the branch into {base_ref} failed in {}: {err}", worktree.display());
+    anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
   }
   anyhow::bail!(
-    "the branch holds a merge and {base_ref} has moved, and merging the branch into {base_ref} conflicts in {}; \
-     merge {base_ref} into the task branch, resolve the conflicts there, and run charliebot land again",
+    "merging the branch into {base} conflicts in {}; merge the base into the task branch, resolve the conflicts \
+     there, and run charliebot land again",
     files.join(", ")
   )
 }
 
-/// Writes the squash commit of `squash` under `text` and moves the head to it. The tree is the merged tree when the
-/// squash has one, else the head's tree. A merged tree also moves the worktree and its index to that tree, so the
-/// session's checkout matches the commit the landing pushes.
-async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &ResolvedPrText) -> anyhow::Result<()> {
-  let base_ref = remote_ref(published);
+/// Writes the squash commit of `squash` on `base` under `text` and moves the head to it. The worktree and its index move
+/// to the commit's tree, so the session's checkout matches the commit the landing pushes.
+async fn write_squash(worktree: &Path, base: &str, squash: &Squash, text: &ResolvedPrText) -> anyhow::Result<()> {
   let commits = &squash.commits;
   let mut paragraphs = vec![text.title.trim().to_string()];
   let body = text.body.trim();
@@ -160,19 +164,8 @@ async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &
     let lines: Vec<String> = views.iter().map(ToString::to_string).collect();
     paragraphs.push(lines.join("\n"));
   }
-  let tree = match &squash.merged_tree {
-    Some(tree) => tree.clone(),
-    None => {
-      let (ok, tree, err) =
-        git::git_stdout(worktree, &["rev-parse", "HEAD^{tree}"], GIT_READ_TIMEOUT, "git rev-parse").await;
-      if !ok {
-        anyhow::bail!("reading the head tree failed in {}: {err}", worktree.display());
-      }
-      tree
-    }
-  };
   // Each `-m` is one paragraph of the message, so no message file is written.
-  let mut args = vec!["commit-tree", tree.as_str(), "-p", base_ref.as_str()];
+  let mut args = vec!["commit-tree", squash.merged_tree.as_str(), "-p", base];
   for paragraph in &paragraphs {
     args.extend(["-m", paragraph.as_str()]);
   }
@@ -180,14 +173,12 @@ async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &
   if !ok {
     anyhow::bail!("writing the squash commit failed in {}: {err}", worktree.display());
   }
-  if squash.merged_tree.is_some() {
-    // A two-tree read from the old head to the squash commit moves the index and the files that differ, and refuses a
-    // local change that the move would overwrite.
-    let (ok, _, err) =
-      git::git_stdout(worktree, &["read-tree", "-m", "-u", "HEAD", &sha], GIT_WRITE_TIMEOUT, "git read-tree").await;
-    if !ok {
-      anyhow::bail!("moving the worktree to the squash commit {sha} failed in {}: {err}", worktree.display());
-    }
+  // A two-tree read from the old head to the squash commit moves the index and the files that differ, and refuses a
+  // local change that the move would overwrite.
+  let (ok, _, err) =
+    git::git_stdout(worktree, &["read-tree", "-m", "-u", "HEAD", &sha], GIT_WRITE_TIMEOUT, "git read-tree").await;
+  if !ok {
+    anyhow::bail!("moving the worktree to the squash commit {sha} failed in {}: {err}", worktree.display());
   }
   let (ok, _, err) = git::git_stdout(worktree, &["reset", "-q", "--soft", &sha], GIT_WRITE_TIMEOUT, "git reset").await;
   if !ok {

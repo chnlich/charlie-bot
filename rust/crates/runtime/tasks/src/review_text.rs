@@ -66,9 +66,10 @@ does not stop this step. When a spec item forbids the landing itself, end the ru
 push the base branch with `git` by hand. `charliebot land` takes a gated PR's title and body from the branch's single \
 commit. A branch of several commits lands with an explicit `--title` and `--body` or `--body-file`, both written by \
 `~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
-the delivery; `waiting` ends the run, and the wake the command registered carries the landing result; on `ci-failed`, \
-fix only the failures this diff causes and run the command again; report every other state as blocked and leave the \
-base branch untouched. A run that a trigger wake resumes runs this command before anything else.";
+the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
+the base branch already holds this diff: fix only the failures that `new_failures` lists, then land the fix. On \
+`ci-not-started` or `ci-timeout`, the base branch already holds this diff: end the run blocked and name the state. For \
+every other state, end the run blocked and name the state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
 declares `branch`: `charliebot land` publishes the reviewed task branch, records `approved-not-landed`, and writes \

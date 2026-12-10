@@ -114,7 +114,7 @@ charlie-bot/
 
 ### 4.3 Git Isolation Strategy
 - **Thread Branch Isolation**: Each Worker operates on its own branch in an isolated git worktree to prevent conflicts
-- **Reviewer Merge-Back**: The review run lands the implement task with `charliebot land` after its clean verdict; that landing rebases the branch onto the base, gates it on CI and moves the base only after the gate passes. The work run's own `charliebot land` call is refused (`rust/crates/runtime/tasks/src/landing_caller.rs`). A task whose spec declares `## Delivery` with `- branch` does not land: the same call publishes the reviewed task branch, records `approved-not-landed`, and the task completes on that commit, with the call writing nothing to the base (`rust/crates/runtime/tasks/src/delivery_mode.rs`, `branch_delivery.rs`).
+- **Reviewer Merge-Back**: The review run lands the implement task with `charliebot land` after its clean verdict; that landing rebases the branch onto the base, writes it to the base, and then reads CI on the written commit: a failure that the parent commit does not share fails the landing `ci-failed`, and the writing task fixes it. The work run's own `charliebot land` call is refused (`rust/crates/runtime/tasks/src/landing_caller.rs`). A task whose spec declares `## Delivery` with `- branch` does not land: the same call publishes the reviewed task branch, records `approved-not-landed`, and the task completes on that commit, with the call writing nothing to the base (`rust/crates/runtime/tasks/src/delivery_mode.rs`, `branch_delivery.rs`).
 - **Worktree Cleanup**: The executor removes the worktree once the task actually delivers; failed, blocked and unproven outcomes keep it, and `keep_worktree` pins it. Whatever the outcome, the worktree's `rust/target` build directory goes when its last run ends and no other run of it is queued or running (`rust/crates/runtime/tasks/src/worktree_target.rs`); a work run's review run keeps it to reuse the build
 
 ---
@@ -143,7 +143,7 @@ The Master Agent delegates coding tasks to Workers via the CLI delegate command:
    - Reviewer reads session conversation + worker log for context, then:
      - Reviews `git diff base_branch...branch_name`
      - Fixes any issues found, commits fixes
-     - Lands the branch with `charliebot land`, which rebases it onto the base, gates it on CI and moves the base only after CI passed on the landed commit
+     - Lands the branch with `charliebot land`, which rebases it onto the base, writes it to the base, and then reads CI on the written commit (see the landing record's `ci-failed` and `new_failures`)
    - If the reviewer **fails**, it retries with the next selectable backend while keeping failed reviewers excluded. If no preferred backend is selectable, it tries the writer first, then another backend already used by the worker session.
 
 4. **Master Trigger on Completion**:

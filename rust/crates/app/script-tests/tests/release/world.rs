@@ -41,16 +41,15 @@ pub struct World {
 
 /// The stub gh's answers. `runs` is the JSON array `run list --workflow ci.yml` prints, and each `jobs` entry is the
 /// JSON array that `run view <id>` wraps in `{"jobs": ...}`. `runs_error`, when set, is the stderr of a ci.yml `run
-/// list` that fails. `integration_runs` and `integration_runs_error` answer the same query for integration.yml. Each
-/// `views` entry is the JSON object that `run view <id>` prints for that run, and a run without one answers its jobs.
+/// list` that fails. `check_runs` holds the JSON answer of each `api` call for the check runs of the commit, in call
+/// order; the last answer repeats. `check_runs_error`, when set, is the stderr of that query.
 pub struct GhBehavior {
   pub auth: bool,
   pub runs: String,
   pub runs_error: Option<String>,
   pub jobs: BTreeMap<String, String>,
-  pub integration_runs: String,
-  pub integration_runs_error: Option<String>,
-  pub views: BTreeMap<String, String>,
+  pub check_runs: Vec<String>,
+  pub check_runs_error: Option<String>,
   pub download_ok: bool,
   pub artifact_dir: PathBuf,
 }
@@ -66,12 +65,12 @@ impl World {
     let runtime = sandbox.dir("runtime");
     let home = sandbox.dir("home");
     harness::copy_file(&harness::repo_root().join("scripts/release.sh"), &scripts.join("release.sh"));
-    // release.sh sources the host release lock, the Integration gate and the caller gate from beside itself.
+    // release.sh sources the host release lock, the required-check gate and the caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     harness::copy_file(&harness::repo_root().join("scripts/release/lock.sh"), &scripts.join("release/lock.sh"));
     harness::copy_file(
-      &harness::repo_root().join("scripts/release/integration-gate.sh"),
-      &scripts.join("release/integration-gate.sh"),
+      &harness::repo_root().join("scripts/release/required-checks.sh"),
+      &scripts.join("release/required-checks.sh"),
     );
     harness::copy_file(&harness::repo_root().join("scripts/release/executor.sh"), &scripts.join("release/executor.sh"));
     // The units stage installs the commit's units, read from this repository's commit object.
@@ -87,11 +86,16 @@ impl World {
       harness::copy_file(&unit.path(), &systemd.join(unit.file_name()));
     }
     fs::write(repo.join("README.md"), "release test\n").expect("the README");
+    // The commit's required list is the repository's own, so the gate reads the same eight names that CI reports.
+    fs::create_dir(repo.join("dev")).expect("the dev directory");
+    harness::copy_file(&harness::repo_root().join("dev/required-checks.txt"), &repo.join("dev/required-checks.txt"));
     // The user manager is never touched: its reload lands in the unit-calls log beside the sandbox.
     sandbox.stub("systemctl", "printf '%s\\t%s\\n' \"${DBUS_SESSION_BUS_ADDRESS-}\" \"$*\" >> \"$UNIT_CALLS\"\n");
 
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    // The gate's poll is instant in the tests; a test that needs a wait writes check runs that change between calls.
+    env.insert("RELEASE_CHECK_POLL_SECS".to_string(), "0".to_string());
     let tmp = sandbox.dir("tmp");
     env.insert("TMPDIR".to_string(), tmp.display().to_string());
     env.insert("UNIT_CALLS".to_string(), sandbox.root().join("unit-calls.log").display().to_string());
@@ -133,18 +137,11 @@ impl World {
     self.sandbox.bin()
   }
 
-  /// The defaults the stub gh answers: authenticated, the test slug, one successful push run of commit 7 with both
-  /// Rust jobs green, and a passing artifact download.
+  /// The defaults the stub gh answers: authenticated, the test slug, one successful push run of commit 7 with its
+  /// release-build job green, every required check green on the commit, and a passing artifact download.
   pub fn gh_defaults(&self) -> GhBehavior {
     let mut jobs = BTreeMap::new();
-    jobs.insert(
-      "7".to_string(),
-      json!([
-        {"name": "release-build", "conclusion": "success"},
-        {"name": "rust-test", "conclusion": "success"},
-      ])
-      .to_string(),
-    );
+    jobs.insert("7".to_string(), json!([{"name": "release-build", "conclusion": "success"}]).to_string());
     GhBehavior {
       auth: true,
       runs: json!([{
@@ -156,9 +153,10 @@ impl World {
       .to_string(),
       runs_error: None,
       jobs,
-      integration_runs: "[]".to_string(),
-      integration_runs_error: None,
-      views: BTreeMap::new(),
+      check_runs: vec![check_runs_json(
+        required_check_names().iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect(),
+      )],
+      check_runs_error: None,
       download_ok: true,
       artifact_dir: self.artifact.clone(),
     }
@@ -177,14 +175,15 @@ impl World {
     for (id, jobs) in &behavior.jobs {
       fs::write(dir.join(format!("jobs-{id}")), format!("{{\"jobs\": {jobs}}}\n")).expect("a jobs answer");
     }
-    fs::write(dir.join("integration_runs"), format!("{}\n", behavior.integration_runs))
-      .expect("the Integration run list answer");
-    let integration_runs_error = behavior.integration_runs_error.as_deref().map(|message| format!("{message}\n"));
-    fs::write(dir.join("integration_runs_error"), integration_runs_error.unwrap_or_default())
-      .expect("the Integration run list error answer");
-    for (id, view) in &behavior.views {
-      fs::write(dir.join(format!("view-{id}")), format!("{view}\n")).expect("a run view answer");
+    let check_runs_error = behavior.check_runs_error.as_deref().map(|message| format!("{message}\n"));
+    fs::write(dir.join("check_runs_error"), check_runs_error.unwrap_or_default()).expect("the check-run error answer");
+    for (index, answer) in behavior.check_runs.iter().enumerate() {
+      fs::write(dir.join(format!("check_runs_{}", index + 1)), format!("{answer}\n")).expect("a check-run answer");
     }
+    if let Some(last) = behavior.check_runs.last() {
+      fs::write(dir.join("check_runs"), format!("{last}\n")).expect("the check-run answer");
+    }
+    fs::write(dir.join("api_calls"), "0\n").expect("the API call count");
     fs::write(dir.join("download_ok"), if behavior.download_ok { "1\n" } else { "0\n" }).expect("the download answer");
     fs::write(dir.join("artifact_dir"), format!("{}\n", behavior.artifact_dir.display()))
       .expect("the artifact directory answer");
@@ -272,6 +271,33 @@ impl Default for World {
 
 /// The artifact fixture: both fake binaries, executable as the CI build's are, and the checksums `sha256sum -c`
 /// verifies.
+/// The required check names of this repository, read from dev/required-checks.txt.
+pub fn required_check_names() -> Vec<String> {
+  fs::read_to_string(harness::repo_root().join("dev/required-checks.txt"))
+    .expect("the required list reads")
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    .map(str::to_string)
+    .collect()
+}
+
+/// One check run as the check-runs list answers it: its name, status, and conclusion (`None` while it runs), with the
+/// URL of its run.
+pub fn synthetic_check(name: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
+  json!({
+    "name": name,
+    "status": status,
+    "conclusion": conclusion,
+    "html_url": format!("https://github.com/{SLUG}/actions/runs/{name}"),
+  })
+}
+
+/// The JSON answer of one page of the check-runs list.
+pub fn check_runs_json(checks: Vec<serde_json::Value>) -> String {
+  json!({"total_count": checks.len(), "check_runs": checks}).to_string()
+}
+
 fn install_artifacts(artifact: &Path) {
   let binaries = [("charliebot", "fake CLI binary\n"), ("charliebot-server", "fake server binary\n")];
   let mut checksums = String::new();

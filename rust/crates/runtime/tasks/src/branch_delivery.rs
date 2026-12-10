@@ -84,6 +84,9 @@ pub(crate) async fn publish(ctx: &TaskLanding, home: &Path) -> anyhow::Result<La
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,
+    base_before: None,
+    fix_rounds: 0,
+    new_failures: None,
   };
   land::write_landing_record(&ctx.session_dir, &record)?;
   Ok(record)

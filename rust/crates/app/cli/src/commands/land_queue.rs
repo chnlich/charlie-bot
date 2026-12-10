@@ -125,12 +125,12 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
   let queued_entries = view.entries.iter().enumerate();
   for (position, (name, beat)) in queued_entries {
     println!(
-      "{} {} PR {} owner {} ci passed {}s ago, heartbeat {}s old",
+      "{} {} PR {} owner {} queued {}s ago, heartbeat {}s old",
       position + 1,
       name.refname(),
       name.pr,
       name.owner,
-      now - i64::try_from(name.ci_passed_ms / 1000).unwrap_or(i64::MAX),
+      now - i64::try_from(name.order_ms / 1000).unwrap_or(i64::MAX),
       now - beat.beat_at
     );
   }
@@ -141,7 +141,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
   let command =
     Command::new("run")
       .arg(Arg::new("sha").long("sha").value_name("SHA").conflicts_with("pr-merge").help(
-        "Head sha of a landing: the command waits for its CI, queues it, takes the turn, rebases, and writes main",
+        "Head sha of a landing: the command queues it, takes the turn, writes main, then reports the CI of that commit",
       ))
       .arg(Arg::new("pr-merge").long("pr-merge").value_name("PR").conflicts_with("sha").help(
         "PR of a queued merge: the command takes the turn its entry waits for and runs the merge command under it",
@@ -183,7 +183,6 @@ fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let caller = caller_run_token()?;
   let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let ci_wait = Duration::from_secs(u64::try_from(charliebot_tasks::land::HOLDER_CI_WAIT_SECS).unwrap_or(u64::MAX));
   let end = runtime()?
     .block_on(charliebot_tasks::land::run_queued(
       &registry,
@@ -192,7 +191,6 @@ fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
       sha,
       caller.as_deref(),
       Cadence::PRODUCTION,
-      ci_wait,
     ))
     .map_err(|error| CliExit::error(format!("landing queue failed: {error:#}")))?;
   match end {
@@ -241,7 +239,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   let site = Site { worktree: worktree.clone() };
   let owner = session.map(|session| owner_of(session, &worktree)).transpose()?;
   let runtime = runtime()?;
-  let ci_passed_ms = if turn_env.is_none() {
+  let order_ms = if turn_env.is_none() {
     runtime
       .block_on(async {
         let repo = land_queue::origin_repo(&worktree).await?;
@@ -260,7 +258,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
       merge_cmd,
       turn_env.as_deref(),
       Cadence::PRODUCTION,
-      ci_passed_ms,
+      order_ms,
     ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   match gate {
@@ -303,24 +301,16 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
   let worktree = working_dir()?;
   let site = Site { worktree: worktree.clone() };
   let runtime = runtime()?;
-  let (head, ci_passed_ms) = runtime
+  let (head, order_ms) = runtime
     .block_on(async {
       let repo = land_queue::origin_repo(&worktree).await?;
       let head = land_queue::pr_head(&worktree, &repo, pr).await?;
-      let ci_passed_ms = land_queue::check_passed_ms(&worktree, &repo, &head).await?;
-      Ok::<_, anyhow::Error>((head, ci_passed_ms))
+      let order_ms = land_queue::check_passed_ms(&worktree, &repo, &head).await?;
+      Ok::<_, anyhow::Error>((head, order_ms))
     })
     .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
   let acquired = runtime
-    .block_on(land_queue::acquire(
-      &site,
-      &owner,
-      pr,
-      &head,
-      ci_passed_ms,
-      Duration::from_secs(bound),
-      Cadence::from_env(),
-    ))
+    .block_on(land_queue::acquire(&site, &owner, pr, &head, order_ms, Duration::from_secs(bound), Cadence::from_env()))
     .map_err(|error| CliExit::error(format!("waiting for the turn of PR {pr} failed: {error:#}")))?;
   match acquired {
     Acquired::Held => {

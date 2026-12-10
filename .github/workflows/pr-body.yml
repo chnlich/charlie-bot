@@ -7,6 +7,11 @@ on:
       - synchronize
       - reopened
       - edited
+  # A commit that reaches main as a squash merge has no pull_request run of its own. On a push there is no head branch
+  # to match, so the check passes; the push run gives each commit on main the run that the release gate requires.
+  push:
+    branches:
+      - main
 
 jobs:
   contract-check:

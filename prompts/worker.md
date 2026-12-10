@@ -48,7 +48,7 @@ Follow these steps exactly:
 <!-- section: workflow_origin_push -->
 When a task-spec step reads your task branch from origin (such as a queue submission), your task branch must be on origin before that step runs. Push your own task branch to origin before that step, without force-pushing. Push no other branch, and push nothing outside that condition.
 <!-- section: workflow_implement -->
-Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. The review run lands your work through `charliebot land` after its clean verdict, and that call is refused from this work run. `charliebot land` moves the base branch only after CI passed on the landed sha.
+Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. The review run lands your work through `charliebot land` after its clean verdict, and that call is refused from this work run. `charliebot land` writes the reviewed head to the base branch. CI then reports on the written commit.
 <!-- section: workflow_no_reviewer -->
 No reviewer run follows this run. This removes the delegated reviewer only.
 A review that the task spec's own protocol names still runs before the landing, and its verdict gates the landing.

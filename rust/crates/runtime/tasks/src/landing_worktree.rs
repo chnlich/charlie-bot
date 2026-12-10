@@ -1,8 +1,8 @@
 //! The scratch worktree a queued landing works in: a detached checkout at the queued commit, made under the task's
 //! repository and removed when its guard drops.
 //!
-//! The queued command rebases, pushes and waits for CI in this checkout, never in the session's worktree, so the
-//! session's checkout, edits and commits cannot stop a landing that waits in the queue. The checkout is detached, so it
+//! The queued command rebases and pushes in this checkout, never in the session's worktree, so the session's checkout,
+//! edits and commits cannot stop a landing that waits in the queue. The checkout is detached, so it
 //! holds no branch, and it lives under the home's state directory, outside the task worktree directory that the
 //! disk sweep reads.
 

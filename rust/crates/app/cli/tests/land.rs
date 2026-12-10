@@ -156,7 +156,9 @@ impl Venue {
       fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
       fs::write(repo.join(".github/workflows/ci.yml"), "on:\n  pull_request:\njobs:\n  rust-test: {}\n")
         .expect("the workflow is written");
-      git(&repo, &["add", ".github"]);
+      fs::create_dir(repo.join("dev")).expect("the dev directory is created");
+      fs::write(repo.join("dev/required-checks.txt"), "rust-test\n").expect("the required checks are written");
+      git(&repo, &["add", ".github", "dev"]);
     }
     commit(&repo, "base.txt");
     git(&repo, &["remote", "add", "origin", origin_url]);

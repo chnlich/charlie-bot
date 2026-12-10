@@ -23,7 +23,7 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 4. The landing contract (flags and gates: `charliebot land --help`):
    - A gated landing takes the PR title and body from a single-commit branch's subject and body. A branch of several work commits needs an explicit `--title` and either `--body` or `--body-file`, written per `~/.claude/skills/writing-style/genres/commits-and-prs.md`.
    - A linear branch of several commits lands as one squash commit. A branch with a merge keeps its history while the base has not moved. Once the base has moved, the branch lands as one commit on the base; a conflict refuses the landing and names the conflicting files.
-   - When the base is the default branch and declares a `pull_request` workflow, the base moves only when its CI gate passes on the landed commit. Otherwise the landing reports `landed-no-ci`.
+   - When the base is the default branch and declares a `pull_request` workflow, the command writes the landed commit to the base, then waits for that commit's CI gate: `landed` when no failure is new (a failing test that the parent commit also fails under the same name is not new), `ci-failed` with `new_failures` otherwise. Otherwise the landing reports `landed-no-ci`.
    - `landed` and `landed-no-ci` exit 0. `waiting` (exit 8) means the queued command owns the rest of the landing and wakes the session with its result. Every other state leaves the change unlanded and names what holds it.
    - A task whose spec declares `## Delivery` with `- branch` does not land: the command pushes the reviewed task branch, reports `approved-not-landed` (exit 0), and writes nothing to the base.
    - A diff that changes a web page carries the demo, `View:` and screenshot lines that the Web UI Screenshots section of `prompts/task_base.md` names. Each View line is written into the landed commit as a trailer, which the release switch reads back.
@@ -197,7 +197,7 @@ One Claude login carries a five-hour and a weekly window, so a long master turn 
 
 ### Releases
 
-- Each release is one commit on main. `scripts/release.sh` installs the server and CLI binaries that CI built for that commit when their sha256 checks pass. It refuses a commit whose Integration push run did not succeed, and it waits for an Integration run that is still in progress. It keeps the newest installs and the live release. It runs no trial or rehearsal: the checks live on the switch.
+- Each release is one commit on main. `scripts/release.sh` installs the server and CLI binaries that CI built for that commit when their sha256 checks pass. It refuses a commit unless every required check in `dev/required-checks.txt` has a successful run on it and no run of it failed, and it waits for a required check that is still running. It keeps the newest installs and the live release. It runs no trial or rehearsal: the checks live on the switch.
 - The manager session responsible for a release runs `scripts/release.sh` and `scripts/switch-server.sh`.
 - A change is live when the live release's commit contains it, for server code and for files in the runtime checkout. Use `scripts/switch-server.sh rust <commit>` to switch the live Rust release; the script owns its preflight and checks.
 

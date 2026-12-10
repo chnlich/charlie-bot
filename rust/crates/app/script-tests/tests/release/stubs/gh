@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The stub gh: answers the authentication, repository, run and artifact queries from the gh_behavior/ directory beside
-# it. A query's `--jq` filter runs over the JSON answer with jq, as gh runs it. `run download` copies the artifact
-# fixture into the directory its --dir names.
+# The stub gh: answers the authentication, repository, run, check-run and artifact queries from the gh_behavior/
+# directory beside it. A query's `--jq` filter runs over the JSON answer with jq, as gh runs it. `run download` copies
+# the artifact fixture into the directory its --dir names.
 here="${BASH_SOURCE[0]%/*}"
 behavior="$here/gh_behavior"
 filter=
@@ -29,8 +29,8 @@ case "$1 $2" in
     ;;
   "run list")
     # The repository has two workflows named CI, so gh resolves only the file name: any other selector fails with the
-    # live gh's text for the shared name. Each workflow file answers from its own file: runs for ci.yml, and
-    # integration_runs for integration.yml. A non-empty *_error file is the failure of that query itself.
+    # live gh's text for the shared name. The ci.yml runs answer from the runs file; a non-empty runs_error file is the
+    # failure of that query itself.
     workflow=
     previous=
     for argument in "$@"; do
@@ -47,13 +47,6 @@ case "$1 $2" in
         fi
         emit "$(cat "$behavior/runs")"
         ;;
-      integration.yml)
-        if [ -s "$behavior/integration_runs_error" ]; then
-          cat "$behavior/integration_runs_error" >&2
-          exit 1
-        fi
-        emit "$(cat "$behavior/integration_runs")"
-        ;;
       *)
         echo "could not resolve to a unique workflow; found: ci.yml integration.yml pr-body.yml" >&2
         exit 1
@@ -68,9 +61,18 @@ case "$1 $2" in
       emit "$(cat "$behavior/jobs-$3" 2> /dev/null || printf '{"jobs": []}\n')"
     fi
     ;;
-  "run watch")
-    # The stub records each watched run id. The run's verdict comes from its view file.
-    printf '%s\n' "$3" >> "$behavior/watched"
+  "api "*)
+    # The check runs of a commit answer one page per call: call n answers check_runs_<n> when the test wrote it, and
+    # every later call answers check_runs. A non-empty check_runs_error file is the failure of the query itself.
+    if [ -s "$behavior/check_runs_error" ]; then
+      cat "$behavior/check_runs_error" >&2
+      exit 1
+    fi
+    calls=$(($(cat "$behavior/api_calls" 2> /dev/null || echo 0) + 1))
+    printf '%s\n' "$calls" > "$behavior/api_calls"
+    answer="$behavior/check_runs_$calls"
+    [ -f "$answer" ] || answer="$behavior/check_runs"
+    emit "$(cat "$answer")"
     ;;
   "run download")
     test "$(cat "$behavior/download_ok")" = 1 || exit 1

@@ -1,11 +1,12 @@
 //! The landing queue on origin: the turn that names the one writer of `main`, and the waiting landings that line up
-//! behind it in the order their CI passed.
+//! behind it in their order (see `EntryName`).
 //!
 //! Every write to `main` holds the turn. The queue lives only in git refs on origin, so no state is kept on this
 //! host or in the server, and a host restart leaves nothing behind that a later client cannot read:
 //!
 //! - `refs/land-turn/main` names the holder of the turn;
-//! - `refs/land-queue/<ci_passed_ms, 13 digits>-<pr>-<owner>` is one waiting landing.
+//! - `refs/land-queue/<order_ms, 13 digits>-<pr>-<owner>` is one waiting landing. A landing orders by its enqueue time,
+//!   a merge by its head's CI pass time.
 //!
 //! The owner is a session's `owner_token`, or a merge's owner id as it is: a round's launch id, or a fresh id for each
 //! merge outside a round. No ref name and no heartbeat message carries a session id. The pre-push hook refuses a
@@ -34,7 +35,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::git;
 use crate::github_api::run_gh;
-use crate::land::ci_gate::{CheckRead, ci_passed_at, read_check_runs};
+use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
 
 mod owner;
 
@@ -100,36 +101,36 @@ pub struct Site {
 /// wake registration.
 pub use owner::{Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
 
-/// One waiting entry's name: its CI pass time in milliseconds, the PR, and its owner key, which is a session's token
-/// or a merge's owner id as it is. The derived order is the queue order: earliest CI pass first, then the lower PR
+/// One waiting entry's name: its order time in milliseconds, the PR, and its owner key, which is a session's token
+/// or a merge's owner id as it is. The derived order is the queue order: earliest order time first, then the lower PR
 /// number, then the owner key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EntryName {
-  pub ci_passed_ms: u64,
+  pub order_ms: u64,
   pub pr: u64,
   pub owner: String,
 }
 
 impl EntryName {
-  pub fn new(ci_passed_ms: u64, pr: u64, owner: &str) -> Self {
-    Self { ci_passed_ms, pr, owner: owner.to_string() }
+  pub fn new(order_ms: u64, pr: u64, owner: &str) -> Self {
+    Self { order_ms, pr, owner: owner.to_string() }
   }
 
   pub fn refname(&self) -> String {
-    format!("{ENTRY_PREFIX}{:013}-{}-{}", self.ci_passed_ms, self.pr, self.owner)
+    format!("{ENTRY_PREFIX}{:013}-{}-{}", self.order_ms, self.pr, self.owner)
   }
 
   /// The entry a ref name spells; a name that is not this form is an error, never skipped.
   pub fn parse(refname: &str) -> anyhow::Result<Self> {
     let rest =
       refname.strip_prefix(ENTRY_PREFIX).ok_or_else(|| anyhow::anyhow!("{refname} is not a landing queue entry"))?;
-    let (ms, rest) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no CI pass time"))?;
+    let (ms, rest) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no order time"))?;
     let (pr, owner) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no PR number"))?;
     if ms.len() != 13 || owner.is_empty() {
       anyhow::bail!("{refname} is not <13-digit ms>-<pr>-<owner>");
     }
     Ok(Self {
-      ci_passed_ms: ms.parse().with_context(|| format!("{refname} has a bad CI pass time"))?,
+      order_ms: ms.parse().with_context(|| format!("{refname} has a bad order time"))?,
       pr: pr.parse().with_context(|| format!("{refname} has a bad PR number"))?,
       owner: owner.to_string(),
     })
@@ -850,7 +851,7 @@ pub async fn pr_merge_gate(
   merge_cmd: Option<&str>,
   turn_env: Option<&str>,
   cadence: Cadence,
-  ci_passed_ms: u64,
+  order_ms: u64,
 ) -> anyhow::Result<MergeGate> {
   if let Some(holder) = turn_env {
     let view = site.read().await?;
@@ -891,7 +892,7 @@ pub async fn pr_merge_gate(
     replaced = true;
   }
   if replaced || view.entry_of(pr, &key).is_none() {
-    let name = EntryName::new(ci_passed_ms, pr, &key);
+    let name = EntryName::new(order_ms, pr, &key);
     Claim::enter(site, &name, head).await?;
   }
   let message = pr_merge_wake(pr);
@@ -942,14 +943,14 @@ pub async fn acquire(
   owner: &str,
   pr: u64,
   head: &str,
-  ci_passed_ms: u64,
+  order_ms: u64,
   bound: Duration,
   cadence: Cadence,
 ) -> anyhow::Result<Acquired> {
   let view = site.read_keeping(keeps_owner(owner)).await?;
   let name = match view.entry_of(pr, owner) {
     Some((existing, _)) => existing.clone(),
-    None => EntryName::new(ci_passed_ms, pr, owner),
+    None => EntryName::new(order_ms, pr, owner),
   };
   let mut claim = Claim::enter_or_resume(site, &name, head).await?;
   if claim.holds_turn() {
@@ -1055,8 +1056,8 @@ pub async fn wait_for_turn(claim: &mut Claim, cadence: Cadence) -> anyhow::Resul
 pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::Result<u64> {
   let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
   let listed = match read_check_runs(&run, repo, sha).await? {
-    CheckRead::Runs(runs) => runs,
-    CheckRead::RateLimited { reset } => anyhow::bail!("gh api check runs of {sha} is rate limited until {reset}"),
+    PagedRead::Items(runs) => runs,
+    PagedRead::RateLimited { reset } => anyhow::bail!("gh api check runs of {sha} is rate limited until {reset}"),
   };
   match ci_passed_at(&listed) {
     Some(completed_at) => {

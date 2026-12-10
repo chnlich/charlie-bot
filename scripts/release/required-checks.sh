@@ -1,0 +1,96 @@
+# The required-check gate of scripts/release.sh. Sourced by release.sh, it defines one function and runs nothing on
+# load.
+#
+#   required_checks_gate REPO_SLUG COMMIT
+#     0  every required check has a run on COMMIT that passed (success, skipped or neutral, the set the landing verdict
+#        counts as green), and no run of a required check failed;
+#     1  a required check has a run that failed, was cancelled, timed out or was not run (its run URL is printed; a
+#        check with no passing run once every check of COMMIT concluded names the commit's checks page), or the
+#        checks are still running after RELEASE_CHECK_WAIT_SECS;
+#     3  a gh call failed, or the names cannot be read at COMMIT: gh's or git's own error is on stderr.
+#
+# The required names are the lines of dev/required-checks.txt at COMMIT, without blanks and `#` comments. A check run
+# is matched by its name; gh api pages through the check runs of the commit. A run still queued or in progress is
+# waited for, one poll every RELEASE_CHECK_POLL_SECS (default 120 seconds, because the agents on one account share a
+# quota of 5,000 REST calls an hour). The gate never retries a red run: a flake is handled outside this script.
+
+REQUIRED_CHECKS_FILE="dev/required-checks.txt"
+# The longest the gate waits for running checks before it refuses.
+readonly RELEASE_CHECK_WAIT_SECS=5400
+
+# Prints the required check names of COMMIT, one per line. A failed git read returns 3 with git's error on stderr.
+required_check_names() {
+  local commit=$1 text
+  text="$(git -C "$REPO_ROOT" show "$commit:$REQUIRED_CHECKS_FILE")" || return 3
+  printf '%s\n' "$text" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# judge_check_runs NAMES RUNS: NAMES holds the required names and RUNS the check runs, one per line, as name, status,
+# conclusion and URL, tab-separated. Prints one line per red run, "red <name> <conclusion> <url>"; then "pending" while
+# a required run is not completed, or else one "missing <name>" line for each required name with no passing run.
+judge_check_runs() {
+  awk -F '\t' -v names="$1" '
+    BEGIN {
+      count = split(names, list, "\n")
+      for (i = 1; i <= count; i++) {
+        required[list[i]] = 1
+        order[i] = list[i]
+      }
+    }
+    NF == 4 && ($1 in required) {
+      if ($2 != "completed") {
+        pending = 1
+      } else if ($3 == "success" || $3 == "skipped" || $3 == "neutral") {
+        green[$1] = 1
+      } else if ($3 == "failure" || $3 == "cancelled" || $3 == "timed_out" || $3 == "action_required" \
+          || $3 == "startup_failure") {
+        print "red " $1 " " $3 " " $4
+      }
+    }
+    END {
+      if (pending) {
+        print "pending"
+        exit
+      }
+      for (i = 1; i <= count; i++) {
+        if (!(order[i] in green)) print "missing " order[i]
+      }
+    }
+  ' <<< "$2"
+}
+
+required_checks_gate() {
+  local repo=$1 commit=$2 names runs verdict deadline line
+  names="$(required_check_names "$commit")" || return 3
+  [ -n "$names" ] || {
+    echo "$REQUIRED_CHECKS_FILE at $commit names no check" >&2
+    return 3
+  }
+  deadline=$(( $(date +%s) + RELEASE_CHECK_WAIT_SECS ))
+  while :; do
+    runs="$(gh api --paginate "repos/$repo/commits/$commit/check-runs?per_page=100" \
+        --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.html_url // "")] | @tsv')" || return 3
+    verdict="$(judge_check_runs "$names" "$runs")"
+    line="$(printf '%s\n' "$verdict" | grep '^red ' | head -n 1)"
+    if [ -n "$line" ]; then
+      read -r _ name conclusion url <<< "$line"
+      printf 'required check %s concluded %s on %s: %s\n' "$name" "$conclusion" "$commit" "$url"
+      return 1
+    fi
+    printf '%s\n' "$verdict" | grep -q '^pending$' || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      printf 'the required checks of %s are still running after %s seconds\n' "$commit" "$RELEASE_CHECK_WAIT_SECS"
+      return 1
+    fi
+    sleep "${RELEASE_CHECK_POLL_SECS:-120}"
+  done
+  if printf '%s\n' "$verdict" | grep -q '^missing '; then
+    printf '%s\n' "$verdict" | grep '^missing ' | while read -r _ name; do
+      printf 'required check %s has no passing run on %s; its checks page: %s\n' \
+        "$name" "$commit" "https://github.com/$repo/commit/$commit/checks"
+    done
+    return 1
+  fi
+  return 0
+}

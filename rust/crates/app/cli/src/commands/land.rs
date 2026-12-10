@@ -23,8 +23,10 @@ use super::caller_run_token::caller_run_token;
 
 const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
      clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
-     branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and move the base \
-     only after CI passed on the head sha. Elsewhere, open no PR and push no task branch: the base moves and the \
+     branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and queue the \
+     write of the commit to the base; the queued command then reads the CI of the written commit, and a repeat call \
+     returns its record: landed when no check failure is new, ci-failed with new_failures otherwise. Elsewhere, \
+     open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \
      needs --title and --body or --body-file when the landing writes PR text or a squash commit. A linear branch of \
      several commits lands as one squash commit with \

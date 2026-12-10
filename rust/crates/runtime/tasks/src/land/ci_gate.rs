@@ -1,9 +1,11 @@
-//! The CI gate of a landing: one read of a head sha's check runs, judged against the workflow files that declare them.
+//! The GitHub reads of a landing's CI: the jobs of one commit, each joined to the workflow run that holds it, and the
+//! workflow files that declare the jobs and their triggers.
 //!
-//! The check runs of the sha are the one source. A check run names its job, and a workflow file names the jobs it
-//! runs, so the job names of the workflow files at the sha stand for the checks the gate waits for. The runs list and
-//! the commit statuses are not read: a lagging runs list once stopped a green landing.
+//! A check run is one job of one workflow run. The check-runs list names each job and its check suite; the Actions
+//! runs list of the same commit names each workflow run's event (`push` or `pull_request`) and its check suite. The
+//! join is by check suite, so no URL is parsed. `post_merge` judges a commit by these rows.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 
@@ -16,12 +18,12 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
 
-/// An expected workflow still unregistered this many seconds after its head sha was pushed is `ci-not-started`.
+/// A required check still unregistered this many seconds after its commit was written is `ci-not-started`.
 pub const NOT_STARTED_SECS: i64 = 600;
-/// Checks still unfinished this many seconds after their head sha was pushed are `ci-timeout`.
+/// Required checks still unfinished this many seconds after their commit was written are `ci-timeout`.
 pub const TIMEOUT_SECS: i64 = 5400;
 
-/// One landed commit's check row: a check run on the head sha.
+/// One check run of the landed commit as a landing record stores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRow {
   pub name: String,
@@ -30,190 +32,171 @@ pub struct CheckRow {
   pub completed_at: Option<String>,
 }
 
+/// One check run of a commit, joined to the workflow run that holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CiVerdict {
-  Pass,
-  Waiting,
-  NotStarted { workflow: String },
-  Timeout,
-  Failed { failing: Vec<CheckRow> },
+pub(crate) struct ObservedRun {
+  pub(crate) name: String,
+  pub(crate) conclusion: Option<String>,
+  pub(crate) url: Option<String>,
+  pub(crate) completed_at: Option<String>,
+  /// The event of the workflow run that holds the job, such as `push` or `pull_request`; `None` when no workflow run
+  /// joins the check run.
+  pub(crate) event: Option<String>,
+  /// The workflow run's id, which names its artifacts.
+  pub(crate) run_id: Option<i64>,
 }
 
-/// One CI read of a head sha: the verdict, the check rows and the latest completed check time.
-#[derive(Clone, Debug)]
-pub(crate) struct CiSnapshot {
-  pub verdict: CiVerdict,
-  pub checks: Vec<CheckRow>,
-  pub ci_passed_at: Option<String>,
-}
-
-impl CiSnapshot {
-  /// The read of a landing that has no CI read, such as an ungated head or a conflicted rebase.
-  pub(crate) fn unread() -> Self {
-    Self { verdict: CiVerdict::Waiting, checks: Vec::new(), ci_passed_at: None }
+impl ObservedRun {
+  pub(crate) fn row(&self) -> CheckRow {
+    CheckRow {
+      name: self.name.clone(),
+      conclusion: self.conclusion.clone(),
+      url: self.url.clone(),
+      completed_at: self.completed_at.clone(),
+    }
   }
 }
 
-/// The check runs one page of the check-runs list holds at most.
+/// The items per page of a GitHub list request.
 const PER_PAGE: usize = 100;
 
 /// The conclusions that pass a check.
 const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 
-/// What reading the check runs of a sha came back as.
-pub(crate) enum CheckRead {
-  /// Every check run of the sha, as a JSON array.
-  Runs(Value),
+/// Whether a conclusion passes a check.
+pub(crate) fn is_green(conclusion: &str) -> bool {
+  GREEN.contains(&conclusion)
+}
+
+/// What reading a paged GitHub list came back as.
+pub(crate) enum PagedRead {
+  /// Every item of the list, in the order GitHub lists them.
+  Items(Vec<Value>),
   /// The primary rate limit is spent until `reset`, an epoch second.
   RateLimited { reset: i64 },
 }
 
-/// A workflow file with a `pull_request` trigger.
-pub(super) struct PullRequestWorkflow {
-  pub path: String,
-  /// The trigger names a path or branch filter. Such a workflow is not expected on every head sha; its jobs count
-  /// once they register.
-  pub filtered: bool,
-  /// The check names its jobs register: each job's `name`, or its key when it sets none.
-  pub jobs: Vec<String>,
-}
-
-/// One CI read of a head sha: its check runs, judged against the workflow files at the sha. The caller passes the
-/// workflow files it read at the sha. A rate-limited read holds no verdict: the landing waits for the quota instead of
-/// judging a state it did not read, and the queued command reads the head sha again once the quota resets.
-pub(crate) async fn read_snapshot(
-  workdir: &Path,
-  repo: &str,
-  branch: &str,
-  sha: &str,
-  workflows: &[(String, String)],
-  head_pushed_at: Option<&str>,
-) -> anyhow::Result<CiSnapshot> {
-  let workflows = pull_request_workflows(workflows)?;
-  let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
-  let check_runs = match read_check_runs(&run, repo, sha).await? {
-    CheckRead::Runs(runs) => runs,
-    CheckRead::RateLimited { reset } => {
-      tracing::info!(target: "charliebot_tasks", branch = %branch, reset, "land_ci_read_rate_limited");
-      return Ok(CiSnapshot::unread());
-    }
-  };
-  let elapsed = match head_pushed_at {
-    Some(pushed_at) => elapsed_secs(pushed_at)?,
-    None => 0,
-  };
-  Ok(CiSnapshot {
-    verdict: judge_ci(&workflows, &check_runs, elapsed),
-    checks: check_rows(&check_runs),
-    ci_passed_at: ci_passed_at(&check_runs),
-  })
-}
-
-/// Every check run of `sha`, page by page through `run`. A page holding fewer than `PER_PAGE` runs is the last one.
-pub(crate) async fn read_check_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<CheckRead>
+/// The check runs of `sha`, page by page through `run`, as the `check-runs` list answers them.
+pub(crate) async fn read_check_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let mut runs = Vec::new();
+  read_paged(run, &format!("repos/{repo}/commits/{sha}/check-runs"), "check_runs").await
+}
+
+/// Every item of a GitHub list under `key`, page by page through `run`. `base` is the endpoint without its paging
+/// query. A page holding fewer than `PER_PAGE` items is the last one.
+async fn read_paged<Run, Fut>(run: &Run, base: &str, key: &str) -> anyhow::Result<PagedRead>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let separator = if base.contains('?') { '&' } else { '?' };
+  let mut items = Vec::new();
   let mut page = 1;
   loop {
-    let endpoint = format!("repos/{repo}/commits/{sha}/check-runs?per_page={PER_PAGE}&page={page}");
+    let endpoint = format!("{base}{separator}per_page={PER_PAGE}&page={page}");
     match rest_get(run, &endpoint, None).await? {
       RestOutcome::Body { value, .. } => {
         let listed = value
-          .get("check_runs")
+          .get(key)
           .and_then(Value::as_array)
-          .with_context(|| format!("gh api {endpoint} printed no check_runs list"))?;
-        runs.extend(listed.iter().cloned());
+          .with_context(|| format!("gh api {endpoint} printed no {key} list"))?;
+        items.extend(listed.iter().cloned());
         if listed.len() < PER_PAGE {
-          return Ok(CheckRead::Runs(Value::Array(runs)));
+          return Ok(PagedRead::Items(items));
         }
       }
-      RestOutcome::RateLimited { reset } => return Ok(CheckRead::RateLimited { reset }),
+      RestOutcome::RateLimited { reset } => return Ok(PagedRead::RateLimited { reset }),
       RestOutcome::NotModified => anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag"),
     }
     page += 1;
   }
 }
 
-/// The one CI verdict over a head sha's check runs.
-///
-/// A check counts when its name is a job of a workflow with a `pull_request` trigger, so a failing check of any other
-/// workflow or app does not decide. Each unfiltered workflow must register on the sha, and each of its jobs must
-/// complete green; a workflow that has not registered within `NOT_STARTED_SECS` is `NotStarted`.
-pub(super) fn judge_ci(workflows: &[PullRequestWorkflow], check_runs: &Value, elapsed_secs: i64) -> CiVerdict {
-  let checks = check_runs.as_array().map(Vec::as_slice).unwrap_or_default();
-  let mut failing = Vec::new();
-  let mut incomplete = false;
-  let counted_checks = checks.iter().filter(|check| is_counted(check, workflows));
-  for check in counted_checks {
-    match string_field(check, "conclusion") {
-      Some(conclusion) if !GREEN.contains(&conclusion.as_str()) => failing.push(check_row(check)),
-      Some(_) => {}
-      None => incomplete = true,
-    }
-  }
-  if !failing.is_empty() {
-    return CiVerdict::Failed { failing };
-  }
+/// Every check run of `sha`, joined to its workflow run. `None` when the primary rate limit is spent: the caller
+/// reads again later instead of judging a state it did not read.
+pub(crate) async fn observed_runs(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>> {
+  let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  join_runs(&run, repo, sha).await
+}
 
-  let mut expected_missing = Vec::new();
-  let mut expected_pending = false;
-  let unfiltered_workflows = workflows.iter().filter(|workflow| !workflow.filtered);
-  for workflow in unfiltered_workflows {
-    if !checks.iter().any(|check| workflow.jobs.contains(&check_name(check))) {
-      expected_missing.push(workflow.path.clone());
-    } else if !workflow.jobs.iter().all(|job| checks.iter().any(|check| check_name(check) == *job && is_green(check))) {
-      expected_pending = true;
-    }
-  }
-  if !expected_missing.is_empty() {
-    return if elapsed_secs > NOT_STARTED_SECS {
-      CiVerdict::NotStarted { workflow: expected_missing[0].clone() }
-    } else {
-      CiVerdict::Waiting
+/// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow run of its suite.
+pub(crate) async fn join_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let checks = match read_check_runs(run, repo, sha).await? {
+    PagedRead::Items(items) => items,
+    PagedRead::RateLimited { .. } => return Ok(None),
+  };
+  let workflow_runs =
+    match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), "workflow_runs").await? {
+      PagedRead::Items(items) => items,
+      PagedRead::RateLimited { .. } => return Ok(None),
     };
+  let mut by_suite: HashMap<i64, (i64, String)> = HashMap::new();
+  for workflow_run in &workflow_runs {
+    let suite =
+      workflow_run.get("check_suite_id").and_then(Value::as_i64).context("a workflow run has no check suite")?;
+    let id = workflow_run.get("id").and_then(Value::as_i64).context("a workflow run has no id")?;
+    let event = string_field(workflow_run, "event").context("a workflow run has no event")?;
+    if by_suite.insert(suite, (id, event)).is_some() {
+      anyhow::bail!("check suite {suite} of {sha} holds two workflow runs");
+    }
   }
-  if incomplete || expected_pending {
-    return if elapsed_secs > TIMEOUT_SECS { CiVerdict::Timeout } else { CiVerdict::Waiting };
+  let mut observed = Vec::with_capacity(checks.len());
+  for check in &checks {
+    let suite = check.pointer("/check_suite/id").and_then(Value::as_i64);
+    let joined = suite.and_then(|suite| by_suite.get(&suite));
+    observed.push(ObservedRun {
+      name: string_field(check, "name").context("a check run has no name")?,
+      conclusion: string_field(check, "conclusion"),
+      url: string_field(check, "html_url"),
+      completed_at: string_field(check, "completed_at").filter(|completed_at| !completed_at.is_empty()),
+      event: joined.map(|(_, event)| event.clone()),
+      run_id: joined.map(|(id, _)| *id),
+    });
   }
-  CiVerdict::Pass
+  Ok(Some(observed))
 }
 
-/// The seconds since the head sha was pushed.
-fn elapsed_secs(pushed_at: &str) -> anyhow::Result<i64> {
-  let pushed = OffsetDateTime::parse(pushed_at, &Rfc3339)
-    .map_err(|error| anyhow::anyhow!("landing record's head_pushed_at is not RFC 3339 ({pushed_at}): {error}"))?;
-  Ok((OffsetDateTime::now_utc() - pushed).whole_seconds())
+/// A workflow file with the events that trigger it and the job names it runs.
+pub(crate) struct WorkflowJobs {
+  pub(crate) path: String,
+  pub(crate) events: Vec<String>,
+  /// The check names the jobs register: each job's `name`, or its key when it sets none.
+  pub(crate) jobs: Vec<String>,
 }
 
-/// The check rows of a sha's check runs, in the order GitHub lists them.
-fn check_rows(check_runs: &Value) -> Vec<CheckRow> {
-  check_runs.as_array().into_iter().flatten().map(check_row).collect()
-}
-
-/// The time of the last completed check, the pass evidence the acceptance flow reads back.
-pub(crate) fn ci_passed_at(check_runs: &Value) -> Option<String> {
-  check_rows(check_runs)
-    .into_iter()
-    .filter_map(|row| row.completed_at)
-    .filter(|completed_at| !completed_at.is_empty())
-    .max()
-}
-
-/// The workflow files that declare a `pull_request` trigger, sorted by path. A file that does not parse is an error:
-/// a broken workflow must not drop out of the gate as if it declared no CI.
-pub(super) fn pull_request_workflows(workflows: &[(String, String)]) -> anyhow::Result<Vec<PullRequestWorkflow>> {
+/// The workflow files at a commit as their triggers and job names, sorted by path. A file that does not parse is an
+/// error: a broken workflow must not drop out of the gate as if it declared no CI.
+pub(crate) fn workflow_jobs(workflows: &[(String, String)]) -> anyhow::Result<Vec<WorkflowJobs>> {
   let mut found = Vec::new();
   for (path, content) in workflows {
     let doc = parse_workflow(path, content)?;
-    if let Some(filtered) = pull_request_trigger(&doc) {
-      found.push(PullRequestWorkflow { path: path.clone(), filtered, jobs: job_check_names(path, &doc)? });
-    }
+    found.push(WorkflowJobs { path: path.clone(), events: trigger_events(&doc), jobs: job_check_names(path, &doc)? });
   }
   found.sort_by(|a, b| a.path.cmp(&b.path));
   Ok(found)
+}
+
+/// Whether some workflow file at the commit declares a `pull_request` trigger.
+pub(crate) fn declares_pull_request(workflows: &[(String, String)]) -> anyhow::Result<bool> {
+  Ok(workflow_jobs(workflows)?.iter().any(|workflow| workflow.events.iter().any(|event| event == "pull_request")))
+}
+
+/// The time of the last completed check run in a check-runs list: the pass time of the commit's CI.
+pub(crate) fn ci_passed_at(check_runs: &[Value]) -> Option<String> {
+  check_runs.iter().filter_map(|check| string_field(check, "completed_at")).filter(|at| !at.is_empty()).max()
+}
+
+/// The seconds since a landing record's RFC 3339 instant.
+pub(crate) fn elapsed_secs(at: &str) -> anyhow::Result<i64> {
+  let then = OffsetDateTime::parse(at, &Rfc3339).map_err(|error| anyhow::anyhow!("{at} is not RFC 3339: {error}"))?;
+  Ok((OffsetDateTime::now_utc() - then).whole_seconds())
 }
 
 fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_yaml::Value> {
@@ -234,54 +217,23 @@ fn job_check_names(path: &str, doc: &serde_yaml::Value) -> anyhow::Result<Vec<St
     .collect()
 }
 
-/// The `pull_request` trigger's key as YAML 1.1 and 1.2 both spell it: the boolean `true` key when
-/// the parser resolved the bare word `on`, the string key otherwise.
+/// The `on` section as YAML 1.1 and 1.2 both spell it: the boolean `true` key when the parser resolved the bare word
+/// `on`, the string key otherwise.
 fn trigger_section(workflow: &serde_yaml::Value) -> Option<&serde_yaml::Value> {
   let mapping = workflow.as_mapping()?;
   mapping.get("on").or_else(|| mapping.get(serde_yaml::Value::Bool(true)))
 }
 
-/// Whether the workflow declares a `pull_request` trigger, and whether that trigger carries a path
-/// or branch filter (`Some(true)` means filtered).
-pub(super) fn pull_request_trigger(workflow: &serde_yaml::Value) -> Option<bool> {
-  let trigger = trigger_section(workflow)?;
-  match trigger {
-    serde_yaml::Value::String(event) if event == "pull_request" => Some(false),
-    serde_yaml::Value::Sequence(events) => {
-      events.iter().any(|event| event.as_str() == Some("pull_request")).then_some(false)
+/// The events a workflow is triggered by: one event name, a list of them, or the keys of a mapping that filters each.
+fn trigger_events(workflow: &serde_yaml::Value) -> Vec<String> {
+  match trigger_section(workflow) {
+    Some(serde_yaml::Value::String(event)) => vec![event.clone()],
+    Some(serde_yaml::Value::Sequence(events)) => {
+      events.iter().filter_map(|event| event.as_str().map(str::to_string)).collect()
     }
-    serde_yaml::Value::Mapping(events) => {
-      let pr = events.get("pull_request")?;
-      match pr {
-        serde_yaml::Value::Null => Some(false),
-        serde_yaml::Value::Mapping(filters) => {
-          Some(["paths", "paths-ignore", "branches", "branches-ignore"].iter().any(|key| filters.get(*key).is_some()))
-        }
-        _ => Some(false),
-      }
+    Some(serde_yaml::Value::Mapping(events)) => {
+      events.keys().filter_map(|event| event.as_str().map(str::to_string)).collect()
     }
-    _ => None,
-  }
-}
-
-/// Whether a check counts toward the verdict: its name is a job of some `pull_request` workflow.
-fn is_counted(check: &Value, workflows: &[PullRequestWorkflow]) -> bool {
-  workflows.iter().any(|workflow| workflow.jobs.contains(&check_name(check)))
-}
-
-fn is_green(check: &Value) -> bool {
-  string_field(check, "conclusion").is_some_and(|conclusion| GREEN.contains(&conclusion.as_str()))
-}
-
-fn check_name(check: &Value) -> String {
-  string_field(check, "name").unwrap_or_default()
-}
-
-fn check_row(check: &Value) -> CheckRow {
-  CheckRow {
-    name: check_name(check),
-    conclusion: string_field(check, "conclusion"),
-    url: string_field(check, "html_url"),
-    completed_at: string_field(check, "completed_at"),
+    _ => Vec::new(),
   }
 }

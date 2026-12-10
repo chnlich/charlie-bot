@@ -12,18 +12,21 @@
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
 #      release directory already exists, the user manager does not answer, gh is not authenticated for this repository,
-#      gh fails while it reads the CI or Integration runs, CI has no successful push run of both Rust jobs for the
-#      commit, the commit's Integration push run concluded other than success (the refusal names the conclusion and the
-#      run URL), or another release holds the host release lock.
+#      gh fails while it reads the CI runs or the check runs, CI has no successful push run of release-build for the
+#      commit, a required check (dev/required-checks.txt at the commit) concluded other than success or has no run (the
+#      refusal names the check and its run URL, or the commit's checks page), or another release holds the host release
+#      lock.
 #   1  the caller gate refused, or a stage failed; the stage name and its log path are printed for a stage failure.
 #      A download, units or install failure installs nothing. A prune failure leaves the new release installed, and
 #      the prune log names the directory it failed on.
 #   0  the release is installed; the switch command is printed.
 #
-# The preflight reads the commit's CI runs before any stage. The ci.yml push run must have release-build and rust-test
-# green. This script does not wait for ci.yml, so a run still in progress refuses. The integration.yml push run is
-# checked by scripts/release/integration-gate.sh: a run still queued or in progress is waited for, and a run that
-# concluded other than success refuses the release. A commit with no Integration push run passes.
+# The preflight reads the commit's CI before any stage. The ci.yml push run must have release-build green: it holds the
+# artifact the download stage reads. Every required check that dev/required-checks.txt names at the commit must have a
+# passing run on it (success, skipped or neutral), and no run of a required check may have failed. The gate in
+# scripts/release/required-checks.sh waits for a check still running, and refuses a commit whose required check is red,
+# cancelled, timed out or has no run, naming the check and its URL. A commit that the required list does not cover, or
+# that no check run reaches, is refused.
 #
 # The stages run in order:
 #   download   gh downloads the charliebot-server-<commit> artifact into a temporary directory outside the log
@@ -71,8 +74,8 @@ readonly KEPT_VERSIONS=10
 
 # The host release lock, defined once in scripts/release/lock.sh.
 . "$SCRIPT_DIR/release/lock.sh"
-# The Integration gate, defined once in scripts/release/integration-gate.sh.
-. "$SCRIPT_DIR/release/integration-gate.sh"
+# The required-check gate, defined once in scripts/release/required-checks.sh.
+. "$SCRIPT_DIR/release/required-checks.sh"
 if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
   echo "release.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
   exit 1
@@ -126,7 +129,8 @@ git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null 
 [ ! -e "$RELEASES_DIR/$COMMIT" ] && [ ! -L "$RELEASES_DIR/$COMMIT" ] \
   || refuse "release $RELEASES_DIR/$COMMIT already exists"
 
-# ci_run_id: the newest push run of the ci.yml workflow for COMMIT whose release-build and rust-test jobs succeeded.
+# ci_run_id: the newest push run of the ci.yml workflow for COMMIT whose release-build job succeeded: that job built the
+# release's artifact.
 # The workflow is named by its file: gh cannot resolve the display name CI, which two workflows share. gh's stderr is
 # not redirected, so gh's own error reaches the user. The function returns 3 when a gh call fails and 1 when no run
 # qualifies. gh filters its own JSON; the preflight runs before any release binary is downloaded.
@@ -139,8 +143,7 @@ ci_run_id() {
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     green="$(gh run view "$id" --repo "$REPO_SLUG" --json jobs \
-      --jq '[.jobs[] | select(.conclusion == "success") | .name]
-        | index("release-build") != null and index("rust-test") != null')" \
+      --jq '[.jobs[] | select(.conclusion == "success") | .name] | index("release-build") != null')" \
       || return 3
     [ "$green" = true ] || continue
     printf '%s' "$id"
@@ -152,17 +155,19 @@ ci_run_id() {
 RUN_ID="$(ci_run_id)"
 case $? in
   0) ;;
-  1) refuse "CI has no successful push run of release-build and rust-test for $COMMIT" ;;
+  1) refuse "CI has no successful push run of release-build for $COMMIT" ;;
   3) refuse "gh could not read the CI runs for $COMMIT; gh's error is printed above" ;;
 esac
 
-# The commit's Integration push run, when one exists, must have concluded success. A run still going is waited for.
-INTEGRATION_VERDICT="$(integration_gate "$REPO_SLUG" "$COMMIT")"
+# Every required check of the commit must have a passing run and none may have failed. A check still running is
+# waited for; the verdict names the first red check with its URL, or the check with no run with the commit's checks
+# page.
+REQUIRED_VERDICT="$(required_checks_gate "$REPO_SLUG" "$COMMIT")"
 case $? in
   0) ;;
-  1) refuse "the Integration push run for $COMMIT did not succeed: $INTEGRATION_VERDICT" ;;
-  3) refuse "gh failed on the Integration runs for $COMMIT; gh's error is printed above" ;;
-  *) refuse "the Integration gate stopped for $COMMIT with status $?" ;;
+  1) refuse "$REQUIRED_VERDICT" ;;
+  3) refuse "gh or git could not read the required checks of $COMMIT; the error is printed above" ;;
+  *) refuse "the required-check gate stopped for $COMMIT with status $?" ;;
 esac
 
 RUN_DIR="$LOG_ROOT/${COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"

@@ -52,6 +52,7 @@ import { FOR_YOU_SCENARIO, forYouScenario, seedForYouTargets, seedSparseTarget }
 import { forYouShots } from './foryou-shots.mjs';
 import { deriveSide, formatSide, percentile } from './report.mjs';
 import { TrialWatch } from './trials.mjs';
+import { checkViewRows } from './view-home.mjs';
 
 // `starred` and `threads` measure scenario 1's background with the visible tab on that sidebar view. They run only when
 // named, after the six scenarios' own.
@@ -277,19 +278,17 @@ async function createSessions(api) {
 }
 
 // The default "all" view as the server lists it, bench sessions included. The trial binds the default cron tasks to a
-// session of the home before its server starts, so the scheduler's first tick adds no row and the count is the live
-// view's at this first read. The view must hold the live view's rows, so a home of another size fails here, before any
-// scenario runs.
-async function measureView(api) {
+// session of the home before its server starts, so the scheduler's first tick adds no row and the count is the view's
+// at this first read. The view must hold the rows the served home declares (view-home.mjs), so a home whose count
+// differs from its manifest fails here, before any scenario runs.
+async function measureView(api, mockHome) {
   const rows = await api.json('GET', '/api/sessions/');
   if (!Array.isArray(rows)) {
     throw new Error('GET /api/sessions/ did not answer a list of rows');
   }
-  if (rows.length !== VIEW.rows) {
-    throw new Error(`the default view holds ${rows.length} rows, not the live view's ${VIEW.rows}`);
-  }
+  const declaredRows = checkViewRows(rows.length, mockHome);
   const sizes = rows.map((row) => Buffer.byteLength(JSON.stringify(row)));
-  return { rows: rows.length, rawRowMedianBytes: percentile(sizes, 0.5) };
+  return { rows: rows.length, declaredRows, rawRowMedianBytes: percentile(sizes, 0.5) };
 }
 
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name
@@ -407,7 +406,7 @@ async function prepareSessions(ctx, args) {
 // the bench's own sessions only), the TLS front, the CDN stand-in, and the open scenario's warm builds, which the CPU
 // probes need. Runs as one step, which is not retried, since a retry would leave the first attempt's servers running.
 async function prepareMeasure(ctx, args, openResult) {
-  ctx.view = await measureView(ctx.api);
+  ctx.view = await measureView(ctx.api, args.mockHome);
   if (args.scenarios.includes(FOR_YOU_SCENARIO)) {
     ctx.sessions.foryou.sparse = await seedSparseTarget(ctx.api, STUB_BACKEND_ID);
   }

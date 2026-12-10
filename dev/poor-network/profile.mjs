@@ -87,15 +87,18 @@ export const STATUS_CHURN = Object.freeze({
 // Repetitions of each scenario. The report takes the median and the 90th percentile of the repetitions.
 export const REPETITIONS = 5;
 
-// The shape of the view the bench measures, taken from a live release's default "all" view: 124 rows, a raw median row
-// of 3,260 bytes, and a switch target whose bootstrap content takes a median 26,592 bytes on the wire untrimmed. The
-// bench's own sessions are rows of that view, and the mock home holds the rest. The first screen's trim serves that
+// The live view's per-row shape, taken from a live release's default "all" view: a raw median row of 3,260 bytes, and a
+// switch target whose bootstrap content takes a median 26,592 bytes on the wire untrimmed. The rows a seed home's view
+// holds come from the home's own manifest (view-home.mjs), not from this file. The first screen's trim serves that
 // content within its budget; the sizing measures the content, not the served bytes, so both sides size alike.
 export const VIEW = Object.freeze({
-  rows: 124,
   rawRowMedianBytes: 3260,
   bootstrapUntrimmedWireBytes: 26592,
 });
+
+// The sessions the default home holds when run.sh generates it: the view's rows less the bench's own BENCH_SESSIONS. The
+// generated home's name carries this count, so a change to it names a new home.
+export const DEFAULT_HOME_SESSIONS = 110;
 
 // The other sidebar views the background is measured on, at the sizes of a live release's views: the starred view held
 // 18 rows (8 active, 10 archived) and the Threads view 63 active thread sessions. The bench's rows of these views are

@@ -218,6 +218,10 @@ function rowsOf({ installKb, transfers, fromMs, toMs, received, sent, preReceive
   };
 }
 
+// The rows the seed home declares for the pinned side: a count other than the live view's, so the pin shows the declared
+// count and not a constant of the report.
+const HOME_ROWS = 288;
+
 // The pin of one side's report, byte for byte: every line the report prints for the side's own scenarios, apart from
 // the calibration line and the JSON `calibration` field, which the report does not pin. The background lines are the
 // rows of the install-split-r1 definition.
@@ -268,7 +272,7 @@ const pinSide = {
     ],
   },
   units: [],
-  view: { rows: 124, rawRowMedianBytes: 3260 },
+  view: { rows: HOME_ROWS, declaredRows: HOME_ROWS, rawRowMedianBytes: 3260, live: { rawRowMedianBytes: 3260 } },
   statusChurn: { windowMs: 75000, turnFlipsPerWindow: 14, triggerFlipsPerWindow: 51 },
 };
 
@@ -290,7 +294,7 @@ test("a side's lines are pinned byte for byte, the calibration line aside", () =
     '| send send during background, over floor (ms) | 2.20 s | 2.25 s | 3.00 s | 0 of 2 | <= 500 ms | FAIL |',
     '| held-blackout held blackout, restore to last switch, over floor (ms) | 1.00 s | 1.00 s | 2.00 s | - | <= ' +
       '2.00 s | PASS |',
-    'view: 124 rows, raw median row 3260 B (live view: 124 rows, 3260 B)',
+    `view: ${HOME_ROWS} rows (the seed home declares ${HOME_ROWS}), raw median row 3260 B (live view: 3260 B)`,
     'status churn per 75 s window: a held turn starts and is cancelled 14 times (11.2 a minute, broadcast), and ' +
       'a delayed trigger appears and is cancelled 51 times (40.8 a minute, silent)',
     'background (a) install bytes per page load, definition install-split-r1, KB (median): service worker 1.2; total ' +

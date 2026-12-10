@@ -27,6 +27,7 @@ shows which binary ran.
 | Option | Meaning |
 |---|---|
 | `--build-dir DIR` | Where each side's cargo target directory goes, `DIR/poor-network-<side>`; outside `--out-dir`. Required outside an improve round; inside one it defaults to the round's target cache. |
+| `--server-binary FILE` | The side that `--side before` or `--side after` names runs `FILE`, an executable server binary, and skips its build. `FILE`'s directory holds the charliebot and mock-home of that build, which the trial checks. The caller builds `FILE` from the side's commit: the run records that commit and `FILE`'s sha256 in the side's `server-<side>.txt`, and does not check the build. `--side both` is refused: one `FILE` is one side's build. |
 | `--side after` | Measure this tree. |
 | `--side before` | Measure `--before-rev` (default `origin/main`) of the clone at `--before-clone`. |
 | `--side both` | Measure the before side, then the after side. Without `--before-rev` the before side is the stored reference R (see "Stored reference"). |
@@ -41,10 +42,11 @@ shows which binary ran.
 | `--scenario-repetitions NAME=N,...` | Repetitions for the named scenarios, each selected by `--scenarios`; the others take `--repetitions`. Within `foryou`, a cell runs only in the repetitions its count in `FOR_YOU_CELL_REPS` (`foryou.mjs`) covers. |
 | `--scenarios LIST` | Any of `background,held,reset,stream,tools,starred,threads,foryou,open,search,restart-visible,restart-hidden-1,restart-hidden-2,restart-hidden-3,restart-frozen,restart-1006`, or `auto`: the rows the changed files can move, with the default four always included (`scenario-map.mjs`). `foryou` runs its own cells, see "For-you scenario". `open` runs its own cells, see below. `search` runs its own repetitions and variants, see "Search view". The restart cells run their own repetitions, see "Restart cells". |
 | `--open-conditions LIST` | Open cells: any of `link,held,reset,flaps,offline,release,release-offline,replied-offline`; default all. |
+| `--only-row NAME` | Runs and reports only the row `NAME`: a scenario as `--scenarios` names it, or an open cell as `open:<condition>` (`row-names.mjs` lists them). It replaces `--scenarios` and `--open-conditions`, and either one with it is refused. The open reference cell still runs, since the CPU rate is derived from it. |
 | `--open-cpu-rate RATE` | Run every side's open cells at `RATE` instead of a derived rate (see CPU rate below). |
 | `--assets-dir DIR` | Where the CDN copies are kept (default `DIR/assets`). |
 | `--lock-wait SECONDS` | How long the run's wait for the run lock, and each take of the bench lock, waits (default 7200, from `BENCH_LOCK_WAIT_SECONDS` in `lock.sh`). No improve caller passes it: `dev/improve/trial-side.sh` takes the bench lock itself, waiting `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900). The server-binary check that it runs before the lock is in the paragraph that begins "The bench's lock file" below. |
-| `--seed-home DIR` | The view home that the run copies as its seed (default: the shared home under `~/improve/mock-home`). A run with a pinned home names it here; each side still checks the copy's content hash. |
+| `--seed-home DIR` | The view home that the run copies as its seed (default: the shared home under `~/improve/mock-home`). A run with a pinned home names it here; each side still checks the copy's content hash. The view's row count is the home's `manifest.json` `session_count` plus `BENCH_SESSIONS` (`view-home.mjs`); a manifest with no count exits 2. |
 | `--detach` | Start a transient systemd user unit and return; the log is `DIR/pn-<id>.log`. |
 | `--seed-only` | Size the sessions on each side the run names, write each side's sizes to its JSON, and stop: no scenario, no store update, no report. |
 | `--foryou-shots` | After the after side's measurement, write the For-you screenshots (switch, retry and offline reopen, at the three CSS sizes) to `DIR/<run>/foryou-shots`. Needs the `foryou` scenario. |
@@ -359,22 +361,24 @@ gap. The check does not gate the run: a gap is a finding to state with the numbe
 
 ## Sessions and the server
 
-The trial server runs on the mock home, which holds the view's rows that the bench's own sessions do not: `VIEW.rows`
-less `BENCH_SESSIONS` (110 sessions with the current profile), generated with `--shape view`. The trial binds the three
-default cron tasks to one of those sessions before its server starts, so the scheduler's first tick adds no session and
-the bench counts the view's rows at its first read. Each session carries a task spec of synthetic acceptance criteria
-and context references, sized so the rows' median matches the live view's; the default shape writes no task spec. The
+The trial server runs on the mock home, which holds the view's rows that the bench's own sessions do not: the home's
+declared `session_count` (110 for the default home, `DEFAULT_HOME_SESSIONS`), generated with `--shape view`. The trial
+binds the three default cron tasks to one of those sessions before its server starts, so the scheduler's first tick adds
+no session and the bench counts the view's rows at its first read. Each session carries a task spec of synthetic
+acceptance criteria and context references, sized so the rows' median matches the live view's; the default shape writes
+no task spec. The
 mock's sessions carry no task boundary, so the server refuses a message to them. The bench therefore creates its
 sessions through `POST /api/sessions/`, on the trial's backend option. Those sessions are rows of the default view too,
-so the view holds `VIEW.rows` rows. The trial resolves its
+so the view holds the declared count plus `BENCH_SESSIONS` rows. The trial resolves its
 probe endpoint from a stand-in answer file that `run.sh` names in `CHARLIEBOT_TRIAL_PROBE_ANSWER`, because the bench host
 runs no server to answer `backends.calls.probe`.
 
-The view's shape comes from a live release's default "all" view: 124 rows, a raw median row of 3,260 bytes, and a switch
-target whose bootstrap content takes a median 26,592 bytes on the wire. The bench checks the row count before any
-scenario runs and records the median raw row in the JSON. The switch target and the held targets take turns until their
-bootstrap content reaches 26,592 bytes on the wire untrimmed — the size the server names in
-`x-bootstrap-untrimmed-bytes`, since the first screen's trim keeps the served body near its 10 KB budget — and the JSON
+The per-row shape comes from a live release's default "all" view: a raw median row of 3,260 bytes, and a switch
+target whose bootstrap content takes a median 26,592 bytes on the wire. The bench checks the view's row count against
+the seed home's declaration before any scenario runs, and records the median raw row in the JSON. The live reference
+of those two figures is `VIEW` in `profile.mjs`; a seed home does not declare them. The switch target and the held
+targets take turns until their bootstrap content reaches 26,592 bytes on the wire untrimmed — the size the server names
+in `x-bootstrap-untrimmed-bytes`, since the first screen's trim keeps the served body near its 10 KB budget — and the JSON
 records each one's turns and bytes. The other bench sessions take one turn. Each session's last turn carries a seed text
 unique to it, and the page shows a switch once that text renders. Every background repetition sends the switch target a
 fresh turn before its switch, and takes the switch's marker from a plain-text run of the reply the trimmed bootstrap
@@ -710,7 +714,7 @@ lies within the same 10 % for each checked query.
 
 **How the mock rows produce the match sets.** A run that names `search` takes the search home (`<data version>-search-<sessions>`
 under `~/improve/mock-home/`), the view home plus the match sets of `SEARCH_MATCH_SETS` in `rust/crates/app/mock-home/src/generate.rs`.
-The sets are archived sessions, so the active list the bench counts is unchanged: 124 rows, as the view. Each set's
+The sets are archived sessions, so the active list the bench counts is unchanged: the view's declared rows. Each set's
 sessions are named `<query> match NNN` and stamped 30 days after the view's own sessions, so the answer's newest-200 cap
 (`SEARCH_RESULT_LIMIT`, 200 rows) takes the set and no view session:
 

@@ -64,3 +64,23 @@ build_side_server() {
   printf 'commit %s\nbinary %s\nsha256 %s\n' "$commit" "$binary" "$sha" >"$run_dir/server-$side.txt"
   printf '%s\n' "$binary"
 }
+
+# side_server_binary <side> <source directory> <commit> <build root> <run directory> <given binary, or empty>: prints
+# the server binary of a side. Without a given binary, it builds the side (build_side_server). With one, the side runs
+# that binary unbuilt: <run directory>/server-<side>.txt names the commit, the binary's path and the binary's sha256, and
+# no source-commit record is written beside the binary, which the run does not own. The commit is the one the side's
+# trial measures, so the caller passes a binary built from it.
+side_server_binary() {
+  local side=$1 source_dir=$2 commit=$3 build_root=$4 run_dir=$5 given=$6 sha
+  if [[ -z $given ]]; then
+    build_side_server "$source_dir" "$side" "$commit" "$build_root" "$run_dir"
+    return
+  fi
+  # Command substitution does not inherit errexit here, so each step that can fail names its own exit.
+  sha=$(sha256sum -- "$given" | cut -d' ' -f1) \
+    || { printf 'poor-network: the %s side server %s cannot be read for its sha256\n' "$side" "$given" >&2; return 1; }
+  printf 'commit %s\nbinary %s\nsha256 %s\n' "$commit" "$given" "$sha" >"$run_dir/server-$side.txt" \
+    || { printf 'poor-network: the %s side record %s cannot be written\n' "$side" "$run_dir/server-$side.txt" >&2
+         return 1; }
+  printf '%s\n' "$given"
+}

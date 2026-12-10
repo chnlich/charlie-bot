@@ -86,7 +86,7 @@ fn new_case() -> Case {
   let cargo_log = sandbox.root().join("cargo.log");
   let builds = sandbox.root().join("builds");
   let seed = sandbox.dir("seed");
-  fs::write(seed.join("manifest.json"), "{}\n").expect("the seed manifest");
+  fs::write(seed.join("manifest.json"), "{\"session_count\": 110}\n").expect("the seed manifest");
   let systemd_log = sandbox.root().join("systemd-run.log");
   Case { sandbox, driver, library, out, run_dir, cargo_log, builds, seed, systemd_log }
 }
@@ -324,6 +324,11 @@ fn bench_tree(case: &Case, serve_verb: bool) -> (PathBuf, String) {
 /// The run is a measuring run, so it takes the host's run lock and bench lock: it waits behind a run on the host and
 /// never runs beside one.
 fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
+  run_bench_with(case, tree, before_commit, &[])
+}
+
+/// run_bench with `extra` appended to run.sh's arguments.
+fn run_bench_with(case: &Case, tree: &Path, before_commit: &str, extra: &[&str]) -> Run {
   let mut env = env_for(case, None);
   env.remove("BENCH_LOCK_FILE");
   env.insert("POOR_NETWORK_CHROME".to_string(), case.sandbox.bin().join("chrome").display().to_string());
@@ -340,7 +345,8 @@ fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
     .arg("--before-rev")
     .arg(before_commit)
     .arg("--seed-home")
-    .arg(&case.seed);
+    .arg(&case.seed)
+    .args(extra);
   harness::run(&mut command)
 }
 
@@ -371,4 +377,197 @@ fn a_before_side_the_serve_check_accepts_starts_its_trial() {
   assert!(run.stderr.contains("wrote no JSON"), "the side wrote no JSON: {}", run.describe());
   let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
   assert!(started.contains("--serve"), "the trial serves the before side: {started}");
+}
+
+/// Runs run.sh with `args` from the repository. The refusals these cases test come before the run takes its lock, so no
+/// case starts a run or a build.
+fn run_sh_refusal(case: &Case, args: &[String]) -> Run {
+  let mut command = harness::command("bash", &env_for(case, None));
+  command.arg(harness::repo_root().join("dev/poor-network/run.sh")).args(args);
+  harness::run(&mut command)
+}
+
+/// The arguments of a before-side run that names the case's out and build directories, with `extra` appended.
+fn refusal_args(case: &Case, extra: &[&str]) -> Vec<String> {
+  let mut args: Vec<String> = ["--side", "before", "--out-dir"].map(String::from).to_vec();
+  args.push(case.out.display().to_string());
+  args.extend(["--build-dir".to_string(), case.builds.display().to_string()]);
+  args.extend(extra.iter().map(|arg| arg.to_string()));
+  args
+}
+
+/// Writes an executable file, as a build leaves a server binary or its CLI.
+fn write_executable(path: &Path, text: &str) {
+  use std::os::unix::fs::PermissionsExt;
+  fs::write(path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+  fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the executable bit");
+}
+
+/// The directory of a prebuilt side: its server binary, with the charliebot and mock-home that the build leaves beside
+/// it. Returns the server binary.
+fn prebuilt_side(case: &Case) -> PathBuf {
+  let dir = case.sandbox.dir("prebuilt");
+  let binary = dir.join("charliebot-server");
+  write_executable(&binary, "#!/bin/sh\nexit 0\n");
+  write_executable(&dir.join("charliebot"), &cli_fixture(true));
+  write_executable(&dir.join("mock-home"), MOCK_HOME);
+  binary
+}
+
+/// A --server-binary that is executable but cannot be read stops its side: side_server_binary names the file and returns
+/// 1, and no record is written for the side.
+#[test]
+fn a_server_binary_that_cannot_be_read_stops_its_side_and_writes_no_record() {
+  use std::os::unix::fs::PermissionsExt;
+  let case = new_case();
+  let unreadable = case.sandbox.root().join("unreadable-server");
+  write_executable(&unreadable, "#!/bin/sh\nexit 0\n");
+  fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o111)).expect("the write-and-execute mode");
+  let source = case.sandbox.root().join("source-before");
+  let root = case.sandbox.root().join("builds");
+  let run = call(
+    &case,
+    None,
+    "side_server_binary",
+    &[
+      "before",
+      &source.display().to_string(),
+      BEFORE_COMMIT,
+      &root.display().to_string(),
+      &case.run_dir.display().to_string(),
+      &unreadable.display().to_string(),
+    ],
+  );
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("cannot be read for its sha256"), "{}", run.describe());
+  assert!(!case.run_dir.join("server-before.txt").exists(), "a record was written for an unreadable binary");
+}
+
+/// A --server-binary that is missing, or present but not executable, stops the run before it starts: run.sh exits 2 and
+/// names the file, and no cargo runs.
+#[test]
+fn a_server_binary_that_is_missing_or_not_executable_stops_the_run() {
+  let case = new_case();
+  let missing = case.sandbox.root().join("no-such-server");
+  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &missing.display().to_string()]));
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("is not an executable file"), "{}", run.describe());
+
+  let plain = case.sandbox.root().join("plain-server");
+  fs::write(&plain, "not run\n").expect("the plain file");
+  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &plain.display().to_string()]));
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("is not an executable file"), "{}", run.describe());
+  assert!(!case.cargo_log.exists(), "cargo ran for a refused server binary");
+}
+
+/// A --server-binary with no charliebot beside it stops the run before it starts: the serve check runs that CLI, so
+/// run.sh exits 2 and names the CLI, and no cargo runs.
+#[test]
+fn a_server_binary_without_a_charliebot_beside_it_stops_the_run() {
+  let case = new_case();
+  let lonely = case.sandbox.dir("lonely");
+  let binary = lonely.join("charliebot-server");
+  write_executable(&binary, "#!/bin/sh\nexit 0\n");
+  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &binary.display().to_string()]));
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("has no executable charliebot beside it"), "{}", run.describe());
+  assert!(!case.cargo_log.exists(), "cargo ran for a server binary with no CLI beside it");
+}
+
+/// --server-binary names one side's server, so --side both is refused before a run starts.
+#[test]
+fn a_server_binary_with_side_both_is_refused_before_a_run_starts() {
+  let case = new_case();
+  let binary = case.sandbox.bin().join("cargo");
+  let mut args = refusal_args(&case, &["--server-binary", &binary.display().to_string()]);
+  args[1] = "both".to_string();
+  let run = run_sh_refusal(&case, &args);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("names the server of one side"), "{}", run.describe());
+  assert!(!case.cargo_log.exists(), "cargo ran for a refused side");
+}
+
+/// --only-row takes the place of --scenarios and --open-conditions, so either one with it is refused before a run starts.
+#[test]
+fn only_row_with_scenarios_or_open_conditions_is_refused_before_a_run_starts() {
+  let case = new_case();
+  for extra in [["--scenarios", "background"], ["--open-conditions", "link"]] {
+    let mut with_row = vec!["--only-row", "background"];
+    with_row.extend(extra);
+    let run = run_sh_refusal(&case, &refusal_args(&case, &with_row));
+    assert_eq!(run.code, 2, "{}", run.describe());
+    assert!(run.stderr.contains("drop --scenarios and --open-conditions"), "{}", run.describe());
+  }
+  assert!(!case.cargo_log.exists(), "cargo ran for a refused row");
+}
+
+/// An unknown --only-row exits 2 and the message lists the row names. run.sh asks row-names.mjs, which loads the bench's
+/// modules, so the case runs only as an integration test.
+#[test]
+#[ignore = "integration"]
+fn an_unknown_only_row_exits_two_and_names_the_rows() {
+  let case = new_case();
+  let run = run_sh_refusal(&case, &refusal_args(&case, &["--only-row", "backgrond"]));
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("unknown --only-row backgrond"), "{}", run.describe());
+  assert!(run.stderr.contains("background, held"), "{}", run.describe());
+  assert!(run.stderr.contains("open:link"), "{}", run.describe());
+}
+
+/// A before side named with --server-binary skips its build: no cargo target of a side is written, the side's record
+/// names the binary's path and its sha256, and the trial serves that binary. The stand-in systemd-run starts no trial,
+/// so the run ends where any side that writes no JSON ends. Runs run.sh with real git, so it runs only as an integration
+/// test.
+#[test]
+#[ignore = "integration"]
+fn a_server_binary_skips_the_side_build_and_its_record_names_its_sha256() {
+  let case = new_case();
+  let (tree, commit) = bench_tree(&case, true);
+  let binary = prebuilt_side(&case);
+  let run = run_bench_with(&case, &tree, &commit, &["--server-binary", &binary.display().to_string()]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("wrote no JSON"), "{}", run.describe());
+
+  let binary = canonical(&binary);
+  let bytes = fs::read(&binary).expect("the prebuilt binary");
+  // run.sh starts its own run directory, named by its run id, so the record is found by name under the out directory.
+  let record_path = fs::read_dir(&case.out)
+    .expect("the out directory")
+    .map(|entry| entry.expect("a directory entry").path().join("server-before.txt"))
+    .find(|path| path.is_file())
+    .expect("the before side's record");
+  let record = fs::read_to_string(record_path).expect("the side's record");
+  let expected = format!("commit {commit}\nbinary {}\nsha256 {:x}\n", binary.display(), Sha256::digest(&bytes));
+  assert_eq!(record, expected, "the record of the before side");
+
+  let lines = cargo_lines(&case);
+  assert!(
+    lines.iter().all(|line| !line.contains("poor-network-before") && !line.contains("poor-network-after")),
+    "a side was built: {lines:?}"
+  );
+  let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
+  assert!(started.contains(&binary.display().to_string()), "the trial serves the prebuilt binary: {started}");
+}
+
+/// --only-row open:link runs the open scenario with its one condition, and --only-row background runs the background
+/// scenario, with the default open conditions. The stand-in systemd-run starts no trial, so the run ends where any side
+/// that writes no JSON ends. Runs run.sh with real git, so it runs only as an integration test.
+#[test]
+#[ignore = "integration"]
+fn an_only_row_runs_only_its_scenario_and_open_condition() {
+  let case = new_case();
+  let (tree, commit) = bench_tree(&case, true);
+  let run = run_bench_with(&case, &tree, &commit, &["--only-row", "open:link"]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
+  assert!(started.contains("--scenarios open --open-conditions link --lock-wait"), "{started}");
+  assert!(!started.contains("--scenarios background"), "the open row ran another scenario: {started}");
+
+  let case = new_case();
+  let (tree, commit) = bench_tree(&case, true);
+  let run = run_bench_with(&case, &tree, &commit, &["--only-row", "background"]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
+  assert!(started.contains("--scenarios background --open-conditions"), "{started}");
 }

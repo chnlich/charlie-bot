@@ -45,6 +45,14 @@
 #                  --out-dir, so the run directory holds no build tree. Inside an improve round the default is the
 #                  round's pinned target cache; any other run must name DIR, and without it the run exits 2 before
 #                  it starts.
+# --server-binary FILE  the side that --side before or --side after names runs FILE, an executable server binary, and
+#                  skips its build. FILE's directory holds the charliebot and mock-home of that build, which the trial
+#                  checks. The caller builds FILE from the side's commit; the run records that commit and FILE's sha256
+#                  in server-<side>.txt and does not check the build. With --side both the run exits 2: one FILE cannot
+#                  be both sides' build.
+# --only-row NAME  runs and reports only the row NAME: a scenario as --scenarios names it, or an open cell as
+#                  open:<condition> (row-names.mjs lists them). It takes the place of --scenarios and --open-conditions,
+#                  and the run exits 2 when it is given with either.
 #
 # A run holds the host's run lock from its start to its end (lock.sh), so its builds, trial servers and steps run
 # with no other poor-network run on the host. Within a run, the bench holds the bench lock one step at a time
@@ -113,6 +121,10 @@ lock_wait=$BENCH_LOCK_WAIT_SECONDS
 open_rate_args=()
 seed_home=
 build_dir=
+server_binary=
+only_row=
+scenarios_given=0
+open_conditions_given=0
 # The arguments as the caller gave them, and the caller's directory: a run that takes the run lock runs this script
 # again with them from that directory, before the parse below shifts the arguments away.
 invocation_args=("$@")
@@ -146,13 +158,15 @@ while (($#)); do
     --change-patch) change_patch=${2:?--change-patch needs a value}; shift 2 ;;
     --change-files) change_files=${2:?--change-files needs a value}; shift 2 ;;
     --repetitions) repetitions=${2:?--repetitions needs a value}; shift 2 ;;
-    --scenarios) scenarios=${2:?--scenarios needs a value}; shift 2 ;;
-    --open-conditions) open_conditions=${2:?--open-conditions needs a value}; shift 2 ;;
+    --scenarios) scenarios=${2:?--scenarios needs a value}; scenarios_given=1; shift 2 ;;
+    --open-conditions) open_conditions=${2:?--open-conditions needs a value}; open_conditions_given=1; shift 2 ;;
     --open-cpu-rate) open_rate_args=(--open-cpu-rate "${2:?--open-cpu-rate needs a value}"); shift 2 ;;
     --assets-dir) assets_dir=${2:?--assets-dir needs a value}; shift 2 ;;
     --lock-wait) lock_wait=${2:?--lock-wait needs a value}; shift 2 ;;
     --seed-home) seed_home=${2:?--seed-home needs a value}; shift 2 ;;
     --build-dir) build_dir=${2:?--build-dir needs a value}; shift 2 ;;
+    --server-binary) server_binary=${2:?--server-binary needs a value}; shift 2 ;;
+    --only-row) only_row=${2:?--only-row needs a value}; shift 2 ;;
     --detach) detach=1; shift ;;
     --seed-only) seed_only=1; shift ;;
     --scenario-repetitions) scenario_repetitions=${2:?--scenario-repetitions needs a value}; shift 2 ;;
@@ -170,6 +184,22 @@ esac
 [[ -n $out_dir ]] || die 2 "--out-dir is required: the run's files go there, outside the tree"
 [[ $repetitions =~ ^[1-9][0-9]*$ ]] || die 2 "--repetitions must be a positive integer, got $repetitions"
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || die 2 "--lock-wait must be a positive number of seconds, got $lock_wait"
+if [[ -n $server_binary ]]; then
+  [[ $side != both ]] \
+    || die 2 "--server-binary names the server of one side: pass --side before or --side after, not both"
+  [[ -f $server_binary && -x $server_binary ]] || die 2 "--server-binary $server_binary is not an executable file"
+  server_binary=$(realpath -- "$server_binary")
+  [[ -x $(dirname -- "$server_binary")/charliebot ]] \
+    || die 2 "--server-binary $server_binary has no executable charliebot beside it: the serve check runs that CLI"
+fi
+if [[ -n $only_row ]]; then
+  ((scenarios_given == 0 && open_conditions_given == 0)) \
+    || die 2 "--only-row names the scenario and open condition itself: drop --scenarios and --open-conditions"
+  row_selection=$(node "$BENCH_DIR/row-names.mjs" "$only_row") || exit $?
+  scenarios=$(node -p "JSON.parse(process.argv[1]).scenarios" "$row_selection")
+  row_conditions=$(node -p "JSON.parse(process.argv[1]).openConditions ?? ''" "$row_selection")
+  [[ -z $row_conditions ]] || open_conditions=$row_conditions
+fi
 mode_args=()
 if ((seed_only)); then
   mode_args=(--mode seed)
@@ -235,6 +265,7 @@ if ((detach)); then
   [[ -n $change_files ]] && forwarded+=(--change-files "$change_files")
   [[ -n $assets_dir ]] && forwarded+=(--assets-dir "$assets_dir")
   [[ -n $seed_home ]] && forwarded+=(--seed-home "$seed_home")
+  [[ -n $server_binary ]] && forwarded+=(--server-binary "$server_binary")
   if ((seed_only)); then
     forwarded+=(--seed-only)
   fi
@@ -491,16 +522,16 @@ plan_stored_rows() {
     --root "$store_root" --loadsafe "$load_safe_file" --stale "$1"
 }
 
-# The mock home holds the view's rows that the bench's own sessions do not: VIEW.rows less BENCH_SESSIONS, each one a
-# session of the mock's active corpus, with a task spec sized to the live view's rows (the view shape). The trial binds
-# the default cron tasks to one of those sessions, so they add no row. The mock binary is the tree's own.
+# The default mock home holds DEFAULT_HOME_SESSIONS sessions: the view's rows that the bench's own sessions do not, each
+# one a session of the mock's active corpus, with a task spec sized to the live view's rows (the view shape). The trial
+# binds the default cron tasks to one of those sessions, so they add no row. The mock binary is the tree's own.
 (cd "$tree/rust" && cargo build --release --locked -p charliebot-mock-home)
 mock_bin="$tree/rust/target/release/mock-home"
 [[ -x $mock_bin ]] || die 1 "the build did not produce mock-home"
 mock_version=$("$mock_bin" version)
 mock_sessions=$(node -e '
   import(process.argv[1]).then((profile) => {
-    process.stdout.write(String(profile.VIEW.rows - profile.BENCH_SESSIONS));
+    process.stdout.write(String(profile.DEFAULT_HOME_SESSIONS));
   });
 ' "file://$BENCH_DIR/profile.mjs")
 # A run that names the search scenario takes the search home instead: the view home's sessions plus the search view's
@@ -544,6 +575,10 @@ printf '%s  %s\n' "$seed_hash" "$mock_home" > "$run_dir/seed.sha256"
 manifest_hash=$(sha256sum "$mock_home/manifest.json" | cut -d' ' -f1)
 printf '%s  %s\n' "$manifest_hash" "$mock_home/manifest.json" > "$run_dir/seed-manifest.sha256"
 echo "poor-network: seed $mock_home content sha256 $seed_hash"
+# The view the seed declares: its manifest's session count and the bench's own sessions. A manifest with no count stops
+# the run here, and the bench checks the served view against this count.
+view_rows=$(node "$BENCH_DIR/view-home.mjs" "$mock_home") || exit $?
+echo "poor-network: seed $mock_home declares a view of $view_rows rows"
 
 # stage_side_seed SIDE: copies the home into the side's scratch directory, checks the copy's content hash against the
 # run's, and writes <run dir>/SIDE-seed.sha256 naming the scratch directory. It sets side_seed_home to the copy. The
@@ -708,7 +743,7 @@ measure_before() {
   git -C "$before_clone" archive "$before_commit" | tar -x -C "$before_src"
   echo "poor-network: before commit $before_commit from $before_clone"
   name_trial_commit "$before_commit" "$before_clone"
-  before_bin=$(build_side_server "$before_src" before "$before_commit" "$build_root" "$run_dir")
+  before_bin=$(side_server_binary before "$before_src" "$before_commit" "$build_root" "$run_dir" "$server_binary")
   # The trial refuses a side whose CLI lacks serve-on-free-port, which a commit older than 2ee8aab9ca lacks. The same
   # check runs here, before the trial starts, so the refusal exits 2 and names the commit.
   if ! serve_refusal=$(side_cli_check "$(dirname "$before_bin")/charliebot" "$before_bin"); then
@@ -774,7 +809,9 @@ fi
 if [[ $mode == stored ]]; then
   prepare_after_src "$before_rev_resolved"
 fi
-after_bin=$(build_side_server "$after_src" after "$after_commit" "$build_root" "$run_dir")
+if [[ $side != before ]]; then
+  after_bin=$(side_server_binary after "$after_src" "$after_commit" "$build_root" "$run_dir" "$server_binary")
+fi
 
 
 # Shares the open CPU rate that the before side derived: the after side runs its open cells at that rate, so the two

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 
 import { BACKGROUND_ROWS_DEFINITION } from './background-definition.mjs';
-import { LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
+import { LINK, LIVE_READBACK, TARGETS } from './profile.mjs';
 import { TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
@@ -477,7 +477,8 @@ export function formatSide(side) {
   }
   if (side.view) {
     lines.push(
-      `view: ${side.view.rows} rows, raw median row ${side.view.rawRowMedianBytes} B (live view: ${VIEW.rows} rows, ${VIEW.rawRowMedianBytes} B)`,
+      `view: ${side.view.rows} rows (the seed home declares ${side.view.declaredRows}), raw median row ` +
+        `${side.view.rawRowMedianBytes} B (live view: ${side.view.live.rawRowMedianBytes} B)`,
     );
   }
   if (side.statusChurn) {

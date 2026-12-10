@@ -1754,13 +1754,15 @@ fn a_queued_record_never_overwrites_a_newer_calls_record() {
   ctx.session_dir = session.path().to_path_buf();
   write_landing_record(&ctx.session_dir, &queue_record(801, "newer-sha")).expect("the newer record is written");
   assert!(
-    !write_queued_record(&ctx, "queued-sha", &queue_record(801, "queued-sha")).expect("the stale write reads"),
+    !write_queued_record(&ctx.session_dir, "queued-sha", &queue_record(801, "queued-sha"))
+      .expect("the stale write reads"),
     "a stale command's record is not written"
   );
   let kept = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record exists");
   assert_eq!(kept.sha, "newer-sha", "the newer call's record stays");
   assert!(
-    write_queued_record(&ctx, "newer-sha", &queue_record(801, "newer-sha")).expect("the current write reads"),
+    write_queued_record(&ctx.session_dir, "newer-sha", &queue_record(801, "newer-sha"))
+      .expect("the current write reads"),
     "the current command's record is written"
   );
 }

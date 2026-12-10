@@ -16,11 +16,10 @@ use anyhow::Context as _;
 use super::ci_gate::{self, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, WorkflowJobs, elapsed_secs, is_green};
 use super::junit::{self, TestId};
 use super::record::{
-  LandingRecord, NewFailure, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
-  STATE_LANDING_ERROR, STATE_WAITING,
+  LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
+  STATE_LANDING_ERROR, STATE_WAITING, read_landing_record, write_queued_record,
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
-use super::{QueueEnd, read_landing_record, write_queued_record};
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue::{self, Cadence};
@@ -210,7 +209,7 @@ pub(crate) fn end_after_write(
   let cause = format!("{error:#}");
   tracing::error!(target: "charliebot_tasks", sha = %queued, cause = %cause, "land_observation_ended_unobserved");
   let record = errored(record, error);
-  if !write_queued_record(ctx, queued, &record)? {
+  if !write_queued_record(&ctx.session_dir, queued, &record)? {
     return Ok(QueueEnd::Superseded);
   }
   Ok(QueueEnd::Record(Box::new(record)))

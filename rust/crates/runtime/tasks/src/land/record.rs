@@ -1,6 +1,9 @@
 //! The landing record that `land` prints and the task session's `landing.json` holds, and the states it can take.
 //! A leaf of the landing modules: `land` and its CI verdict module both name these types.
 
+use std::path::Path;
+
+use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
 use super::ci_gate::CheckRow;
@@ -64,4 +67,52 @@ pub struct LandingRecord {
   /// The cause of a `landing-error` record, as the landing names it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
+}
+
+/// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
+pub const LANDING_FILE_NAME: &str = "landing.json";
+
+/// How a queued landing ended: its record, or no record because a newer landing call of the task owns the landing.
+pub enum QueueEnd {
+  Record(Box<LandingRecord>),
+  Superseded,
+}
+
+/// Read the task session directory's `landing.json`. A malformed record is an error, never a
+/// silently fresh landing.
+pub fn read_landing_record(session_dir: &Path) -> anyhow::Result<Option<LandingRecord>> {
+  let path = session_dir.join(LANDING_FILE_NAME);
+  let text = match std::fs::read_to_string(&path) {
+    Ok(text) => text,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(error) => return Err(anyhow::anyhow!("{}: {error}", path.display())),
+  };
+  serde_json::from_str(&text).map(Some).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+}
+
+/// Writes the landing record whole: a queued command reads it while `land` may write it, so the text is staged under a
+/// fresh name and renamed over the record in one step.
+pub(crate) fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
+  let path = session_dir.join(LANDING_FILE_NAME);
+  let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
+  fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+}
+
+/// Whether a newer `land` call of the task replaced the landing that `queued` serves. `land` writes the session's
+/// landing record for each head before it arms that head's command, so the record names the current head. The check
+/// reads the record and never the session's worktree, which may hold any checkout or commit.
+pub(super) fn superseded(session_dir: &Path, queued: &str) -> anyhow::Result<bool> {
+  let record = read_landing_record(session_dir)?
+    .ok_or_else(|| anyhow::anyhow!("{} holds no landing record", session_dir.display()))?;
+  Ok(record.sha != queued)
+}
+
+/// Writes `record`, a state of the queued landing of `queued`, only while the session's record still names `queued`, so
+/// a command that a newer call superseded never overwrites that call's record. Returns whether the record was written.
+pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &LandingRecord) -> anyhow::Result<bool> {
+  if superseded(session_dir, queued)? {
+    return Ok(false);
+  }
+  write_landing_record(session_dir, record)?;
+  Ok(true)
 }

@@ -55,7 +55,6 @@ use std::time::Duration;
 use anyhow::Context as _;
 use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
 use charliebot_backend_check::{Vocabulary, gate};
-use charliebot_core::fsutil;
 use charliebot_core::git::{REMOTE_NAME, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
@@ -86,10 +85,13 @@ mod squash;
 mod status_post;
 mod write_credential;
 pub use ci_gate::CheckRow;
+pub(crate) use record::write_landing_record;
 pub use record::{
-  LandingRecord, NewFailure, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
-  STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING,
+  LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
+  STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
+  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, read_landing_record,
 };
+use record::{superseded, write_queued_record};
 pub use shared::LandOptions;
 pub(crate) use shared::TaskLanding;
 use shared::{
@@ -97,9 +99,6 @@ use shared::{
   resolve_pr_text, workflow_files_at,
 };
 use write_credential::StatusRoute;
-
-/// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
-pub const LANDING_FILE_NAME: &str = "landing.json";
 
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
 const MAX_LANDING_ROUNDS: usize = 5;
@@ -871,12 +870,6 @@ impl LandRemote for GitHub {
   }
 }
 
-/// How a queued landing ended: its record, or no record because a newer landing call of the task owns the landing.
-pub enum QueueEnd {
-  Record(Box<LandingRecord>),
-  Superseded,
-}
-
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
 /// rebases, pushes the task branch, and writes `main` in one atomic push that also releases the turn and the entry.
 /// Then it observes the CI of the written commit and records the verdict. The caller check runs first.
@@ -973,7 +966,7 @@ async fn queued_landing_in<R: LandRemote>(
   let mut claim = land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?;
   let mut waiting = stopped_record(&lane, &round, STATE_WAITING);
   waiting.queue_ref = Some(claim.holder.clone());
-  match write_queued_record(ctx, start_sha, &waiting) {
+  match write_queued_record(&ctx.session_dir, start_sha, &waiting) {
     Ok(true) => {}
     Ok(false) => {
       claim.release().await?;
@@ -985,7 +978,7 @@ async fn queued_landing_in<R: LandRemote>(
     }
   }
   loop {
-    match superseded(ctx, start_sha) {
+    match superseded(&ctx.session_dir, start_sha) {
       Ok(false) => {}
       Ok(true) => {
         claim.release().await?;
@@ -1002,7 +995,7 @@ async fn queued_landing_in<R: LandRemote>(
       Err(error) => {
         // A newer landing call may have replaced the entry between the record check and the heartbeat.
         let released = claim.release().await;
-        if superseded(ctx, start_sha)? {
+        if superseded(&ctx.session_dir, start_sha)? {
           return Ok(QueueEnd::Superseded);
         }
         released?;
@@ -1056,7 +1049,7 @@ async fn hold_and_publish<R: LandRemote>(
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
   let site = ctx.queue_site();
   for _ in 0..MAX_LANDING_ROUNDS {
-    if superseded(ctx, lane.queued)? {
+    if superseded(&ctx.session_dir, lane.queued)? {
       claim.release().await?;
       return Ok(QueueEnd::Superseded);
     }
@@ -1069,7 +1062,7 @@ async fn hold_and_publish<R: LandRemote>(
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
         let record = stopped_record(lane, round, STATE_REBASE_CONFLICT);
-        if !write_queued_record(ctx, lane.queued, &record)? {
+        if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
           return Ok(QueueEnd::Superseded);
         }
         return Ok(QueueEnd::Record(Box::new(record)));
@@ -1100,7 +1093,7 @@ async fn hold_and_publish<R: LandRemote>(
     if let Err(error) = post_merge::check_before_write(ctx, &round.sha, lane.gated).await {
       claim.release().await?;
       let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
-      if !write_queued_record(ctx, lane.queued, &record)? {
+      if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
         return Ok(QueueEnd::Superseded);
       }
       return Ok(QueueEnd::Record(Box::new(record)));
@@ -1129,7 +1122,7 @@ async fn hold_and_publish<R: LandRemote>(
         if push_rejection_kind(&err) == PushRejection::RepositoryRules {
           claim.release().await?;
           let record = stopped_record(lane, round, STATE_PR_MERGE_REQUIRED);
-          if !write_queued_record(ctx, lane.queued, &record)? {
+          if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
             return Ok(QueueEnd::Superseded);
           }
           return Ok(QueueEnd::Record(Box::new(record)));
@@ -1168,13 +1161,13 @@ async fn settle_written<R: LandRemote>(
     ..stopped_record(lane, round, STATE_WAITING)
   };
   let record = if lane.gated {
-    write_queued_record(ctx, lane.queued, &written)?;
+    write_queued_record(&ctx.session_dir, lane.queued, &written)?;
     post_merge::observe_or_error(remote, ctx, written, lane.cadence).await
   } else {
     LandingRecord { state: STATE_LANDED_NO_CI.to_string(), ..written }
   };
   // main holds the commit whether or not a newer call replaced the record, which that call keeps.
-  if !write_queued_record(ctx, lane.queued, &record)? {
+  if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
     tracing::info!(
       target: "charliebot_tasks",
       sha = %record.sha,
@@ -1201,7 +1194,7 @@ async fn keep_turn_alive(
     return Ok(None);
   };
   claim.release().await?;
-  if superseded(lane.ctx, lane.queued)? {
+  if superseded(&lane.ctx.session_dir, lane.queued)? {
     tracing::info!(
       target: "charliebot_tasks",
       holder = %claim.holder,
@@ -1211,25 +1204,6 @@ async fn keep_turn_alive(
     return Ok(Some(QueueEnd::Superseded));
   }
   anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)
-}
-
-/// Whether a newer `land` call of the task replaced the landing that `queued` serves. `land` writes the session's
-/// landing record for each head before it arms that head's command, so the record names the current head. The check
-/// reads the record and never the session's worktree, which may hold any checkout or commit.
-fn superseded(ctx: &TaskLanding, queued: &str) -> anyhow::Result<bool> {
-  let record = read_landing_record(&ctx.session_dir)?
-    .ok_or_else(|| anyhow::anyhow!("{} holds no landing record", ctx.session_dir.display()))?;
-  Ok(record.sha != queued)
-}
-
-/// Writes `record`, a state of the queued landing of `queued`, only while the session's record still names `queued`, so
-/// a command that a newer call superseded never overwrites that call's record. Returns whether the record was written.
-fn write_queued_record(ctx: &TaskLanding, queued: &str, record: &LandingRecord) -> anyhow::Result<bool> {
-  if superseded(ctx, queued)? {
-    return Ok(false);
-  }
-  write_landing_record(&ctx.session_dir, record)?;
-  Ok(true)
 }
 
 /// The sha that `refs/heads/<published>` holds on origin.
@@ -1451,26 +1425,6 @@ fn carried_pushed_at(prev: Option<&LandingRecord>, sha: &str, now: &str) -> Opti
 
 pub(crate) fn now_rfc3339() -> String {
   OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
-}
-
-/// Read the task session directory's `landing.json`. A malformed record is an error, never a
-/// silently fresh landing.
-pub fn read_landing_record(session_dir: &Path) -> anyhow::Result<Option<LandingRecord>> {
-  let path = session_dir.join(LANDING_FILE_NAME);
-  let text = match std::fs::read_to_string(&path) {
-    Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(anyhow::anyhow!("{}: {error}", path.display())),
-  };
-  serde_json::from_str(&text).map(Some).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
-}
-
-/// Writes the landing record whole: a queued command reads it while `land` may write it, so the text is staged under a
-/// fresh name and renamed over the record in one step.
-pub(crate) fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
-  let path = session_dir.join(LANDING_FILE_NAME);
-  let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
-  fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
 }
 
 async fn resolve_draft_pr_text(

@@ -2,7 +2,7 @@
 //! keys the branch memo, and the `.gitattributes` signature that keys the manifest memo.
 
 use std::fs::Metadata;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ pub(crate) type Signature = Vec<(String, FileStamp)>;
 pub(crate) fn attributes_signature(repo: &Path) -> io::Result<Option<FileStamp>> {
   match std::fs::metadata(repo.join(".gitattributes")) {
     Ok(metadata) => Ok(Some(stamp(&metadata))),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error),
   }
 }
@@ -62,7 +62,7 @@ fn git_dirs(repo: &Path) -> io::Result<(PathBuf, PathBuf)> {
     let line = text.trim();
     let Some(target) = line.strip_prefix("gitdir:") else {
       return Err(io::Error::new(
-        io::ErrorKind::InvalidData,
+        ErrorKind::InvalidData,
         format!("unreadable .git file: {}", paths::display(&dot_git)),
       ));
     };
@@ -73,7 +73,7 @@ fn git_dirs(repo: &Path) -> io::Result<(PathBuf, PathBuf)> {
   };
   let rel = match std::fs::read_to_string(git_dir.join("commondir")) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+    Err(error) if error.kind() == ErrorKind::InvalidData => return Err(error),
     Err(_) => return Ok((git_dir.clone(), git_dir)),
   };
   let rel = PathBuf::from(rel.trim());

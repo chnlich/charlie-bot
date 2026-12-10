@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -17,7 +18,7 @@ pub(crate) fn archive_worktree(worktree: &Path, archive_path: &Path, untracked: 
   // The archive holds the worktree's uncommitted content, so it stays owner-only.
   fsutil::atomic_build_mode(archive_path, 0o600, |temporary| {
     let mut file =
-      fs::File::create(temporary).with_context(|| format!("creating temporary archive in {}", parent.display()))?;
+      File::create(temporary).with_context(|| format!("creating temporary archive in {}", parent.display()))?;
     let mut builder = Builder::new(&mut file);
     let mut patch_header = Header::new_gnu();
     patch_header.set_entry_type(EntryType::Regular);
@@ -49,10 +50,10 @@ pub(crate) fn archive_worktree(worktree: &Path, archive_path: &Path, untracked: 
 
 /// One untracked path into the archive. A link that still resolves archives its target's content. A link whose target
 /// is gone is written as a link entry, so the archive keeps the tree's shape. Any other read failure fails the archive.
-fn append_untracked(builder: &mut Builder<&mut fs::File>, path: &Path, archive_name: &Path) -> Result<()> {
+fn append_untracked(builder: &mut Builder<&mut File>, path: &Path, archive_name: &Path) -> Result<()> {
   match fs::metadata(path) {
     Ok(_) => builder.append_path_with_name(path, archive_name)?,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       let link = fs::symlink_metadata(path)?;
       if !link.file_type().is_symlink() {
         return Err(error.into());

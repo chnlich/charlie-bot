@@ -47,7 +47,8 @@ const WAIT_CAP_MS = 400;
 // in flight is aborted when the page reports a request start, and runs again once the page has been quiet for
 // PAGE_QUIET_MS after its last request's end. No cap ends that wait: nothing in the page waits for an install, so a
 // request that stays in flight through a long blackout holds the install for as long as it lasts, and an install
-// started inside the blackout would otherwise compete with the page's own requests at the restore.
+// started inside the blackout would otherwise compete with the page's own requests at the restore. A request whose
+// client has gone ends at the gate's check (endRequestsOfGoneClients), since its client cannot send the end.
 const ENABLE_PAGE_PRIORITY = true;
 const PAGE_QUIET_MS = 1000;
 
@@ -434,14 +435,15 @@ async function dropCopies() {
 // The worker does not see the page's requests the user waits on, so the page reports each start and each end
 // (offline-shell.js). The installs in flight are the shell's and the on-demand files' network fetches.
 
-// The reported requests in flight, and the installs in flight (see installFetch).
-const pageRequests = new Set();
+// The reported requests in flight, each with the id of the client that started it, and the installs in flight (see
+// installFetch).
+const pageRequests = new Map();
 let quietTimer = null;
 let quietWaiters = [];
 const installs = new Set();
 
-function pageRequestStarted(id) {
-  pageRequests.add(id);
+function pageRequestStarted(id, clientId) {
+  pageRequests.set(id, clientId);
   clearTimeout(quietTimer);
   quietTimer = null;
   for (const install of installs) install.controller.abort();
@@ -461,9 +463,20 @@ function pageIsQuiet() {
   return pageRequests.size === 0 && quietTimer === null;
 }
 
-// Resolves once no reported request is in flight and the page has been quiet for PAGE_QUIET_MS.
-function pageQuiet() {
-  if (pageIsQuiet()) return Promise.resolve();
+// Ends each reported request whose client has gone. A gone client cannot send the request's end, so the request ends
+// at this check and the quiet gap runs from it, as from any end. The requests of the clients still present stay.
+async function endRequestsOfGoneClients() {
+  for (const [id, clientId] of pageRequests) {
+    const client = await self.clients.get(clientId);
+    if (client === undefined) pageRequestEnded(id);
+  }
+}
+
+// Resolves once no reported request is in flight and the page has been quiet for PAGE_QUIET_MS. The check of
+// endRequestsOfGoneClients runs first, so a request whose client has gone does not hold the gate.
+async function pageQuiet() {
+  await endRequestsOfGoneClients();
+  if (pageIsQuiet()) return;
   return new Promise((resolve) => quietWaiters.push(resolve));
 }
 
@@ -649,7 +662,8 @@ self.addEventListener('message', (event) => {
         (refreshed) => replyTo(event, {refreshed}),
         (error) => replyTo(event, {error: String(error)})));
   } else if (data.type === 'page-request-start') {
-    pageRequestStarted(data.id);
+    // The start carries no client id: the client that posted it is event.source.
+    pageRequestStarted(data.id, event.source.id);
   } else if (data.type === 'page-request-end') {
     pageRequestEnded(data.id);
   } else if (data.type === 'drop-copies') {

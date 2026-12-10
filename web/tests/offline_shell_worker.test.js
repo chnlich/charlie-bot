@@ -20,6 +20,8 @@ const BOOTSTRAP_URL = ORIGIN + '/api/sessions/' + SESSION + '/bootstrap';
 const LIST_URL = ORIGIN + '/api/sessions/?compact=1&screen=1&active=' + SESSION;
 
 const WAIT_CAP_MS = 400;
+// The client that posts a message unless the test names another; clients.get answers for each live client.
+const PAGE_CLIENT = 'client-page';
 // The copies sit in the data cache named for the copy format; the shell sits in the shell cache named for the release.
 const DATA_CACHE = 'last-state-data-1';
 const SHELL_CACHE = 'last-state-shell-v1';
@@ -92,13 +94,18 @@ function harness({version = 'v1', enabled = true, cacheStorage = makeCaches()} =
   const listeners = {};
   const cachesFake = cacheStorage;
   const state = {claimed: 0, unregistered: 0, preloadEnabled: 0, network: null, calls: []};
+  const liveClients = new Set([PAGE_CLIENT]);
   const self = {
     location: {origin: ORIGIN},
     addEventListener(type, handler) {
       (listeners[type] ||= []).push(handler);
     },
     skipWaiting: async () => {},
-    clients: {claim: async () => { state.claimed += 1; }},
+    clients: {
+      claim: async () => { state.claimed += 1; },
+      // As clients.get does, a client resolves while it is present and resolves to undefined once it has gone.
+      get: async (id) => (liveClients.has(id) ? {id} : undefined),
+    },
     registration: {
       unregister: async () => { state.unregistered += 1; },
       navigationPreload: {enable: async () => { state.preloadEnabled += 1; }},
@@ -118,9 +125,11 @@ function harness({version = 'v1', enabled = true, cacheStorage = makeCaches()} =
   return {
     state,
     caches: cachesFake,
+    liveClients,
     // Fires one event; returns its waitUntil promises and the response its respondWith answered with, if any.
     fire(type, props = {}) {
       const event = {
+        source: {id: PAGE_CLIENT},
         ...props,
         waits: [],
         responses: [],
@@ -1080,6 +1089,87 @@ test('a user request in flight past ten seconds holds the shell install until it
       await warming;
       assert.equal(channel.replies[0].stored, true);
       assert.equal(channel.replies[0].fetchHolds.count, 1, 'the one wait is counted');
+    });
+
+test('a page request whose client is gone never ends, and the shell install still runs once the page is quiet',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const fetches = heldShellFetches(h);
+      const closed = 'client-closed';
+      h.liveClients.add(closed);
+      h.fire('message', {data: {type: 'page-request-start', id: 'p1'}, source: {id: closed}});
+      h.liveClients.delete(closed);
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      assert.equal(fetches.length, 0, 'the shell waits: the request left by the gone client ends at the gate\'s check');
+      t.mock.timers.tick(PAGE_QUIET_MS - 1);
+      await flush();
+      assert.equal(fetches.length, 0, 'the shell waits out the quiet gap');
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(fetches.length, 1, 'the shell runs once the page has been quiet, with no end from the gone client');
+      fetches[0].finish();
+      await warming;
+      assert.equal(channel.replies[0].stored, true);
+      assert.equal(channel.replies[0].fetchHolds.count, 1, 'the one wait is counted');
+    });
+
+test('a page request from a client still present holds the shell install until its end and the quiet gap',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const fetches = heldShellFetches(h);
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      assert.equal(fetches.length, 1, 'the shell fetch starts on an idle page');
+
+      // Both requests come from the page, which is present: its client resolves at each check.
+      h.fire('message', {data: {type: 'page-request-start', id: 'p1'}});
+      h.fire('message', {data: {type: 'page-request-start', id: 'p2'}});
+      await flush();
+      h.fire('message', {data: {type: 'page-request-end', id: 'p1'}});
+      t.mock.timers.tick(15000);
+      await flush();
+      assert.equal(fetches.length, 1, 'p2 is still in flight, so the install stays held past the quiet gap');
+      h.fire('message', {data: {type: 'page-request-end', id: 'p2'}});
+      t.mock.timers.tick(PAGE_QUIET_MS - 1);
+      await flush();
+      assert.equal(fetches.length, 1, 'the install waits out the quiet gap');
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(fetches.length, 2, 'the install runs again once the page has been quiet');
+      fetches[1].finish();
+      await warming;
+      assert.equal(channel.replies[0].stored, true);
+    });
+
+test('a client that has gone ends only its own request: the in-flight request of a live client still holds the install',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const fetches = heldShellFetches(h);
+      const closed = 'client-closed';
+      h.liveClients.add(closed);
+      h.fire('message', {data: {type: 'page-request-start', id: 'gone'}, source: {id: closed}});
+      h.fire('message', {data: {type: 'page-request-start', id: 'live'}});
+      h.liveClients.delete(closed);
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      t.mock.timers.tick(15000);
+      await flush();
+      assert.equal(fetches.length, 0, 'the live client\'s request still in flight holds the install');
+
+      h.fire('message', {data: {type: 'page-request-end', id: 'live'}});
+      t.mock.timers.tick(PAGE_QUIET_MS);
+      await flush();
+      assert.equal(fetches.length, 1, 'once that request ends, the install runs: the gone client\'s id holds nothing');
+      fetches[0].finish();
+      await warming;
+      assert.equal(channel.replies[0].stored, true);
     });
 
 // A reload past the stored shell carries the reload parameter; the worker leaves that navigation to the network, so

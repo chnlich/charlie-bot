@@ -1011,6 +1011,10 @@ pub struct HostAuthConfig {
   /// The production hosts whose `sudo` requests must name a change ticket.
   #[serde(default)]
   pub sudo_production_hosts: Vec<String>,
+  /// The ssh aliases of hosts in Tailscale's check mode. A check of such a host never opens a connection: its row keeps
+  /// its last poll, and a check of a login on it reuses only an ssh master that is already open.
+  #[serde(default)]
+  pub tailscale_check_hosts: Vec<String>,
 }
 
 /// One profile's parsed `config.yaml`.

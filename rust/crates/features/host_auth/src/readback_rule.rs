@@ -9,6 +9,9 @@
 //! - R1: an `ssh`, `scp` or `sftp` call has `BatchMode` yes as OpenSSH reads it. The load check reads the command line
 //!   alone (`ssh -G -F none`); the gate reads the ssh configuration as well (`ssh -G`). OpenSSH keeps the first value of a
 //!   repeated option, and `ssh -G` only evaluates the options, so it connects nothing.
+//! - R1h: an `ssh` call to a host in `host_auth.tailscale_check_hosts` reuses an open master only: its `ControlMaster` is
+//!   off, its `ControlPath` names a socket, and its `ProxyCommand` is `false`, so a call with no master opens no
+//!   connection. A `scp` or `sftp` call that names such a host is refused.
 //! - R2: a `kubectl` call reads the read-only kubeconfig first in `KUBECONFIG`, and names no `--kubeconfig`.
 //! - R3: at load, a readback element that runs `rancher`, `kubelogin` or `kubectl-oidc_login` directly is refused.
 //! - R4: the login forms: `aws sso login`, `aws login`, `aws configure sso`, `gh auth login|refresh`,
@@ -41,6 +44,8 @@ pub const READBACK_KUBECONFIG: &str = "scripts/host-auth/readback_kube_users.yam
 pub struct RuleFacts {
   pub profile_home: PathBuf,
   pub logins: Vec<LoginFacts>,
+  /// The ssh aliases of the hosts in Tailscale's check mode: an ssh call to one of them may only reuse an open master.
+  pub tailscale_hosts: Vec<String>,
 }
 
 /// One login's name, its `login_command`, and the pattern that matches its approval link.
@@ -52,7 +57,7 @@ pub struct LoginFacts {
 }
 
 impl RuleFacts {
-  pub fn new(profile_home: PathBuf, logins: &[BrowserLoginConfig]) -> Self {
+  pub fn new(profile_home: PathBuf, logins: &[BrowserLoginConfig], tailscale_hosts: &[String]) -> Self {
     let logins = logins
       .iter()
       .map(|login| LoginFacts {
@@ -61,21 +66,21 @@ impl RuleFacts {
         approval_url_pattern: login.approval_url_pattern.clone(),
       })
       .collect();
-    RuleFacts { profile_home, logins }
+    RuleFacts { profile_home, logins, tailscale_hosts: tailscale_hosts.to_vec() }
   }
 }
 
 /// The facts of the running profile: its home, from the environment, and the logins.
-pub fn profile_facts(logins: &[BrowserLoginConfig]) -> Result<RuleFacts, String> {
+pub fn profile_facts(logins: &[BrowserLoginConfig], tailscale_hosts: &[String]) -> Result<RuleFacts, String> {
   let home = charliebot_core::home::charliebot_home_dir().map_err(|error| format!("{error}"))?;
-  Ok(RuleFacts::new(home, logins))
+  Ok(RuleFacts::new(home, logins, tailscale_hosts))
 }
 
 /// The rule names a refusal carries, as the report line spells them.
 /// An environment as an ordered list of assignments: a later assignment of a name replaces an earlier one.
 type Env = Vec<(String, String)>;
 
-const RULE_NAMES: [&str; 6] = ["R0", "R1", "R2", "R3", "R4", "port"];
+const RULE_NAMES: [&str; 7] = ["R0", "R1", "R1h", "R2", "R3", "R4", "port"];
 
 /// `rule_named`: the rule of `name`, one of the names a refusal carries, or `None`.
 pub fn rule_named(name: &str) -> Option<&'static str> {
@@ -130,7 +135,8 @@ pub fn check_load(facts: &RuleFacts, logins: &[BrowserLoginConfig]) -> Result<()
 /// `check_config`: the config check the registry runs on every load of `config.yaml`.
 pub fn check_config(cfg: &CharlieBotConfig) -> Result<(), String> {
   let logins = browser_logins(cfg);
-  check_load(&RuleFacts::new(cfg.charliebot_home.clone(), &logins), &logins)
+  let tailscale_hosts = crate::config::tailscale_check_hosts(cfg);
+  check_load(&RuleFacts::new(cfg.charliebot_home.clone(), &logins, &tailscale_hosts), &logins)
 }
 
 /// `judge_exec`: the gate's verdict on one exec. `program` is the file the exec names, `args` its argv after argv[0],
@@ -208,11 +214,16 @@ fn judge_one(
   }
   if let Scope::Local(view) = scope {
     match name {
-      "ssh" | "scp" | "sftp" => match ssh_batch_mode(program, name, args, view, env, cwd) {
-        Ok(true) => {}
-        Ok(false) => return Err(refusal("R1", format!("{name} with BatchMode no"), program)),
-        Err(error) => return Err(refusal("R1", format!("{name} whose options cannot be read ({error})"), program)),
-      },
+      "ssh" | "scp" | "sftp" => {
+        let text = ssh_config_text(program, name, args, view, env, cwd)
+          .map_err(|error| refusal("R1", format!("{name} whose options cannot be read ({error})"), program))?;
+        if ssh_value(&text, "batchmode") != Some("yes") {
+          return Err(refusal("R1", format!("{name} with BatchMode no"), program));
+        }
+        if let Some(what) = tailscale_reuse_refusal(name, args, &text, &facts.tailscale_hosts) {
+          return Err(refusal("R1h", what, program));
+        }
+      }
       "kubectl" => {
         if let Some(what) = kubectl_form(facts, env, args) {
           return Err(refusal("R2", what, program));
@@ -236,7 +247,7 @@ fn refusal(rule: &'static str, what: String, program: &str) -> Refusal {
 
 /// The program's basename, and the arguments after it. A `python` call of a `hibe.py` script names the script as the
 /// program, which is the form R4 names.
-fn program_and_args(argv: &[String]) -> (&str, &[String]) {
+pub(crate) fn program_and_args(argv: &[String]) -> (&str, &[String]) {
   let Some(program) = argv.first() else { return ("", &[]) };
   let name = basename(program);
   let args = &argv[1..];
@@ -382,16 +393,16 @@ fn resolved_program(program: &str) -> PathBuf {
   PathBuf::from(program)
 }
 
-/// The ssh call's effective `BatchMode` is yes. The check runs `ssh -G` with the call's own options, and for `scp` and
-/// `sftp` the `ssh` beside them, since those programs take no `-G`.
-fn ssh_batch_mode(
+/// The effective options of an ssh call, as `ssh -G` prints them: the call's own options, and the ssh configuration
+/// unless the view reads the command line alone. For `scp` and `sftp`, which take no `-G`, the `ssh` beside them is run.
+fn ssh_config_text(
   program: &str,
   name: &str,
   args: &[String],
   view: SshView,
   env: &[(String, String)],
   cwd: Option<&Path>,
-) -> Result<bool, String> {
+) -> Result<String, String> {
   let ssh = if name == "ssh" {
     program.to_string()
   } else if program.contains('/') {
@@ -422,17 +433,46 @@ fn ssh_batch_mode(
   if !output.status.success() {
     return Err(format!("{ssh} -G exited with {}", output.status));
   }
-  let text = String::from_utf8_lossy(&output.stdout);
-  let value = text
-    .lines()
-    .find_map(|line| line.strip_prefix("batchmode "))
-    .ok_or_else(|| format!("{ssh} -G printed no batchmode line"))?;
-  Ok(value.trim() == "yes")
+  Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The remote command of an `ssh` call's arguments: the words after the destination. ssh skips the value of each option
-/// that takes one, so a value is never read as the destination.
-fn ssh_command_words(args: &[String]) -> Vec<String> {
+/// The value of one option in `ssh -G` output, or `None` when the output names no such option.
+fn ssh_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+  text.lines().find_map(|line| line.strip_prefix(key).and_then(|rest| rest.strip_prefix(' '))).map(str::trim)
+}
+
+/// The refusal of an ssh call to a Tailscale check-mode host that could open a connection of its own: a call that does
+/// not reuse an open master, or that copies to such a host by `scp` or `sftp`. The call reuses a master only when its
+/// effective `ControlMaster` is off (`ssh -G` prints `false`), its `ControlPath` names a socket, and its `ProxyCommand`
+/// is `false`, so a missing master ends the call with no connection.
+fn tailscale_reuse_refusal(name: &str, args: &[String], text: &str, hosts: &[String]) -> Option<String> {
+  if name == "ssh" {
+    let host = ssh_destination(args).map(strip_user).filter(|host| hosts.iter().any(|known| known == host))?;
+    let reuses_master = matches!(ssh_value(text, "controlmaster"), Some("no" | "false"))
+      && ssh_value(text, "controlpath").is_some_and(|path| path != "none")
+      && ssh_value(text, "proxycommand") == Some("false");
+    return (!reuses_master)
+      .then(|| format!("ssh to the Tailscale check-mode host {host} that does not only reuse an open master"));
+  }
+  args.iter().filter(|arg| !arg.starts_with('-')).find_map(|arg| {
+    let (dest, _) = arg.split_once(':')?;
+    let host = strip_user(dest);
+    hosts.iter().any(|known| known == host).then(|| format!("{name} to the Tailscale check-mode host {host}"))
+  })
+}
+
+/// The host of an ssh destination `user@host`, without its user.
+pub(crate) fn strip_user(destination: &str) -> &str {
+  destination.rsplit_once('@').map_or(destination, |(_, host)| host)
+}
+
+/// The destination word of an ssh call's arguments: the first word that is not an option or an option's value.
+fn ssh_destination(args: &[String]) -> Option<&str> {
+  args.get(ssh_destination_index(args)).map(String::as_str)
+}
+
+/// The index of the destination word in an ssh call's arguments. ssh skips the value of each option that takes one.
+pub(crate) fn ssh_destination_index(args: &[String]) -> usize {
   const TAKES_VALUE: &str = "BbcDEeFIiJLlmOoPpRSWw";
   let mut index = 0;
   while let Some(arg) = args.get(index) {
@@ -444,7 +484,13 @@ fn ssh_command_words(args: &[String]) -> Vec<String> {
       flags.iter().position(|flag| TAKES_VALUE.contains(*flag)).is_some_and(|position| position + 1 == flags.len());
     index += if takes_next { 2 } else { 1 };
   }
-  args.get(index + 1..).unwrap_or(&[]).to_vec()
+  index
+}
+
+/// The remote command of an `ssh` call's arguments: the words after the destination. ssh skips the value of each option
+/// that takes one, so a value is never read as the destination.
+fn ssh_command_words(args: &[String]) -> Vec<String> {
+  args.get(ssh_destination_index(args) + 1..).unwrap_or(&[]).to_vec()
 }
 
 /// The argv of the program a `env` call runs, and the environment it runs with. `-S` splits a string this check cannot

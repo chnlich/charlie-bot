@@ -97,6 +97,7 @@ mod tests {
         argv: vec!["/bin/true".to_string()],
         approval_url_pattern: "https://device\\.example\\S*".to_string(),
       }],
+      tailscale_hosts: Vec::new(),
     }
   }
 

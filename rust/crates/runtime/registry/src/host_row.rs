@@ -68,7 +68,9 @@ pub enum Finding {
   /// A link probe that found no approval link before its timeout, or whose login could not run. A row takes this
   /// finding only while its check says a login is needed.
   LinkNotFound,
-  /// A Start ended the check before it answered. The check records nothing, and the row keeps its cached state.
+  /// The check answered with nothing to record: a Start ended it, a login on a Tailscale check-mode host runs no check
+  /// that opens a connection, or a check borrows the master of such a host that has none open. The check records
+  /// nothing, and the row keeps its cached state.
   Superseded,
 }
 

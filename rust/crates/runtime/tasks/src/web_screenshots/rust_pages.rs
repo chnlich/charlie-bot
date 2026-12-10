@@ -29,19 +29,20 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/files/src/error_page.rs", // the 403 page under /absolute_filepath/
   "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
   "rust/crates/features/files/src/listing.rs", // the listing rows under /absolute_filepath/
-  "rust/crates/features/host_auth/src/api.rs", // the 409 wait page of POST /api/host-auth/logins/{name}/start
-  "rust/crates/features/host_auth/src/page.rs", // /host-auth
-  "rust/crates/features/trace/src/api.rs", // /perfetto and /perfetto/merged
-  "rust/crates/features/usage/src/page.rs", // /token-usage
-  "rust/crates/features/voice/src/api.rs", // /voice-recordings
-  "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
-  "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
-  "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
-  "rust/crates/runtime/registry/src/icons.rs", // icon markup of pages and the directory listing
-  "rust/crates/runtime/registry/src/inlined_markup.rs", // the served form of every page's markup
-  "rust/crates/runtime/registry/src/inlined_script.rs", // the served form of inline scripts
-  "rust/crates/runtime/registry/src/inlined_style.rs", // the served form of inline stylesheets
-  "rust/crates/runtime/registry/src/templating.rs", // every page render: render_page, page_response
+  "rust/crates/features/host_auth/src/api.rs", // the routes of /host-auth and its rows, and of their Start
+  "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of POST /api/host-auth/logins/{name}/start
+  "rust/crates/features/host_auth/src/page.rs",            // /host-auth
+  "rust/crates/features/trace/src/api.rs",                 // /perfetto and /perfetto/merged
+  "rust/crates/features/usage/src/page.rs",                // /token-usage
+  "rust/crates/features/voice/src/api.rs",                 // /voice-recordings
+  "rust/crates/infra/compat/src/jinja.rs",                 // the template environment every page renders through
+  "rust/crates/infra/compat/src/responses.rs",             // the HTML response helper
+  "rust/crates/infra/html/src/page_assembly.rs",           // the page assembly of the artifact wrap verb
+  "rust/crates/runtime/registry/src/icons.rs",             // icon markup of pages and the directory listing
+  "rust/crates/runtime/registry/src/inlined_markup.rs",    // the served form of every page's markup
+  "rust/crates/runtime/registry/src/inlined_script.rs",    // the served form of inline scripts
+  "rust/crates/runtime/registry/src/inlined_style.rs",     // the served form of inline stylesheets
+  "rust/crates/runtime/registry/src/templating.rs",        // every page render: render_page, page_response
   "rust/crates/runtime/registry/src/templating/minified_inline_script.rs", // the served form of every page's inline scripts
 ];
 

@@ -238,11 +238,15 @@ pub fn summary(rows: &[Value]) -> Value {
 /// The answer is `None` when the table has no such row. A host row, and a host-bound login, check with the single-host
 /// probe that `probe` runs, and the finding is its verdict. A login with no host runs its readback, and the finding is
 /// the one the readback recorded. With `link_probe`, a login row that shows as needing approval also records its link
-/// probe, and a login row in any other state skips the probe. A host row, which has no login, refuses the request.
+/// probe, and a login row in any other state skips the probe; a probe that a Start or another check of the row holds off
+/// is logged and skipped. A host row, which has no login, refuses the request. A login on a Tailscale check-mode host
+/// runs no check that opens a connection: it answers `Superseded`, which writes nothing, so the row keeps its last poll.
+/// A check that answers `Superseded` runs no link probe.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  tailscale_hosts: &[String],
   id: &str,
   link_probe: bool,
   probe: P,
@@ -262,8 +266,8 @@ where
       let Some(login) = logins.iter().find(|login| login.name == name) else {
         return Ok(None);
       };
-      if link_probe && browser_login::live_attempt(name).is_some() {
-        bail!("login {name} has an attempt in progress, so its link probe waits for that attempt");
+      if login.host.as_ref().is_some_and(|host| tailscale_hosts.contains(host)) {
+        return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }
       let finding = match &login.host {
         Some(alias) => {
@@ -273,15 +277,22 @@ where
         }
         None => {
           // The readback task marks the row as checking itself, so a request that goes away leaves no check unowned.
-          let rules = readback_rule::profile_facts(logins).map_err(anyhow::Error::msg)?;
+          let rules = readback_rule::profile_facts(logins, tailscale_hosts).map_err(anyhow::Error::msg)?;
           readback_task::spawn_row_check(state_path, login, &rules)
             .await
             .context("the readback check task did not finish")??
         }
       };
-      if link_probe {
-        let _checking = CheckGuard::start(id);
-        probe_waiting_login(state_path, login).await?;
+      // A check that answers `Superseded` ended before it read anything: a Start ended it, or a Tailscale check-mode
+      // host has no open master. Its login runs no link probe either, since that probe may open the connection the check
+      // refused.
+      if link_probe && !matches!(finding, Finding::Superseded) {
+        if browser_login::live_attempt(name).is_some() || checking::is_checking(id) {
+          tracing::info!(login = name, "browser_login_link_probe_skipped");
+        } else {
+          let _checking = CheckGuard::start(id);
+          probe_waiting_login(state_path, login).await?;
+        }
       }
       finding
     }

@@ -19,6 +19,11 @@ pub fn browser_logins(cfg: &charliebot_core::config::CharlieBotConfig) -> Vec<Br
   cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins.clone()
 }
 
+/// The ssh aliases of the hosts in Tailscale's check mode, in config order.
+pub fn tailscale_check_hosts(cfg: &charliebot_core::config::CharlieBotConfig) -> Vec<String> {
+  cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).tailscale_check_hosts.clone()
+}
+
 /// Refuse a browser login whose label or input prompt holds a character that product UI text rejects. The config
 /// load runs this check, so a rejected label keeps the previous config.
 pub fn check_labels(cfg: &charliebot_core::config::CharlieBotConfig) -> Result<(), String> {

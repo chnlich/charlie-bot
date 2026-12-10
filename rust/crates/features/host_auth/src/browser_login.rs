@@ -13,7 +13,7 @@
 //! `readback_sandbox`; the status table's checks run through `readback_task`, and the host probe. An ended attempt is recorded
 //! in `host_auth.json` by `login_state`. A live attempt lives in memory, in the one map of live attempts keyed by login name.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,7 @@ use tokio::sync::watch;
 
 use crate::config::BrowserLoginConfig;
 use crate::host_auth;
+use crate::link_probe::{self, ProbeSlot};
 use crate::login_state::{self, AttemptRecord, LinkMatch, Outcome};
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX};
 use crate::readback_rule::{self, RuleFacts};
@@ -44,7 +45,7 @@ use time::OffsetDateTime;
 
 /// The approval link must print within this many seconds of the click. The AWS CLI prints it after at most two
 /// requests, so a longer wait means the network or the config is broken.
-const START_TIMEOUT_SEC: u64 = 30;
+pub(crate) const START_TIMEOUT_SEC: u64 = 30;
 /// An AWS device code expires after 600 seconds. This limit only bounds a wedged child process.
 const HOLD_LIMIT_SEC: u64 = 30 * 60;
 const OUTPUT_KEEP_LINES: usize = 200;
@@ -256,19 +257,6 @@ struct LiveEntry {
 
 /// The live attempt of each login name. A newer attempt is always the live one.
 static LIVE: LazyLock<Mutex<HashMap<String, LiveEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Login names whose one-off link probe currently owns the login process slot.
-static LINK_PROBES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-
-/// The guard that holds a login's process slot for one link probe. The probe is not a live attempt and never appears in
-/// a row.
-struct LinkProbeGuard(String);
-
-impl Drop for LinkProbeGuard {
-  fn drop(&mut self) {
-    LINK_PROBES.lock().expect("the link-probe set is never poisoned").remove(&self.0);
-  }
-}
-
 /// The login's attempt in progress, as a snapshot for the status table.
 pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
   let core = {
@@ -295,10 +283,14 @@ pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
 /// reaches that terminal rather than the server's. Such a login may name an `enter_after_pattern`, which writes one
 /// newline to the terminal on its first match. It may also name a `user_code_pattern`, whose first capture group is
 /// appended to the approval link as `user_code=`.
-pub async fn start_login(login: &BrowserLoginConfig, logins: &[BrowserLoginConfig]) -> Result<String, StartFailed> {
+pub async fn start_login(
+  login: &BrowserLoginConfig,
+  logins: &[BrowserLoginConfig],
+  tailscale_hosts: &[String],
+) -> Result<String, StartFailed> {
   let state = host_auth::default_state_path()
     .map_err(|error| StartFailed::Failed(format!("could not resolve the host-auth state path: {error}")))?;
-  let rules = readback_rule::profile_facts(logins)
+  let rules = readback_rule::profile_facts(logins, tailscale_hosts)
     .map_err(|error| StartFailed::Failed(format!("could not read the readback rules: {error}")))?;
   let paths = AttemptPaths { state, ssh_config: host_auth::ssh_config_path(), rules };
   start_login_with_paths(login, paths).await
@@ -329,7 +321,7 @@ enum Slot {
 /// registration share one lock hold, so two clicks that arrive together cannot both start a process.
 fn claim_slot(login: &BrowserLoginConfig, paths: AttemptPaths) -> Result<Slot, StartFailed> {
   let mut live = LIVE.lock().expect("the live-attempt map lock is never poisoned");
-  if LINK_PROBES.lock().expect("the link-probe set is never poisoned").contains(&login.name) {
+  if link_probe::is_running(&login.name) {
     return Err(StartFailed::Failed("a link probe is in progress for this login".to_string()));
   }
   if let Some(entry) = live.get(&login.name).filter(|entry| matches!(&*entry.link.borrow(), LinkState::Pending)) {
@@ -435,6 +427,9 @@ async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io:
       return Ok(Some(LinkMatch::Fail));
     }
   };
+  if let Some(pid) = child.id() {
+    link_probe::track(&login.name, pid)?;
+  }
   let matcher = Regex::new(&login.approval_url_pattern).expect("the config validated the approval-url pattern");
   let printed = tokio::time::timeout(timeout, link_printed(&matcher, &mut output)).await;
   // The login leads its own process group or session, so the tree ends with its root, descendants included.
@@ -442,6 +437,10 @@ async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io:
     process_tree::kill_tree(pid)?;
   }
   child.wait().await?;
+  // A probe that a Start ended records nothing: the row keeps its last link result.
+  if link_probe::ended_by_start(&login.name) {
+    return Ok(None);
+  }
   match printed {
     Ok(Err(error)) => Err(error),
     _ if output.sees_concurrent_wait() => {
@@ -461,16 +460,12 @@ async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io:
 }
 
 /// The claim of a login's process slot for a link probe unless a full attempt already owns it.
-fn claim_link_probe(name: &str) -> io::Result<LinkProbeGuard> {
+fn claim_link_probe(name: &str) -> io::Result<ProbeSlot> {
   let live = LIVE.lock().expect("the live-attempt map lock is never poisoned");
   if live.contains_key(name) {
     return Err(io::Error::new(io::ErrorKind::WouldBlock, "a login attempt is in progress"));
   }
-  let mut probes = LINK_PROBES.lock().expect("the link-probe set is never poisoned");
-  if !probes.insert(name.to_string()) {
-    return Err(io::Error::new(io::ErrorKind::WouldBlock, "a link probe is already in progress"));
-  }
-  Ok(LinkProbeGuard(name.to_string()))
+  link_probe::claim(name)
 }
 
 /// Whether a line or partial line of the login's output matches the approval-link pattern, with its terminal control
@@ -1233,7 +1228,7 @@ mod tests {
 
     /// The readback rules of the stub's home, with the stub login as the only configured login.
     fn rules(&self) -> RuleFacts {
-      RuleFacts::new(self.dir.path().to_path_buf(), std::slice::from_ref(&self.login))
+      RuleFacts::new(self.dir.path().to_path_buf(), std::slice::from_ref(&self.login), &[])
     }
 
     fn paths(&self) -> AttemptPaths {

@@ -55,7 +55,8 @@ pub fn host_row_check<'a>(
   Box::pin(async move {
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg);
-    check_with(&state_path(features)?, &host_auth::ssh_config_path(), &logins, id, probe_host_fresh).await
+    let tailscale = config::tailscale_check_hosts(&cfg);
+    check_with(&state_path(features)?, &host_auth::ssh_config_path(), &logins, &tailscale, id, probe_host_fresh).await
   })
 }
 
@@ -65,6 +66,7 @@ pub async fn check_with<P, F>(
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  tailscale_hosts: &[String],
   id: &str,
   probe: P,
 ) -> anyhow::Result<Option<(RowState, Finding)>>
@@ -72,7 +74,7 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  rows::check_row(state_path, config_path, logins, id, false, probe).await
+  rows::check_row(state_path, config_path, logins, tailscale_hosts, id, false, probe).await
 }
 
 /// The row readers that `register` hands to the registry.
@@ -101,8 +103,9 @@ mod tests {
     let state_path = dir.path().join("state.json");
     let probe = |_alias: String| async { Ok::<_, io::Error>((1, CHECK_OUTPUT.to_string())) };
 
-    let registry = check_with(&state_path, &config, &[], "host:gpu-box-2", probe).await.expect("the check answers");
-    let row_check = rows::check_row(&state_path, &config, &[], "host:gpu-box-2", false, probe).await;
+    let registry =
+      check_with(&state_path, &config, &[], &[], "host:gpu-box-2", probe).await.expect("the check answers");
+    let row_check = rows::check_row(&state_path, &config, &[], &[], "host:gpu-box-2", false, probe).await;
     let row_check = row_check.expect("the check answers");
     assert_eq!(registry, row_check, "the registry reader and the row route share one check");
     assert_eq!(
@@ -110,7 +113,7 @@ mod tests {
       Some((RowState::NeedsUser, Finding::Probe(ProbeStatus::NeedsInteractiveAuth))),
       "a host row answers the finding of its probe"
     );
-    let absent = check_with(&state_path, &config, &[], "login:nobody", probe).await.expect("the check answers");
+    let absent = check_with(&state_path, &config, &[], &[], "login:nobody", probe).await.expect("the check answers");
     assert_eq!(absent, None, "a login the table lacks has no check");
   }
 }

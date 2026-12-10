@@ -23,6 +23,7 @@ use crate::process_tree;
 use crate::readback_rule::RuleFacts;
 use crate::readback_sandbox::{Readback, timeout_text};
 use crate::readback_watch;
+use crate::tailscale_borrow;
 use crate::timestamps;
 
 /// One check in progress: the login it checks, its supervisor's pid once started, whether a Start ended it, and the
@@ -64,13 +65,17 @@ pub fn spawn_row_check(
 }
 
 /// The check's body: start the readback under the sandbox, wait for it, log what it owes a line, and record its result.
-/// A check that a Start ended before it started, or while it ran, records nothing and answers `Superseded`.
+/// A check that a Start ended before it started, or while it ran, records nothing and answers `Superseded`. So does a
+/// check that borrows the master of a Tailscale check-mode host while no master is open.
 async fn run_row_check(
   id: u64,
   state_path: &Path,
   login: &BrowserLoginConfig,
   rules: &RuleFacts,
 ) -> anyhow::Result<Finding> {
+  if tailscale_borrow::master_closed(&login.readback_command, rules).await? {
+    return Ok(Finding::Superseded);
+  }
   let started = Instant::now();
   let child = {
     let mut running = RUNNING.lock().expect("the running-check map is never poisoned");
@@ -166,6 +171,10 @@ mod tests {
   use crate::login_state::{self, LoginStatus};
   use crate::process_tree;
 
+  /// The tests that write stub scripts hold this lock: a stub that is written while a sibling test forks fails with
+  /// `Text file busy` when it runs.
+  static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(tokio::sync::Mutex::default);
+
   /// A login named `name` whose readback is `readback`. Its login command is `login_command`.
   fn login(name: &str, login_command: Vec<String>, readback: Vec<String>) -> BrowserLoginConfig {
     BrowserLoginConfig {
@@ -201,7 +210,7 @@ mod tests {
   /// Runs one check of `login` to its end, as a row check does, and captures the log lines it writes.
   async fn run_check(dir: &Path, login: &BrowserLoginConfig) -> Checked {
     let state_path = dir.join(host_auth::STATE_FILENAME);
-    let rules = RuleFacts::new(dir.to_path_buf(), std::slice::from_ref(login));
+    let rules = RuleFacts::new(dir.to_path_buf(), std::slice::from_ref(login), &[]);
     let capture = LogCapture::default();
     let started = Instant::now();
     {
@@ -246,6 +255,7 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_readback_that_execs_a_login_program_ends_refused_and_logs_one_line() {
+    let _serial = SERIAL.lock().await;
     let dir = TempDir::new().expect("temporary directory exists");
     let login_program = script(dir.path(), "login-now", "printf '%s\n' 'https://device.example/abc'\n");
     let runner = script(dir.path(), "readback", "\"$1\"\n");
@@ -284,6 +294,7 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_check_that_execs_ssh_by_name_is_judged_at_the_program_the_path_finds() {
+    let _serial = SERIAL.lock().await;
     // `execvp` asks the kernel for each PATH entry, and the first entry holds no ssh. That attempt runs no program, so
     // the gate must let it through and judge the real ssh the next entry names.
     let dir = TempDir::new().expect("temporary directory exists");
@@ -329,11 +340,12 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_start_ends_its_own_rows_running_check_and_writes_nothing() {
+    let _serial = SERIAL.lock().await;
     let dir = TempDir::new().expect("temporary directory exists");
     let slow = login("slow-row", bystander_command(), vec![script(dir.path(), "slow", "sleep 60\n")]);
     let other = login("other-row", bystander_command(), vec![script(dir.path(), "other", "sleep 60\n")]);
     let state_path = dir.path().join(host_auth::STATE_FILENAME);
-    let rules = RuleFacts::new(dir.path().to_path_buf(), &[slow.clone(), other.clone()]);
+    let rules = RuleFacts::new(dir.path().to_path_buf(), &[slow.clone(), other.clone()], &[]);
     let slow_check = spawn_row_check(&state_path, &slow, &rules);
     let other_check = spawn_row_check(&state_path, &other, &rules);
     let slow_pid = started("slow-row").await;
@@ -348,5 +360,74 @@ mod tests {
 
     end_check("other-row").await.expect("the other row's check ends");
     other_check.await.expect("the check task joins").expect("the ended check finishes");
+  }
+
+  /// A login whose readback is `ssh` to the check-mode host `host3` over the master at `control`. The stub `ssh` logs each
+  /// call under `dir`. It answers `-O check` with `master_open`, and a connection call with success.
+  fn borrowing_login(dir: &Path, master_open: bool) -> BrowserLoginConfig {
+    let exit = if master_open { 0 } else { 255 };
+    let ssh = script(
+      dir,
+      "ssh",
+      &format!(
+        "echo \"$*\" >> \"$(dirname \"$0\")/calls.log\"\nif [ \"$1\" = \"-G\" ]; then printf 'batchmode yes\\ncontrolmaster false\\ncontrolpath {}/master\\nproxycommand false\\n'; exit 0; fi\ncase \"$*\" in *\"-O check\"*) exit {exit} ;; esac\nexit 0\n",
+        dir.display()
+      ),
+    );
+    let readback = vec![
+      ssh,
+      "-T".to_string(),
+      "-o".to_string(),
+      "BatchMode=yes".to_string(),
+      "-o".to_string(),
+      "ControlMaster=no".to_string(),
+      "-o".to_string(),
+      format!("ControlPath={}/master", dir.display()),
+      "-o".to_string(),
+      "ProxyCommand=false".to_string(),
+      "-n".to_string(),
+      "host3".to_string(),
+      "true".to_string(),
+    ];
+    login("borrowing-row", bystander_command(), readback)
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_check_of_a_check_mode_host_with_no_open_master_opens_no_connection_and_writes_nothing() {
+    let _serial = SERIAL.lock().await;
+    let dir = TempDir::new().expect("temporary directory exists");
+    let login = borrowing_login(dir.path(), false);
+    let state_path = dir.path().join(host_auth::STATE_FILENAME);
+    let rules = RuleFacts::new(dir.path().to_path_buf(), std::slice::from_ref(&login), &["host3".to_string()]);
+
+    let finding =
+      spawn_row_check(&state_path, &login, &rules).await.expect("the check task joins").expect("the check answers");
+
+    assert!(matches!(finding, Finding::Superseded), "{finding:?}");
+    assert!(!state_path.exists(), "a check with no open master keeps the row's last result");
+    let calls = fs::read_to_string(dir.path().join("calls.log")).expect("the ssh stub ran");
+    assert_eq!(calls.lines().count(), 1, "only the master probe ran: {calls}");
+    assert!(calls.contains("-O check"), "{calls}");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_check_of_a_check_mode_host_with_an_open_master_reuses_it_and_records_its_result() {
+    let _serial = SERIAL.lock().await;
+    let dir = TempDir::new().expect("temporary directory exists");
+    let login = borrowing_login(dir.path(), true);
+    let state_path = dir.path().join(host_auth::STATE_FILENAME);
+    let rules = RuleFacts::new(dir.path().to_path_buf(), std::slice::from_ref(&login), &["host3".to_string()]);
+
+    spawn_row_check(&state_path, &login, &rules)
+      .await
+      .expect("the check task joins")
+      .expect("the check records its result");
+
+    let record = recorded(&state_path, "borrowing-row");
+    assert_eq!(record.status, Some(LoginStatus::Ok), "{record:?}");
+    let calls = fs::read_to_string(dir.path().join("calls.log")).expect("the ssh stub ran");
+    assert!(calls.lines().any(|line| !line.contains("-O")), "the check ran over the master: {calls}");
   }
 }

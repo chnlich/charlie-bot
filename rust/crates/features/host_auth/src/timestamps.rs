@@ -34,7 +34,7 @@ pub fn local_timestamp(moment: Option<&str>, format: LocalFormat) -> anyhow::Res
   moment.map(|text| parse(text).map(|moment| local_text(moment, format))).transpose()
 }
 
-fn local_text(moment: OffsetDateTime, format: LocalFormat) -> String {
+pub(crate) fn local_text(moment: OffsetDateTime, format: LocalFormat) -> String {
   let (offset, zone) = local_zone(moment.unix_timestamp());
   let local = moment.to_offset(UtcOffset::from_whole_seconds(offset).expect("a zone offset is within a day"));
   match format {

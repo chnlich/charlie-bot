@@ -30,7 +30,7 @@ fn login(name: &str, login_command: &[&str], readback_command: &[&str]) -> Brows
 }
 
 fn facts() -> RuleFacts {
-  RuleFacts::new(PathBuf::from(HOME), &[login("other", &["/bin/echo", "login-now"], &["/bin/true"])])
+  RuleFacts::new(PathBuf::from(HOME), &[login("other", &["/bin/echo", "login-now"], &["/bin/true"])], &[])
 }
 
 fn run_exec(facts: &RuleFacts, program: &str, args: &[String], env: &[(String, String)]) -> Result<(), Refusal> {
@@ -41,9 +41,9 @@ fn run_exec(facts: &RuleFacts, program: &str, args: &[String], env: &[(String, S
 fn load_refusal(readback: &[&str]) -> Option<(&'static str, String)> {
   // A login program no readback here runs, so only the rule under test can refuse the readback.
   let logins = [login("row", &["/opt/vendor/bin/login-now"], readback)];
-  let facts = RuleFacts::new(PathBuf::from(HOME), &logins);
+  let facts = RuleFacts::new(PathBuf::from(HOME), &logins, &[]);
   let text = check_load(&facts, &logins).err()?;
-  let rule = ["R0", "R1", "R2", "R3", "R4"]
+  let rule = ["R0", "R1", "R1h", "R2", "R3", "R4"]
     .into_iter()
     .find(|rule| text.contains(&format!("(rule {rule})")))
     .expect("the load text names its rule");
@@ -160,7 +160,7 @@ fn env_s_and_another_rows_login_command_are_refused_at_load() {
     login("row", &["/bin/true"], &["/bin/echo", "login-now"]),
     login("other", &["/bin/echo", "login-now"], &["/bin/true"]),
   ];
-  let text = check_load(&RuleFacts::new(PathBuf::from(HOME), &logins), &logins)
+  let text = check_load(&RuleFacts::new(PathBuf::from(HOME), &logins, &[]), &logins)
     .expect_err("the readback is another row's login command");
   assert!(
     text.contains("browser_logins[0].readback_command: login 'row' runs the login command of 'other' (rule R0)"),
@@ -231,4 +231,33 @@ fn the_check_text_names_the_rule_and_says_the_sandbox_refused_it() {
     refusal.check_text(),
     "the check ran ssh with BatchMode no (rule R1), so the sandbox refused it before it ran"
   );
+}
+
+#[test]
+fn an_ssh_call_to_a_check_mode_host_passes_the_load_only_when_it_reuses_an_open_master() {
+  let hosts = ["host3".to_string()];
+  let load = |readback: &[&str]| {
+    let logins = [login("row", &["/opt/vendor/bin/login-now"], readback)];
+    check_load(&RuleFacts::new(PathBuf::from(HOME), &logins, &hosts), &logins).err()
+  };
+  let reuse = [
+    "ssh",
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=/tmp/charliebot-r1h/%C",
+    "-o",
+    "ProxyCommand=false",
+    "-n",
+    "host3",
+    "true",
+  ];
+  assert_eq!(load(&reuse), None, "a call that only reuses an open master passes");
+  let opens = ["ssh", "-T", "-o", "BatchMode=yes", "-n", "host3", "true"];
+  let text = load(&opens).expect("a call that can open a connection to the check-mode host is refused");
+  assert!(text.contains("(rule R1h)"), "{text}");
+  assert_eq!(load(&["ssh", "-T", "-o", "BatchMode=yes", "-n", "host1", "true"]), None, "an unlisted host is not R1h's");
 }

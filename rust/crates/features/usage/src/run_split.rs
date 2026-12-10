@@ -22,6 +22,7 @@ use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
 use crate::ndjson;
 use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
+use crate::run_parts;
 use crate::sql;
 
 /// The ledger key that marks a run kept whole. The key is `keep_whole:<run id>`.
@@ -243,7 +244,8 @@ fn read_run(
   registry: &Registry,
 ) -> anyhow::Result<Option<Vec<StoredRecord>>> {
   let path = PathBuf::from(origin);
-  let objects = ndjson::parse_marker_lines(&path, &*RUN_MARKERS).with_context(|| format!("reading {origin}"))?;
+  let live = ndjson::parse_marker_lines(&path, &*RUN_MARKERS).with_context(|| format!("reading {origin}"))?;
+  let objects = run_parts::whole_run(&path, &live, &*RUN_MARKERS)?.into_owned();
   let metadata = run_metadata(&path)?;
   claude_run_records(keep, &path, &objects, &metadata, account, config, registry)
 }

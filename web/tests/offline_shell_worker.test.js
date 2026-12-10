@@ -273,6 +273,62 @@ test('a warm that finds the shell stored fetches nothing and reports the shell i
       'the second warm of the same release fetches no shell');
 });
 
+test('three warms that start together share one shell fetch and store what one warm stores', async () => {
+  const html = '<html><body>shared shell</body></html>';
+  const shellAnswer = () => new Response(html, {status: 200, headers: {ETag: '"shell"'}});
+  const h = harness();
+  const network = deferred();
+  h.state.network = async (req) => (req.url === SHELL_URL
+    ? network.promise.then(shellAnswer)
+    : new Response('unexpected', {status: 500}));
+  const channels = [messageChannel(), messageChannel(), messageChannel()];
+  const warms = channels.map((channel) =>
+    Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits));
+  await flush();
+  assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
+      'the warms that start while the fetch is in flight wait for it');
+  network.release();
+  await Promise.all(warms);
+  assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1, 'the shell is fetched once');
+  for (const channel of channels) {
+    assert.equal(channel.replies.length, 1);
+    assert.equal(channel.replies[0].stored, true, 'every warm reports the stored shell');
+  }
+  const shared = await (await openStores(h)).shells.match(SHELL_KEY);
+
+  const single = harness();
+  single.state.network = async (req) => (req.url === SHELL_URL
+    ? shellAnswer()
+    : new Response('unexpected', {status: 500}));
+  await Promise.all(single.fire('message', {data: {type: 'warm', copies: []}, ports: [messageChannel().port2]}).waits);
+  const alone = await (await openStores(single)).shells.match(SHELL_KEY);
+  assert.equal(await shared.text(), html);
+  assert.equal(shared.headers.get('ETag'), alone.headers.get('ETag'));
+  assert.equal(await alone.text(), html, 'a single warm stores the same shell bytes');
+
+  h.state.network = async () => {
+    throw new TypeError('offline');
+  };
+  const nav = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
+  assert.equal(await nav.response.text(), html, 'after install the offline shell answers from the stored shell');
+  assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1, 'the navigation fetches nothing');
+});
+
+test('a shell fetch that fails is not shared by the next warm, which fetches the shell again', async () => {
+  const h = harness();
+  const answers = [new Response('no', {status: 503}), new Response('<html>retried</html>', {status: 200})];
+  h.state.network = async (req) => (req.url === SHELL_URL
+    ? answers.shift()
+    : new Response('unexpected', {status: 500}));
+  const failed = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [failed.port2]}).waits);
+  assert.match(failed.replies[0].error, /503/);
+  const retried = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [retried.port2]}).waits);
+  assert.equal(retried.replies[0].stored, true, 'the next warm stores the shell');
+  assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 2, 'the failed fetch is not reused');
+});
+
 test('a warm whose shell fetch fails reports the failure', async () => {
   const h = harness();
   h.state.network = async () => new Response('no', {status: 503});

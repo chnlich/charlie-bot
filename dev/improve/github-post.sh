@@ -37,7 +37,7 @@
 # the head the review read, and the call refuses any head that is not the pull request's full head sha as GitHub
 # reads it now, before it posts.
 # Inside a round, pr-merge refuses every merge while the round's switch is off (round-merge.sh): the refusal names
-# merge-outside-round.sh as the merge path and sends nothing, so the pull request stays open for that merge.
+# merge-outside-round-fresh.sh as the merge path and sends nothing, so the pull request stays open for that merge.
 # pr-merge also refuses a merge whose round event log or review record reads a skill file outside the round's skills
 # directory; dev/improve/skill-reads.sh names each such path. Inside a round (IMPROVE_LAUNCH_DIR is set) the round's
 # facts are the live launch directory and IMPROVE_SKILLS_DIR. A merge outside a round takes them from the evidence
@@ -68,7 +68,8 @@
 # line (dev/improve/code-style-rules.sh). Other directions' pr-create takes no such check.
 #
 # pr-create and pr-merge also refuse a diff that a claim in the round's in-flight list, inflight-files.txt, newly
-# conflicts with: the launch directory's inside a round, the evidence directory's outside one. The test is one function,
+# conflicts with: the launch directory's inside a round. Outside one, pr-create reads the evidence directory's list, and
+# pr-merge reads the claim directory that --claims-dir names, built at merge time. The test is one function,
 # check_inflight_claims in dev/improve/claim-check.sh, which the Step 3 check runs too. A claim that the list marks
 # absent-on-origin-main does not refuse while origin/main has no object at its path; once origin/main has the path, the
 # marker is stale and the claim is judged like any other. The pull request's own head branch claims nothing for itself.
@@ -256,10 +257,11 @@ check_verdict_head() {
   fi
 }
 
-# round_facts <verb>: set facts_dir, the directory of the in-flight list and the live sessions record that a call's
-# claim check reads. Inside a round it is the live launch directory. Outside one it is the evidence directory that
-# --evidence-dir names, which holds the round's copy of the in-flight list (landing.md, Step 7). A missing item
-# stops the call and names it. This runs before any call to GitHub, so nothing is sent.
+# round_facts <verb>: set facts_dir, the directory of the round's facts that a call reads: the in-flight list that a
+# pr-create's claim check reads, and the live sessions record. Inside a round it is the live launch directory. Outside
+# one it is the evidence directory that --evidence-dir names, which holds the round's copy of the in-flight list
+# (landing.md, Step 7). A pr-merge outside a round checks claims against --claims-dir instead (merge_facts). A missing
+# item stops the call and names it. This runs before any call to GitHub, so nothing is sent.
 round_facts() {
   local verb=$1
   if [[ -n ${IMPROVE_LAUNCH_DIR-} ]]; then
@@ -552,7 +554,7 @@ case "$subcommand" in
     # show a read of each screenshot the body names. The View lines go into the squash
     # commit message as trailers, which the release switch reads back to capture
     # the live page.
-    evidence_dir='' review_record='' pr_selector='' pr_repo='' merge_hold_dir=''
+    evidence_dir='' claims_dir='' review_record='' pr_selector='' pr_repo='' merge_hold_dir=''
     set -- "${orig_args[@]}"
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -582,6 +584,11 @@ case "$subcommand" in
           shift
           ;;
         --confirm-logging-only-web-change) shift ;;
+        --claims-dir)
+          [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused --claims-dir without a directory.\n' >&2; exit 2; }
+          claims_dir=$2
+          shift 2
+          ;;
         --repo|-R)
           [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused %s without a repo value.\n' "$1" >&2; exit 2; }
           pr_repo=$2
@@ -593,8 +600,8 @@ case "$subcommand" in
           shift
           ;;
         -*)
-          printf 'Refused %s: pr-merge takes --evidence-dir, --review-record, --repo and one PR selector.\n' \
-            "${1%%=*}" >&2
+          printf 'Refused %s: pr-merge takes %s.\n' "${1%%=*}" \
+            '--evidence-dir, --claims-dir, --review-record, --repo and one PR selector' >&2
           exit 2
           ;;
         *)
@@ -607,6 +614,14 @@ case "$subcommand" in
     done
     [[ -n "$pr_selector" ]] || { usage; exit 2; }
     merge_facts
+    # The claim check reads the list in the claim directory: outside a round, --claims-dir names the directory that
+    # merge-outside-round.sh built at merge time, and inside a round the launch directory holds the list.
+    if [[ -n ${IMPROVE_LAUNCH_DIR-} && -n $claims_dir ]]; then
+      printf 'Refused --claims-dir inside a round; nothing was merged.\n' >&2; exit 2
+    elif [[ -z ${IMPROVE_LAUNCH_DIR-} && -z $claims_dir ]]; then
+      printf 'Refused pr-merge outside a round without --claims-dir; nothing was merged.\n' >&2; exit 2
+    fi
+    claim_list=${claims_dir:-$facts_dir}/inflight-files.txt
     [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
     repo_args=(--repo "$pr_repo")
     # A draft waits for its measurements, so this check stays ahead of every read and merge of the pull request, and
@@ -698,7 +713,7 @@ case "$subcommand" in
       printf 'Cannot read the head branch of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
-    check_inflight_claims "$tmp_dir/changed" "$pr_head" "$merge_head" "$facts_dir/inflight-files.txt" || {
+    check_inflight_claims "$tmp_dir/changed" "$pr_head" "$merge_head" "$claim_list" || {
       if [[ $? -eq 3 ]]; then
         printf 'PR %s: nothing was merged.\n' "$pr_selector" >&2
       else

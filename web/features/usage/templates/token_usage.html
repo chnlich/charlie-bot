@@ -1,4 +1,11 @@
 {% include 'partials/prologue.html' %}
+{% macro unlisted_line(u, id, window) -%}
+<p class="foot unlisted" id="{{ id }}">未计入 &middot; not counted in the total, {{ window }}:
+  {{ u.rows }} rows, {{ u.usd }}.
+  Split unknown, transcript gone: {{ u.unknown_split.rows }} rows, {{ u.unknown_split.usd }};
+  OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
+  runs kept whole: {{ u.kept_whole.rows }} rows, {{ u.kept_whole.usd }}.</p>
+{%- endmacro %}
 <title>Token usage</title>
 <style>
   {% include 'partials/standalone_base_styles.html' %}
@@ -209,19 +216,13 @@
       <p class="foot">{{ ctx.week.usd_left_out }} tokens
         have no published model price or include a ledger category its published
         rates cannot price, so they are left out.</p>
-      <p class="foot unlisted" id="unlisted">未计入 &middot; not counted in the total:
-        {{ ctx.week.usd_unlisted.rows }} rows, {{ ctx.week.usd_unlisted.usd }}.
-        Split unknown, transcript gone: {{ ctx.week.usd_unlisted.unknown_split.rows }} rows,
-        {{ ctx.week.usd_unlisted.unknown_split.usd }};
-        OpenAI whole-run rows: {{ ctx.week.usd_unlisted.tiered_whole.rows }} rows,
-        {{ ctx.week.usd_unlisted.tiered_whole.usd }};
-        runs kept whole: {{ ctx.week.usd_unlisted.kept_whole.rows }} rows,
-        {{ ctx.week.usd_unlisted.kept_whole.usd }}.</p>
+      {{ unlisted_line(ctx.week.usd_unlisted, "unlisted", "last week") }}
       <p class="foot">Week before {{ ctx.week.usd_previous }}; change
         {% if ctx.week.usd_change is none %}N/A, the week before has no priced tokens
         {% else %}{{ ctx.week.usd_change }}
           ({{ "+" if ctx.week.usd_change_pct >= 0 }}{{ "%.1f"|format(ctx.week.usd_change_pct) }}%)
         {% endif %}</p>
+      {{ unlisted_line(ctx.week.usd_previous_unlisted, "unlisted_previous", "week before") }}
       {% else %}
       <p class="foot">No records last week</p>
       {% endif %}
@@ -239,6 +240,7 @@
     {%- elif not ctx.to_date.models %}<tr class="none"><td colspan="7">No records this week yet.</td></tr>{% endif %}
     </tbody>
   </table>
+  {% if ctx.to_date.models %}{{ unlisted_line(ctx.to_date.usd_unlisted, "unlisted_to_date", "this week to date") }}{% endif %}
 
   <h2><span class="n">2</span>Last week by model <span class="win">{{ ctx.week.label }} {{ zone }}</span></h2>
   <table class="data stack" id="tbl_week">

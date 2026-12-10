@@ -46,7 +46,8 @@ pub(crate) struct Unlisted {
 }
 
 impl Unlisted {
-  fn of(window: &UsdWindow) -> Unlisted {
+  /// The rows one window keeps out of its total, from the window's priced models.
+  pub fn of(window: &UsdWindow) -> Unlisted {
     let mut unlisted = Unlisted::default();
     for model in window.values() {
       unlisted.unknown_split.absorb(model.unknown_split);
@@ -70,22 +71,17 @@ impl Unlisted {
 pub(crate) struct UsdWeeks {
   pub last: WeekUsd,
   pub previous: WeekUsd,
-  pub unlisted: Unlisted,
 }
 
 impl UsdWeeks {
-  /// The figures of the two weeks' merged rows and the last week's rows kept out of its total.
+  /// The figures of the two weeks' merged rows.
   pub fn of(
     last_rows: &[PageRow],
     previous_rows: &[PageRow],
     last_window: &UsdWindow,
     previous_window: &UsdWindow,
   ) -> anyhow::Result<UsdWeeks> {
-    Ok(UsdWeeks {
-      last: WeekUsd::of(last_rows, last_window)?,
-      previous: WeekUsd::of(previous_rows, previous_window)?,
-      unlisted: Unlisted::of(last_window),
-    })
+    Ok(UsdWeeks { last: WeekUsd::of(last_rows, last_window)?, previous: WeekUsd::of(previous_rows, previous_window)? })
   }
 
   /// The change from the week before in USD, or `None` when the week before has no priced tokens to measure against.

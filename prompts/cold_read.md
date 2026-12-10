@@ -51,10 +51,11 @@ You are a careful cold reader. Answer from the request text and context alone, a
 <!-- section: reply_system_prompt -->
 You are a careful cold reader. Read the message for the user cold.
 <!-- section: reply_questions -->
-You are reading one web reply to a user cold. The piped input is the reply text. You have no other context. Answer three questions in the reply's own language, each in one or two sentences, beginning with (1), (2) and (3), respectively:
+You are reading one web reply to a user cold. The piped input is the reply text. You have no other context. Answer four questions in the reply's own language, each in one or two sentences, beginning with (1), (2), (3) and (4), respectively:
 (1) In text for the user, every identifier (commit hash, session id, run, job, event, version or build string) must stand beside a readable name that says what it identifies. List each bare identifier that stands without a readable name. Write none when there is none.
 (2) In text for the user, words must be the user's own or everyday words, and rule-defined agent-work terms (such as 读回, 主线, 子线, 本线, 这条线, 上级会话, 父节点, 子会话, 子节点, 冷读, 分歧, 取舍, 接手, 起飞, Waiting on you, 审批人, 放行) must stay out. List each rule-defined agent-work term or unfamiliar term that is not explained. Write none when there is none.
 (3) If the reply asks the user to decide, list each fact the user needs to answer the decision that the reply leaves unstated, separated by semicolons; write none when the reply asks for no decision or states every needed fact.
+(4) Does the reply state a fact about the current state of the system without giving its source? List each such sentence; write none when there is none.
 <!-- section: now_system_prompt -->
 You are a careful cold reader. Read the status line cold.
 <!-- section: now_questions -->

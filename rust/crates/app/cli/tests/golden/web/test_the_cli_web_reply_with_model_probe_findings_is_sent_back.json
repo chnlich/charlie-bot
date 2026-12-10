@@ -15,8 +15,8 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) 48838303 stands without a readable name' '(2) none' '(3) none'\n",
-  "reply.md": "运行 48838303 已完成。"
+  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) 48838303 stands without a readable name' '(2) none' '(3) none' '(4) 队列现在是空的'\n",
+  "reply.md": "运行 48838303 已完成，队列现在是空的。"
  },
  "responses": [
   {
@@ -34,7 +34,7 @@
   }
  ],
  "expect": {
-  "stdout": "FAIL: 48838303 stands without a readable name\nNothing was posted.\n",
+  "stdout": "FAIL: 48838303 stands without a readable name\nFAIL: 队列现在是空的\nNothing was posted.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -49,7 +49,7 @@
     },
     "body": {
      "session_id": "abc",
-     "text": "运行 48838303 已完成。"
+     "text": "运行 48838303 已完成，队列现在是空的。"
     }
    },
    {
@@ -63,12 +63,13 @@
     },
     "body": {
      "session_id": "abc",
-     "text": "运行 48838303 已完成。",
+     "text": "运行 48838303 已完成，队列现在是空的。",
      "backend": "claude-light",
      "findings": [
-      "48838303 stands without a readable name"
+      "48838303 stands without a readable name",
+      "队列现在是空的"
      ],
-     "answer": "(1) 48838303 stands without a readable name\n(2) none\n(3) none",
+     "answer": "(1) 48838303 stands without a readable name\n(2) none\n(3) none\n(4) 队列现在是空的",
      "name": "reply"
     }
    }

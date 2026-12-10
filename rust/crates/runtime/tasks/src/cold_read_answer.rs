@@ -159,19 +159,23 @@ mod tests {
 
   #[test]
   fn findings_parser_extracts_findings_and_ignores_none_answers() {
-    let clean = "(1) none\n(2) none\n(3) none";
+    let clean = "(1) none\n(2) none\n(3) none\n(4) none";
     assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
 
-    let with_findings = "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n(3) none";
+    let with_findings =
+      "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n(3) none\n(4) none";
     assert_eq!(
       findings(with_findings, REPLY_QUESTION_COUNT).unwrap(),
       vec!["0a1c1ef stands without a name", "「读回」is a rule-defined agent term"]
     );
+
+    let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.";
+    assert_eq!(findings(current_state, REPLY_QUESTION_COUNT).unwrap(), vec!["The queue is empty now"]);
   }
 
   #[test]
   fn findings_parser_takes_a_missing_decision_fact_as_the_third_finding() {
-    let answer = "(1) none\n(2) none\n(3) The cost of option B is not stated; the deadline is missing.";
+    let answer = "(1) none\n(2) none\n(3) The cost of option B is not stated; the deadline is missing.\n(4) none";
 
     assert_eq!(
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
@@ -204,8 +208,11 @@ mod tests {
 
   #[test]
   fn findings_parser_accepts_chinese_answer_labels() {
-    let answers =
-      ["（1）none\n（2）none\n（3）none", "（1）：none\n（2）：none\n（3）：none", "1、none\n2、none\n3、none"];
+    let answers = [
+      "（1）none\n（2）none\n（3）none\n（4）none",
+      "（1）：none\n（2）：none\n（3）：none\n（4）：none",
+      "1、none\n2、none\n3、none\n4、none",
+    ];
     for answer in answers {
       assert!(findings(answer, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{answer}");
     }
@@ -221,7 +228,7 @@ mod tests {
     ];
 
     for answer in clean_answers {
-      let response = format!("(1) {answer}\n(2) none\n(3) none");
+      let response = format!("(1) {answer}\n(2) none\n(3) none\n(4) none");
       assert!(findings(&response, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{response}");
     }
   }
@@ -243,7 +250,8 @@ mod tests {
   fn findings_parser_keeps_a_finding_when_a_later_sentence_says_none() {
     let answer = r#"(1) 有三个：一是 "session" stands bare. None.
 (2) none
-(3) none"#;
+(3) none
+(4) none"#;
 
     assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), [r#"有三个：一是 "session" stands bare. None"#]);
   }
@@ -252,6 +260,7 @@ mod tests {
   fn findings_parser_rejects_an_incomplete_answer() {
     assert!(findings("(1) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none", REPLY_QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none\n(3) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("No findings.", REPLY_QUESTION_COUNT).is_err());
   }
 

@@ -48,7 +48,7 @@ const OPENING_SYSTEM_SECTION: &str = "opening_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 2;
-pub const REPLY_QUESTION_COUNT: usize = 3;
+pub const REPLY_QUESTION_COUNT: usize = 4;
 /// The bounded timeout for one cold read probe attempt.
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 

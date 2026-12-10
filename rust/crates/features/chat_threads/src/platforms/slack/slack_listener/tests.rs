@@ -551,6 +551,49 @@ async fn reply_gate_refuses_the_stale_thread_and_persists_nothing() {
   assert_eq!(home.features.store.load_chat_events_sync(&session.id).unwrap(), events_before);
 }
 
+/// The reported failure end to end: a person outside the roster started the thread, and the operator's `@` summoned the
+/// session in it. A round claims the summon, and the reply to that summon posts through the Slack adapter.
+#[tokio::test]
+async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  let root = "1796837810.527979";
+  let summon = "1796893379.121889";
+  api.set_thread_messages(vec![
+    json!({"user": "U_OUTSIDER", "ts": root, "text": "question from outside the roster"}),
+    json!({"user": "U_ALLOWED", "ts": summon, "text": "<@U_BOT> answer this"}),
+  ]);
+  let mention =
+    json!({"type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "ts": summon, "thread_ts": root});
+
+  let session_id = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client))
+    .await
+    .unwrap()
+    .expect("the operator's mention summons the session");
+  wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
+  let events = home
+    .features
+    .store
+    .load_chat_events_sync(&session_id)
+    .unwrap()
+    .iter()
+    .map(charliebot_store::ChatEvent::to_value)
+    .collect::<Vec<_>>();
+  let summon_event = events.iter().find(|event| event.get("slack").is_some()).expect("the mention is persisted");
+  let summon_id = summon_event["id"].as_str().expect("a stored event carries its id");
+  let started = summon_event["timestamp"].as_str().expect("a stored event carries its timestamp");
+  home.launch_run(&session_id, "summon-run", &[summon_id], started);
+
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  crate::thread_entry::post_reply_to_thread(&adapter, &home.features, &session_id, "the answer", None, None, None)
+    .await
+    .expect("the reply to the operator's summon posts");
+
+  assert_eq!(api.posts().len(), 1);
+  assert_eq!(api.posts()[0]["thread_ts"], root);
+}
+
 /// An app_mention whose inner event has no team field, as Slack sends it. The envelope's `team_id` names the
 /// workspace, and the mention is summoned from the socket frame.
 #[tokio::test]

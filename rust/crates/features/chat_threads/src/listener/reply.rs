@@ -15,9 +15,8 @@ use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
 
-use crate::listener::arrival::{self, Target, id_after};
+use crate::listener::arrival::{self, BOT_ID, Target, id_after};
 use crate::listener::backfill::{roster_gated, takes};
-use crate::listener::policy::ENABLE_OUTSIDER_REPLIES;
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
@@ -138,10 +137,27 @@ fn reject_other_thread(named: Option<&str>, answered: &str, platform: &ThreadPla
   }
 }
 
+/// The message a reply answers, by the rule of `prompts/thread_reply_format.md` (Summons and replies): the `--thread`
+/// message when the session listens to a whole channel, otherwise the newest message a person sent that the session
+/// took from the thread. None when the session took no such message from it.
+fn answered_message_id(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  meta: &SessionMetadata,
+  reply: &ReplyTarget,
+  thread_id: &str,
+) -> Result<Option<String>, ThreadReplyError> {
+  if reply.listener.as_ref().is_some_and(|listener| !listener.thread) {
+    return Ok(Some(thread_id.to_string()));
+  }
+  newest_person_stored_in_thread(features, platform, meta, thread_id)
+}
+
 /// Refuse the reply while the thread the reply goes to holds a message the session would take that is not yet stored,
 /// or is stored and waits for a round (412 `stale_thread`). The bound of the check is the thread's read point in the
 /// session's listener file, or, when that file holds none, the newest message the session stored from the thread. A
-/// reply to a thread whose anchor a person outside the roster started is refused (403) while fork 2 keeps that rule.
+/// reply whose answered message a person outside the roster sent is refused (403), and the answer goes on the session
+/// page.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -152,20 +168,23 @@ pub async fn assert_fresh(
   let platform = adapter.platform();
   let thread_id = (platform.listener.thread_of)(&reply.origin)
     .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
-  if !ENABLE_OUTSIDER_REPLIES {
-    let anchor = messages.iter().find(|message| message.id == thread_id);
-    if let Some(anchor) = anchor.filter(|anchor| anchor.user.is_some() && anchor.bot_id.is_none() && !anchor.eligible) {
-      return Err(ThreadReplyError::refused(
-        StatusCode::FORBIDDEN,
-        format!(
-          "refused: the {} message {} that this thread answers is from a person outside the roster; \
-           write the answer on the session page",
-          platform.display_name, anchor.id
-        ),
-      ));
-    }
-  }
   let (meta, stored) = session_and_origin(features, platform, session_id).await?;
+  let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
+  if let Some(answered) = answered.as_deref()
+    && let Some(message) = messages.iter().find(|message| message.id == answered)
+    && message.user.is_some()
+    && message.bot_id.is_none()
+    && !message.eligible
+  {
+    return Err(ThreadReplyError::refused(
+      StatusCode::FORBIDDEN,
+      format!(
+        "refused: the {} message {} that this thread answers is from a person outside the roster; \
+         write the answer on the session page",
+        platform.display_name, message.id
+      ),
+    ));
+  }
   let gated = roster_gated(platform, stored.as_ref(), &reply.origin);
   let (recorded, channel_floor) = match &reply.listener {
     Some(listener) => {
@@ -235,6 +254,21 @@ fn newest_stored_in_thread(
 ) -> Result<Option<String>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(&meta.id)?;
   let ids = events.iter().filter_map(|event| stored_message_id(platform, event, thread_id));
+  Ok(ids.max_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b))))
+}
+
+/// The newest message a person sent that the session stored from the thread. A bot's post the session took does not
+/// count: it is a bot's, whatever the thread holds after it.
+fn newest_person_stored_in_thread(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  meta: &SessionMetadata,
+  thread_id: &str,
+) -> Result<Option<String>, ThreadReplyError> {
+  let events = features.store.load_all_facts_view_sync(&meta.id)?;
+  let person_events =
+    events.iter().filter(|event| event.event_value().get(platform.name).and_then(|block| block.get(BOT_ID)).is_none());
+  let ids = person_events.filter_map(|event| stored_message_id(platform, event, thread_id));
   Ok(ids.max_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b))))
 }
 

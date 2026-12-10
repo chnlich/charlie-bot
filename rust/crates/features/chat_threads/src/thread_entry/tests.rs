@@ -1469,6 +1469,170 @@ async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
+/// The origin of the thread `100`, whose root message id is its thread id.
+fn thread_100() -> Value {
+  json!({"channel_id": "c1", "thread_ts": "100"})
+}
+
+/// A message of the fake thread from `user`, which the roster admits (`eligible`) or not.
+fn roster_message(id: &str, user: &str, eligible: bool) -> ThreadMessage {
+  ThreadMessage {
+    id: id.to_string(),
+    user: Some(user.to_string()),
+    text: "text".to_string(),
+    created_at: None,
+    metadata: None,
+    bot_id: None,
+    eligible,
+  }
+}
+
+/// Session `s1` listens to thread `100` and has taken summon `200` from `summoner` in it, a round having claimed the
+/// summon. The thread reads as `messages`.
+async fn summoned_thread(home: &Home, summoner: &str, messages: Vec<ThreadMessage>) -> Arc<FakeAdapter> {
+  home.thread_session("s1", thread_100()).await;
+  let summon = home
+    .append(
+      "s1",
+      json!({"type": event_types::AGENT_MESSAGE, "content": FAKECHAT.summon_line,
+             "fakechat": {"channel_id": "c1", "thread_ts": "100", "mention_id": "200", "sender_user_id": summoner}}),
+    )
+    .await;
+  let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
+  let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  home.launch_run("s1", "summon-run", &[summon_id.as_str()], &started);
+  let adapter = FakeAdapter::with_thread(&[]);
+  *adapter.thread.lock().expect("the thread lock is never poisoned") = messages;
+  adapter
+}
+
+/// A reply to a roster member's summon posts even when a person outside the roster started the thread.
+#[tokio::test]
+async fn a_reply_to_a_roster_members_summon_in_an_outsiders_thread_posts() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![roster_message("100", "outsider", false), roster_message("200", "member", true)],
+  )
+  .await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect("the reply to the roster member's summon posts");
+
+  assert_eq!(adapter.posts.lock().unwrap().len(), 1);
+}
+
+/// A reply to an outsider's summon is refused 403 with the session-page text, and no reply reaches the platform, even
+/// when a roster member started the thread.
+#[tokio::test]
+async fn a_reply_to_an_outsiders_summon_is_refused_and_posts_nothing() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "outsider",
+    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
+  )
+  .await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply to an outsider's summon is refused");
+
+  assert_eq!(error.status, StatusCode::FORBIDDEN);
+  assert!(error.to_string().contains("write the answer on the session page"), "{error}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+}
+
+/// A bot's post the session took after an outsider's summon does not stand in for the answered message: the newest
+/// message a person sent is the outsider's summon, so the reply is refused.
+#[tokio::test]
+async fn a_bot_post_after_an_outsiders_summon_is_not_the_answered_message() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "outsider",
+    vec![
+      roster_message("100", "member", true),
+      roster_message("200", "outsider", false),
+      ThreadMessage {
+        id: "300".to_string(),
+        user: None,
+        text: "bot post".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: Some("B1".to_string()),
+        eligible: false,
+      },
+    ],
+  )
+  .await;
+  home
+    .append(
+      "s1",
+      json!({"type": event_types::AGENT_MESSAGE, "content": "bot post",
+           "fakechat": {"channel_id": "c1", "thread_ts": "100", "message_id": "300", "bot_id": "B1"}}),
+    )
+    .await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("the outsider's summon is the answered message");
+
+  assert_eq!(error.status, StatusCode::FORBIDDEN);
+}
+
+/// In a whole-channel listener, `--thread` names the answered message: naming an outsider's message is refused.
+#[tokio::test]
+async fn a_whole_channel_reply_naming_an_outsiders_message_is_refused() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
+  )
+  .await;
+  home.listen_channel("s1", &thread_100()).await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error =
+    post_reply_to_thread(&dyn_adapter, &home.features, "s1", "the answer", Some("200"), Some("reply-run"), None)
+      .await
+      .expect_err("a reply naming an outsider's message is refused");
+
+  assert_eq!(error.status, StatusCode::FORBIDDEN);
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+}
+
+/// In a whole-channel listener, `--thread` naming a roster member's message posts even inside a thread an outsider
+/// started: the thread's root is not the answered message.
+#[tokio::test]
+async fn a_whole_channel_reply_naming_a_roster_members_message_in_an_outsiders_thread_posts() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![roster_message("100", "outsider", false), roster_message("200", "member", true)],
+  )
+  .await;
+  home.listen_channel("s1", &thread_100()).await;
+  // The session has read thread `200` up to the message it names, so the outsider's root is not new to it.
+  arrival::advance_read_point(&home.features, &FAKECHAT, &json!({"channel_id": "c1", "thread_ts": "200"}), "s1", "200")
+    .await
+    .expect("the read point of the named thread advances");
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  post_reply_to_thread(&dyn_adapter, &home.features, "s1", "the answer", Some("200"), Some("reply-run"), None)
+    .await
+    .expect("the reply naming the roster member's message posts");
+
+  assert_eq!(adapter.posts.lock().unwrap().len(), 1);
+}
+
 /// Boot backfill reports an unreceived summon while leaving finished turns to the turn-end hook checkpoint.
 #[tokio::test]
 async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {

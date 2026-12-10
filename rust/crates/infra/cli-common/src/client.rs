@@ -255,7 +255,6 @@ pub fn get(endpoint: &str, params: Option<Vec<(String, String)>>) -> Result<Valu
 pub fn call_typed<Req, Resp>(
   method: Method,
   endpoint: &str,
-  params: Option<Vec<(String, String)>>,
   payload: Option<&Req>,
   readback: Option<Readback<'_>>,
   rejection_exit_codes: &[(u16, i32)],
@@ -269,8 +268,14 @@ where
       serde_json::to_value(payload).map_err(|error| CliExit::error(format!("could not encode the request: {error}")))
     })
     .transpose()?;
-  let value =
-    run_call(ApiCall { method, endpoint: endpoint.to_string(), payload, params, readback, rejection_exit_codes })?;
+  let value = run_call(ApiCall {
+    method,
+    endpoint: endpoint.to_string(),
+    payload,
+    params: None,
+    readback,
+    rejection_exit_codes,
+  })?;
   serde_json::from_value(value)
     .map_err(|error| CliExit::error(format!("the response does not have the expected shape: {error}")))
 }
@@ -286,7 +291,7 @@ where
   Req: Serialize + ?Sized,
   Resp: DeserializeOwned,
 {
-  call_typed(Method::Post, endpoint, None, Some(payload), readback, rejection_exit_codes)
+  call_typed(Method::Post, endpoint, Some(payload), readback, rejection_exit_codes)
 }
 
 /// One typed PATCH: `payload` is the request body, and a sent-but-lost call runs its readback.
@@ -300,15 +305,7 @@ where
   Req: Serialize + ?Sized,
   Resp: DeserializeOwned,
 {
-  call_typed(Method::Patch, endpoint, None, Some(payload), readback, rejection_exit_codes)
-}
-
-/// One typed read-only GET, so the sent-but-lost effect is `"none"`.
-pub fn get_typed<Resp: DeserializeOwned>(
-  endpoint: &str,
-  params: Option<Vec<(String, String)>>,
-) -> Result<Resp, CliExit> {
-  call_typed::<(), Resp>(Method::Get, endpoint, params, None, None, &[])
+  call_typed(Method::Patch, endpoint, Some(payload), readback, rejection_exit_codes)
 }
 
 /// The HTTP status of one GET of `endpoint` on the process transport, with the caller's credential. The status is the

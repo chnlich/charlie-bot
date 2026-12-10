@@ -6,8 +6,11 @@
 use charliebot_core::config::HostAuthConfig;
 use charliebot_core::text_repr::sha256_hex;
 use serde::{Deserialize, Serialize};
+use time::Duration;
 use time::OffsetDateTime;
+use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
+use uuid::Uuid;
 
 /// How long a pending request waits for the operator's decision, in seconds.
 pub const SUDO_REQUEST_TTL_SEC: u64 = 1800;
@@ -89,7 +92,7 @@ pub fn is_valid_id(id: &str) -> bool {
 
 /// A fresh request id.
 pub fn new_id() -> String {
-  let hex = uuid::Uuid::new_v4().simple().to_string();
+  let hex = Uuid::new_v4().simple().to_string();
   format!("sr_{}", &hex[..12])
 }
 
@@ -100,7 +103,7 @@ pub fn fingerprint(host: &str, command: &str) -> String {
 
 /// The RFC 3339 UTC text of an instant, as the records store it.
 pub fn rfc3339(moment: OffsetDateTime) -> String {
-  moment.to_offset(time::UtcOffset::UTC).format(&Rfc3339).expect("an instant formats as RFC 3339")
+  moment.to_offset(UtcOffset::UTC).format(&Rfc3339).expect("an instant formats as RFC 3339")
 }
 
 /// Whether the command names a kernel or reboot change.
@@ -144,7 +147,7 @@ pub fn new_record(
   if !(1..=SUDO_MAX_TIMEOUT_SEC).contains(&timeout_sec) {
     return Err(format!("timeout_sec must be between 1 and {SUDO_MAX_TIMEOUT_SEC}, not {timeout_sec}"));
   }
-  let expires = now + time::Duration::seconds(SUDO_REQUEST_TTL_SEC as i64);
+  let expires = now + Duration::seconds(SUDO_REQUEST_TTL_SEC as i64);
   Ok(SudoRecord {
     id,
     session_id: request.session_id,

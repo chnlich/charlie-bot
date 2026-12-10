@@ -12,7 +12,7 @@
 //! the command ran to its end, so a refused check's output is never shown.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{self, AssertUnwindSafe};
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -240,8 +241,8 @@ fn run(facts: &RuleFacts, program: &str, arguments: &[OsString]) -> Outcome {
 fn start_sandboxed(
   program: &str,
   arguments: &[OsString],
-  listener: mpsc::Sender<OwnedFd>,
-) -> io::Result<(Child, std::io::PipeReader)> {
+  listener: Sender<OwnedFd>,
+) -> io::Result<(Child, PipeReader)> {
   let abi = kernel::landlock_abi()
     .map_err(|error| io::Error::new(error.kind(), format!("Landlock is unavailable: {error}")))?;
   kernel::require_net_abi(abi)?;

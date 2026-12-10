@@ -29,6 +29,15 @@
 # its branch landed. A condition that cannot be read stops the script with an
 # error naming the condition.
 #
+# A local branch whose head has a merged pull request claims no committed path,
+# unless a commit of the branch is later than that merge (the earliest merge,
+# when the head has several). Squash-landed work never becomes an ancestor of
+# origin/main, so the ancestor count alone would keep such a branch claimed
+# forever. The dropped branch prints one stderr notice that names the branch,
+# the pull request and the merge time. An open pull request on the head keeps
+# the branch claimed through its files, and the worktree's uncommitted paths
+# keep the worktree's own rule. A gh failure stops the script.
+#
 # A branch whose name starts with the own prefix is skipped, because its work
 # belongs to the caller.
 #
@@ -437,7 +446,7 @@ no_record_worktree_is_live() {
     fi
     when=$(date -u -d "@$newest" +%Y-%m-%dT%H:%M:%SZ)
   fi
-  printf 'inflight-files: dropped worktree %s (branch %s): no task record names it, no commit is ahead of origin/main, newest change: %s\n' \
+  printf 'inflight-files: dropped the claim of worktree %s (branch %s; the worktree stays on disk): no task record names it, no commit is ahead of origin/main, newest change: %s\n' \
     "$worktree" "$branch" "$when" >&2
   return 1
 }
@@ -704,6 +713,72 @@ list_open_pull_requests() {
   done <<<"$pull_requests"
 }
 
+# The merged pull requests of one head branch. Keeps the earliest merge in merged_pr_number, merged_pr_epoch and
+# merged_pr_at, and leaves them empty when the head has none. A gh failure or a merge time that does not parse stops the
+# script.
+merged_pr_number=
+merged_pr_epoch=
+merged_pr_at=
+read_merged_pull_request() {
+  local branch=$1
+  local listing number merged_at epoch
+  merged_pr_number=
+  merged_pr_epoch=
+  merged_pr_at=
+  if ! listing=$(gh pr list --repo "$gh_repository" --head "$branch" --state merged --limit 1000 \
+    --json number,mergedAt --jq '.[] | [.number, .mergedAt] | @tsv'); then
+    printf 'cannot read the merged pull request condition for branch %s\n' "$branch" >&2
+    exit 1
+  fi
+  while IFS=$'\t' read -r number merged_at; do
+    [[ -n $number && -n $merged_at ]] || continue
+    if ! epoch=$(date -u -d "$merged_at" +%s); then
+      printf 'cannot read the merge time %s of pull request %s for branch %s\n' "$merged_at" "$number" "$branch" >&2
+      exit 1
+    fi
+    if [[ -z $merged_pr_epoch ]] || (( epoch < merged_pr_epoch )); then
+      merged_pr_number=$number
+      merged_pr_epoch=$epoch
+      merged_pr_at=$merged_at
+    fi
+  done <<<"$listing"
+}
+
+# branch_landed_by_merge <root> <branch>: return success when the branch's head has a merged pull request and no commit
+# of the branch, among those origin/main lacks, has a committer time later than that merge. Such a branch claims no
+# committed path, and the notice on stderr names it with its pull request and merge time. Return failure otherwise: an
+# open pull request on the head keeps its claim through the pull request's files, and a branch with no commit ahead of
+# origin/main has no committed path to drop.
+branch_landed_by_merge() {
+  local root=$1
+  local branch=$2
+  local ahead newest
+  if [[ -n ${open_pr_branches[$branch]:-} ]]; then
+    return 1
+  fi
+  if ! ahead=$(git -C "$root" rev-list --count "$main_ref..$branch"); then
+    printf 'cannot count the commits of %s ahead of origin/main in %s\n' "$branch" "$root" >&2
+    exit 1
+  fi
+  if (( ahead == 0 )); then
+    return 1
+  fi
+  read_merged_pull_request "$branch"
+  if [[ -z $merged_pr_number ]]; then
+    return 1
+  fi
+  if ! newest=$(git -C "$root" log --format=%ct "$main_ref..$branch" | sort -n | tail -n 1); then
+    printf 'cannot read the commit times of %s in %s\n' "$branch" "$root" >&2
+    exit 1
+  fi
+  if (( newest > merged_pr_epoch )); then
+    return 1
+  fi
+  printf 'inflight-files: dropped the claim of branch %s (merged pull request #%s at %s): no commit of the branch is later than the merge\n' \
+    "$branch" "$merged_pr_number" "$merged_pr_at" >&2
+  return 0
+}
+
 # Print the committed and uncommitted paths of each worktree whose claimant keeps it live, in the list's form: each
 # path with the branch that carries it, and no path whose branch commits all landed on main.
 #
@@ -762,7 +837,9 @@ list_worktree_branches() {
   for index in "${!live_branches[@]}"; do
     worktree=${live_worktrees[index]}
     branch=${live_branches[index]}
-    list_committed_paths "$main_root" "${live_bases[index]}" "$branch"
+    if ! branch_landed_by_merge "$main_root" "$branch"; then
+      list_committed_paths "$main_root" "${live_bases[index]}" "$branch"
+    fi
     if [[ -d $worktree ]]; then
       list_dirty_paths "$worktree" "$branch"
     fi

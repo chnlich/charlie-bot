@@ -105,9 +105,11 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
   verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
   findings closes with `--assertions-only` and starts no second cold read.
-- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. The count of
-  its points is advisory: the check prints the count with its points and exits 0 for any count. No count fails the page or
-  starts another cold read; each point is read as a signal under the rules above.
+- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. Answer 5
+  lists only the points the reader could not follow without going back. Until a calibrated threshold separates readable
+  pages from unreadable ones, the count of its points is advisory: the check prints the count with its points, exits 0
+  for any count, and no count fails the page or starts another cold read. Each point is read as a signal under the rules
+  above.
 - A reader-format fault is not a page failure. The gate cannot read an answer whose question 5 is neither `none` nor a list,
   whose `none` sits beside a list, or that the parser refuses: a question with no reading, or a `none` beside a finding of
   the same question. The foreground check reads again, up to three reads in all,

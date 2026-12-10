@@ -1,5 +1,5 @@
-//! The re-read count of a page's cold read. Question 5 of the eight-question read lists the points the reader had to
-//! re-read to follow the page. The count is advisory: the cold-read report prints it with its points, and no count fails
+//! The re-read count of a page's cold read. Question 5 of the eight-question read lists the points the reader could not
+//! follow without going back. The count is advisory: the cold-read report prints it with its points, and no count fails
 //! the page. An answer the reader cannot read is a reader-format fault: it is read again, and it never fails the page.
 //!
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges

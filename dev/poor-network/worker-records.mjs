@@ -30,8 +30,8 @@ export const WORKER_PATH_TAGS = new Set([
 ]);
 
 // The product function that issues a worker transfer, and the path tag it gives. A transfer takes the tag of its
-// outermost table function. installFetch is not listed: warmShell and storeOnDemandFiles both call it, so the caller
-// decides.
+// outermost table function. installFetch is not listed: storeOnDemandFiles calls it, and warmShell reaches it through
+// fetchShellAnswer, the one shell fetch that concurrent warms share, so the caller decides.
 export const WORKER_PATH_FUNCTIONS = new Map([
   ['storeOnDemandFiles', 'install'],
   ['warmShell', 'warm'],
@@ -44,8 +44,9 @@ export const WORKER_PATH_FUNCTIONS = new Map([
   ['refreshStoredCopies', 'refresh'],
 ]);
 
-// The function both installs call (warmShell and storeOnDemandFiles reach the network through it). A transfer whose
-// innermost frame is this function is an install transfer. The drift check in byte-records.test.mjs covers its name.
+// The function that starts every install transfer. storeOnDemandFiles calls it, and warmShell reaches it through
+// fetchShellAnswer, the shared shell fetch. A transfer whose innermost frame is this function is an install transfer.
+// The drift check in byte-records.test.mjs covers its name.
 export const INSTALL_INITIATOR = 'installFetch';
 
 export const LIFECYCLE_EVENTS = new Set(['install', 'activate', 'warm', 'abort', 'worker-restart']);

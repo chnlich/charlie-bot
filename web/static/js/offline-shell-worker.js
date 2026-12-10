@@ -507,6 +507,18 @@ function shellStaticRefs(html) {
   return [...new Set(refs)];
 }
 
+// The shell fetch in flight. A warm that starts while it runs waits for it, so concurrent warms fetch the shell once.
+// It is cleared when the warm that waits on it ends, after the shell is stored or the warm has failed.
+let shellFetch = null;
+
+// The shell's network answer, read once for every warm that waits on the fetch: its status, and for an ok answer its
+// text and ETag.
+async function fetchShellAnswer() {
+  const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
+  if (!response.ok) return {status: response.status, ok: false};
+  return {status: response.status, ok: true, html: await response.text(), etag: response.headers.get('ETag')};
+}
+
 // Fetches the shell and the files it names, stores them, and drops the stored files it no longer names. The page's
 // on-demand files (storeOnDemandFiles) are named too, so a warm keeps them.
 // The shell cache is named for this release, so a stored shell is this release's: a warm that finds it fetches nothing.
@@ -514,10 +526,20 @@ async function warmShell(onDemand = []) {
   const cache = await caches.open(SHELL_CACHE);
   const stored = await cache.match(SHELL_KEY);
   if (stored) return {stored: true};
-  const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
-  if (response.status === 401) return shellUnauthorized();
-  if (!response.ok) throw new Error('shell fetch failed: ' + response.status);
-  const html = await response.text();
+  if (shellFetch === null) shellFetch = fetchShellAnswer();
+  const fetching = shellFetch;
+  try {
+    return await storeWarmedShell(cache, await fetching, onDemand);
+  } finally {
+    if (shellFetch === fetching) shellFetch = null;
+  }
+}
+
+// The warm's own work once the shell's answer is in: its files, the prune of the file cache, and the shell's store.
+async function storeWarmedShell(cache, answer, onDemand) {
+  if (answer.status === 401) return shellUnauthorized();
+  if (!answer.ok) throw new Error('shell fetch failed: ' + answer.status);
+  const html = answer.html;
   const refs = shellStaticRefs(html);
   const files = await caches.open(FILE_CACHE);
   const fetchedFiles = [];
@@ -546,7 +568,7 @@ async function warmShell(onDemand = []) {
     if (!refs.includes(url.pathname + url.search) && !onDemandPaths.includes(url.pathname)) await files.delete(request);
   }
   await cache.put(SHELL_KEY, new Response(html, {
-    headers: {'Content-Type': 'text/html; charset=utf-8', ETag: response.headers.get('ETag')},
+    headers: {'Content-Type': 'text/html; charset=utf-8', ETag: answer.etag},
   }));
   return {stored: true};
 }

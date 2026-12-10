@@ -240,8 +240,9 @@ pub fn summary(rows: &[Value]) -> Value {
 /// the one the readback recorded. With `link_probe`, a login row that shows as needing approval also records its link
 /// probe, and a login row in any other state skips the probe; a probe that a Start or another check of the row holds off
 /// is logged and skipped. A host row, which has no login, refuses the request. A host row or a login on a Tailscale
-/// check-mode host runs no check that opens a connection: it answers `Superseded`, which writes nothing, so the row keeps
-/// its last poll. A check that answers `Superseded` runs no link probe.
+/// check-mode host runs no check that opens a connection, and a host-less login with a live Start runs no readback.
+/// Each answers `Superseded`, which writes nothing, so the row keeps its last state. A check that answers `Superseded`
+/// runs no link probe.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -267,6 +268,11 @@ where
         return Ok(None);
       };
       if login.host.as_ref().is_some_and(|host| tailscale_hosts.contains(host)) {
+        return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
+      }
+      // A host-less login's readback reads what its login writes, so a check during a live Start runs none.
+      if login.host.is_none() && browser_login::live_attempt(name).is_some() {
+        tracing::info!(login = name, "browser_login_readback_skipped");
         return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }
       let finding = match &login.host {

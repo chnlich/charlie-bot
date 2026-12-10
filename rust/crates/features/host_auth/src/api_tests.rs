@@ -53,6 +53,7 @@ struct Home {
   missing_name: String,
   input_name: String,
   link_name: String,
+  live_name: String,
 }
 
 fn home(prefix: &str, templating: bool) -> Home {
@@ -62,6 +63,7 @@ fn home(prefix: &str, templating: bool) -> Home {
   let (tree_name, missing_name, input_name, marked_name) =
     (names("tree"), names("missing"), names("input"), names("marked"));
   let link_name = names("needing-link");
+  let live_name = names("live");
   let held_name = names("held-sso");
   let holder_name = names("holder-router");
   let missing_readback = dir.path().join(format!("{prefix}-no-such-readback")).display().to_string();
@@ -112,6 +114,13 @@ if read -r answer < /dev/tty; then :; else exit 7; fi
   );
   // A readback that touches its marker, so a test shows whether a check ran it.
   let marked_readback = write_script(dir.path(), &format!("{prefix}-marked-readback"), "touch \"$0.ran\"\nexit 0\n");
+  // A login that stays in progress until its release file appears, and a readback that appends a line for each run.
+  let live_login = write_script(
+    dir.path(),
+    &format!("{prefix}-live-login"),
+    &format!("printf '%s\\n' '{LINK}'\nwhile [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n"),
+  );
+  let live_readback = write_script(dir.path(), &format!("{prefix}-live-readback"), "echo ran >> \"$0.runs\"\nexit 0\n");
   let config = format!(
     "\
 host_auth:
@@ -162,6 +171,11 @@ host_auth:
       login_command: [{login}]
       approval_url_pattern: 'https://device\\.sso\\S*'
       readback_command: [{marked_readback}]
+    - name: {live_name}
+      label: Live SSO
+      login_command: [{live_login}]
+      approval_url_pattern: 'https://device\\.sso\\S*'
+      readback_command: [{live_readback}]
     - name: {holder_name}
       label: host2 login router
       host: host2
@@ -221,6 +235,7 @@ host_auth:
     missing_name,
     input_name,
     link_name,
+    live_name,
   }
 }
 
@@ -414,6 +429,40 @@ async fn a_row_check_persists_its_result_and_answers_the_row() {
 }
 
 #[tokio::test]
+async fn a_row_check_during_a_start_runs_no_readback_and_a_check_after_it_runs_one() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("row-start", false);
+  let _home_env = use_home(&home);
+  let row = format!("login:{}", home.live_name);
+  let check = format!("/api/host-auth/rows/{row}/check");
+  let runs = home.dir.path().join(format!("{}-live-readback.runs", home.prefix));
+  let runs_count = || if runs.exists() { fs::read_to_string(&runs).expect("the runs read").lines().count() } else { 0 };
+
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &format!("/api/host-auth/logins/{}/start", home.live_name), "").await;
+  assert_eq!(status, StatusCode::SEE_OTHER);
+  assert!(
+    browser_login::live_attempt(&home.live_name).is_some_and(|attempt| attempt.phase == Phase::WaitingForApproval),
+    "the Start is live while its login waits"
+  );
+
+  let (status, _, body) = call(home.router.clone(), Method::POST, &check, "").await;
+  assert_eq!(status, StatusCode::OK);
+  let during: Value = serde_json::from_str(&body).expect("the row is JSON");
+  assert_eq!(during["state"], json!("unchecked"), "a check during a Start keeps the row's last state");
+  assert_eq!(runs_count(), 0, "a check during a Start runs no readback");
+
+  fs::write(home.dir.path().join(format!("{}-live-login.release", home.prefix)), "").expect("the login is released");
+  let ended = settle(&home.router, &row).await;
+  assert_eq!(ended["state"], json!("ok"), "the Start records its own outcome");
+  assert_eq!(runs_count(), 1, "only the Start's own readback has run");
+
+  let (status, _, _) = call(home.router.clone(), Method::POST, &check, "").await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(runs_count(), 2, "the check after the Start runs its readback");
+}
+
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
@@ -602,8 +651,8 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
   let (status, body) = get_json(home.router.clone(), "/api/host-auth/status").await;
   assert_eq!(status, StatusCode::OK);
   let rows = body["rows"].as_array().expect("the rows are a list");
-  // Ten logins, and the one ssh host without a login: host0. host1 is renewed by a login, so it has no row.
-  assert_eq!(rows.len(), 11);
+  // Eleven logins, and the one ssh host without a login: host0. host1 is renewed by a login, so it has no row.
+  assert_eq!(rows.len(), 12);
   assert!(rows.iter().any(|row| row["id"] == json!("host:host0")));
   let needs = body["summary"]["needs_user"].as_array().expect("the needs-user list");
   let broken = body["summary"]["broken"].as_array().expect("the broken list");

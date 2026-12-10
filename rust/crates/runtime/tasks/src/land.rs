@@ -580,8 +580,8 @@ fn crate_of(file: &Path, worktree: &Path) -> anyhow::Result<Option<PathBuf>> {
 }
 
 /// Refuses a landing whose `paths` hold a hardcoded backend choice that the check does not exempt on a line the landing
-/// adds, and names each site. `added` holds those lines. The check reads the host's vocabulary: the registered packages
-/// and the profile's `config.yaml`.
+/// adds, or whose memory store's entries hold one, and names each site. `added` holds those lines. The check reads the
+/// host's vocabulary: the registered packages and the profile's `config.yaml`.
 fn refuse_backend_literals(
   registry: &Registry,
   home: &Path,
@@ -592,13 +592,24 @@ fn refuse_backend_literals(
   let roots = gate::roots(Some(worktree), home)?;
   let vocab = Vocabulary::load(registry, home, None)?;
   let hits = keep_added_sites(gate::open_hits(&vocab, &roots, paths)?, worktree, added)?;
-  if hits.is_empty() {
+  // The entries lie outside the work tree, so `keep_added_sites` would drop each of their sites: every one refuses.
+  let memory = gate::memory_entry_hits(&vocab, &roots)?;
+  let mut refusals = Vec::new();
+  if !hits.is_empty() {
+    refusals.push(format!(
+      "a hardcoded backend choice on a line this landing adds:\n{}",
+      gate::report(&hits, roots.repo.as_deref())
+    ));
+  }
+  if !memory.is_empty() {
+    let lines: Vec<String> =
+      memory.iter().map(|hit| format!("memory-entry hit: {}", gate::describe(hit, roots.repo.as_deref()))).collect();
+    refusals.push(format!("a hardcoded backend choice in the memory store's entries:\n{}", lines.join("\n")));
+  }
+  if refusals.is_empty() {
     return Ok(());
   }
-  anyhow::bail!(
-    "landing refused before any push or PR create: a hardcoded backend choice on a line this landing adds:\n{}",
-    gate::report(&hits, roots.repo.as_deref())
-  )
+  anyhow::bail!("landing refused before any push or PR create: {}", refusals.join("\n"))
 }
 
 /// The backend-literal check of a landing. It scans the files the task branch changes against the base, whole, and

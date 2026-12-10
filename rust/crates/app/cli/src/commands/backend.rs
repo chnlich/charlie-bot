@@ -45,17 +45,17 @@ enum BackendCommand {
   /// session with `--resume`, or, with `--one-shot`, answer the prompt once instead, for the backend types whose
   /// one-shot runs without tools.
   Run(RunArgs),
-  /// Scan the repository and the profile's improve, prompts, scripts and skills directories, or the given paths, for a
-  /// hardcoded backend choice. Each unexempt site prints on one line. With `--staged`, scan the lines the index adds
-  /// under the memory store's entries, from the store's work tree.
+  /// Scan the repository, the profile's improve, prompts, scripts and skills directories, and the memory store's
+  /// entries, or the given paths, for a hardcoded backend choice. Each unexempt site prints on one line. With
+  /// `--staged`, scan the lines the index adds under the memory store's entries, from the store's work tree.
   Check(CheckArgs),
 }
 
 #[derive(Args)]
 struct CheckArgs {
-  /// The files or directories to scan. With none, the git repository the working directory is in and the profile's
-  /// machinery directories. With some, the repository is the work tree that holds them, and the working directory is
-  /// not read.
+  /// The files or directories to scan. With none, the git repository the working directory is in, the profile's
+  /// machinery directories, and the memory store's entries when that directory exists. With some, the repository is the
+  /// work tree that holds them, and the working directory is not read.
   #[arg(value_name = "PATH")]
   paths: Vec<PathBuf>,
   /// Scan the lines that the index adds under the memory store's entries, the lines a commit would add, from the work
@@ -171,7 +171,7 @@ fn staged_sites(registry: &Registry, home: &Path) -> Result<(Option<PathBuf>, Ve
   let roots = gate::roots(Some(repo.as_path()), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let vocab =
     Vocabulary::load(registry, home, Some(repo.as_path())).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let hits = gate::staged_hits(&vocab, &roots, &repo, charliebot_memory::memory::ENTRIES_DIRNAME)
+  let hits = gate::staged_hits(&vocab, &roots, &repo, charliebot_core::home::MEMORY_ENTRIES_DIR_NAME)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok((roots.repo, hits))
 }

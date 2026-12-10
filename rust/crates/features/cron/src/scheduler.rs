@@ -194,8 +194,8 @@ impl CronScheduler {
     rounds::session_backend_refusal(cfg, &session.backend, task.improve_host.is_some())
   }
 
-  /// The reason a fire of `task` is refused because the profile's machinery, or the task's own prompt files, hold a
-  /// hardcoded backend choice; `None` when the fire may run. Every cron task is checked, a handler's fire included.
+  /// The reason a fire of `task` is refused when the profile's machinery or memory entries, or its prompt files, hold
+  /// a hardcoded backend choice; `None` when the fire may run. Every cron task is checked, a handler's fire included.
   fn literal_refusal(&self, task: &ScheduledTaskConfig, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
     let repo = self.features.startup.require::<RepoRoot>()?;
     let prompt_pointers = task
@@ -213,8 +213,8 @@ impl CronScheduler {
     }))
   }
 
-  /// The open sites in the profile's machinery and in `prompts`, read under the server's own configuration, and the
-  /// roots that the sites are reported under.
+  /// The open sites in the profile's machinery, its memory entries and in `prompts`, read under the server's own
+  /// configuration, and the roots that the sites are reported under.
   fn literal_sites(&self, cfg: &CharlieBotConfig, prompts: &[PathBuf]) -> anyhow::Result<(Vec<Hit>, Roots)> {
     let repo = self.features.startup.require::<RepoRoot>()?;
     let mut paths =
@@ -226,22 +226,22 @@ impl CronScheduler {
     Ok((hits, roots))
   }
 
-  /// The server-start check: the profile's machinery is read once, when the server starts. Each site is logged, and the
-  /// report goes to the bound session of each enabled task, because every fire of such a task is refused until the site
-  /// is removed. A check that cannot run is logged and reported the same way. The start goes on either way.
+  /// The server-start check: the profile's machinery and memory entries are read once at server start. Each site is
+  /// logged, and the report goes to the bound session of each enabled task, because every fire of such a task is
+  /// refused until the site is removed. A check that cannot run is logged and reported the same way; the start goes on.
   pub(super) async fn report_machinery_literals(&self) {
     let message = match self.machinery_report() {
       Ok(Some(message)) => message,
       Ok(None) => return,
       Err(error) => {
         tracing::error!(error = %format!("{error:#}"), "scheduler_machinery_check_error");
-        format!("the backend check of the profile's machinery could not run at server start: {error:#}")
+        format!("the backend check of the machinery and memory entries could not run at server start: {error:#}")
       }
     };
     self.post_to_bound_sessions(&message).await;
   }
 
-  /// The startup report of the machinery's open sites, one log line per site, or `None` when there are none.
+  /// The startup report of the machinery and memory-entry sites, one log line per site, or `None` when there are none.
   fn machinery_report(&self) -> anyhow::Result<Option<String>> {
     let cfg = self.features.config.get()?;
     let (hits, roots) = self.literal_sites(&cfg, &[])?;
@@ -258,8 +258,8 @@ impl CronScheduler {
       );
     }
     Ok(Some(format!(
-      "the server start found hardcoded backend choices in the profile's machinery, so each scheduled fire is refused until \
-       they are removed:\n{}",
+      "the server start found hardcoded backend choices in the profile's machinery or memory entries, so each \
+       scheduled fire is refused until they are removed:\n{}",
       gate::report(&hits, roots.repo.as_deref())
     )))
   }
@@ -1166,6 +1166,25 @@ mod tests {
     assert_eq!(task_slot(&meta, "machinery-task", LAST_RUN_STATUS), Some(json!("failed")));
     let errors = posted_errors(&features, &session_id);
     let expected = format!("{}:2 model-id claude-opus-5-5", home.path().join("scripts/run.sh").display());
+    assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+  }
+
+  /// A hardcoded backend choice in a memory entry refuses every due fire, as one in the profile's machinery does.
+  #[tokio::test]
+  async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
+    let (home, features) = feature_context();
+    let entry = home.path().join("memory/entries/integrations/gateway.md");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "Route calls through claude-opus-5-5.\n").unwrap();
+    let prompt = home.path().join("clean-prompt.md");
+    std::fs::write(&prompt, "Review the diff.\n").unwrap();
+
+    let session_id = fire_prompt_task_at_due_minute(home.path(), &features, "memory-task", &prompt).await;
+
+    let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
+    assert_eq!(task_slot(&meta, "memory-task", LAST_RUN_STATUS), Some(json!("failed")));
+    let errors = posted_errors(&features, &session_id);
+    let expected = format!("{}:1 model-id claude-opus-5-5", entry.display());
     assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
   }
 

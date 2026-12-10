@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_core::git;
+use charliebot_core::home::memory_entries_dir;
 
 use crate::added_lines;
 use crate::api;
@@ -69,6 +70,17 @@ pub fn named_repo(paths: &[PathBuf], home: &Path) -> anyhow::Result<Option<PathB
 pub fn open_hits(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Result<Vec<Hit>> {
   let hits = scan(vocab, roots, paths)?;
   Ok(hits.into_iter().filter(|hit| hit.exempt.is_none()).collect())
+}
+
+/// The open sites in the memory store's entries under the profile home that `roots` names: the whole entries directory,
+/// scanned with the same matcher as every gate. A home with no entries directory holds no site. The entries lie outside
+/// any work tree, so no added-line filter applies to them.
+pub fn memory_entry_hits(vocab: &Vocabulary, roots: &Roots) -> anyhow::Result<Vec<Hit>> {
+  let entries = memory_entries_dir(&roots.home);
+  if !entries.is_dir() {
+    return Ok(Vec::new());
+  }
+  open_hits(vocab, roots, &[entries])
 }
 
 /// The open sites that a commit adds to the files under `entries_dir` of the repository `repo`: the lines the index

@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, bail};
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::home::MEMORY_ENTRIES_DIR_NAME;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::str_repr;
 use charliebot_registry::turn::{DELIVERY_FULL, DELIVERY_INDEX};
@@ -18,8 +19,6 @@ use crate::commit_gate;
 
 /// The store's topics vocabulary file, the one place a reader of the store reads it.
 pub(crate) const TOPICS_FILENAME: &str = "topics";
-/// The store's directory of labeled entries, one directory per topic.
-pub const ENTRIES_DIRNAME: &str = "entries";
 /// The store's staging directory, where a capture waits before it joins the entries.
 pub(crate) const STAGING_DIRNAME: &str = "staging";
 const GITIGNORE_FILENAME: &str = ".gitignore";
@@ -147,7 +146,7 @@ pub fn ensure_store(memory_dir: &Path) -> anyhow::Result<()> {
   }
   seed_if_missing(&memory_dir.join(TOPICS_FILENAME), DEFAULT_MEMORY_TOPICS)?;
   seed_if_missing(&memory_dir.join(GITIGNORE_FILENAME), &default_memory_gitignore())?;
-  make_dir(&memory_dir.join(ENTRIES_DIRNAME))?;
+  make_dir(&memory_dir.join(MEMORY_ENTRIES_DIR_NAME))?;
   make_dir(&memory_dir.join(STAGING_DIRNAME))?;
   commit_gate::install_pre_commit_hook(memory_dir)?;
   Ok(())
@@ -350,7 +349,7 @@ pub(crate) fn parse_topics_text(topics_path: &Path, text: &str) -> Result<BTreeM
 /// Empty when the entry is valid.
 pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) -> Vec<String> {
   let topic_label = entry.topic.as_deref().unwrap_or("?");
-  let violation = |message: String| format!("{ENTRIES_DIRNAME}/{topic_label}/{}.md: {message}", entry.slug);
+  let violation = |message: String| format!("{MEMORY_ENTRIES_DIR_NAME}/{topic_label}/{}.md: {message}", entry.slug);
   let mut violations = Vec::new();
   if !is_slug(&entry.slug) {
     violations
@@ -389,7 +388,7 @@ pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) ->
 
 /// The sorted entry files: each `*.md` directly under a directory of `entries/`.
 pub(crate) fn iter_entry_files(memory_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let entries_dir = memory_dir.join(ENTRIES_DIRNAME);
+  let entries_dir = memory_dir.join(MEMORY_ENTRIES_DIR_NAME);
   if !entries_dir.is_dir() {
     return Ok(Vec::new());
   }

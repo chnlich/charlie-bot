@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{ancestry_args, worktree_add_existing_branch_args};
-use charliebot_core::{paths, str_methods, text_repr};
+use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
 use clap::{Args, Parser, Subcommand};
 
 use super::proposal_check;
@@ -429,7 +429,7 @@ fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: 
       return Err(ProposalError::Refusal(format!("{path}: prose check failed:\n{}", listed.join("\n"))));
     }
     warnings = proposal_check::negation_warnings(text, base_text.as_deref());
-    if relative.starts_with("entries")
+    if relative.starts_with(MEMORY_ENTRIES_DIR_NAME)
       && relative.components().count() == 3
       && relative.extension().is_some_and(|extension| extension == "md")
     {

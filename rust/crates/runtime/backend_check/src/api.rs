@@ -4,18 +4,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use charliebot_core::home::memory_entries_dir;
 
 use crate::internals::{self, is_configuration, is_skipped_path, scan_file, test_only_files, walk};
 use crate::rules::Class;
 use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
 
-/// The paths a scan reads when none is named: the repository, when there is one, and each profile-machinery directory
-/// that the profile home under `home` holds. `prompts_dir` is the prompts directory's name, which `charliebot_tasks`
-/// owns and this crate cannot depend on, because `charliebot_tasks` depends on it.
+/// The paths a scan reads when none is named: the repository, when there is one, each profile-machinery directory that
+/// the profile home under `home` holds, and the memory store's entries directory when it exists. `prompts_dir` is the
+/// prompts directory's name, which `charliebot_tasks` owns and this crate cannot depend on, because `charliebot_tasks`
+/// depends on it.
 pub fn default_paths(repo: Option<&Path>, home: &Path, prompts_dir: &str) -> Vec<PathBuf> {
   let machinery = ["improve", prompts_dir, "scripts", "skills"].map(|dir| home.join(dir));
-  let profile = machinery.into_iter().filter(|dir| dir.is_dir());
+  let profile = machinery.into_iter().chain([memory_entries_dir(home)]).filter(|dir| dir.is_dir());
   repo.map(Path::to_path_buf).into_iter().chain(profile).collect()
 }
 
@@ -124,7 +126,8 @@ mod tests {
     assert_eq!(hits[0].line, 1);
   }
 
-  /// A default scan reads the repository and the profile's machinery directories that exist, in the fixed order.
+  /// A default scan reads the repository and the profile's machinery directories that exist, in the fixed order, then
+  /// the memory entries directory once it exists.
   #[test]
   fn default_paths_are_the_repo_and_the_profile_machinery_that_exists() {
     let repo = tempfile::tempdir().unwrap();
@@ -132,14 +135,17 @@ mod tests {
     fs::create_dir(home.path().join("skills")).unwrap();
     fs::create_dir(home.path().join("scripts")).unwrap();
     fs::create_dir(home.path().join("improve")).unwrap();
-    let paths = default_paths(Some(repo.path()), home.path(), "prompts");
-    let expected = vec![
+    let mut expected = vec![
       repo.path().to_path_buf(),
       home.path().join("improve"),
       home.path().join("scripts"),
       home.path().join("skills"),
     ];
-    assert_eq!(paths, expected);
+    assert_eq!(default_paths(Some(repo.path()), home.path(), "prompts"), expected);
+
+    fs::create_dir_all(home.path().join("memory/entries")).unwrap();
+    expected.push(home.path().join("memory/entries"));
+    assert_eq!(default_paths(Some(repo.path()), home.path(), "prompts"), expected);
   }
 
   /// A file under the repository's `configs/` directory is the example or default configuration that a host copies or

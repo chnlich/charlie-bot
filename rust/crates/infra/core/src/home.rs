@@ -200,6 +200,17 @@ pub fn quota_ledger_path(home: &Path) -> PathBuf {
   state_dir(home).join(QUOTA_LEDGER_FILE_NAME)
 }
 
+/// The memory store's root directory under the profile home.
+pub const MEMORY_DIR_NAME: &str = "memory";
+
+/// The memory store's directory of labeled entries, one directory per topic, under the store root.
+pub const MEMORY_ENTRIES_DIR_NAME: &str = "entries";
+
+/// The memory store's entries directory under the profile home: `<home>/memory/entries`.
+pub fn memory_entries_dir(home: &Path) -> PathBuf {
+  home.join(MEMORY_DIR_NAME).join(MEMORY_ENTRIES_DIR_NAME)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::home::MEMORY_DIR_NAME;
 
 /// The store root under a profile home: `<home>/memory`. The CLI passes the home it resolves from the environment.
 pub fn memory_dir_in(home: &Path) -> PathBuf {
-  home.join("memory")
+  home.join(MEMORY_DIR_NAME)
 }
 
 /// The store root under the profile home: `<home>/memory`.

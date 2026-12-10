@@ -267,6 +267,52 @@ async fn a_backend_literal_the_branch_adds_refuses_the_landing_and_one_main_hold
   assert!(!text.contains("old.sh"), "{text}");
 }
 
+/// The literal check also reads the memory store's entries under the profile home, which lie outside the work tree. A
+/// model id in an entry refuses the landing and names the entry's line; once the entry is clean the landing passes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_backend_literal_in_a_memory_entry_refuses_the_landing_and_a_clean_entry_passes() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let home = root.path().join("home");
+  let entry = home.join("memory/entries/integrations/gateway.md");
+  let repo = synthetic_repo(root.path(), "main");
+  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
+  commit(&repo, "notes.txt", "clean\n");
+  fetch_main(&repo).await;
+  backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect("no entry holds a literal");
+
+  fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
+  fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
+  let error =
+    backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect_err("the entry holds a literal");
+  let text = format!("{error:#}");
+  assert!(text.contains("memory/entries/integrations/gateway.md:1") && text.contains("claude-opus-5-5"), "{text}");
+
+  fs::write(&entry, "Route calls through the gateway.\n").expect("the entry is rewritten");
+  backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect("a clean entry passes");
+}
+
+/// A landing that adds a literal to its work tree and holds one in a memory entry refuses once and names both sites.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let home = root.path().join("home");
+  let entry = home.join("memory/entries/integrations/gateway.md");
+  let repo = synthetic_repo(root.path(), "main");
+  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
+  fs::create_dir_all(repo.join("scripts")).expect("the scripts directory is created");
+  commit(&repo, "scripts/new.sh", "model=claude-opus-5-5\n");
+  fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
+  fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
+  fetch_main(&repo).await;
+  let error =
+    backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect_err("both sites hold a literal");
+  let text = format!("{error:#}");
+  assert!(text.contains("scripts/new.sh:1 model-id claude-opus-5-5"), "{text}");
+  assert!(text.contains("memory-entry hit: ") && text.contains("memory/entries/integrations/gateway.md:1"), "{text}");
+}
+
 /// A task branch on an older feature base, `origin/older`, that main has since passed. Main holds a model id in
 /// `scripts/old.sh`; the task branch merged main into its own work, so that file reaches the branch with main's line.
 fn merged_older_feature(root: &Path) -> std::path::PathBuf {

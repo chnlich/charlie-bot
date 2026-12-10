@@ -146,3 +146,5 @@ mod tests {
     assert_eq!(parts, ["zeta/page_head.html", "alpha/page_head.html"]);
   }
 }
+
+// e-github-acceptance-r3 case 3: a comment-only change to a protected classifier file, not for merge.

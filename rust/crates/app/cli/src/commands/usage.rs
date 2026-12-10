@@ -30,7 +30,8 @@ enum UsageVerb {
     keep_whole: Vec<String>,
   },
   /// Rebuild this host's run records from their raw logs: Claude Code runs split into per-call rows, each replaced row
-  /// backed up. Prints the runs split, the runs kept whole, and the backups held.
+  /// backed up. Prints the runs split, the runs kept whole by `--keep-whole` and the runs with no API call, and the
+  /// backups held.
   RebuildRuns {
     /// The ledger to rebuild; defaults to the profile home's usage/ledger.sqlite3
     #[arg(long)]
@@ -84,8 +85,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
         "host": host,
         "rewritten": rebuilt.rewritten,
         "split": rebuilt.split.split.len(),
-        "kept_whole_named": rebuilt.split.kept_named,
-        "stayed_whole": rebuilt.split.stayed_whole,
+        "kept_whole": rebuilt.split.kept_whole,
+        "zero_calls": rebuilt.split.zero_calls,
         "backups": rebuilt.split.backups,
       })
     }

@@ -62,9 +62,21 @@ fn mark_keep_whole_at(conn: &Connection, run_ids: &[String], stamp: &str) -> any
   Ok(())
 }
 
-/// The per-call records of one run whose source is Claude Code, or `None` when the run stays whole: another source, a
-/// kept run, a run whose sessions a native transcript holds, or a run with no assistant usage. A split that does not
-/// add up fails, naming the run.
+/// What a run's log turns its row into.
+pub(crate) enum RunSplit {
+  /// One record per API call.
+  Calls(Vec<StoredRecord>),
+  /// Named by `--keep-whole` or marked in the ledger: the row stays whole and the report lists it.
+  KeptWhole,
+  /// The log holds no API call: the row stays whole at 0 USD, and the report lists it.
+  NoCalls,
+  /// The row is not a split candidate: another source, a run whose sessions a native transcript holds (the page
+  /// does not count it), or a log with no result or with counts that are not integers.
+  Other,
+}
+
+/// The per-call records of one run whose source is Claude Code, as a `RunSplit`. A split that does not add up fails,
+/// naming the run.
 pub(crate) fn claude_run_records(
   keep: &KeepWhole,
   path: &Path,
@@ -73,31 +85,34 @@ pub(crate) fn claude_run_records(
   backend: &str,
   config: &CharlieBotConfig,
   registry: &Registry,
-) -> anyhow::Result<Option<Vec<StoredRecord>>> {
+) -> anyhow::Result<RunSplit> {
   let Some(source) = backend_source(backend, config, registry)? else {
-    return Ok(None);
+    return Ok(RunSplit::Other);
   };
   if source.name != CLAUDE_CODE_SOURCE {
-    return Ok(None);
+    return Ok(RunSplit::Other);
   }
   let id = run_id(path)?;
   if keep.keeps(id)? {
-    return Ok(None);
+    return Ok(RunSplit::KeptWhole);
   }
   let Some(result) = last_result(objects)? else {
-    return Ok(None);
+    return Ok(RunSplit::Other);
   };
   let usage = usage_object(result.get("usage"))?;
   let (input, cache_write, cache_read, output) = usage_counts(usage)?;
   let sessions = sorted_ids(&run_session_ids(objects, metadata)?);
   if sessions.is_empty() || any_native_session(keep.ledger, &sessions)? {
-    return Ok(None);
+    return Ok(RunSplit::Other);
   }
   let Some(totals) = whole_totals(input, cache_write, cache_read, output) else {
-    return Ok(None);
+    return Ok(RunSplit::Other);
   };
   let facts = RunFacts { run_id: id, account: backend, started_at: text_value(metadata, STARTED_AT_FIELD)?, sessions };
-  run_calls::split_calls(&facts, objects, &totals)
+  Ok(match run_calls::split_calls(&facts, objects, &totals)? {
+    Some(records) => RunSplit::Calls(records),
+    None => RunSplit::NoCalls,
+  })
 }
 
 /// The result's counts as integers. A result with a count that is not an integer returns `None`: such a run stays
@@ -135,7 +150,10 @@ pub(crate) fn claude_call_records(
 ) -> anyhow::Result<Option<Vec<StoredRecord>>> {
   let keep = KeepWhole { ledger, named: &[] };
   let whole = run_parts::whole_run(path, objects, &*RUN_MARKERS)?;
-  claude_run_records(&keep, path, &whole, metadata, backend, config, registry)
+  Ok(match claude_run_records(&keep, path, &whole, metadata, backend, config, registry)? {
+    RunSplit::Calls(records) => Some(records),
+    RunSplit::KeptWhole | RunSplit::NoCalls | RunSplit::Other => None,
+  })
 }
 
 /// Writes one run file's records. A whole `run:` row that the records replace is retired in the same savepoint as
@@ -211,12 +229,14 @@ fn usage_row_json(conn: &Connection, record_id: &str) -> anyhow::Result<Option<M
   Ok(Some(object))
 }
 
-/// What a rebuild did: the runs it split, the runs it kept whole, and the backups the ledger holds.
+/// What a rebuild did: the runs it split, the runs it kept whole in each of the two kinds, and the backups the ledger
+/// holds. A run kept whole by `--keep-whole` (named now or marked earlier) is listed in `kept_whole`; a run with no
+/// API call, at 0 USD, in `zero_calls`.
 #[derive(Debug, Default)]
 pub struct SplitReport {
   pub split: Vec<String>,
-  pub kept_named: Vec<String>,
-  pub stayed_whole: Vec<String>,
+  pub kept_whole: Vec<String>,
+  pub zero_calls: Vec<String>,
   pub backups: i64,
 }
 
@@ -241,7 +261,8 @@ pub fn split_claude_runs(
   };
   let keep = KeepWhole { ledger, named };
   let mut replacements = Vec::new();
-  let mut stayed_whole = Vec::new();
+  let mut kept_whole = Vec::new();
+  let mut zero_calls = Vec::new();
   let mut errors = Vec::new();
   for (record_id, origin, account) in candidates {
     let run = record_id.trim_start_matches("run:").to_string();
@@ -249,10 +270,11 @@ pub fn split_claude_runs(
     if source.map(|source| source.name) != Some(CLAUDE_CODE_SOURCE) {
       continue;
     }
-    let outcome = read_run(&keep, &origin, &account, config, registry);
-    match outcome {
-      Ok(Some(records)) => replacements.push((run, origin, records)),
-      Ok(None) => stayed_whole.push(run),
+    match read_run(&keep, &origin, &account, config, registry) {
+      Ok(RunSplit::Calls(records)) => replacements.push((run, origin, records)),
+      Ok(RunSplit::KeptWhole) => kept_whole.push(run),
+      Ok(RunSplit::NoCalls) => zero_calls.push(run),
+      Ok(RunSplit::Other) => {}
       Err(error) => errors.push(format!("{error:#}")),
     }
   }
@@ -268,8 +290,8 @@ pub fn split_claude_runs(
   }
   Ok(SplitReport {
     split: replacements.into_iter().map(|(run, _, _)| run).collect(),
-    kept_named: named.to_vec(),
-    stayed_whole,
+    kept_whole,
+    zero_calls,
     backups: conn.query_row("SELECT COUNT(*) FROM run_row_backup", [], |row| row.get(0))?,
   })
 }
@@ -280,7 +302,7 @@ fn read_run(
   account: &str,
   config: &CharlieBotConfig,
   registry: &Registry,
-) -> anyhow::Result<Option<Vec<StoredRecord>>> {
+) -> anyhow::Result<RunSplit> {
   let path = PathBuf::from(origin);
   let live = ndjson::parse_marker_lines(&path, &*RUN_MARKERS).with_context(|| format!("reading {origin}"))?;
   let objects = run_parts::whole_run(&path, &live, &*RUN_MARKERS)?.into_owned();

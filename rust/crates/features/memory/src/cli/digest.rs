@@ -5,7 +5,7 @@
 //! oldest lines dropped first.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,7 +15,7 @@ use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const WINDOW_S: f64 = 7.0 * 86400.0;
 const NEW_S: f64 = 86400.0;
@@ -70,7 +70,7 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
   let sessions = config::sessions_dir_in(home_dir);
   let entries = match fs::read_dir(&sessions) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Ok(Digest { text: "\n".to_string(), invalid_utf8: Vec::new() });
     }
     Err(error) => return Err(CliExit::error(format!("read {}: {error}", sessions.display()))),
@@ -86,7 +86,7 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
     let events_path = layout::chat_events_path(&session_dir);
     let metadata = match fs::metadata(&events_path) {
       Ok(metadata) => metadata,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
     };
     let modified =
@@ -97,14 +97,14 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
     let session_id: String = entry.file_name().to_string_lossy().chars().take(8).collect();
     let lines = match chat_events::read_chat_lines(&events_path, LineRule::PerLine) {
       Ok(lines) => lines,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
     };
     let mut invalid_utf8 = None;
     for line in lines {
       let line = match line {
         Ok(line) => line,
-        Err(LogReadError::Line { number, error, .. }) if error.kind() == io::ErrorKind::InvalidData => {
+        Err(LogReadError::Line { number, error, .. }) if error.kind() == ErrorKind::InvalidData => {
           invalid_utf8.get_or_insert_with(|| InvalidUtf8Lines::new(&events_path, number)).count += 1;
           continue;
         }
@@ -152,7 +152,7 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
 }
 
 /// `event.get('type') or event.get('event_type')`: an empty `type` falls back to `event_type`.
-fn event_kind(event: &serde_json::Map<String, Value>) -> Option<&str> {
+fn event_kind(event: &Map<String, Value>) -> Option<&str> {
   match event.get("type") {
     Some(Value::String(text)) if !text.is_empty() => Some(text.as_str()),
     Some(Value::String(_)) | Some(Value::Null) | None => event.get("event_type").and_then(Value::as_str),

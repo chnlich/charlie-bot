@@ -1,8 +1,9 @@
 //! The loop's durable state: `sessions/<id>/loops/` with the active lock, one directory per loop, its state file and its
 //! live goal and plan.
 
-use std::fmt;
-use std::io;
+use std::fmt::{self, Display, Formatter};
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
@@ -72,8 +73,8 @@ pub struct ImproveLoopAlreadyRunningError {
   pub loop_id: Option<i64>,
 }
 
-impl fmt::Display for ImproveLoopAlreadyRunningError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ImproveLoopAlreadyRunningError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self.loop_id {
       None => {
         formatter.write_str("An improve loop is already running for this session. Use charliebot improve stop first.")
@@ -260,7 +261,7 @@ pub fn clear_active_loop_lock(cfg: &CharlieBotConfig, session_id: &str) -> anyho
   let active = active_lock_path(cfg, session_id);
   match std::fs::remove_file(&active) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error).with_context(|| format!("remove {}", active.display())),
   }
 }
@@ -314,7 +315,7 @@ fn reserve_loop_dir(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<
     let path = loops.join(loop_id.to_string());
     match std::fs::create_dir(&path) {
       Ok(()) => return Ok((loop_id, path)),
-      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
       Err(error) => return Err(error).with_context(|| format!("create {}", path.display())),
     }
   }
@@ -388,8 +389,8 @@ pub fn reserve_loop_state(
   let loops = loops_dir(cfg, session_id);
   std::fs::create_dir_all(&loops).with_context(|| format!("create {}", loops.display()))?;
   let active = active_lock_path(cfg, session_id);
-  if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).open(&active) {
-    if error.kind() != io::ErrorKind::AlreadyExists {
+  if let Err(error) = OpenOptions::new().write(true).create_new(true).open(&active) {
+    if error.kind() != ErrorKind::AlreadyExists {
       return Err(error).with_context(|| format!("create {}", active.display()));
     }
     let loop_id = find_running_loop(cfg, session_id)?.map(|state| state.loop_id);

@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -9,10 +9,11 @@ use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_core::{config, credentials, event_types, run_token};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
-use charliebot_store::metadata::MetadataReadError;
+use charliebot_store::metadata::{MetadataReadError, TaskProfile};
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{layout, metadata, run_identity};
-use clap::Args;
+use clap::builder::PossibleValuesParser;
+use clap::{ArgAction, Args};
 use serde_json::{Value, json};
 
 use super::error::{error_line, exit_error};
@@ -21,10 +22,10 @@ use crate::store_root;
 #[derive(Args)]
 pub(super) struct QueryArgs {
   /// Topic to match (repeatable), for full text or with `--index`. It must exist in the vocabulary.
-  #[arg(long, action = clap::ArgAction::Append)]
+  #[arg(long, action = ArgAction::Append)]
   topic: Vec<String>,
   /// Only entries whose audience contains this value.
-  #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(crate::memory::AUDIENCE_ELEMENTS))]
+  #[arg(long, value_parser = PossibleValuesParser::new(crate::memory::AUDIENCE_ELEMENTS))]
   audience: Option<String>,
   /// Print index lines (`<topic>/<slug> · <title>`) instead of full text: those of the `--topic` topics, or
   /// those of every topic when `--topic` is absent.
@@ -131,8 +132,8 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   let metadata = load_json_metadata(&layout::metadata_path(&session_dir))?;
   let profile = metadata.as_ref().and_then(|value| value.get("profile")).and_then(Value::as_str);
   match profile {
-    Some(name) if name == metadata::TaskProfile::Manager.as_str() => Ok("master".to_string()),
-    Some(name) if name == metadata::TaskProfile::Worker.as_str() => Ok("worker".to_string()),
+    Some(name) if name == TaskProfile::Manager.as_str() => Ok("master".to_string()),
+    Some(name) if name == TaskProfile::Worker.as_str() => Ok("worker".to_string()),
     None | Some(_) => exit_error(&format!(
       "error: run token references session {}, which is not a task-tree node in this instance",
       claims.session_id
@@ -145,7 +146,7 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
 fn read_run_events(path: &Path) -> Result<Vec<Value>, CliExit> {
   let lines = match chat_events::read_chat_lines(path, LineRule::PerLine) {
     Ok(lines) => lines,
-    Err(LogReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(LogReadError::Io(error)) => return Err(CliExit::error(format!("read {}: {error}", path.display()))),
     Err(error @ LogReadError::Line { .. }) => return Err(CliExit::error(error.to_string())),
   };

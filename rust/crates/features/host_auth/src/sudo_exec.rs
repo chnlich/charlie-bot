@@ -11,13 +11,16 @@
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinHandle;
 
 use crate::sudo_request::MAX_SUMMARY_BYTES;
 
@@ -94,7 +97,7 @@ impl ZeroizingBytes {
 impl<'de> Deserialize<'de> for ZeroizingBytes {
   fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
   where
-    D: serde::Deserializer<'de>,
+    D: Deserializer<'de>,
   {
     String::deserialize(deserializer).map(|password| ZeroizingBytes::new(password.into_bytes()))
   }
@@ -112,7 +115,7 @@ pub fn wipe(bytes: &mut [u8]) {
     // SAFETY: `byte` is a valid, aligned element of the live slice.
     unsafe { std::ptr::write_volatile(byte, 0) };
   }
-  std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+  std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
 /// The POSIX single-quoted form of `text`: one shell word that the remote shell takes verbatim.
@@ -162,9 +165,9 @@ pub async fn run(
 ) -> anyhow::Result<Outcome> {
   let mut child = Command::new(program)
     .args(args)
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
     .kill_on_drop(true)
     .spawn()
     .with_context(|| format!("starting {program}"))?;
@@ -193,7 +196,7 @@ pub async fn run(
 }
 
 /// Waits for one reader task, bounded. A reader that cannot finish after the child ends is an error.
-async fn drain<T>(task: tokio::task::JoinHandle<anyhow::Result<T>>) -> anyhow::Result<T> {
+async fn drain<T>(task: JoinHandle<anyhow::Result<T>>) -> anyhow::Result<T> {
   tokio::time::timeout(DRAIN_TIMEOUT, task)
     .await
     .context("a child output reader did not finish after the child ended")?

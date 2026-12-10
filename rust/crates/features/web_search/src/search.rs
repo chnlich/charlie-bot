@@ -5,6 +5,7 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::{API_BASE_KEY, BackendOption, CREDENTIAL_KEY};
 use charliebot_core::credentials::{API_KEY_FIELD, Credentials};
 use futures_util::future::join_all;
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 /// How many characters of an upstream body an error text carries.
@@ -57,7 +58,7 @@ impl Search {
 /// profile lacks, a non-200 answer, a body without a candidate, or a request that did not complete.
 pub async fn search(
   credentials: &Credentials,
-  client: &reqwest::Client,
+  client: &Client,
   option: &BackendOption,
   query: &str,
 ) -> Result<Search, String> {
@@ -83,7 +84,7 @@ pub async fn search(
     .map_err(|error| format!("the Google search request failed: {error}"))?;
   let status = response.status();
   let body = response.bytes().await.map_err(|error| format!("reading the Google search answer failed: {error}"))?;
-  if status != reqwest::StatusCode::OK {
+  if status != StatusCode::OK {
     return Err(format!("Google search failed with HTTP {}: {}", status.as_u16(), excerpt(&body)));
   }
   let document: Value = serde_json::from_slice(&body)
@@ -131,11 +132,11 @@ fn chunk(value: &Value) -> Option<Chunk> {
 
 /// One source per chunk, with every redirect URL resolved in parallel. A failed chunk keeps its redirect URL and
 /// carries the error.
-async fn resolve_sources(client: &reqwest::Client, chunks: Vec<Chunk>) -> Vec<Source> {
+async fn resolve_sources(client: &Client, chunks: Vec<Chunk>) -> Vec<Source> {
   join_all(chunks.into_iter().map(|chunk| resolve_source(client, chunk))).await
 }
 
-async fn resolve_source(client: &reqwest::Client, chunk: Chunk) -> Source {
+async fn resolve_source(client: &Client, chunk: Chunk) -> Source {
   match redirect_target(client, &chunk.uri).await {
     Ok(url) => Source { title: chunk.title, url, error: None },
     Err(error) => Source { title: chunk.title, url: chunk.uri, error: Some(error) },
@@ -143,7 +144,7 @@ async fn resolve_source(client: &reqwest::Client, chunk: Chunk) -> Source {
 }
 
 /// One GET that does not follow redirects. A source's real URL is the `Location` of its grounding redirect.
-async fn redirect_target(client: &reqwest::Client, uri: &str) -> Result<String, String> {
+async fn redirect_target(client: &Client, uri: &str) -> Result<String, String> {
   let response = client.get(uri).send().await.map_err(|error| error.to_string())?;
   let status = response.status();
   match response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()) {

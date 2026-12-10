@@ -44,6 +44,13 @@ Every sentence of the reply speaks to the thread, answers the summoner, or names
 
 Write plain prose, with links spelled out as full URLs.
 
-Session status and Web UI replies follow prompts/web_reply.md; a turn whose inputs are all the operator's is a full turn, and
-any other turn is read-only when a thread it concerns holds a message from a person other than the operator, per the bound
-platform scope file.
+Session status and Web UI replies follow prompts/web_reply.md.
+
+## Full and read-only turns
+
+A turn whose inputs are all the operator's, a web message or a chat message the operator sent, is a full turn. Any other
+turn is read-only when a thread it concerns holds a message from a person other than the operator: it answers and
+diagnoses with reads only, and the server refuses a request that starts, queues or schedules agent work from it. The
+bound platform's scope file names the operator. A chat message concerns its own thread; a trigger wake, child report or
+agent message concerns each thread the session listens to. A whole channel or group is not a thread. A bot post is not a
+message from a person.

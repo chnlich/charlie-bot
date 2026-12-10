@@ -42,7 +42,7 @@ fn delegate_epilog() -> String {
 
   ## Goal - one concise deliverable.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
-  With --repo, list only paths outside the repository's local copies; name repository files in the
+  For every spec, list only the active input files outside the repository's local copies; name repository files in the
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.

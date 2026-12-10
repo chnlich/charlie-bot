@@ -279,7 +279,8 @@ fn week_context(
     "usd_change": usd_weeks.change().map(usd::signed_text),
     "usd_change_pct": usd_weeks.change_percent(),
     "usd_left_out": group_thousands(usd_weeks.last.left_out_tokens),
-    "usd_unlisted": unlisted_json(&usd_weeks.unlisted),
+    "usd_unlisted": unlisted_json(&Unlisted::of(&read.week_usd)),
+    "usd_previous_unlisted": unlisted_json(&Unlisted::of(&read.previous_usd)),
     "top_model": top.map_or("", |row| row.model.as_str()),
     "top_output": top.map_or_else(|| "0".to_string(), |row| compact(row.output)),
   }))
@@ -300,7 +301,12 @@ fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
       }
     }
   };
-  Ok(json!({"start": pacific::stamp(read.to_date.start)?, "end": end, "models": models}))
+  Ok(json!({
+    "start": pacific::stamp(read.to_date.start)?,
+    "end": end,
+    "models": models,
+    "usd_unlisted": unlisted_json(&Unlisted::of(&read.to_date_usd)),
+  }))
 }
 
 /// A row of a week (last week or this week to date) as the page's script reads it: its token fields, and its
@@ -313,8 +319,8 @@ fn week_row_json(row: &PageRow, window: &UsdWindow) -> Value {
   value
 }
 
-/// The rows a week keeps out of its total, as the hero card reads them: the count and USD of the whole, then of each
-/// kind.
+/// The rows a window keeps out of its total, as the page's 未计入 lines read them: the count and USD of the whole, then
+/// of each kind.
 fn unlisted_json(unlisted: &Unlisted) -> Value {
   let total = unlisted.total();
   json!({

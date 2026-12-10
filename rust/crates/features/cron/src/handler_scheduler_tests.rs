@@ -89,8 +89,9 @@ async fn a_failed_handler_fire_is_recorded_failed_and_its_full_error_reaches_the
     .expect("the failed fire posts its result to the bound session");
   assert_eq!(result["status"].as_str(), Some(charliebot_core::event_types::HANDLER_STATUS_ERROR));
   let message = result["message"].as_str().unwrap();
-  assert!(message.contains("usage capture stopped"), "{message}");
+  assert!(message.contains("capturing run run-claude"), "{message}");
   assert!(message.contains("run run-claude does not split"), "{message}");
+  assert!(message.contains("its result to 31"), "{message}");
 }
 
 #[tokio::test]

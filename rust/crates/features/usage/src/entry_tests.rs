@@ -25,6 +25,7 @@ async fn a_capture_that_stops_on_a_mismatched_run_fails_the_handler_and_names_th
 
   let error = run_usage_ledger(features).await.unwrap_err();
   let text = format!("{error:#}");
+  assert!(text.contains("capturing run run-claude"), "{text}");
   assert!(text.contains("run run-claude does not split"), "{text}");
   assert!(text.contains("its result to 31"), "{text}");
 }

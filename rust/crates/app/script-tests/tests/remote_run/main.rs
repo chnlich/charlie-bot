@@ -2116,3 +2116,81 @@ fn a_cargo_command_without_slots_is_refused() {
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("build slot is missing"), "{}", run.describe());
 }
+
+/// `dev/poor-network/lock.sh` at `e9ba1d6535^`, the commit before the run-wide lock. It is the file verbatim from git
+/// history: the bench host's synced tree carries no history to read it from.
+const POOR_NETWORK_LOCK_BEFORE_RUN_LOCK: &str = include_str!("fixtures/poor-network-lock-before-e9ba1d6535.sh");
+
+/// A git worktree in `sandbox` with one commit of `files` (relative path and content), as the project to sync.
+fn committed_project(sandbox: &Sandbox, files: &[(&str, &str)]) -> PathBuf {
+  let project = sandbox.dir("project");
+  for (path, content) in files {
+    let file = project.join(path);
+    fs::create_dir_all(file.parent().expect("a project file has a parent")).expect("create the file's directory");
+    fs::write(&file, content).expect("write the project file");
+  }
+  make_git_repo(&project);
+  project
+}
+
+fn head_commit(project: &Path) -> String {
+  let output =
+    Command::new("git").current_dir(project).args(["rev-parse", "HEAD"]).output().expect("run git rev-parse");
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("the commit id is UTF-8").trim().to_string()
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_before_any_remote_call() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(&head_commit(&project)), "the refusal names the tree's commit: {}", run.describe());
+  assert!(
+    run.stderr.contains("e9ba1d6535"),
+    "the refusal names the commit that added the run lock: {}",
+    run.describe()
+  );
+  assert_eq!(ssh_log(&sandbox), "", "the refused run made a remote call");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_poor_network_run_from_a_tree_with_the_run_lock_is_synced_and_run() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
+    .expect("read the poor-network lock file of this checkout");
+  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    log.lines().any(|line| line.contains(" exec ") && line.contains("/remote-exec-")),
+    "the run never reached the build host: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_poor_network_run_whose_lock_file_cannot_be_read_stops_with_its_error() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = committed_project(&sandbox, &[("file.txt", "content\n")]);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("dev/poor-network/lock.sh"), "the error names the unreadable file: {}", run.describe());
+  assert_eq!(ssh_log(&sandbox), "", "the run made a remote call after its check failed");
+}

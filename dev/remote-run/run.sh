@@ -10,8 +10,8 @@
 # in any other directory it covers the current directory. Before each command the build host's trees are swept
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
-# connectivity check has passed, 255 included. Exit 2 is this script's own argument or configuration check, 86 the
-# check's Tailscale login link, and 87 the check's other failures.
+# connectivity check has passed, 255 included. Exit 2 is this script's own refusal: an argument, configuration or module
+# check, or a sync check. 86 is the connectivity check's Tailscale login link, and 87 its other failures.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -37,7 +37,8 @@ kept. --dry-run reports the trees the sweep would remove and deletes nothing. --
 how many trees it removed and kept.
 
 Exit codes: the command's own code, unchanged once the connectivity check has passed, 255 included; 2 for this
-script's argument or configuration check; 86 for the check's Tailscale login link; 87 for the check's other failures.
+script's own refusal: an argument, configuration or module check, or a sync check; 86 for the connectivity check's
+Tailscale login link; 87 for its other failures.
 EOF
 }
 
@@ -69,6 +70,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/closed-trees.sh"
 source "$SCRIPT_DIR/sweep.sh"
+source "$SCRIPT_DIR/module-checks.sh"
 
 tree_retention_days=${REMOTE_RUN_TREE_RETENTION_DAYS-3}
 if [[ ! "$tree_retention_days" =~ ^[1-9][0-9]*$ ]]; then
@@ -110,8 +112,12 @@ if (( dry_run == 0 && sweep_only == 0 )) && remote_run_has_python_project "$sync
   python_version=$REMOTE_RUN_LOCAL_PYTHON_VERSION
 fi
 
-# The connectivity check comes first: every later step needs the route, and the check's stop text
-# is what an agent follows when the route is blocked.
+# The module checks run before any remote call, so a refused run makes none. The connectivity check then comes first
+# of the remote steps: every later step needs the route, and the check's stop text is what an agent follows when the
+# route is blocked.
+if (( dry_run == 0 && sweep_only == 0 )); then
+  remote_run_module_checks "$sync_root" "$@"
+fi
 remote_run_connectivity_check
 remote_run_refresh_remote_exec
 remote_run_toolchain_preflight

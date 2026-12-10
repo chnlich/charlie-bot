@@ -15,7 +15,7 @@
   },
   "files": {
     "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-    "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none' '(2) none' '(3) none' '(4) none' '(5) none'\n",
+    "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) none' '(4) none' '(5) none'\n",
     "reply.md": "建议部署方案 A，成本 2 GPU 时。回复「B」则改为等待，等待成本为 0 GPU 时。"
   },
   "responses": [
@@ -23,7 +23,8 @@
       "status": 200,
       "body": {
         "unread": true,
-        "code_findings": []
+        "code_findings": [],
+        "round": 1
       }
     },
     {

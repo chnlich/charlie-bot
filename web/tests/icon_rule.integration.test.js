@@ -156,7 +156,7 @@ const EXCEPTIONS = [
     ['"1. ▸ \\"Keep the phone status toggle sticky while scrolling\\"\\n",', CHAT_TEXT_REASON],
     ['"   ↳ 这一条为什么要改？先说明理由再动手。"', CHAT_TEXT_REASON],
   ]),
-  ...byFile('rust/crates/features/web_reply/src/status.rs', [
+  ...byFile('rust/crates/features/web_reply/src/status/tests.rs', [
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session {session_id} ·', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/infra/compat/src/jinja.rs', [
@@ -214,7 +214,7 @@ const EXCEPTIONS = [
     ['"Pool → Fable");', PROSE_REASON],
     ['["Pool → CC · Fable".to_string(), "Pool → Fable".to_string()]', PROSE_REASON],
   ]),
-  ...byFile('rust/crates/features/web_reply/src/status.rs', [
+  ...byFile('rust/crates/features/web_reply/src/status/tests.rs', [
     ['assert_eq!(body["children"][0]["backend_label"], "Pool A → Member A");', PROSE_REASON],
     ['assert_eq!(body["descendants"][0]["backend_label"], "Pool A → Member A");', PROSE_REASON],
   ]),

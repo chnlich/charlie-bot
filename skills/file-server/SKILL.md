@@ -102,9 +102,9 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   - answer 3 contains `FOLDED`, `NO DEMO` or `SETTLED`, or omits an option shown on a visible option line;
   - answer 5 names a re-read point that is a `div.fork` decision fork in section 1, a jump between a fork and another section,
     a run, its variables, or a difference between compared legs.
-  Revise each genuine clarity gap, and skip false positives on established project or domain terms. For a plan, register the revision with `charliebot plan amend`. When
+  Revise each genuine clarity gap, and skip false positives on established project or domain terms; a shorthand that answer 7 lists is a genuine gap. For a plan, register the revision with `charliebot plan amend`. When
   verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
-  findings closes with `--assertions-only` and starts no second cold read.
+  findings closes with `--assertions-only` and starts no second cold read, unless answer 7 listed a term.
 - Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. Answer 5
   lists only the points the reader could not follow without going back. Until a calibrated threshold separates readable
   pages from unreadable ones, the count of its points is advisory: the check prints the count with its points, exits 0

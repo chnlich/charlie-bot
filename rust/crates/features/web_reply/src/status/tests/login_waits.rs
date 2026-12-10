@@ -38,7 +38,7 @@ async fn read_item(home: &Home, session_id: &str, text: &str, link: &str) {
     cold_read::ASK,
     &raw,
     "synthetic-haiku",
-    "The login waits.\nKIND: user_action",
+    "The login waits.\nKIND: user_action\nCODES: none",
   )
   .await
   .expect("the item's cold read records");

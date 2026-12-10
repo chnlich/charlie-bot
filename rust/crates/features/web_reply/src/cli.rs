@@ -26,10 +26,11 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_boundaries, cold_read_optional};
+use charliebot_tasks::{cold_read, cold_read_answer, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
+use crate::ask_rounds;
 use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
@@ -141,24 +142,18 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       .collect::<Result<_, _>>()?;
 
     let findings = if !code_findings.is_empty() {
-      let check = ColdReadCheck {
-        session_id: &session_id,
-        name: cold_read::REPLY,
-        text: Some(&text),
-        item: None,
-        backend: "code-assertions",
-        findings: Some(code_findings.as_slice()),
-        answer: None,
-      };
-      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       code_findings
     } else {
+      let round = field(&unread_result, "round")?
+        .as_u64()
+        .ok_or_else(|| CliExit::error("the reply-unread response lacks a numeric round"))?;
       let host = lazy_host.get().map_err(anyhow_exit)?;
+      let rule = cold_read_shorthand::text_rule(host, &text).map_err(anyhow_exit)?;
       let (system_prompt, questions) = cold_read::row(cold_read::REPLY)
         .expect("the reply row is registered")
         .prompt_pair(&host.repo_root)
         .map_err(anyhow_exit)?;
-      let probe_prompt = cold_read::text_probe_input(&text, &questions);
+      let probe_prompt = cold_read::text_probe_input(&text, &rule, &questions);
       let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
@@ -170,21 +165,20 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-      let model_findings =
-        cold_read_answer::parse_questions(&answer, cold_read::REPLY_QUESTION_COUNT).map_err(anyhow_exit)?.concat();
-      if !model_findings.is_empty() {
+      let (recorded, held) = crate::reply_rounds::read_findings(&answer, round).map_err(anyhow_exit)?;
+      if !recorded.is_empty() {
         let check = ColdReadCheck {
           session_id: &session_id,
           name: cold_read::REPLY,
           text: Some(&text),
           item: None,
           backend: &backend,
-          findings: Some(model_findings.as_slice()),
+          findings: Some(recorded.as_slice()),
           answer: Some(&answer),
         };
         client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       }
-      model_findings
+      held
     };
 
     if !findings.is_empty() {
@@ -192,6 +186,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
         println!("FAIL: {finding}");
       }
       println!("Nothing was posted.");
+      println!("{}", cold_read_shorthand::HINT);
       std::process::exit(3);
     }
   }
@@ -265,7 +260,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       .expect("the Now row is registered")
       .prompt_pair(&host.repo_root)
       .map_err(anyhow_exit)?;
-    let probe_prompt = cold_read::text_probe_input(&now, &questions);
+    let rule = cold_read_shorthand::text_rule(host, &now).map_err(anyhow_exit)?;
+    let probe_prompt = cold_read::text_probe_input(&now, &rule, &questions);
     let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
     if probe.backend_id.is_none() {
       for (backend, error) in &probe.attempts {
@@ -283,6 +279,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     now_findings = questions.pop().expect("a Now answer has its findings question");
   }
 
+  let mut ask_holds = Vec::new();
   if !unread.is_empty() {
     let (system_prompt, questions) = cold_read::row(cold_read::ASK)
       .expect("the ask row is registered")
@@ -295,8 +292,9 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         None => None,
         Some(path) => Some(files::read_text_mode(&path)?),
       };
-      let probe_prompt =
-        cold_read::ask_probe_input(item, linked_page.as_deref(), &boundaries, &questions).map_err(anyhow_exit)?;
+      let rule = ask_rounds::item_rule(host, item).map_err(anyhow_exit)?;
+      let probe_prompt = cold_read::ask_probe_input(item, linked_page.as_deref(), &rule, &boundaries, &questions)
+        .map_err(anyhow_exit)?;
       let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
@@ -308,6 +306,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful ask probe has the answering backend's response");
+      ask_holds.extend(ask_rounds::holds(item, &answer).map_err(anyhow_exit)?);
       let check = ColdReadCheck {
         session_id: &session_id,
         name: cold_read::ASK,
@@ -406,6 +405,9 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   for finding in &now_findings {
     println!("FAIL Now: {finding}");
   }
+  for hold in &ask_holds {
+    println!("{hold}");
+  }
   let claims_have_source = now_claim::check_claims(&session_id, &now_claims)?;
   if now_findings.is_empty() && claims_have_source && unread.is_empty() && settle.is_empty() && remaining.is_none() {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
@@ -413,6 +415,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     return Ok(());
   }
   println!("Nothing was stored.");
+  println!("{}", cold_read_shorthand::HINT);
   std::process::exit(3);
 }
 
@@ -463,6 +466,7 @@ fn gate_taste_delivery(
   )? {
     println!("{reason}");
     println!("Nothing was stored.");
+    println!("{}", cold_read_shorthand::HINT);
     std::process::exit(3);
   }
   Ok(())
@@ -492,6 +496,7 @@ fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit>
       println!("FAIL {name}: {detail}");
     }
     println!("Nothing was stored.");
+    println!("{}", cold_read_shorthand::HINT);
     std::process::exit(3);
   }
   Ok(())
@@ -524,6 +529,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
     println!("{finding}");
   }
   println!("Nothing was stored.");
+  println!("{}", cold_read_shorthand::HINT);
   std::process::exit(3);
 }
 
@@ -777,6 +783,10 @@ mod tests {
 
     fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
+    }
+
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+      Ok(std::collections::BTreeSet::new())
     }
 
     fn spawn_taste_check(

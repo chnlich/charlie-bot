@@ -5,6 +5,7 @@ use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
 use crate::handoff::HandoffSource;
+use crate::page_read;
 use crate::review;
 use crate::spawner_backends;
 use crate::spawner_prompt;
@@ -237,6 +238,11 @@ impl TaskExecutionAdapter {
     answer: &str,
   ) -> anyhow::Result<()> {
     let backend_id = run.backend.as_deref().with_context(|| format!("cold-read run {} has no backend", run.id))?;
+    let page = &cold_spec(meta, &run.id)?.page_path;
+    let config = self.features.config.get()?;
+    if let Some(owner) = page_read::owning_session(&config.charliebot_home, std::path::Path::new(page))? {
+      page_read::record(&self.features, &owner, page, backend_id, answer).await?;
+    }
     let body = self.cold_read_report(meta, run, ColdReadOutcome::Answered { backend_id, answer })?;
     let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
     match completion.evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None).await {

@@ -163,6 +163,7 @@ prepend() {  # <file> <line>...
 # The copy lives in a global so the EXIT trap can still name it after the function returns.
 self_test() {
   local status=0 status_rs=rust/crates/features/web_reply/src/status.rs
+  local status_tests_rs=rust/crates/features/web_reply/src/status/tests.rs
   self_test_dir=$(mktemp -d)
   trap 'rm -rf "$self_test_dir"' EXIT
   git ls-files -z -- rust web | xargs -0 cp --parents -t "$self_test_dir"
@@ -171,9 +172,9 @@ self_test() {
 
   expect 'the tracked sources pass' "$self_test_dir" 0 '' || status=1
 
-  # status.rs holds an inline test module; a predicate there is test code and passes.
-  printf '%s\n' 'fn is_web_session_fixture() {}' >> "$self_test_dir/$status_rs"
-  expect 'a predicate inside the inline test module passes' "$self_test_dir" 0 '' || status=1
+  # The test module of status.rs lives in status/tests.rs; a predicate there is test code and passes.
+  printf '%s\n' 'fn is_web_session_fixture() {}' >> "$self_test_dir/$status_tests_rs"
+  expect 'a predicate inside the test module passes' "$self_test_dir" 0 '' || status=1
   git -C "$self_test_dir" checkout -q -- rust web
 
   prepend "$self_test_dir/$status_rs" 'fn is_web_session(meta: &SessionMetadata) -> bool {' \

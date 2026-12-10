@@ -17,13 +17,17 @@ fn repo_file(relative: &str) -> String {
   fs::read_to_string(root.join(relative)).unwrap_or_else(|error| panic!("read {relative}: {error}"))
 }
 
-/// The `## Action Boundaries` section of `prompts/master.md`, from its heading to the next level-two heading.
+/// The section under the level-two `heading` of `text`, from its heading to the next level-two heading.
+fn section(text: &str, heading: &str) -> String {
+  let marker = format!("\n{heading}\n");
+  let start = text.find(&marker).unwrap_or_else(|| panic!("no `{heading}` section")) + marker.len();
+  let end = text[start..].find("\n## ").map_or(text.len(), |offset| start + offset);
+  text[start..end].to_string()
+}
+
+/// The `## Action Boundaries` section of `prompts/master.md`.
 fn action_boundaries_section() -> String {
-  let master = repo_file("prompts/master.md");
-  let heading = "\n## Action Boundaries\n";
-  let start = master.find(heading).expect("master.md has an Action Boundaries section") + heading.len();
-  let end = master[start..].find("\n## ").map_or(master.len(), |offset| start + offset);
-  master[start..end].to_string()
+  section(&repo_file("prompts/master.md"), "## Action Boundaries")
 }
 
 /// The bullet whose first line starts with `lead`: that line and the indented lines that continue it, squeezed.
@@ -76,7 +80,7 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
   assert_carries(
     &section,
     &[
-      "State the chosen option, the matching `T<id>`, and the reply that undoes the choice",
+      "State the chosen option, the matching `T<id>` with its gloss (Naming), and the reply that undoes the choice",
       "in one concise line",
       "that line goes in the page's settled block (`details#settled`",
       "otherwise it goes in the session reply or report",
@@ -163,11 +167,40 @@ fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply()
     &bullet(&reply, "- When the reply links a page whose settled block holds a choice"),
     &[
       "`#settled` on the page URL",
-      "the matching `T<id>` when a precedent applies",
+      "the matching `T<id>` with its gloss (Naming in `prompts/master.md`) when a precedent applies",
       "the reply that undoes the choice",
     ],
     "the settled-block bullet of prompts/web_reply.md",
   );
+}
+
+/// Each site that names a precedent points at the gloss that the Naming section defines, rather than restating it.
+#[test]
+fn the_precedent_sites_point_to_the_naming_gloss() {
+  let sites = [
+    ("prompts/master.md (Action Boundaries)", squeeze(&action_boundaries_section())),
+    ("prompts/web_reply.md", squeeze(&repo_file("prompts/web_reply.md"))),
+    ("prompts/plan_template.html", squeeze(&repo_file("prompts/plan_template.html"))),
+    ("rust/crates/features/taste/src/store.rs", squeeze(&repo_file("rust/crates/features/taste/src/store.rs"))),
+  ];
+  for (place, text) in sites {
+    assert!(text.contains("gloss (Naming"), "{place} does not point to the Naming gloss");
+  }
+}
+
+/// Naming defines the three shorthand kinds once, as a vertical list. `prompts/cold_read.md` keeps no copy of the list.
+#[test]
+fn the_three_shorthand_kinds_are_defined_once_in_naming() {
+  let naming = squeeze(&section(&repo_file("prompts/master.md"), "## Naming"));
+  assert_carries(
+    &naming,
+    &["a taste row id, `T<id>`;", "a label that a task coins", "an internal codename."],
+    "the Naming section",
+  );
+  let cold_read = repo_file("prompts/cold_read.md");
+  for kind in ["a taste row id", "a label that a task coins", "an internal codename"] {
+    assert!(!cold_read.contains(kind), "prompts/cold_read.md restates the shorthand kind `{kind}`");
+  }
 }
 
 /// The contract has one home. The two pointers name Action Boundaries and do not restate the rule.

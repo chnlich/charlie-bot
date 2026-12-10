@@ -43,7 +43,7 @@
     }
   ],
   "expect": {
-    "stdout": "page {root}/artifacts/waiting_bad.html fails its fork assertions:\nFAIL fork-options: fork #1 (section '1 Waiting') has 0 option line outside folds (2 required)\nFAIL fork-options: fork #1 (section '1 Waiting') p.rec quotes no option name (quoted: none)\nFAIL fork-explainer: fork #1 (section '1 Waiting') has no details.details-layer\nNothing was stored.\n",
+    "stdout": "page {root}/artifacts/waiting_bad.html fails its fork assertions:\nFAIL fork-options: fork #1 (section '1 Waiting') has 0 option line outside folds (2 required)\nFAIL fork-options: fork #1 (section '1 Waiting') p.rec quotes no option name (quoted: none)\nFAIL fork-explainer: fork #1 (section '1 Waiting') has no details.details-layer\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
     "stderr": "",
     "exit": 3,
     "requests": [

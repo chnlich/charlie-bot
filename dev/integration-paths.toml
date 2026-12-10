@@ -39,6 +39,20 @@ paths = [
 ]
 rust = "binary_id(charliebot-cli::foreground_call)"
 
+# The page cold read's two rounds run the built server and the built CLI. A change to the page gate, to the record route,
+# to the foreground check or to the server test support selects the round test.
+[[entry]]
+paths = [
+  "rust/crates/app/server/tests/page_cold_read_rounds.rs",
+  "rust/crates/app/server/tests/support/**",
+  "rust/crates/features/taste/src/page_rounds.rs",
+  "rust/crates/features/web_reply/src/**",
+  "rust/crates/features/artifacts/src/cli/artifact.rs",
+  "rust/crates/runtime/tasks/src/page_read.rs",
+  "rust/crates/runtime/tasks/src/cold_read.rs",
+]
+rust = "binary_id(charliebot-server::page_cold_read_rounds)"
+
 [[entry]]
 paths = ["rust/crates/app/server/**"]
 rust = "binary_id(charliebot-script-tests::release)"

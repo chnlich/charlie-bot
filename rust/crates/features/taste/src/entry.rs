@@ -38,6 +38,10 @@ impl TasteHooks for TasteGate {
     gloss_check::check_page(page, home)
   }
 
+  fn library_ids_in(&self, texts: &[&str], home: &Path) -> anyhow::Result<BTreeSet<String>> {
+    gloss_check::library_ids_in(texts, home)
+  }
+
   fn spawn_taste_check(
     &self,
     source: &dyn PageForksSource,

@@ -4,6 +4,7 @@ use super::failover::*;
 use super::model::*;
 use super::support::*;
 use crate::cold_read::{self};
+use crate::cold_read_shorthand;
 use crate::prompts::{self};
 use crate::review;
 use crate::review_text;
@@ -259,7 +260,10 @@ impl TaskExecutionAdapter {
     let (_system_prompt, questions) = cold_read::load_texts(checkout.path())?;
     let page_text =
       String::from_utf8(page_bytes).with_context(|| format!("decoding cold-read page {}", cold.page_path))?;
-    cold_read::probe_input(&page_text, &questions, &cold.trigger)
+    let config = self.features.config.get()?;
+    let rule =
+      cold_read_shorthand::page_rule(&self.features.registry, &config.charliebot_home, checkout.path(), &page_text)?;
+    cold_read::probe_input(&page_text, &rule, &questions, &cold.trigger)
   }
 
   pub(super) fn build_step_context(

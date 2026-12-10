@@ -21,16 +21,13 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use charliebot_core::release_start::release_started_at;
+use charliebot_tasks::cold_read_shorthand::HINT;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
 
 use crate::citation_check;
 use crate::store::{self, Row, Store};
-
-/// The closing sentence of every refusal, verbatim.
-const FROM_NOW_ON: &str =
-  "From now on, gloss each code at its first occurrence in every reply, page and Waiting on you item you write.";
 
 /// The quote pairs that make an id alone inside them a quoted id, which is under discussion and not cited.
 const QUOTE_PAIRS: [(char, char); 4] = [('「', '」'), ('『', '』'), ('“', '”'), ('"', '"')];
@@ -44,6 +41,22 @@ pub fn check_texts(texts: &[&str], home: &Path) -> anyhow::Result<Option<String>
     findings.extend(text_findings(text, &taste)?);
   }
   Ok(refusal(findings))
+}
+
+/// The library ids that `texts` cite, each as `T<id>`, for the ids the library holds. The scan is the one the gloss check
+/// uses, so these are the ids the check judged.
+pub fn library_ids_in(texts: &[&str], home: &Path) -> anyhow::Result<BTreeSet<String>> {
+  let taste = store::load_store(&store::taste_dir(home))?;
+  let mut ids = BTreeSet::new();
+  for text in texts {
+    for id in citation_check::named_ids(text) {
+      let row_id = format!("T{id}");
+      if taste.row(&row_id).is_some() {
+        ids.insert(row_id);
+      }
+    }
+  }
+  Ok(ids)
 }
 
 /// The refusal for the HTML page at `page`, or `None` when it passes. A file that is not an HTML page passes, and so
@@ -211,7 +224,7 @@ fn number(text: &str, span: (usize, usize)) -> Option<u32> {
 
 /// The refusal that names every finding and ends with the closing sentence, or `None` when there is no finding.
 fn refusal(findings: Vec<String>) -> Option<String> {
-  (!findings.is_empty()).then(|| format!("{}. {FROM_NOW_ON}", findings.join("; ")))
+  (!findings.is_empty()).then(|| format!("{}. {HINT}", findings.join("; ")))
 }
 
 #[cfg(test)]
@@ -309,7 +322,7 @@ mod tests {
   fn a_refusal_names_each_finding_and_ends_with_the_closing_sentence() {
     let refused = refusal(findings("T978（10-18：中英混写要打回）")).unwrap();
 
-    assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {FROM_NOW_ON}"));
+    assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {HINT}"));
     assert_eq!(refusal(Vec::new()), None);
   }
 

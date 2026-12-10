@@ -34,7 +34,7 @@
   }
  ],
  "expect": {
-  "stdout": "FAIL Waiting on you (Should we use the file page?): The review is optional\nNothing was stored.\n",
+  "stdout": "FAIL Waiting on you (Should we use the file page?): The review is optional\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [

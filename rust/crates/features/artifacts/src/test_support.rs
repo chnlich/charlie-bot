@@ -122,6 +122,10 @@ impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
     Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
   }
 
+  fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+    Ok(BTreeSet::new())
+  }
+
   fn spawn_taste_check(
     &self,
     _source: &dyn PageForksSource,

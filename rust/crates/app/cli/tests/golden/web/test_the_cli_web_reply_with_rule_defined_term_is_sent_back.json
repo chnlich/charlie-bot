@@ -19,18 +19,13 @@
     "unread": true,
     "code_findings": [
      "rule-defined agent-work term '读回'"
-    ]
-   }
-  },
-  {
-   "status": 200,
-   "body": {
-    "reply_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    ],
+    "round": 1
    }
   }
  ],
  "expect": {
-  "stdout": "FAIL: rule-defined agent-work term '读回'\nNothing was posted.\n",
+  "stdout": "FAIL: rule-defined agent-work term '读回'\nNothing was posted.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -46,25 +41,6 @@
     "body": {
      "session_id": "abc",
      "text": "把提交和读回要求交给测试。"
-    }
-   },
-   {
-    "method": "POST",
-    "path": "/api/internal/web/cold-read-check",
-    "query": "",
-    "headers": {
-     "Authorization": null,
-     "X-CharlieBot-Caller-Session": null,
-     "Content-Type": "application/json"
-    },
-    "body": {
-     "session_id": "abc",
-     "text": "把提交和读回要求交给测试。",
-     "backend": "code-assertions",
-     "findings": [
-      "rule-defined agent-work term '读回'"
-     ],
-     "name": "reply"
     }
    }
   ]

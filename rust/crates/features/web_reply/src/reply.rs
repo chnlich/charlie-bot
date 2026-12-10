@@ -19,7 +19,7 @@ use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::reply_order;
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
-use charliebot_tasks::cold_read;
+use charliebot_tasks::{cold_read, cold_read_shorthand};
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::cold_read_record;
 use crate::history_relevance;
 use crate::reply_history;
+use crate::reply_rounds::{self, Round};
 use crate::reply_shared::REPLY_SHA256;
 use crate::shorthand_gloss;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
@@ -195,16 +196,6 @@ pub fn reply_sha256(text: &str) -> String {
   charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
 }
 
-/// The findings of a recorded reply check for this reply attempt, if any check has been recorded.
-pub async fn checked_reply_findings(
-  features: &FeatureContext,
-  session_id: &str,
-  digest: &str,
-  run_id: Option<&str>,
-) -> Result<Option<Vec<String>>, WebReplyError> {
-  reply_history::checked_reply_findings(features, session_id, digest, run_id).await
-}
-
 /// Return whether `text` has no matching cold-read check in the session yet, running code assertions if unread.
 pub async fn unread_reply(
   features: &FeatureContext,
@@ -224,9 +215,11 @@ pub async fn unread_reply(
     return Ok(json!({ "unread": false, "remaining_findings": [] }));
   }
   let digest = reply_sha256(text);
-  if let Some(findings) = checked_reply_findings(features, session_id, &digest, run_id).await? {
-    return Ok(json!({ "unread": false, "remaining_findings": findings }));
-  }
+  let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
+  let round = match reply_rounds::round_of(&records).map_err(WebReplyError::Failed)? {
+    Round::Post { findings } => return Ok(json!({ "unread": false, "remaining_findings": findings })),
+    Round::Read { round } => round,
+  };
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
@@ -243,7 +236,7 @@ pub async fn unread_reply(
       _ => format!("{}: {}", v.check, v.snippet),
     })
     .collect();
-  Ok(json!({ "unread": true, "code_findings": code_findings }))
+  Ok(json!({ "unread": true, "code_findings": code_findings, "round": round }))
 }
 
 /// Record one cold read of `text` with its findings.
@@ -257,6 +250,9 @@ pub async fn record_reply_check(
   run_id: Option<&str>,
 ) -> Result<Value, WebReplyError> {
   require_manager_session(features, session_id).await?;
+  if let Some(answer) = answer {
+    cold_read_shorthand::codes_of(answer).map_err(WebReplyError::Failed)?;
+  }
   let digest = reply_sha256(text);
   let run = if let Some(run_id) = run_id {
     Some((run_id, reply_history::run_reply_index(features, session_id, run_id).await?))
@@ -274,6 +270,7 @@ pub async fn record_reply_check(
       digest: &digest,
       findings: Some(findings),
       run,
+      link: None,
     },
   )
   .await?;
@@ -317,7 +314,8 @@ pub async fn post_web_reply_with_identity(
   )?;
   let violations = checks.check_reply(text)?;
   let digest = reply_sha256(text);
-  let prior_check = checked_reply_findings(features, session_id, &digest, run_id).await?;
+  let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
+  let prior_check = (!records.is_empty()).then(|| reply_rounds::recorded_findings(&records));
   let remaining_findings = if let Some(checked_findings) = prior_check {
     let mut findings = checked_findings;
     for v in &violations {
@@ -638,9 +636,17 @@ mod tests {
     let revised_text = "部署已经完成。";
     let findings = vec!["deployment name is unclear".to_string()];
 
-    record_reply_check(&home.features, &sid, first_text, "probe", &findings, Some("(1) unclear"), Some(run_id))
-      .await
-      .expect("the failed cold read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      first_text,
+      "probe",
+      &findings,
+      Some("(1) CODES: none\n(2) unclear"),
+      Some(run_id),
+    )
+    .await
+    .expect("the failed cold read is recorded");
     let request_id = "checked-reply";
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await

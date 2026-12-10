@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK};
+use charliebot_core::event_types::{RUN_ID, WEB_REPLY};
 use charliebot_registry::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck};
@@ -12,9 +12,8 @@ use charliebot_store::{CompactValue, RunRecord, Store, StoreError};
 use http::StatusCode;
 use serde_json::Value;
 
-use crate::cold_read_record;
 use crate::history_relevance;
-use crate::reply_shared::{REPLY_SHA256, WebReplyError, answered_user_id};
+use crate::reply_shared::{WebReplyError, answered_user_id};
 
 /// The history facts read before the reply takes the control lock.
 pub(super) struct PostSnapshot {
@@ -182,55 +181,6 @@ fn received_user_texts(
     }
   }
   Ok((!texts.is_empty()).then(|| texts.join("\n")))
-}
-
-/// The findings record for this run's next reply, or for this reply text when no run id names it.
-pub(super) async fn checked_reply_findings(
-  features: &FeatureContext,
-  session_id: &str,
-  digest: &str,
-  run_id: Option<&str>,
-) -> Result<Option<Vec<String>>, WebReplyError> {
-  let store = Arc::clone(&features.store);
-  let session_id = session_id.to_string();
-  let digest = digest.to_string();
-  let run_id = run_id.map(str::to_string);
-  tokio::task::spawn_blocking(move || -> Result<Option<Vec<String>>, StoreError> {
-    let events =
-      store.chat_facts_of_types_sync(&session_id, &[WEB_REPLY, COLD_READ_CHECK, WEB_REPLY_CHECK, WEB_ASK_CHECK])?;
-    let reply_index = run_id.as_deref().map(|run_id| {
-      events
-        .iter()
-        .filter(|event| {
-          event.get("type").and_then(CompactValue::as_str) == Some(WEB_REPLY)
-            && event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-        })
-        .count()
-    });
-    let newest_first_events = events.iter().rev();
-    for event in newest_first_events {
-      let matches = match (run_id.as_deref(), reply_index) {
-        (Some(run_id), Some(reply_index)) => {
-          event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-            && event.get("reply_index").and_then(CompactValue::as_u64) == Some(reply_index as u64)
-        }
-        (None, None) => event.get(REPLY_SHA256).and_then(CompactValue::as_str) == Some(&digest),
-        _ => unreachable!("a reply index is present exactly when a run id is present"),
-      };
-      if cold_read_record::cold_read_record_name(event) == Some(charliebot_tasks::cold_read::REPLY) && matches {
-        let findings = event
-          .get("findings")
-          .and_then(CompactValue::as_array)
-          .map(|values| values.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
-          .unwrap_or_default();
-        return Ok(Some(findings));
-      }
-    }
-    Ok(None)
-  })
-  .await
-  .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the checked-reply history read stopped: {error}")))?
-  .map_err(WebReplyError::from)
 }
 
 /// The number of replies already posted by `run_id`, which identifies the next reply within the run.

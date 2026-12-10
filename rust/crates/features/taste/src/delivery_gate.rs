@@ -19,6 +19,7 @@ use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::citation_check;
 use crate::fork_tag;
 use crate::gloss_check;
+use crate::page_rounds;
 use crate::store::{self, RowStatus, Store as TasteRows};
 use crate::verdict_report::{self, Category, Line};
 
@@ -55,6 +56,9 @@ pub fn check_page(
   page: &Path,
 ) -> anyhow::Result<Option<String>> {
   if let Some(reason) = gloss_check::check_page(page, home)? {
+    return Ok(Some(refusal(page, &reason)));
+  }
+  if let Some(reason) = page_rounds::hold(store, home, page)? {
     return Ok(Some(refusal(page, &reason)));
   }
   let Some(page) = in_scope(home, session_id, page)? else {
@@ -208,7 +212,11 @@ fn judge(
       if !uncited.is_empty() {
         return Some(refusal(
           page,
-          &format!("open decision \"{question}\" still omits precedent(s) {}", uncited.join(", ")),
+          &format!(
+            "open decision \"{question}\" still omits precedent(s) {}; cite each id with its gloss (Naming in \
+             `prompts/master.md`)",
+            uncited.join(", ")
+          ),
         ));
       }
     }

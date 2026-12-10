@@ -18,6 +18,7 @@ use charliebot_registry::FeatureContext;
 use charliebot_registry::caller;
 use charliebot_registry::colleague_gate::{guard_agent_work, refuse_colleague_work};
 use charliebot_tasks::cold_read;
+use charliebot_tasks::page_read;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -271,6 +272,7 @@ struct ColdReadCheckBody {
   item: Option<Map<String, Value>>,
   #[serde(default, deserialize_with = "extract::non_null")]
   findings: Option<Vec<String>>,
+  page: Option<String>,
   answer: Option<String>,
 }
 
@@ -280,9 +282,10 @@ impl ColdReadCheckBody {
   fn validate(json: Option<Value>) -> Result<Self, Box<Response>> {
     let ValidatedJson(body) = ValidatedJson::<Self>::from_json(json)?;
     let (forbidden, required): (&[&str], &[&str]) = match body.name.as_str() {
-      cold_read::REPLY => (&["item"], &["text", "findings"]),
-      cold_read::REMAINING => (&["item", "findings"], &["text", "answer"]),
-      _ => (&["text", "findings"], &["item", "answer"]),
+      cold_read::REPLY => (&["item", "page"], &["text", "findings"]),
+      cold_read::REMAINING => (&["item", "findings", "page"], &["text", "answer"]),
+      cold_read::PAGE => (&["text", "item", "findings"], &["page", "answer"]),
+      _ => (&["text", "findings", "page"], &["item", "answer"]),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
       let message = "Extra inputs are not permitted".to_string();
@@ -301,6 +304,7 @@ impl ColdReadCheckBody {
       "text" => self.text.is_some(),
       "item" => self.item.is_some(),
       "findings" => self.findings.is_some(),
+      "page" => self.page.is_some(),
       _ => self.answer.is_some(),
     }
   }
@@ -324,6 +328,18 @@ async fn dispatch(
         run_id,
       )
       .await
+    }
+    cold_read::PAGE => {
+      page_read::record(
+        features,
+        &model.session_id,
+        model.page.as_deref().expect("a validated page check carries its page"),
+        &model.backend,
+        model.answer.as_deref().expect("a validated page check carries its answer"),
+      )
+      .await
+      .map_err(WebReplyError::Failed)?;
+      Ok(json!({}))
     }
     cold_read::REMAINING => {
       status::record_remaining_check(
@@ -403,6 +419,25 @@ mod tests {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
     assert_eq!(detail["detail"][0]["loc"], json!(["body", "session_id"]));
+  }
+
+  #[tokio::test]
+  async fn a_page_check_names_its_page_and_answer_and_refuses_a_reply_field() {
+    let home = Home::new();
+    let path = "/api/internal/web/cold-read-check";
+    let page = json!({"session_id": "s", "name": "page", "backend": "alpha", "page": "/x.html"});
+
+    let mut with_text = page.clone();
+    with_text["text"] = json!("x");
+    let (status, detail) = home.send(Method::POST, path, Some(with_text)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(detail["detail"][0]["type"], "extra_forbidden");
+    assert_eq!(detail["detail"][0]["loc"], json!(["body", "text"]));
+
+    let (status, detail) = home.send(Method::POST, path, Some(page)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(detail["detail"][0]["type"], "missing");
+    assert_eq!(detail["detail"][0]["loc"], json!(["body", "answer"]));
   }
 
   #[tokio::test]

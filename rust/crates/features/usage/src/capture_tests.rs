@@ -2608,6 +2608,31 @@ fn a_run_kept_whole_stays_one_row_until_its_mark_is_removed_and_a_rebuild_splits
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
 }
 
+/// A rebuild names the runs it keeps whole in two kinds: the runs kept by `--keep-whole` (marked here), and the runs
+/// whose log holds no API call, which stay whole at 0 USD.
+#[test]
+fn a_rebuild_lists_kept_whole_runs_and_zero_call_runs_apart() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  let result_only = b"{\"type\": \"result\", \"usage\": {\"input_tokens\": 5, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 0, \"output_tokens\": 2}}\n";
+  write_run(&home, "s1", "r2", "claude-main", Some("vendor/claude-model"), Some("native-2"), result_only);
+  write_run(&home, "s1", "r3", "claude-main", Some("vendor/claude-model"), Some("native-3"), CLAUDE_CALLS.as_bytes());
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  mark_keep_whole(&ledger, &["r1".to_string(), "r3".to_string()]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2", "run:r3"]);
+
+  Connection::open(&ledger_path).unwrap().execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", []).unwrap();
+  let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
+  assert_eq!(rebuilt.split.split, ["r1"]);
+  assert_eq!(rebuilt.split.kept_whole, ["r3"]);
+  assert_eq!(rebuilt.split.zero_calls, ["r2"]);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2", "run:r2", "run:r3"]);
+}
+
 /// A Claude Code run whose raw log rotated: its first message sits in the plain `.1` part, and the rest, with the result,
 /// in the live log, compressed. The capture reads both parts and splits the run into its two calls.
 #[test]

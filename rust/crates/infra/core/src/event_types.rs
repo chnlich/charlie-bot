@@ -1,5 +1,7 @@
 //! Canonical wire names for events, tools and log lines, shared by their writers and readers.
 
+use serde_json::{Map, Value};
+
 pub const ASSISTANT: &str = "assistant";
 pub const USER: &str = "user";
 pub const INPUT_DELIVERED: &str = "input_delivered";
@@ -457,10 +459,10 @@ pub trait EventFields: Sized {
   fn object_len(&self) -> Option<usize>;
 
   /// An owned `serde_json::Value` copy of this value, for output that must own its JSON.
-  fn to_owned_value(&self) -> serde_json::Value;
+  fn to_owned_value(&self) -> Value;
 }
 
-impl EventFields for serde_json::Value {
+impl EventFields for Value {
   fn field(&self, key: &str) -> Option<&Self> {
     self.get(key)
   }
@@ -474,7 +476,7 @@ impl EventFields for serde_json::Value {
   }
 
   fn string_items(&self) -> Vec<&str> {
-    self.as_array().map(|items| items.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default()
+    self.as_array().map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
   }
 
   fn is_null(&self) -> bool {
@@ -502,10 +504,10 @@ impl EventFields for serde_json::Value {
   }
 
   fn object_len(&self) -> Option<usize> {
-    self.as_object().map(serde_json::Map::len)
+    self.as_object().map(Map::len)
   }
 
-  fn to_owned_value(&self) -> serde_json::Value {
+  fn to_owned_value(&self) -> Value {
     self.clone()
   }
 }

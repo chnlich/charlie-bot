@@ -9,11 +9,13 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::proc_identity::{self, PidStatError};
+use tempfile::Builder;
 
 /// The environment switch that keeps the temporary roots of a failed test for inspection. `1` keeps them; any other
 /// value, or none, removes them when the test ends. The test binaries use libtest's default harness, which rejects an
@@ -42,24 +44,24 @@ impl TempRoot {
     let parent = env::temp_dir();
     let (pid, start) = own_identity();
     let name = format!("{prefix}{pid}.{start}.");
-    let mut builder = tempfile::Builder::new();
+    let mut builder = Builder::new();
     builder.prefix(&name).rand_bytes(6);
     Self::create_in_dir(&builder, &parent, prefix)
   }
 
   /// A new directory named by `builder`, made in the temporary directory. Its name carries no owner, so a later sweep
   /// does not reclaim this directory after its owner is killed.
-  pub fn new(builder: &tempfile::Builder<'_, '_>) -> Self {
+  pub fn new(builder: &Builder<'_, '_>) -> Self {
     Self::in_dir(builder, &env::temp_dir())
   }
 
   /// A new directory named by `builder`, made in `parent`. Before creating it, this removes orphan sandbox roots in the
   /// same parent. Like [`TempRoot::new`], this root's name carries no owner.
-  pub fn in_dir(builder: &tempfile::Builder<'_, '_>, parent: &Path) -> Self {
+  pub fn in_dir(builder: &Builder<'_, '_>, parent: &Path) -> Self {
     Self::create_in_dir(builder, parent, SANDBOX_ROOT_PREFIX)
   }
 
-  fn create_in_dir(builder: &tempfile::Builder<'_, '_>, parent: &Path, sweep_prefix: &str) -> Self {
+  fn create_in_dir(builder: &Builder<'_, '_>, parent: &Path, sweep_prefix: &str) -> Self {
     sweep_orphans(parent, sweep_prefix);
     let dir =
       builder.tempdir_in(parent).unwrap_or_else(|error| panic!("a temporary root in {}: {error}", parent.display()));
@@ -113,7 +115,7 @@ fn owner_has_ended(path: &Path, pid: u32, start: &str) -> bool {
 fn is_kept(path: &Path) -> bool {
   match fs::symlink_metadata(path.join(KEPT_MARKER)) {
     Ok(_) => true,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+    Err(error) if error.kind() == ErrorKind::NotFound => false,
     Err(error) => panic!("read the keep marker of {}: {error}", path.display()),
   }
 }
@@ -167,7 +169,7 @@ fn remove_root(path: &Path) -> io::Result<()> {
   loop {
     match fs::remove_dir_all(path) {
       Ok(()) => return Ok(()),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
       Err(error) if Instant::now() >= deadline => return Err(error),
       Err(_) => thread::sleep(Duration::from_millis(20)),
     }

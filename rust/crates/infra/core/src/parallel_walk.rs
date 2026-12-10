@@ -4,6 +4,10 @@
 //! touches only its own session's files. The walk maps those reads across threads and applies the results in the
 //! items' order, so its verdicts and its first error are the ones a sequential walk gives.
 
+use std::cmp::Reverse;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 /// The most threads one walk splits across. On the 7,160-session mock home sixteen threads left the absence-proof scan
 /// at about the walk's fixed per-session cost, so more threads gained nothing.
 pub const WORKERS: usize = 16;
@@ -37,7 +41,7 @@ pub fn map_until_costliest_first<T: Sync, R: Send>(
 ) -> Option<Vec<R>> {
   assert_eq!(items.len(), costs.len(), "every walk item has its cost");
   let mut claim_order: Vec<usize> = (0..items.len()).collect();
-  claim_order.sort_by_key(|&index| std::cmp::Reverse(costs[index]));
+  claim_order.sort_by_key(|&index| Reverse(costs[index]));
   claim_until(items, claim_order, should_stop, job)
 }
 
@@ -59,13 +63,13 @@ fn claim_until<T: Sync, R: Send>(
     }
     return Some(results);
   }
-  let next = std::sync::atomic::AtomicUsize::new(0);
-  let slots: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
+  let next = AtomicUsize::new(0);
+  let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
   std::thread::scope(|scope| {
     for _ in 0..workers {
       scope.spawn(|| {
         loop {
-          let claim = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+          let claim = next.fetch_add(1, Ordering::Relaxed);
           if claim >= items.len() || should_stop() {
             return;
           }

@@ -21,6 +21,7 @@ use crate::config::{BrowserLoginConfig, login_bound_to};
 use crate::login_state;
 use crate::probe::{ProbeStatus, build_detail, classify, probe_host_fresh};
 use crate::ssh_config;
+use crate::tailscale_borrow::{self, Borrow};
 use crate::timestamps::{self, isoformat};
 
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub fn apply_probe_result(entry: &mut Map<String, Value>, status: ProbeStatus, d
   entry.insert("status".to_string(), json!(status.as_str()));
   entry.insert("detail".to_string(), json!(detail));
   entry.insert("last_probe_at".to_string(), json!(probed));
+  tailscale_borrow::clear_skip(entry);
   if status == ProbeStatus::Ok {
     entry.insert("last_ok_at".to_string(), json!(probed));
     entry.remove("dm_status");
@@ -254,14 +256,16 @@ impl Drop for ProbeClaim<'_> {
   }
 }
 
-/// `run_round`: probe the hosts that are due (every host when `force`), then publish the state.
+/// `run_round`: probe the hosts that are due (every host when `force`), then publish the state. The listed hosts answer
+/// through `borrow`, and the other hosts through a fresh connection.
 pub async fn run_round(
   force: bool,
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  borrow: &Borrow,
 ) -> anyhow::Result<State> {
-  run_round_with(force, state_path, config_path, logins, probe_host_fresh).await
+  run_round_with(force, state_path, config_path, logins, borrow, probe_host_fresh).await
 }
 
 /// [`run_round`] with the probe as a parameter, so the round can be driven without ssh.
@@ -270,21 +274,24 @@ pub async fn run_round_with<P, F>(
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  borrow: &Borrow,
   probe: P,
 ) -> anyhow::Result<State>
 where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  run_round_with_now(force, state_path, config_path, logins, timestamps::utc_now(), probe).await
+  run_round_with_now(force, state_path, config_path, logins, borrow, timestamps::utc_now(), probe).await
 }
 
-/// [`run_round_with`] with an explicit clock, for paused-clock verification.
+/// [`run_round_with`] with an explicit clock, for paused-clock verification. A listed host with no open master is not
+/// probed: its entry keeps its last probe and records the skip reason.
 pub async fn run_round_with_now<P, F>(
   force: bool,
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  borrow: &Borrow,
   now: OffsetDateTime,
   probe: P,
 ) -> anyhow::Result<State>
@@ -303,15 +310,18 @@ where
     return Ok(state);
   }
   let mut claim = ProbeClaim::start(state_path, state)?;
-  let results = join_all(due.iter().map(|&index| probe(host_list[index].0.clone())))
+  let results = join_all(due.iter().map(|&index| borrow.answer(&probe, &host_list[index].0)))
     .await
     .into_iter()
     .collect::<io::Result<Vec<_>>>()?;
   merge_hosts(&mut claim.state, &host_list)?;
   let moment = now;
   let probed = isoformat(moment);
-  let due_results = due.iter().zip(&results);
-  for (&index, (returncode, output)) in due_results {
+  for (&index, result) in due.iter().zip(&results) {
+    let Some((returncode, output)) = result else {
+      tailscale_borrow::record_skip(host_entry_mut(&mut claim.state, index)?);
+      continue;
+    };
     fold_probe(
       &mut claim.state,
       logins,
@@ -320,7 +330,10 @@ where
       &probed,
     )?;
   }
-  claim.state.insert("probed_at".to_string(), json!(probed));
+  // The header's last probe is the round's time only when a probe ran; a round that only skipped listed hosts keeps it.
+  if results.iter().any(Option::is_some) {
+    claim.state.insert("probed_at".to_string(), json!(probed));
+  }
   let state = claim.release()?;
   tracing::info!(hosts = host_list.len(), probed = due.len(), forced = force, "host_auth_probe_round");
   Ok(state)
@@ -579,7 +592,8 @@ mod tests {
       async move { Ok(outcome) }
     };
 
-    let state = run_round_with(false, &state_path, &config, &[], &probe).await.expect("the round runs");
+    let state =
+      run_round_with(false, &state_path, &config, &[], &Borrow::new(&[]), &probe).await.expect("the round runs");
     // The held host probed a minute ago is inside its backoff. The new host is always due.
     assert_eq!(*probed.lock().expect("the probe log"), ["gpu-box-1"]);
     let hosts = host_entries(&state).expect("the hosts read");
@@ -593,7 +607,8 @@ mod tests {
       host_entries(&published).expect("the hosts read").iter().map(|e| e["alias"].as_str().unwrap()).collect();
     assert_eq!(aliases, ["login-a", "gpu-box-1"]);
 
-    let state = run_round_with(true, &state_path, &config, &[], &probe).await.expect("the forced round runs");
+    let state =
+      run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), &probe).await.expect("the forced round runs");
     assert_eq!(*probed.lock().expect("the probe log"), ["gpu-box-1", "login-a", "gpu-box-1"]);
     // The manual round ignores the backoff, and the held host's answer is now the host's status.
     let hosts = host_entries(&state).expect("the hosts read");
@@ -608,7 +623,8 @@ mod tests {
     fs::write(&config, "Host gpu-box-1\n  HostName gpu-box-1.example.internal\n").expect("the config writes");
     let state_path = dir.path().join("state.json");
     let probe = |_alias: String| async { Err::<(i32, String), _>(io::Error::other("ssh is missing")) };
-    let error = run_round_with(true, &state_path, &config, &[], probe).await.expect_err("the round fails");
+    let error =
+      run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), probe).await.expect_err("the round fails");
     assert!(format!("{error:#}").contains("ssh is missing"));
     let published = load_state(&state_path);
     assert_eq!(published["probe_running"], json!(false));

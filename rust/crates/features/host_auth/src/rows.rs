@@ -239,9 +239,9 @@ pub fn summary(rows: &[Value]) -> Value {
 /// probe that `probe` runs, and the finding is its verdict. A login with no host runs its readback, and the finding is
 /// the one the readback recorded. With `link_probe`, a login row that shows as needing approval also records its link
 /// probe, and a login row in any other state skips the probe; a probe that a Start or another check of the row holds off
-/// is logged and skipped. A host row, which has no login, refuses the request. A login on a Tailscale check-mode host
-/// runs no check that opens a connection: it answers `Superseded`, which writes nothing, so the row keeps its last poll.
-/// A check that answers `Superseded` runs no link probe.
+/// is logged and skipped. A host row, which has no login, refuses the request. A host row or a login on a Tailscale
+/// check-mode host runs no check that opens a connection: it answers `Superseded`, which writes nothing, so the row keeps
+/// its last poll. A check that answers `Superseded` runs no link probe.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -297,6 +297,9 @@ where
       finding
     }
     RowId::Host(alias) => {
+      if tailscale_hosts.iter().any(|host| host == alias) {
+        return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
+      }
       let _checking = CheckGuard::start(id);
       probe_finding(&host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?)?
     }

@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::browser_login;
-use crate::config::{HostAuthConfig, browser_logins};
+use crate::config::{HostAuthConfig, browser_logins, tailscale_check_hosts};
 use crate::host_auth::{self, RoundSlot, State};
 use crate::probe::{ProbeStatus, probe_host_fresh};
+use crate::tailscale_borrow::Borrow;
 use crate::timestamps;
 
 /// The standing wake period of the poller loop.
@@ -170,7 +171,8 @@ where
   };
   let cfg = features.config.get()?;
   let logins = browser_logins(&cfg);
-  let state = host_auth::run_round_with_now(false, state_path, config_path, &logins, now, probe).await?;
+  let borrow = Borrow::new(&tailscale_check_hosts(&cfg));
+  let state = host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe).await?;
   dm_step(features, &state, state_path).await?;
   Ok(())
 }

@@ -28,6 +28,7 @@ use crate::redirect::{see_other, see_other_to, unusable_link};
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::rows;
 use crate::sudo_api;
+use crate::tailscale_borrow::Borrow;
 use crate::timestamps;
 
 #[cfg(not(test))]
@@ -196,17 +197,21 @@ async fn host_auth_probe(State(features): State<Arc<FeatureContext>>) -> Respons
     Ok(logins) => logins,
     Err(error) => return failure(error),
   };
+  let tailscale = match load_tailscale_hosts(&features) {
+    Ok(tailscale) => tailscale,
+    Err(error) => return failure(error),
+  };
   if let Some(slot) = RoundSlot::claim() {
-    tokio::spawn(manual_round(slot, logins));
+    tokio::spawn(manual_round(slot, logins, tailscale));
   }
   see_other()
 }
 
 /// The manual round: forced, with its failure logged. The slot is released when the round ends.
-async fn manual_round(_slot: RoundSlot, logins: Vec<BrowserLoginConfig>) {
+async fn manual_round(_slot: RoundSlot, logins: Vec<BrowserLoginConfig>, tailscale: Vec<String>) {
   let outcome = async {
     let (state_path, config_path) = host_auth::default_paths()?;
-    host_auth::run_round(true, &state_path, &config_path, &logins).await?;
+    host_auth::run_round(true, &state_path, &config_path, &logins, &Borrow::new(&tailscale)).await?;
     anyhow::Ok(())
   }
   .await;

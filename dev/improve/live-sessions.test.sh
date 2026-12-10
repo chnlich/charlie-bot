@@ -169,6 +169,27 @@ check_other_error_fails_without_restart() {
   printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
 }
 
+# live_session_view_lines selects each View line that names a session parameter, with or without a value, and each
+# marked line; a line that names no session is left out. The record check judges each selected line.
+check_view_lines_select_each_session_parameter() {
+  local selected want
+  case_name=view-lines-select-each-session-parameter
+  printf '%s\n' 'Demo: a.png' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
+    'View:   /?session=x  ' >"$TMP_ROOT/body.md"
+  selected=$(bash -c 'set -euo pipefail; source "$1"; live_session_view_lines "$2"' _ "$MODULE" \
+    "$TMP_ROOT/body.md") || {
+    printf 'FAIL %s: the selector exited non-zero\n' "$case_name" >&2
+    exit 1
+  }
+  want=$(printf '%s\n' 'View: /?session' 'View (not-found): /?session=abc' 'View: /?session=' 'View:   /?session=x')
+  if [[ $selected != "$want" ]]; then
+    printf 'FAIL %s: the selector printed [%s], want [%s]\n' "$case_name" "$selected" "$want" >&2
+    exit 1
+  fi
+  printf 'ok %s: a bare session parameter is selected beside the others\n' "$case_name"
+}
+
 check_repaginate_once_restarts_and_writes_record
 check_repaginate_on_every_walk_fails_after_the_bound
 check_other_error_fails_without_restart
+check_view_lines_select_each_session_parameter

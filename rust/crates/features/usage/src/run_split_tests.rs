@@ -1,9 +1,11 @@
+use std::path::Path;
+
 use charliebot_registry::usage::{RecordKind, UsageRecord};
 use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
-use super::{KeepWhole, mark_keep_whole, restore_runs, retire_whole_run};
+use super::{KeepWhole, mark_keep_whole, record_run_file, restore_runs, retire_whole_run};
 use crate::capture::CHARLIE_BOT_SOURCE;
 use crate::ledger::UsageLedger;
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
@@ -105,6 +107,29 @@ fn a_failed_restore_changes_nothing_and_keeps_the_backup() {
   assert!(format!("{error:#}").contains("backup of run r1 has no session list"), "{error:#}");
   assert_eq!((dump(ledger.conn()), ledger.model_rows().unwrap()), before);
   assert_eq!(backups(ledger.conn()), 1);
+}
+
+/// The capture path retires a whole row and writes its calls in one savepoint. A call row that fails to write rolls the
+/// retirement back: the run row, its sessions and the backup are as they were before the capture.
+#[test]
+fn a_capture_that_fails_while_it_splits_a_run_leaves_its_row_sessions_and_backup_as_they_were() {
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  ledger.record_file(HOST, PATH, "sig-1", &[run_record("r1", &["s-a"])]).unwrap();
+  let before = (dump(ledger.conn()), ledger.model_rows().unwrap());
+  ledger
+    .conn()
+    .execute_batch(
+      "CREATE TRIGGER fail_second_call BEFORE INSERT ON usage WHEN NEW.record_id = 'call:r1/m2' \
+       BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+  let run_path = "/logs/r1/agent.raw.ndjson";
+  let error =
+    record_run_file(&mut ledger, HOST, Path::new(run_path), run_path, "sig-2", &split_run("r1", &["s-a"]), STAMP)
+      .unwrap_err();
+  assert!(format!("{error:#}").contains("injected failure"), "{error:#}");
+  assert_eq!((dump(ledger.conn()), ledger.model_rows().unwrap()), before);
+  assert_eq!(backups(ledger.conn()), 0);
 }
 
 #[test]

@@ -87,7 +87,9 @@ and the home page. Each page takes 10 cold loads, 5 warm-up loads, 10 warm loads
 reports the median of each kind.
 
 Cold: each cold sample starts in a new browser context, with no cache and no open connection. Warm: each warm sample
-repeats the load in the same browser context, after the warm-up loads. Repeat visit: each repeat-visit sample loads the
+is one session of 15 loads in one browser context. Loads 0 to 4 are the warm-up loads. Loads 5 to 14 are the measured
+warm loads. The warm median is the median of the measured warm loads, loads 5 to 14. Loads 0 and 1 are warm-up loads
+that stay out of the warm median. Repeat visit: each repeat-visit sample loads the
 page once in a fresh context without measuring it, so the browser stores the responses, and then measures a repeat visit
 that reuses those stored responses.
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 
 use crate::config::{self, CREDENTIALS_FILENAME, ConfigError};
 use crate::{fsutil, paths};
@@ -114,7 +114,7 @@ pub fn load_credentials(home: &Path) -> Result<Credentials, ConfigError> {
   let path = home.join(CREDENTIALS_FILENAME);
   let path_text = paths::display(&path);
   let document = match config::read_yaml_document(&path)? {
-    Value::Null => serde_yaml::Mapping::new(),
+    Value::Null => Mapping::new(),
     Value::Mapping(mapping) => mapping,
     _ => {
       return Err(ConfigError(format!("credentials must be a mapping of sections: {path_text}")));

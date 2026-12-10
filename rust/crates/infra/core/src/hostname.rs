@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 
+use nix::errno::Errno;
+
 /// This host's name, read from the kernel. The caller renders it and decides how a failure reads.
-pub fn os_name() -> Result<OsString, nix::errno::Errno> {
+pub fn os_name() -> Result<OsString, Errno> {
   nix::unistd::gethostname()
 }

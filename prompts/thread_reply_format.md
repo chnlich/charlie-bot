@@ -54,3 +54,7 @@ diagnoses with reads only, and the server refuses a request that starts, queues 
 bound platform's scope file names the operator. A chat message concerns its own thread; a trigger wake, child report or
 agent message concerns each thread the session listens to. A whole channel or group is not a thread. A bot post is not a
 message from a person.
+
+A personal message style recorded in a resident memory entry applies alongside this contract only when the turn is a full
+turn and its thread holds no message from a person other than the operator. Any thread that holds a message from another
+person keeps plain thread prose aimed at the whole thread.

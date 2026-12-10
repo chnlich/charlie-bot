@@ -80,6 +80,20 @@ Remaining lists the open milestones between the session and its Goal.
 - When a Waiting on you item asks the user to complete a host login, set its link to `/host-auth#login:<name>` for that
   configured login row.
 - Write the web reply and the session status in the language of your chat replies.
+- When a resident memory entry records the user's personal message style, apply that style to short messages sent
+  directly to the user:
+  - web replies;
+  - session status text;
+  - full-turn thread replies that meet the personal-style condition of `prompts/thread_reply_format.md` (Full and
+    read-only turns).
+  For these messages, the personal style takes precedence over the general Writing Style defaults in `prompts/master.md`
+  for each of:
+  - the tone;
+  - the opening;
+  - the closing.
+  Depth stays on linked pages, as `prompts/master.md` (Length, under Explaining to the user) and
+  `prompts/thread_reply_format.md` set it. Threads that hold a message from another person and the long page templates
+  keep their current rules.
 - Write **Now** in one or two sentences, under 200 characters. Each set replaces the whole **Now** text. Write its
   content as the Status Block of `prompts/master.md` defines it.
 - Write your messages without the status block. The Status view is the one home of the session status.

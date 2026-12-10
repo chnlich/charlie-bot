@@ -49,7 +49,7 @@ const OPENING_SYSTEM_SECTION: &str = "opening_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 2;
-pub const REPLY_QUESTION_COUNT: usize = 4;
+pub const REPLY_QUESTION_COUNT: usize = 5;
 /// The bounded timeout for one cold read probe attempt.
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -940,6 +940,18 @@ mod tests {
       assert!(used.insert(registered.system_section), "{} shares a section", registered.name);
       assert!(used.insert(registered.questions_section), "{} shares a section", registered.name);
     }
+  }
+
+  /// The reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions: each number up to the count labels one, and the
+  /// next number labels none.
+  #[test]
+  fn the_reply_questions_number_exactly_the_reply_question_count() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
+    let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(repo).unwrap();
+    for number in 1..=REPLY_QUESTION_COUNT {
+      assert!(questions.contains(&format!("({number})")), "the reply questions lack ({number})");
+    }
+    assert!(!questions.contains(&format!("({})", REPLY_QUESTION_COUNT + 1)));
   }
 
   #[test]

@@ -8,10 +8,12 @@
 //! and the write then takes the host identity: the token that `github.user_token_command` prints, the login the wrapper
 //! leaves to the host's gh. Any other exit stops the write with its error, so no write falls back to the host identity.
 
+use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use charliebot_registry::Registry;
 use tokio::process::Command;
 
 /// The App token command's exit status for "the App is not installed on this repository": the wrapper's exit 3.
@@ -26,6 +28,31 @@ pub(super) struct TokenCommands {
   /// `github.user_token_command`, the host identity's token. A write to a repository without the App stops when
   /// it is unset.
   pub(super) host: Option<String>,
+}
+
+/// Where a landing's `charliebot/screenshots` status goes.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StatusRoute {
+  /// The origin is not GitHub, so the landing names no commit status.
+  NoGithub,
+  /// The origin is GitHub and the host sets no App token command: the landing writes no status.
+  Unset,
+  /// The landing writes the status with these token commands.
+  Write(TokenCommands),
+}
+
+/// The status route of a landing. The origin decides whether a status applies; the host's config under `home` decides
+/// whether the landing writes one, and the token commands that write it. The gh gate reads the status only where the
+/// App token command is set, so a GitHub origin without it writes no status.
+pub(super) fn status_route(origin_on_github: bool, registry: &Registry, home: &Path) -> anyhow::Result<StatusRoute> {
+  if !origin_on_github {
+    return Ok(StatusRoute::NoGithub);
+  }
+  let github = registry.load_config(home)?.github;
+  Ok(match github.app_token_command {
+    Some(app) => StatusRoute::Write(TokenCommands { app, host: github.user_token_command }),
+    None => StatusRoute::Unset,
+  })
 }
 
 /// The token that a write to `repo` (`owner/name`) goes out with: the App's where the App is installed, the host

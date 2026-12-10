@@ -1170,10 +1170,10 @@ fn a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message() {
 
   assert_eq!(output.status.code(), Some(1));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  let error = serde_json::from_str::<Value>(&stderr).expect("the failure prints a JSON error")["error"]
-    .as_str()
-    .expect("the error is a string")
-    .to_string();
+  // A GitHub origin without the App token command prints its status line before the JSON error, the last line.
+  let json_error = stderr.lines().last().expect("the failure prints a JSON error");
+  let parsed = serde_json::from_str::<Value>(json_error).expect("the failure's last stderr line is a JSON error");
+  let error = parsed["error"].as_str().expect("the error is a string").to_string();
   assert!(error.contains("push to main is restricted"), "error: {error}");
   assert!(!error.contains("kept moving"), "error: {error}");
   // The queue pushes its turn and entry refs through the same hook; the refusal is for main, which is pushed once.

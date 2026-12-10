@@ -279,9 +279,11 @@ slack:
 # expanded) the wrapper runs with `--write <owner>/<repo>` to mint the agent
 # GitHub App's installation token for a text-carrying write or a GraphQL
 # mutation, and a landing's status write runs the same way; absent, the wrapper
-# passes every call through as the host's stored gh login. The server reads the
-# key from the live config when it spawns each agent process, so a key added,
-# changed or removed here reaches the next agent spawn without a server restart.
+# passes every call through as the host's stored gh login, and a landing on a
+# GitHub origin writes no charliebot/screenshots status and prints one line that
+# names this key. The server reads the key from the live config when it spawns
+# each agent process, so a key added, changed or removed here reaches the next
+# agent spawn without a server restart.
 github:
   user_token_command:
   app_token_command:

@@ -37,6 +37,15 @@ pub(super) async fn write_success_at(
   post_success(api_base, &token, repo, sha).await
 }
 
+/// The line that a landing on a GitHub origin prints when the host sets no App token command. The landing then writes
+/// no status, so GitHub has none for `sha`, and the line names the setting that governs the write.
+pub fn unset_line(sha: &str) -> String {
+  format!(
+    "the {SCREENSHOTS_CONTEXT} status on {sha} was not written: github.app_token_command is unset on this host, so \
+     GitHub has no status for the commit"
+  )
+}
+
 /// The POST of the success status. A per-call client, since a landing writes one status.
 async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
   charliebot_core::tls::ensure_crypto_provider();

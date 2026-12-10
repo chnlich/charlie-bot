@@ -96,6 +96,7 @@ use shared::{
   GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
   resolve_pr_text, workflow_files_at,
 };
+use write_credential::StatusRoute;
 
 /// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
 pub const LANDING_FILE_NAME: &str = "landing.json";
@@ -1092,9 +1093,13 @@ async fn hold_and_publish<R: LandRemote>(
       return Ok(end);
     }
     review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &base_ref, &round.sha).await?;
-    if let Some(commands) = review_gate::status_token_commands(ctx, lane.registry, lane.home)? {
-      push_task_branch(ctx, &ctx.branch_name).await?;
-      status_post::write_success(&commands, &ctx.repo, &round.sha).await?;
+    match write_credential::status_route(ctx.origin_on_github, lane.registry, lane.home)? {
+      StatusRoute::Write(commands) => {
+        push_task_branch(ctx, &ctx.branch_name).await?;
+        status_post::write_success(&commands, &ctx.repo, &round.sha).await?;
+      }
+      StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
+      StatusRoute::NoGithub => {}
     }
     let landing_env = ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
     let publish = claim.publish_changes(&format!("refs/heads/{published}"), &tested_base, &round.sha);

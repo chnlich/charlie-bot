@@ -319,6 +319,7 @@ function connectWS() {
       `/ws/sessions/${SESSION_ID}?cursor=${encodeURIComponent(handshakeCursor)}` +
       `&protocol=${encodeURIComponent(WEB_PROTOCOL)}`);
   const socket = new WebSocket(wsUrl);
+  console.log('WS opening, generation', generation);
   ws = socket;
   wsOpen = false;
   // The attempt this one replaces is cancelled with its deadline. A hidden page sets no deadline for this attempt.

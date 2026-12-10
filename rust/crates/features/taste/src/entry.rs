@@ -1,6 +1,7 @@
 //! The taste package's registration: its turn contribution and the hooks that the artifacts and web reply features call
 //! through the registry.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,6 +24,10 @@ struct TasteGate;
 impl TasteHooks for TasteGate {
   fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)> {
     citation_check::verdict(html, home)
+  }
+
+  fn precedent_ids_in(&self, text: &str) -> BTreeSet<String> {
+    citation_check::named_ids(text)
   }
 
   fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Option<String>> {

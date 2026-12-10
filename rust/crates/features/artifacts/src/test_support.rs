@@ -2,6 +2,7 @@
 //! package registered, and the fake headless Chrome that the renderer and the assertions launch. They also include
 //! the plan page the assertions accept.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -96,9 +97,20 @@ pub(crate) fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
 /// tests cover the artifacts call sites.
 pub(crate) struct StubTasteHooks;
 
+/// The precedent ids of a test text: the digits after each `T` that starts a word, so `T1886` names `1886`. The taste
+/// package's citation scan is the production rule; the artifacts tests reach it only through the registry, so they use
+/// this plain scan.
+pub(crate) fn precedent_ids(text: &str) -> BTreeSet<String> {
+  regex::Regex::new(r"\bT(\d+)").unwrap().captures_iter(text).map(|found| found[1].to_owned()).collect()
+}
+
 impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
   fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
     Ok((true, "no citations".to_owned()))
+  }
+
+  fn precedent_ids_in(&self, text: &str) -> BTreeSet<String> {
+    precedent_ids(text)
   }
 
   fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {

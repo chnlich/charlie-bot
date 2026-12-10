@@ -54,9 +54,10 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   an issue, the approver's answer on that paragraph releases the tracker writes and the build, whatever the reading
   threshold, and the approver chooses the issue. Once the ticket exists, carry its identifier as a header meta chip on
   the understanding page and the plan.
-- Don't guess: list every unstated point where different readings lead to different designs as a numbered
-  divergence, except points settled by an active row under Action Boundaries in `prompts/master.md`, and never
-  silently pick a reading.
+- Don't guess: show every unstated point where different readings lead to different designs on the page, and never
+  silently pick a reading. When an active row settles a point under Action Boundaries in `prompts/master.md`, write
+  that point as one line of the page's settled block (`details#settled`, `prompts/plan_template.html`). Write each
+  other point as a numbered divergence.
 - When a pick entry's answer starts with `This should not be a question`, settle its question on the
   recommendation that the entry carries. Judge whether that action takes a high-consequence step
   (Action Boundaries in `prompts/master.md`) from the question and the Waiting on you item you wrote;

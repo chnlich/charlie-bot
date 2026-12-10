@@ -152,9 +152,14 @@
                     collapsed by default, so the reader can verify the recommendation from the block alone while
                     the choice and each consequence stay visible: it retells the decision from scratch, glosses per the
                     Vocabulary rule (prompts/master.md), walks the causal chain through one worked example small
-                    enough to check by hand, and anchors each fact to its source. A resolved item is a div.fork with the class
-                    resolved; it keeps only the question and its resolution, in one p.resolved that is a direct child of the
-                    block; never record rejected alternatives. When nothing needs judging, keep one line
+                    enough to check by hand, and anchors each fact to its source. When the approver answers a divergence,
+                    record the answer as a resolved item that carries the answer marker `data-approver-answer`, even when
+                    a precedent also applies. The approver is the user, or the parent node for a child page. Carry the
+                    marker onto each earlier resolved item when you revise the page. An answer may cite a precedent as
+                    background. When a precedent settles a question that the approver did not answer, write that question
+                    as one line of the settled block (`details#settled`) instead: the question, the chosen option, each
+                    `T<id>` with its short name, and the reply that undoes the choice, with the option and the reply in
+                    「」. Never record rejected alternatives. When nothing needs judging, keep one line
                     stating there are no open trade-offs.
                     A mechanism that outlives the task and that the request did not name enters the plan as an
                     open Trade-off.
@@ -260,7 +265,7 @@
       </div>
       <div class="fork resolved">
         <p class="q"><span class="fn">2</span> Which trigger states should the command display?</p>
-        <p class="resolved">Resolved: all persisted states.</p>
+        <p class="resolved" data-approver-answer>Resolved: all persisted states.</p>
       </div>
     </section>
 
@@ -274,6 +279,17 @@
         </ul>
       </details>
     </section>
+
+    <!-- Example settled block, one line per question that a precedent settled, closed by default and placed after the
+         last section. It stays in a comment: the golden check runs this template with an empty taste store, and a
+         visible precedent id would fail taste-cited there.
+    <details class="details-layer" id="settled">
+      <summary>Settled by precedent: 1 question — expand to see its choice, precedent and undo reply</summary>
+      <ul>
+        <li>Which trigger states does the command list by default? → 「current session only」. Precedent: T1072 (read commands stay in the current session). Undo with 「all sessions」.</li>
+      </ul>
+    </details>
+    -->
 
     <div class="foot">
       <p><b>How to respond:</b> reply by Trade-off number to override a recommendation or resolution (for example, "1 all sessions"), reply at any time to change it or ask to stop the line, and unmentioned items accept the recommendation.</p>

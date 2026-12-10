@@ -83,6 +83,13 @@ const EXCEPTIONS = [
     ['3. \\u{25b8} Summary', CHAT_TEXT_REASON],
     ['   \\u{21b3} Add the batch index', CHAT_TEXT_REASON],
   ]),
+  ...byFile('rust/crates/features/artifacts/src/fork_resolved_shape.rs', [
+    ['let question = question.trim().trim_end_matches(\'→\').trim();', PROSE_REASON],
+    ['<li>Which option? → 「keep」. Based on T843.', FIXTURE_REASON],
+    ['<li>Which? → 「keep」. T843. Undo 「keep it」.', FIXTURE_REASON],
+    ['<li>Which? → 「keep」. Undo 「keep it」.', FIXTURE_REASON],
+    ['<li>Which? → 「keep」. T843. Undo with the reply keep.', FIXTURE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_check.rs', [
     ['let sentence = QUOTE.replace_all(sentence, "「…」").into_owned();', PROSE_REASON],
     ['r</span><span class="ar">→</span><span class="b">frame</span></div', FIXTURE_REASON],

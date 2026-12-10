@@ -9,7 +9,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_registry::Registry;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
-use crate::artifact_check::{self, AssertionOutcome, Genre};
+use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre};
 use crate::taste_gate;
 
 /// One genre's assertion set, run on a blocking thread. `only` narrows the run to the named assertions. `None` runs
@@ -48,6 +48,7 @@ pub async fn run_assertions_with_chrome(
   registry: &Registry,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
   let taste = taste_gate::wanted_hooks(registry)?;
+  let wants_shape = only.as_ref().is_none_or(|only| only.iter().any(|name| name == FORK_RESOLVED_SHAPE));
   tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<AssertionOutcome>> {
     let mut outcomes = artifact_check::run_assertions_sync_with_user_text(
       genre,
@@ -58,6 +59,9 @@ pub async fn run_assertions_with_chrome(
       &home,
       only,
     )?;
+    if wants_shape {
+      outcomes.extend(taste_gate::fork_resolved_shape(&artifact, taste.as_ref())?);
+    }
     outcomes.extend(taste_gate::taste_cited(genre, &artifact, &home, taste.as_ref())?);
     outcomes.extend(taste_gate::shorthand_glossed(&artifact, &home, taste.as_ref())?);
     Ok(outcomes)

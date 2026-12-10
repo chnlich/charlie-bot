@@ -77,7 +77,9 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
     &section,
     &[
       "State the chosen option, the matching `T<id>`, and the reply that undoes the choice",
-      "in one concise line of the session reply or report",
+      "in one concise line",
+      "that line goes in the page's settled block (`details#settled`",
+      "otherwise it goes in the session reply or report",
     ],
     "Action Boundaries",
   );
@@ -126,7 +128,8 @@ fn the_plan_approval_dont_guess_bullet_defers_to_action_boundaries_and_never_pic
     &bullet(&skill, "- Don't guess:"),
     &[
       "numbered divergence",
-      "except points settled by an active row under Action Boundaries in `prompts/master.md`",
+      "When an active row settles a point under Action Boundaries in `prompts/master.md`",
+      "write that point as one line of the page's settled block (`details#settled`",
       "never silently pick a reading",
     ],
     "the Don't guess bullet of skills/plan-approval/SKILL.md",
@@ -157,9 +160,13 @@ fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply()
     "the trade-off bullet of prompts/web_reply.md",
   );
   assert_carries(
-    &bullet(&reply, "- Name that default or chosen option"),
-    &["the matching `T<id>` when a precedent applies", "the reply that undoes the choice"],
-    "the default-naming bullet of prompts/web_reply.md",
+    &bullet(&reply, "- When the reply links a page whose settled block holds a choice"),
+    &[
+      "`#settled` on the page URL",
+      "the matching `T<id>` when a precedent applies",
+      "the reply that undoes the choice",
+    ],
+    "the settled-block bullet of prompts/web_reply.md",
   );
 }
 

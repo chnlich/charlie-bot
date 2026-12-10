@@ -7,6 +7,7 @@
 //! type and no registry type. `registry.rs` stores these traits, and a `&Registry` coerces to [`PageForksSource`] at
 //! each call, so the module graph has no cycle through the registry.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,6 +18,9 @@ use charliebot_store::Store;
 pub trait TasteHooks: Send + Sync {
   /// The `taste-cited` verdict of an HTML page: whether every choice precedent it cites is active, and its detail.
   fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)>;
+
+  /// The choice-precedent ids that `text` names, each as its digits (`T1886` names `1886`), under the citation scan.
+  fn precedent_ids_in(&self, text: &str) -> BTreeSet<String>;
 
   /// The `shorthand-glossed` refusal for the texts a command would deliver, or `None` when each passes. A caller passes
   /// only the texts that the stored state does not hold unchanged: an unchanged text is not judged.

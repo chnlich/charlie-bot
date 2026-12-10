@@ -12,8 +12,10 @@ reader to choose, list each VISIBLE TEXT option with its name, action and conseq
 block holds one question, so its options and its recommendation answer that one question. When
 an option appears only in the page source, write FOLDED for it. When the options differ in
 what the reader sees and an option shows neither a drawn demo nor a stated reason, write
-NO DEMO for it. A demo shows read-back data where it is at hand; any other demo data is
-labeled as sample data.
+NO DEMO for it. A question in the page's closed `details#settled` block is one that the reader's past choices settled:
+give the count of those questions, and list none of their options. When a decision the page shows at open says that the
+reader's past choices settle it, write SETTLED for it. A demo shows read-back data where it is at hand; any other demo
+data is labeled as sample data.
 The reader then answers each choice from what the page shows at open. (4) In which numbered
 section did you first become clear on what the problem is? (5) List each point you had to
 re-read to follow the page, up to five, one per line beginning with -; write none when there is none.
@@ -39,7 +41,8 @@ Answer questions (1) and (2) from the request text and context alone: the linked
 (3) List each coined label that the request text, its context or its linked page coins, including one in the request text's first sentence, and that the request text and context do not gloss, whole and in the words the text gives it; and each bare identifier (a commit hash, session id, run, job, event, version or build string) in the request text or context that stands without a readable name. A coined label is a term that the request or its page uses as the name of one test, phase, option, version, procedure or artifact. Judge a term by that use, not by its literal meaning: a name whose words, read literally, describe the thing it names is still a coined label, such as 三轮复测 used as the name of one test. A word is the user's own only when the request text or context attributes it to the user. A plain description says what a step does in a clause, and it is not a coined label. A bare name of a cluster, service or project is the user's own word; a name of a test run on one is not. A gloss is a parenthetical or a colon clause that names the label and says what it refers to, and it counts only in the same sentence as the label's first occurrence: a gloss elsewhere in the text, the context or the page does not count, and neither does a question or a procedure. Write `none` when there is none.
 (4) What must the user decide or do?
 (5) What does the line of work do now, and why does the decision come now?
-(6) What are the options, what is the consequence of each, and which option does the request recommend? When the request names options, name each one from the `VISIBLE TEXT` block. When an option appears only in a folded block of the linked page, write `FOLDED` for it. When the options differ in what the reader sees and an option shows only plain text where a visual comparison is needed, write `NO DEMO` for it on the linked page.
+(6) What are the options, what is the consequence of each, and which option does the request recommend? When the request names options, name each one from the `VISIBLE TEXT` block. When an option appears only in a folded block of the linked page, write `FOLDED` for it. When the options differ in what the reader sees and an option shows only plain text where a visual comparison is needed, write `NO DEMO` for it on the linked page. An option in the linked page's `details#settled` block belongs to a settled
+question, so leave it out of the options.
 The request then gets each option from what the page shows at open.
 (7) Which links carry the evidence?
 (8) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.

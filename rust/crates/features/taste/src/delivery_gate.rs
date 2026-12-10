@@ -184,7 +184,13 @@ fn judge(
     let question = &check.checked[*index];
     let still_open = current.iter().any(|open| open == question);
     if line.is_mismatch() && line.settles_by_precedent() && still_open {
-      return Some(refusal(page, &format!("settled-by-taste decision is still open: \"{question}\"")));
+      return Some(refusal(
+        page,
+        &format!(
+          "settled-by-taste decision is still open: \"{question}\"; write it as one line of the page's settled block \
+         (details#settled)"
+        ),
+      ));
     }
     let requires_citations =
       line.omits_precedent() || (line.category == Category::HighConsequence && !line.is_mismatch());
@@ -441,7 +447,13 @@ mod tests {
 
     let reason = gate(&home, &page).expect("the settled decision is refused");
 
-    assert!(reason.contains(&format!("settled-by-taste decision is still open: \"{LABEL}\"")), "{reason}");
+    assert!(
+      reason.contains(&format!(
+        "settled-by-taste decision is still open: \"{LABEL}\"; write it as one line of the page's settled block \
+         (details#settled)"
+      )),
+      "{reason}"
+    );
   }
 
   #[test]

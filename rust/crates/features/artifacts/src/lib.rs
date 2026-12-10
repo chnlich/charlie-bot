@@ -11,6 +11,7 @@ pub mod cli;
 mod entry;
 mod fork_question;
 mod fork_resolved;
+mod fork_resolved_shape;
 mod headless_render;
 mod height_report;
 mod package;

@@ -292,6 +292,10 @@ mod tests {
       Ok((true, "no citations".to_owned()))
     }
 
+    fn precedent_ids_in(&self, text: &str) -> std::collections::BTreeSet<String> {
+      crate::test_support::StubTasteHooks.precedent_ids_in(text)
+    }
+
     fn spawn_taste_check(
       &self,
       _source: &dyn PageForksSource,

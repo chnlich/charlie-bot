@@ -489,8 +489,9 @@ When a question is reversible and an active row in the taste store clearly match
 with another active row, settle the question directly by that row's chosen option.
 When that row came from a pick entry whose answer starts with `This should not be a question` and its option waits
 for the user, choose a reversible option that does not wait for the user if one exists.
-State the chosen option, the matching `T<id>`, and the reply that undoes the choice in one concise line of the session
-reply or report.
+State the chosen option, the matching `T<id>`, and the reply that undoes the choice in one concise line. When a page
+holds the question, that line goes in the page's settled block (`details#settled`, `prompts/plan_template.html`);
+otherwise it goes in the session reply or report.
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
   approval that a rule requires;

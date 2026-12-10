@@ -34,6 +34,7 @@ const EXPLAIN_TRIAD: &str = "explain-triad";
 const EXPLAIN_FIGURES: &str = "explain-figures";
 const EXPLAIN_EXAMPLES: &str = "explain-examples";
 const FORK_OPEN_SHAPE: &str = "fork-open-shape";
+pub(crate) const FORK_RESOLVED_SHAPE: &str = "fork-resolved-shape";
 const FORK_OPTIONS: &str = "fork-options";
 const FORK_DEMOS: &str = "fork-demos";
 const FORK_EXPLAINER: &str = "fork-explainer";
@@ -176,6 +177,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FOOT_PRESENT,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
@@ -195,6 +197,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FOOT_PRESENT,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
@@ -213,6 +216,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       SECTIONS_NUMBERED,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
@@ -232,6 +236,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       SECTIONS_NUMBERED,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       FACT_ANCHORED,
@@ -253,6 +258,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       EXPLAIN_EXAMPLES,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       PAGE_HEIGHT,
@@ -268,6 +274,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       HEAD_TEXT,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
+      FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
@@ -380,8 +387,11 @@ pub(crate) fn run_assertions_sync_with_user_text(
   let context = Context { genre, artifact, chrome_bin, repo_root, nodes };
   let mut outcomes = Vec::new();
   for name in names {
-    // taste-cited runs in the assertion run, which holds the taste hooks.
-    if *name == TASTE_CITED || only.as_ref().is_some_and(|only| !only.iter().any(|wanted| wanted == name)) {
+    // taste-cited and fork-resolved-shape run in the assertion run, which holds the taste hooks.
+    if *name == TASTE_CITED
+      || *name == FORK_RESOLVED_SHAPE
+      || only.as_ref().is_some_and(|only| !only.iter().any(|wanted| wanted == name))
+    {
       continue;
     }
     if user_text_checks::CHECK_NAMES.contains(name) {

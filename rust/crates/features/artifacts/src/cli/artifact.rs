@@ -436,6 +436,10 @@ mod tests {
       StubTasteHooks.check_citations(html, home)
     }
 
+    fn precedent_ids_in(&self, text: &str) -> std::collections::BTreeSet<String> {
+      StubTasteHooks.precedent_ids_in(text)
+    }
+
     fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
     }

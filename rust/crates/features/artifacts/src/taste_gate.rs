@@ -9,7 +9,8 @@ use anyhow::Context as AnyhowContext;
 use charliebot_registry::Registry;
 use charliebot_registry::taste_hooks::{PageForksReader, TasteHooks};
 
-use crate::artifact_check::{self, AssertionOutcome, Genre, TASTE_CITED};
+use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre, TASTE_CITED};
+use crate::fork_resolved_shape;
 use crate::page_dom::{Child, Element, element_text, find, parse_dom};
 
 /// The normalized question of each open fork of the page at `page`, in page order: the text of its `p.q` without the
@@ -64,6 +65,23 @@ pub(crate) fn taste_cited(
   Ok(vec![AssertionOutcome { name: TASTE_CITED.to_owned(), passed, detail }])
 }
 
+/// The `fork-resolved-shape` outcomes of the page, judged with the precedent-id scan of the taste hooks. A page that
+/// passes yields one passing outcome; each failing block yields one failing outcome that names its question.
+pub(crate) fn fork_resolved_shape(page: &Path, hooks: &dyn TasteHooks) -> anyhow::Result<Vec<AssertionOutcome>> {
+  let source = std::fs::read_to_string(page).with_context(|| format!("could not read artifact {}", page.display()))?;
+  let nodes = parse_dom(&source)?;
+  let problems = fork_resolved_shape::problems(&nodes, &|text: &str| hooks.precedent_ids_in(text));
+  if problems.is_empty() {
+    return Ok(vec![AssertionOutcome { name: FORK_RESOLVED_SHAPE.to_owned(), passed: true, detail: String::new() }]);
+  }
+  Ok(
+    problems
+      .into_iter()
+      .map(|detail| AssertionOutcome { name: FORK_RESOLVED_SHAPE.to_owned(), passed: false, detail })
+      .collect(),
+  )
+}
+
 /// The name of the outcome that checks each taste id in the page's text for its gloss.
 pub(crate) const SHORTHAND_GLOSSED: &str = "shorthand-glossed";
 
@@ -108,6 +126,32 @@ mod tests {
       "<div class=\"{class}\"><p class=\"q\"><span class=\"fn\">1.</span>  {question} </p><p class=\"rec\">r</p>\
        <p class=\"trade\">t</p></div>"
     )
+  }
+
+  #[test]
+  fn a_resolved_fork_without_the_answer_marker_fails_the_shape_outcome_by_name() {
+    let body = "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">1</span> Which store?</p>\
+       <p class=\"resolved\">Resolved: 「keep」, settled by T843.</p></div>";
+    let (_dir, page) = write_page("plan_export_v1.html", body);
+
+    let outcomes = fork_resolved_shape(&page, &StubTasteHooks).expect("the check runs");
+
+    assert_eq!(outcomes.len(), 1, "{outcomes:#?}");
+    assert_eq!(outcomes[0].name, "fork-resolved-shape");
+    assert!(!outcomes[0].passed);
+    assert!(outcomes[0].detail.contains("'Which store?'"), "{}", outcomes[0].detail);
+  }
+
+  #[test]
+  fn a_resolved_fork_with_the_answer_marker_passes_the_shape_outcome() {
+    let body = "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">1</span> Which store?</p>\
+       <p class=\"resolved\" data-approver-answer>Resolved: 「keep」.</p></div>";
+    let (_dir, page) = write_page("plan_export_v1.html", body);
+
+    let outcomes = fork_resolved_shape(&page, &StubTasteHooks).expect("the check runs");
+
+    assert_eq!(outcomes.len(), 1, "{outcomes:#?}");
+    assert!(outcomes[0].passed, "{outcomes:#?}");
   }
 
   #[test]

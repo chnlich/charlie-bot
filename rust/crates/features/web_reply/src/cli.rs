@@ -767,6 +767,10 @@ mod tests {
       Ok((true, "no citations".to_owned()))
     }
 
+    fn precedent_ids_in(&self, _text: &str) -> std::collections::BTreeSet<String> {
+      unreachable!("the web reply test stub judges no artifact page's precedent ids")
+    }
+
     fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
     }

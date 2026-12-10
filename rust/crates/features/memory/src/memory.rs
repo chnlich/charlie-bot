@@ -14,10 +14,12 @@ use charliebot_core::str_methods;
 use charliebot_core::text_repr::str_repr;
 use charliebot_registry::turn::{DELIVERY_FULL, DELIVERY_INDEX};
 
+use crate::commit_gate;
+
 /// The store's topics vocabulary file, the one place a reader of the store reads it.
 pub(crate) const TOPICS_FILENAME: &str = "topics";
 /// The store's directory of labeled entries, one directory per topic.
-pub(crate) const ENTRIES_DIRNAME: &str = "entries";
+pub const ENTRIES_DIRNAME: &str = "entries";
 /// The store's staging directory, where a capture waits before it joins the entries.
 pub(crate) const STAGING_DIRNAME: &str = "staging";
 const GITIGNORE_FILENAME: &str = ".gitignore";
@@ -135,7 +137,8 @@ pub struct MemorySelection {
 static ENSURE_STORE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The store scaffold under `memory_dir`, created idempotently. It runs `git init` when `.git`
-/// is absent, seeds `topics` and `.gitignore` only when missing, and creates `entries/` and `staging/`.
+/// is absent, seeds `topics` and `.gitignore` only when missing, creates `entries/` and `staging/`, and rewrites the
+/// store's pre-commit hook to the `charliebot` beside this executable (`commit_gate`).
 pub fn ensure_store(memory_dir: &Path) -> anyhow::Result<()> {
   let _guard = ENSURE_STORE_LOCK.lock().expect("the memory store lock was poisoned by an earlier ensure_store");
   fs::create_dir_all(memory_dir).with_context(|| format!("create {}", memory_dir.display()))?;
@@ -146,6 +149,7 @@ pub fn ensure_store(memory_dir: &Path) -> anyhow::Result<()> {
   seed_if_missing(&memory_dir.join(GITIGNORE_FILENAME), &default_memory_gitignore())?;
   make_dir(&memory_dir.join(ENTRIES_DIRNAME))?;
   make_dir(&memory_dir.join(STAGING_DIRNAME))?;
+  commit_gate::install_pre_commit_hook(memory_dir)?;
   Ok(())
 }
 

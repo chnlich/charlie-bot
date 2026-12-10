@@ -74,6 +74,21 @@ impl Sandbox {
     run_bounded(command)
   }
 
+  /// The `charliebot` binary with `args`, in `cwd`, with the store's home.
+  fn run_charliebot_from(&self, cwd: &Path, args: &[&str]) -> Run {
+    let mut command = self.command(env!("CARGO_BIN_EXE_charliebot"), cwd);
+    command.args(args).env("CHARLIEBOT_HOME", &self.home);
+    run_bounded(command)
+  }
+
+  /// One `git commit` in `repo`, with the store's home in the environment that the commit gate's hook reads. The
+  /// caller checks the status.
+  fn git_commit(&self, repo: &Path, message: &str) -> Run {
+    let mut command = self.command("git", repo);
+    command.args(["commit", "-qm", message]).env("CHARLIEBOT_HOME", &self.home);
+    run_bounded(command)
+  }
+
   /// One `proposal commit` call; the message file is written under the home, outside the store and its worktree.
   fn commit(&self, path: &str, message: &str, extra: &[&str]) -> Run {
     let message_file = self.message_file(message);
@@ -580,6 +595,63 @@ fn test_status_dirty_dash_when_worktree_absent() {
   let fields = fields(&result.stdout);
   assert_eq!(field(&fields, "dirty"), "-");
   assert_eq!(field(&fields, "ahead"), "1");
+}
+
+/// `backend check --staged` names each line that the index adds under `entries/` and that names a backend choice, and
+/// exits 1. An edit that is not staged does not change the verdict, because the check reads the index.
+#[test]
+#[ignore = "integration"]
+fn test_staged_check_refuses_a_backend_name_the_index_adds() {
+  let sandbox = Sandbox::new();
+  let store = sandbox.build_store();
+  let relative = "entries/profile/model-note.md";
+  write_file(&store.join(relative), &Sandbox::entry_text("model-note", "runs on glm-5.3-flash\n"));
+  sandbox.git(&store, &["add", "--", relative]);
+  write_file(&store.join(relative), &Sandbox::entry_text("model-note", "runs on a named option\n"));
+  let result = sandbox.run_charliebot_from(&store, &["backend", "check", "--staged"]);
+  assert_eq!(result.code, 1, "{}{}", result.stdout, result.stderr);
+  assert!(result.stdout.contains("entries/profile/model-note.md:"), "{}", result.stdout);
+  assert!(result.stdout.contains("glm-5.3-flash"), "{}", result.stdout);
+}
+
+/// An entry that the index adds without a backend name passes the staged check and prints nothing.
+#[test]
+#[ignore = "integration"]
+fn test_staged_check_passes_an_entry_without_a_backend_name() {
+  let sandbox = Sandbox::new();
+  let store = sandbox.build_store();
+  let relative = "entries/profile/plain-note.md";
+  write_file(&store.join(relative), &Sandbox::entry_text("plain-note", "a plain sentence\n"));
+  sandbox.git(&store, &["add", "--", relative]);
+  let result = sandbox.run_charliebot_from(&store, &["backend", "check", "--staged"]);
+  assert_eq!(result.code, 0, "{}{}", result.stdout, result.stderr);
+  assert!(result.stdout.is_empty(), "{}", result.stdout);
+}
+
+/// The commit gate that `ensure_store` installs refuses a direct commit to the store and a proposal commit that adds a
+/// backend name, and each refusal names the line.
+#[test]
+#[ignore = "integration"]
+fn test_commit_gate_refuses_direct_and_proposal_commits_that_name_a_backend() {
+  let sandbox = Sandbox::new();
+  let store = sandbox.build_store();
+  let relative = "entries/profile/model-note.md";
+  let text = Sandbox::entry_text("model-note", "runs on glm-5.3-flash\n");
+  sandbox.run_cli(&["proposal", "open"]);
+  let hook = fs::read_to_string(store.join(".git/hooks/pre-commit")).expect("ensure_store installs the commit gate");
+  assert!(hook.contains("backend check --staged"), "{hook}");
+
+  write_file(&store.join(relative), &text);
+  sandbox.git(&store, &["add", "--", relative]);
+  let direct = sandbox.git_commit(&store, "admit profile/model-note");
+  assert_ne!(direct.code, 0, "{}", direct.stdout);
+  assert!(direct.stderr.contains("entries/profile/model-note.md:"), "{}", direct.stderr);
+  sandbox.git(&store, &["reset", "-q", "--", relative]);
+
+  write_file(&Sandbox::proposal_worktree(&store).join(relative), &text);
+  let proposal = sandbox.commit(relative, "admit profile/model-note (Model Note)", &[]);
+  assert_eq!(proposal.code, 1, "{}", proposal.stdout);
+  assert!(proposal.stderr.contains("entries/profile/model-note.md:"), "{}", proposal.stderr);
 }
 
 #[test]

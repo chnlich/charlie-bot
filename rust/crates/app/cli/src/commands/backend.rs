@@ -3,7 +3,8 @@
 //! `backend run --one-shot <system-file>` answers the task file's prompt through the option's one-shot. It serves only
 //! the backend types whose one-shot runs without tools, and refuses every other type by name.
 //! `backend check` scans text source files for a hardcoded backend choice; the match definition is in
-//! `charliebot-backend-check`.
+//! `charliebot-backend-check`. `backend check --staged` is the memory store's commit gate: it scans the lines the index
+//! adds under the store's entries.
 //!
 //! The server picks the option through `POST /api/backends/resolve`. `backend run --launch <dir>` takes an option a
 //! launcher resolved earlier, from `<dir>/option.json`, for a host that runs no server; its `<dir>/login` holds the
@@ -15,13 +16,14 @@ use std::path::{Path, PathBuf};
 use charliebot_agents::backend_run::{self, RunIdentity, RunStart};
 use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
-use charliebot_backend_check::{Vocabulary, gate};
+use charliebot_backend_check::{Hit, Vocabulary, gate};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_core::config::{self, BackendOption};
+use charliebot_registry::Registry;
 use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_FIELD, Env};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -44,7 +46,8 @@ enum BackendCommand {
   /// one-shot runs without tools.
   Run(RunArgs),
   /// Scan the repository and the profile's improve, prompts, scripts and skills directories, or the given paths, for a
-  /// hardcoded backend choice. Each unexempt site prints on one line.
+  /// hardcoded backend choice. Each unexempt site prints on one line. With `--staged`, scan the lines the index adds
+  /// under the memory store's entries, from the store's work tree.
   Check(CheckArgs),
 }
 
@@ -55,6 +58,10 @@ struct CheckArgs {
   /// not read.
   #[arg(value_name = "PATH")]
   paths: Vec<PathBuf>,
+  /// Scan the lines that the index adds under the memory store's entries, the lines a commit would add, from the work
+  /// tree the working directory is in. The memory store's pre-commit hook runs this.
+  #[arg(long, conflicts_with = "paths")]
+  staged: bool,
 }
 
 #[derive(Args)]
@@ -121,29 +128,52 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 fn check_command(args: CheckArgs) -> Result<(), CliExit> {
   let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let home = charliebot_home_or_exit()?;
-  let (repo, paths) = if args.paths.is_empty() {
-    let repo = working_tree()?;
-    let paths =
-      charliebot_backend_check::default_paths(repo.as_deref(), &home, charliebot_tasks::prompts::PROMPTS_DIR_NAME);
-    if paths.is_empty() {
-      return Err(CliExit::usage("no repository and no profile machinery to scan; name the paths to scan"));
-    }
-    (repo, paths)
-  } else {
-    let repo = gate::named_repo(&args.paths, &home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-    (repo, args.paths)
-  };
-  let roots = gate::roots(repo.as_deref(), &home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocab =
-    Vocabulary::load(&registry, &home, repo.as_deref()).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let hits = gate::open_hits(&vocab, &roots, &paths).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let (repo, hits) =
+    if args.staged { staged_sites(&registry, &home)? } else { scanned_sites(&registry, &home, args.paths)? };
   for hit in &hits {
-    println!("{}", gate::describe(hit, roots.repo.as_deref()));
+    println!("{}", gate::describe(hit, repo.as_deref()));
   }
   if !hits.is_empty() {
     std::process::exit(1);
   }
   Ok(())
+}
+
+/// The open sites of the default scan, or of the named paths, with the canonical repository they are read under.
+fn scanned_sites(
+  registry: &Registry,
+  home: &Path,
+  named: Vec<PathBuf>,
+) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
+  let (repo, paths) = if named.is_empty() {
+    let repo = working_tree()?;
+    let paths =
+      charliebot_backend_check::default_paths(repo.as_deref(), home, charliebot_tasks::prompts::PROMPTS_DIR_NAME);
+    if paths.is_empty() {
+      return Err(CliExit::usage("no repository and no profile machinery to scan; name the paths to scan"));
+    }
+    (repo, paths)
+  } else {
+    let repo = gate::named_repo(&named, home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+    (repo, named)
+  };
+  let roots = gate::roots(repo.as_deref(), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let vocab =
+    Vocabulary::load(registry, home, repo.as_deref()).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let hits = gate::open_hits(&vocab, &roots, &paths).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  Ok((roots.repo, hits))
+}
+
+/// The open sites of the lines the index adds under the memory store's entries, in the work tree the working directory
+/// is in, with that repository's canonical path: the store's commit gate.
+fn staged_sites(registry: &Registry, home: &Path) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
+  let repo = working_tree()?.ok_or_else(|| CliExit::usage("--staged runs inside the memory store's git work tree"))?;
+  let roots = gate::roots(Some(repo.as_path()), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let vocab =
+    Vocabulary::load(registry, home, Some(repo.as_path())).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let hits = gate::staged_hits(&vocab, &roots, &repo, charliebot_memory::memory::ENTRIES_DIRNAME)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  Ok((roots.repo, hits))
 }
 
 /// The git work tree that the working directory is in, or `None` outside one.

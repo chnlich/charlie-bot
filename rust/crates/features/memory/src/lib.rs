@@ -3,12 +3,13 @@
 //! this crate beside it.
 
 pub mod cli;
+mod commit_gate;
 mod entry;
 pub mod memory;
 mod store_root;
 mod turn_contribution;
 
-pub use entry::register;
+pub use entry::{register, seed_at_boot};
 
 #[cfg(test)]
 mod tests;

@@ -1,7 +1,7 @@
 //! The check as its gates run it: the open sites of a scan, and the line that names each one.
 //!
-//! `charliebot backend check`, the land gate, the cron fire gate and the server-start report all read their sites here.
-//! Each refusal therefore has one form, and no gate holds a pattern of its own.
+//! `charliebot backend check`, the land gate, the cron fire gate, the server-start report and the memory store's commit
+//! gate all read their sites here. Each refusal therefore has one form, and no gate holds a pattern of its own.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use charliebot_core::git;
 
+use crate::added_lines;
+use crate::api;
 use crate::{Hit, Roots, Vocabulary, scan};
 
 /// The roots a scan reads its exemption paths under: the repository and the profile home, each resolved, so that the
@@ -67,6 +69,28 @@ pub fn named_repo(paths: &[PathBuf], home: &Path) -> anyhow::Result<Option<PathB
 pub fn open_hits(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Result<Vec<Hit>> {
   let hits = scan(vocab, roots, paths)?;
   Ok(hits.into_iter().filter(|hit| hit.exempt.is_none()).collect())
+}
+
+/// The open sites that a commit adds to the files under `entries_dir` of the repository `repo`: the lines the index
+/// holds beyond HEAD, scanned as the index holds them, so an edit that is not staged does not change the verdict.
+pub fn staged_hits(vocab: &Vocabulary, roots: &Roots, repo: &Path, entries_dir: &str) -> anyhow::Result<Vec<Hit>> {
+  let repo = fs::canonicalize(repo).with_context(|| format!("cannot read the repository {}", repo.display()))?;
+  let added = added_lines::staged_added_lines(&repo)?;
+  let mut hits = Vec::new();
+  for relative in added.keys().filter(|path| path.starts_with(entries_dir)) {
+    let spec = format!(":{}", relative.display());
+    let output = git::output(&repo, &["cat-file", "blob", spec.as_str()], &[])
+      .with_context(|| format!("cannot run git in {}", repo.display()))?;
+    anyhow::ensure!(
+      output.status.success(),
+      "cannot read the staged {}: {}",
+      relative.display(),
+      String::from_utf8_lossy(&output.stderr).trim_end()
+    );
+    hits.extend(api::scan_blob(vocab, roots, &repo.join(relative), &output.stdout)?);
+  }
+  let open: Vec<Hit> = hits.into_iter().filter(|hit| hit.exempt.is_none()).collect();
+  added_lines::keep_added_sites(open, &repo, &added)
 }
 
 /// The line that names one open site: its file, its line, its class and its matched value, then the practice that

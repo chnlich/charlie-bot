@@ -44,7 +44,7 @@
 //! past the write's leased base; every other refusal — a hook, a dead transport, a timeout, an
 //! auth error — ends the call at once with git's stderr verbatim.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::DirBuilder;
 use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -53,7 +53,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_backend_check::{Hit, Vocabulary, gate};
+use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
+use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::fsutil;
 use charliebot_core::git::{REMOTE_NAME, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
@@ -597,10 +598,6 @@ fn crate_of(file: &Path, worktree: &Path) -> anyhow::Result<Option<PathBuf>> {
   Ok(None)
 }
 
-/// The lines a landing adds, per file: the new-side line numbers that a diff marks as added, keyed by the path relative
-/// to the worktree.
-type AddedLines = BTreeMap<PathBuf, BTreeSet<usize>>;
-
 /// Refuses a landing whose `paths` hold a hardcoded backend choice that the check does not exempt on a line the landing
 /// adds, and names each site. `added` holds those lines. The check reads the host's vocabulary: the registered packages
 /// and the profile's `config.yaml`.
@@ -621,18 +618,6 @@ fn refuse_backend_literals(
     "landing refused before any push or PR create: a hardcoded backend choice on a line this landing adds:\n{}",
     gate::report(&hits, roots.repo.as_deref())
   )
-}
-
-/// The hits that sit on a line the landing adds. The scan canonicalizes the paths it reads, so each hit is matched
-/// under the canonical worktree; a hit outside the worktree is no line of the landing.
-fn keep_added_sites(hits: Vec<Hit>, worktree: &Path, added: &AddedLines) -> anyhow::Result<Vec<Hit>> {
-  let root =
-    std::fs::canonicalize(worktree).with_context(|| format!("cannot read the worktree {}", worktree.display()))?;
-  let is_added = |hit: &Hit| {
-    let lines = hit.path.strip_prefix(&root).ok().and_then(|relative| added.get(relative));
-    lines.is_some_and(|lines| lines.contains(&hit.line))
-  };
-  Ok(hits.into_iter().filter(is_added).collect())
 }
 
 /// The backend-literal check of a landing. It scans the files the task branch changes against the base, whole, and
@@ -683,78 +668,13 @@ async fn landing_added_lines(worktree: &Path, base_ref: &str, default_ref: &str)
 /// The new-side lines that `git diff <range>` marks as added, per file. A rename reads as a delete and an add, so the
 /// renamed file keeps all its lines, and `--text` reads a file that git marks binary as text.
 async fn added_lines(worktree: &Path, range: &str) -> anyhow::Result<AddedLines> {
-  let (ok, out, err) = git::git_stdout(
-    worktree,
-    &[
-      "-c",
-      "core.quotePath=false",
-      "diff",
-      "--text",
-      "--no-renames",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      "-U0",
-      range,
-    ],
-    GIT_READ_TIMEOUT,
-    "git diff",
-  )
-  .await;
+  let mut args = DIFF_ARGS.to_vec();
+  args.push(range);
+  let (ok, out, err) = git::git_stdout(worktree, &args, GIT_READ_TIMEOUT, "git diff").await;
   if !ok {
     anyhow::bail!("git diff {range} failed in {}: {err}", worktree.display());
   }
   parse_added_lines(&out).with_context(|| format!("reading git diff {range} in {}", worktree.display()))
-}
-
-/// Reads the added lines of a `-U0` diff text. A `diff --git` line opens a file's header, and the header's `+++` line
-/// names the file; a `@@` line opens a hunk, whose new-side range lists the added lines. A hunk's body lines begin with
-/// `+`, `-` or a space, so a body line never reads as a header.
-fn parse_added_lines(diff: &str) -> anyhow::Result<AddedLines> {
-  let mut added = AddedLines::new();
-  let mut file: Option<PathBuf> = None;
-  let mut in_header = false;
-  for line in diff.lines() {
-    if line.starts_with("diff --git ") {
-      file = None;
-      in_header = true;
-    } else if let Some(path) = line.strip_prefix("+++ ").filter(|_| in_header) {
-      file = header_path(path)?;
-    } else if let Some(hunk) = line.strip_prefix("@@ ") {
-      in_header = false;
-      let new_side = hunk
-        .split_whitespace()
-        .find_map(|token| token.strip_prefix('+'))
-        .ok_or_else(|| anyhow::anyhow!("a hunk header without a new-side range: {line}"))?;
-      let (start, count) = new_side.split_once(',').unwrap_or((new_side, "1"));
-      let start: usize = start.parse().with_context(|| format!("the hunk header {line}"))?;
-      let count: usize = count.parse().with_context(|| format!("the hunk header {line}"))?;
-      if count == 0 {
-        continue;
-      }
-      let path = file.as_ref().ok_or_else(|| anyhow::anyhow!("the hunk {line} has no file header"))?;
-      added.entry(path.clone()).or_default().extend(start..start + count);
-    }
-  }
-  Ok(added)
-}
-
-/// The path that a `+++` header names: `b/<path>`, or none for `/dev/null`, a deleted file. git quotes a path with
-/// unusual characters, and the check reads only plain paths, so a quoted one is an error.
-fn header_path(path: &str) -> anyhow::Result<Option<PathBuf>> {
-  if path == "/dev/null" {
-    return Ok(None);
-  }
-  // git ends a name that holds a space with a tab, so the tab is not part of the path.
-  let plain = path.trim_end_matches('\t');
-  anyhow::ensure!(
-    !plain.starts_with('"'),
-    "git quoted the diff path {plain}; the backend-literal check reads plain paths"
-  );
-  let relative = plain.strip_prefix("b/").ok_or_else(|| anyhow::anyhow!("the file header {path} has no b/ path"))?;
-  Ok(Some(PathBuf::from(relative)))
 }
 
 /// Run one landing call. A gated head that passes its checks, and every ungated head, goes to the landing queue: the

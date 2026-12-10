@@ -12,4 +12,4 @@ mod entry;
 pub mod helper_entry;
 mod ui_text_config;
 
-pub use entry::{registry, seed_default_cron_tasks};
+pub use entry::{registry, seed_default_cron_tasks, seed_memory_store};

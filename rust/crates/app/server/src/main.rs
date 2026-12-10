@@ -317,6 +317,11 @@ async fn run(
     }
   }
   clock.segment("cron_seed");
+  if let Err(error) = packages::seed_memory_store(&cfg.charliebot_home) {
+    writer_fence.release();
+    tracing::error!(error = %error, "memory_store_seed_failed");
+    return ExitCode::from(EXIT_STARTUP);
+  }
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }

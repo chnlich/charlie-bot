@@ -79,3 +79,28 @@ pub fn registry() -> Result<Registry, RegistryError> {
 pub fn seed_default_cron_tasks(cfg: &CharlieBotConfig, repo_root: &Path) -> Result<Vec<SeedReport>, String> {
   charliebot_cron::seed::seed_default_cron_tasks(cfg, repo_root, false)
 }
+
+/// The memory store's boot seeding: its scaffold and commit gate, written on every server start, so the gate names the
+/// running release's `charliebot`. A failure stops the server's startup.
+pub fn seed_memory_store(home: &Path) -> Result<(), String> {
+  charliebot_memory::seed_at_boot(home).map_err(|error| format!("{error:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+
+  use super::*;
+
+  /// The boot seeding writes the store's commit gate on a fresh home. The gate names the `charliebot` beside the
+  /// running executable, which is the release's own binary on a server.
+  #[test]
+  #[ignore = "integration"]
+  fn seed_memory_store_writes_the_gate_for_the_running_release() {
+    let home = tempfile::tempdir().unwrap();
+    seed_memory_store(home.path()).unwrap();
+    let hook = fs::read_to_string(home.path().join("memory/.git/hooks/pre-commit")).unwrap();
+    let charliebot = std::env::current_exe().unwrap().parent().unwrap().join("charliebot");
+    assert!(hook.contains(&format!("exec '{}' backend check --staged", charliebot.display())), "{hook}");
+  }
+}

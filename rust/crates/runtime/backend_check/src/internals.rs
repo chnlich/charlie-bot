@@ -76,22 +76,38 @@ pub(crate) fn is_configuration(roots: &Roots, path: &Path) -> bool {
     .is_some_and(|relative| relative.starts_with(repo_root::CONFIGS_DIR_NAME))
 }
 
-/// The text of a file, or `None` for a binary file: one with a NUL byte or invalid UTF-8 has no text to scan.
+/// The text of some bytes, or `None` for a binary file: one with a NUL byte or invalid UTF-8 has no text to scan.
+pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
+  if bytes.contains(&0) {
+    return None;
+  }
+  String::from_utf8(bytes.to_vec()).ok()
+}
+
+/// The text of a file, or `None` for a binary file.
 fn read_text(path: &Path) -> anyhow::Result<Option<String>> {
   let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-  if bytes.contains(&0) {
-    return Ok(None);
-  }
-  Ok(String::from_utf8(bytes).ok())
+  Ok(decode_text(&bytes))
 }
 
 /// Scan one file and add its hits.
 pub(crate) fn scan_file(vocab: &Vocabulary, roots: &Roots, path: &Path, hits: &mut Vec<Hit>) -> anyhow::Result<()> {
   let Some(text) = read_text(path)? else { return Ok(()) };
+  scan_text(vocab, roots, path, &text, hits)
+}
+
+/// Scan the text of one file, which the caller read from disk or from the index, and add its hits under `path`.
+pub(crate) fn scan_text(
+  vocab: &Vocabulary,
+  roots: &Roots,
+  path: &Path,
+  text: &str,
+  hits: &mut Vec<Hit>,
+) -> anyhow::Result<()> {
   let found = if is_rust(path) {
-    rust_scan::scan(vocab, &text).with_context(|| format!("{}: not parseable as Rust", path.display()))?
+    rust_scan::scan(vocab, text).with_context(|| format!("{}: not parseable as Rust", path.display()))?
   } else {
-    text_scan::scan_file(vocab, &text, path)
+    text_scan::scan_file(vocab, text, path)
   };
   let key = key_path(roots, path);
   for site in found {

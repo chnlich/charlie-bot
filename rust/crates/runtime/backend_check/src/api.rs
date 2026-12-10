@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use crate::internals::{is_configuration, is_skipped_path, scan_file, test_only_files, walk};
+use crate::internals::{self, is_configuration, is_skipped_path, scan_file, test_only_files, walk};
 use crate::rules::Class;
 use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
@@ -38,6 +38,21 @@ pub fn scan(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Res
   for file in non_test_files {
     scan_file(vocab, roots, file, &mut hits)?;
   }
+  Ok(ordered(hits))
+}
+
+/// Scan the bytes of one file as the index holds them, under `path`: the text a commit would add, which may differ from
+/// the working tree's copy. A binary file has no text and no site. The hits come in the order of [`scan`].
+pub fn scan_blob(vocab: &Vocabulary, roots: &Roots, path: &Path, bytes: &[u8]) -> anyhow::Result<Vec<Hit>> {
+  let mut hits = Vec::new();
+  if let Some(text) = internals::decode_text(bytes) {
+    internals::scan_text(vocab, roots, path, &text, &mut hits)?;
+  }
+  Ok(ordered(hits))
+}
+
+/// The hits sorted by place, one per site: a site that two classes match keeps its default-value class when it has one.
+fn ordered(mut hits: Vec<Hit>) -> Vec<Hit> {
   hits.sort_by(|left, right| {
     (&left.path, left.line, &left.value, left.class != Class::DefaultValue, left.class).cmp(&(
       &right.path,
@@ -48,7 +63,7 @@ pub fn scan(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Res
     ))
   });
   hits.dedup_by(|later, kept| later.path == kept.path && later.line == kept.line && later.value == kept.value);
-  Ok(hits)
+  hits
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! server binary and the CLI binary share, so the two cannot drift. It also owns the boot-time seeding a package runs
 //! before the store opens. The tests here check the server's registry.
 
-pub use charliebot_packages::{registry, seed_default_cron_tasks};
+pub use charliebot_packages::{registry, seed_default_cron_tasks, seed_memory_store};
 
 #[cfg(test)]
 mod ended_run_token_tests;

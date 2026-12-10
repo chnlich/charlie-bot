@@ -138,8 +138,6 @@ pub fn weekly_score(reading: Option<&AccountUsageReading>, effective: f64, now: 
 pub struct Contender {
   /// The login's place in the order its option lists its logins.
   pub index: usize,
-  /// Whether a running manager turn holds the login.
-  pub idle: bool,
   /// The login's weight: its weekly remaining share, the value the score is built on.
   pub weight: f64,
   /// The login's [`weekly_score`].
@@ -148,16 +146,14 @@ pub struct Contender {
   pub read_at: Option<UtcDateTime>,
 }
 
-/// The index of the login a same-option ranking picks. Idle logins rank first. Among the rest, every login whose score
-/// is within [`SCORE_TIE`] of the best is tied. The tie goes to the most weight, then to the least recently read login,
-/// then to the earliest in order. `None` for an empty ranking.
+/// The index of the login a same-option ranking picks. Every login whose score is within [`SCORE_TIE`] of the best is
+/// tied. The tie goes to the most weight, then to the least recently read login, then to the earliest in order. `None`
+/// for an empty ranking.
 pub fn rank(contenders: &[Contender]) -> Option<usize> {
-  let idle = contenders.iter().filter(|contender| contender.idle).cloned().collect::<Vec<_>>();
-  let pool = if idle.is_empty() { contenders.to_vec() } else { idle };
-  let best = pool.iter().map(|contender| contender.score).reduce(f64::max)?;
+  let best = contenders.iter().map(|contender| contender.score).reduce(f64::max)?;
   let read_key =
     |contender: &Contender| contender.read_at.map_or(i128::MIN, |read_at| read_at.into_inner().unix_timestamp_nanos());
-  pool
+  contenders
     .iter()
     .filter(|contender| (best - contender.score) / SCORE_SCALE_HOURS <= SCORE_TIE)
     .min_by(|left, right| right.weight.total_cmp(&left.weight).then(read_key(left).cmp(&read_key(right))))
@@ -279,38 +275,30 @@ mod tests {
     assert!((weekly_score(Some(&reading), 0.1, at(NOW)) - 0.80 * 168.0 / 24.0).abs() < 1e-9);
   }
 
-  fn contender(index: usize, idle: bool, weight: f64, score: f64, read_at: Option<&str>) -> Contender {
-    Contender { index, idle, weight, score, read_at: read_at.map(at) }
+  fn contender(index: usize, weight: f64, score: f64, read_at: Option<&str>) -> Contender {
+    Contender { index, weight, score, read_at: read_at.map(at) }
   }
 
   #[test]
   fn the_most_score_wins_outside_the_tie_band() {
-    let picked = rank(&[contender(0, false, 0.5, 1.0, None), contender(1, false, 0.9, 2.0, None)]);
+    let picked = rank(&[contender(0, 0.5, 1.0, None), contender(1, 0.9, 2.0, None)]);
     assert_eq!(picked, Some(1));
   }
 
   #[test]
   fn inside_the_tie_band_the_most_weight_wins_then_the_least_recently_read_then_the_order() {
     // The two scores differ by 0.001 * 168 / 168 = 0.001 < 0.02 * 168 / 168: tied. The heavier weight wins.
-    let heavier = rank(&[contender(0, false, 0.5, 1.0, None), contender(1, false, 0.6, 0.999, None)]);
+    let heavier = rank(&[contender(0, 0.5, 1.0, None), contender(1, 0.6, 0.999, None)]);
     assert_eq!(heavier, Some(1));
     // Equal weights: the login read longest ago wins.
     let stale = rank(&[
-      contender(0, false, 0.5, 1.0, Some("2026-12-04T09:59:00Z")),
-      contender(1, false, 0.5, 1.0, Some("2026-12-04T09:00:00Z")),
+      contender(0, 0.5, 1.0, Some("2026-12-04T09:59:00Z")),
+      contender(1, 0.5, 1.0, Some("2026-12-04T09:00:00Z")),
     ]);
     assert_eq!(stale, Some(1));
     // Equal weights and reads: the earlier login in order wins.
-    let order = rank(&[contender(0, false, 0.5, 1.0, None), contender(1, false, 0.5, 1.0, None)]);
+    let order = rank(&[contender(0, 0.5, 1.0, None), contender(1, 0.5, 1.0, None)]);
     assert_eq!(order, Some(0));
-  }
-
-  #[test]
-  fn an_idle_login_ranks_before_a_busy_one_even_when_the_busy_one_scores_higher() {
-    let picked = rank(&[contender(0, true, 0.5, 1.0, None), contender(1, false, 0.9, 5.0, None)]);
-    assert_eq!(picked, Some(0));
-    let all_busy = rank(&[contender(0, false, 0.5, 1.0, None), contender(1, false, 0.9, 5.0, None)]);
-    assert_eq!(all_busy, Some(1), "with every login busy, the score decides");
   }
 
   #[test]

@@ -242,8 +242,14 @@ impl Worker {
       WorkerProcess { worker: self, sink: Arc::clone(&sink), env: self.process_env()?, automatic_retries: 0 };
     match self.backend_option.as_ref() {
       None => {
-        let launch =
-          Launch { backend_kwargs: Map::new(), resume_id: None, prompt: None, account_label: None, private: None };
+        let launch = Launch {
+          backend_kwargs: Map::new(),
+          resume_id: None,
+          prompt: None,
+          account_label: None,
+          login_record: None,
+          private: None,
+        };
         process.run(&launch, None, 0).await?;
       }
       Some(option) => {
@@ -348,8 +354,14 @@ impl Worker {
         .await?;
       }
       _ => {
-        let launch =
-          Launch { backend_kwargs: Map::new(), resume_id: None, prompt: None, account_label: None, private: None };
+        let launch = Launch {
+          backend_kwargs: Map::new(),
+          resume_id: None,
+          prompt: None,
+          account_label: None,
+          login_record: None,
+          private: None,
+        };
         process.run(&launch, None, 0).await?;
       }
     }

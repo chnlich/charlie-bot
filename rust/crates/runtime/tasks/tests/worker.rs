@@ -1073,6 +1073,7 @@ async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> a
     resume_id: Some("held-conversation".to_string()),
     prompt: None,
     account_label: None,
+    login_record: None,
     private: None,
   };
 

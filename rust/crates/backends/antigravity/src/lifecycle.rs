@@ -22,6 +22,7 @@ impl BackendLifecycle for AntigravityLifecycle {
         resume_id: ctx.held_native_id.clone(),
         prompt: None,
         account_label: None,
+        login_record: None,
         private: None,
       })
     })

@@ -10,7 +10,7 @@
 //! login resets soonest, then the login the weekly score ranks first. Pay-as-you-go slots follow in declared order, and
 //! only when no subscription slot is selectable. A rotate pool walks its members from a position it keeps in memory.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::anyhow;
@@ -49,8 +49,6 @@ pub struct SelectionContext {
   pub same_option: Option<String>,
   /// The shortest token life a login may have. Set only for a keyed improve round.
   pub min_token_ttl: Option<i64>,
-  /// The slots that a running manager turn holds. Among one option's logins, an idle slot ranks first.
-  pub busy: BTreeSet<Slot>,
   /// When set, a login whose usage no reading has measured is left out. A warning relay moves only to a login whose
   /// headroom a reading has measured, since an unmeasured login's full headroom is a default.
   pub require_measured: bool,
@@ -67,7 +65,6 @@ impl SelectionContext {
       excluded_slots: Vec::new(),
       same_option: None,
       min_token_ttl: None,
-      busy: BTreeSet::new(),
       require_measured: false,
       ignore_reservations: false,
     }
@@ -610,7 +607,6 @@ fn pick_login(candidates: &[Candidate], logins: &[usize], ctx: &SelectionContext
       let reading = candidate.reading.as_ref();
       Contender {
         index,
-        idle: !ctx.busy.contains(&candidate.slot),
         weight: weekly_weight(reading, candidate.effective),
         score: weekly_score(reading, candidate.effective, ctx.now),
         read_at: reading.and_then(|reading| reading.last_event_at),

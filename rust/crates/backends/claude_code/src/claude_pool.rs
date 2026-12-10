@@ -2,7 +2,7 @@
 //! login's headroom in the reservation table while it lives, and records the login's rejections and refused
 //! authentications in the quota ledger. Every choice of login goes through this module.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::anyhow;
@@ -61,8 +61,6 @@ pub struct PlaceRequest<'a> {
   pub keyed: bool,
   /// The logins the placement leaves out: the logins a relay already used.
   pub excluded: Vec<Slot>,
-  /// The logins other running turns hold. The selection ranks them last among one option's logins.
-  pub busy: BTreeSet<Slot>,
   /// Whether the placement keeps to the option's own logins, as a hot relay does.
   pub same_option: bool,
   /// The tier a warning relay prefers: a login of this tier when one is selectable, else the regular selection.
@@ -75,16 +73,7 @@ pub struct PlaceRequest<'a> {
 impl<'a> PlaceRequest<'a> {
   /// A placement of a run that leaves nothing out.
   pub fn new(run_id: &'a str, keyed: bool, now: UtcDateTime) -> Self {
-    Self {
-      run_id,
-      keyed,
-      excluded: Vec::new(),
-      busy: BTreeSet::new(),
-      same_option: false,
-      preferred_tier: None,
-      require_measured: false,
-      now,
-    }
+    Self { run_id, keyed, excluded: Vec::new(), same_option: false, preferred_tier: None, require_measured: false, now }
   }
 }
 
@@ -98,7 +87,6 @@ pub fn place(
   let selector = pool.selector(cfg);
   let mut ctx = SelectionContext::new(request.now).with_keyed(request.keyed);
   ctx.excluded_slots = request.excluded.clone();
-  ctx.busy = request.busy.clone();
   ctx.require_measured = request.require_measured;
   if request.same_option {
     ctx.same_option = Some(option.id.clone());
@@ -126,7 +114,6 @@ pub fn place(
     None => {
       // A used set can leave the placement empty while selectable logins remain. That ends no member availability.
       let mut judged = SelectionContext::new(request.now).with_keyed(request.keyed);
-      judged.busy = request.busy.clone();
       judged.require_measured = request.require_measured;
       judged.same_option = request.same_option.then(|| option.id.clone());
       if selector.peek(&option.id, &judged)?.choice.is_some() {
@@ -318,8 +305,11 @@ fn selectable(
 
 /// The login a master turn runs on, and whether the turn starts cold (its prompt cache expired).
 ///
-/// A resuming turn keeps its warm login while the login is selectable, under the warning line, and not held by another
-/// running turn. Otherwise the turn takes the selection's pick, ranking the logins of the running turns last.
+/// The stay rule: a warm continuation turn, which resumes a conversation whose prompt cache has not expired, keeps its
+/// current login while the selection can still take that login and its latest reading is under the warning line, or no
+/// reading is held yet. Another running turn on the login does not move the turn. A login that the selection cannot
+/// take now (cooling down after a quota rejection or a refused authentication, or without headroom) or whose reading is
+/// at the warning line gives way to the selection's pick. Every other turn takes the selection's pick.
 #[allow(clippy::too_many_arguments)]
 pub fn choose_turn(
   pool: &BackendPool,
@@ -329,21 +319,13 @@ pub fn choose_turn(
   session_meta: &SessionMetadata,
   last_request_at: Option<UtcDateTime>,
   is_resuming: bool,
-  running_turns: &[SessionMetadata],
   run_id: &str,
   now: UtcDateTime,
 ) -> anyhow::Result<Result<(Placement, bool), Exhaustion>> {
   let cold = claude_compaction::cache_expired(last_request_at, Some(now));
-  let busy = running_turns
-    .iter()
-    .filter(|metadata| metadata.id != session_meta.id)
-    .filter_map(claude_metadata::account_of)
-    .map(|label| login_slot(option, &label))
-    .collect::<BTreeSet<_>>();
   if let Some(current) = claude_metadata::account_of(session_meta)
     && is_resuming
     && !cold
-    && !busy.contains(&login_slot(option, &current))
     && warm_under_line(state, option, &current, now)
     && selectable(pool, cfg, option, &current, now)?
   {
@@ -352,12 +334,41 @@ pub fn choose_turn(
     let handle = reserve(pool, cfg, &login_slot(option, &current), run_id, now)?;
     return Ok(Ok((Placement { account, handle, skipped: Vec::new() }, cold)));
   }
-  let request = PlaceRequest { busy, ..PlaceRequest::new(run_id, false, now) };
-  Ok(place(pool, cfg, option, &request)?.map(|placement| (placement, cold)))
+  Ok(place(pool, cfg, option, &PlaceRequest::new(run_id, false, now))?.map(|placement| (placement, cold)))
 }
 
 /// Whether `current`'s latest reading sits under the warning line, or no reading is held yet.
 fn warm_under_line(state: &ClaudeAccountState, option: &BackendOption, current: &str, now: UtcDateTime) -> bool {
   claude_accounts::latest_reading(state, current, Some(&option.model), Some(now))
     .is_none_or(|reading| reading.utilization < claude_accounts::WARNING_UTILIZATION)
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+  use crate::test_support::{claude_config, pool_fixture};
+
+  #[test]
+  fn a_login_at_the_warning_line_is_not_warm_under_the_line() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join(crate::login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
+      .unwrap();
+    let fixture = pool_fixture(&root.path().join("home"), &claude_config(&[("a", &a)])).unwrap();
+    let option = fixture.cfg.backends.options[0].clone();
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    assert!(warm_under_line(&fixture.state, &option, "a", now), "no reading is held yet");
+
+    claude_accounts::observe_rate_limit(
+      &fixture.state,
+      "a",
+      &json!({"unifiedWindows": {"five_hour": {"utilization": claude_accounts::WARNING_UTILIZATION}}}),
+      Some(now),
+    );
+
+    assert!(!warm_under_line(&fixture.state, &option, "a", now), "a reading at the line is past it");
+  }
 }

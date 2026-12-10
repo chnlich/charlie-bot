@@ -63,7 +63,7 @@ impl ClaudeCliLifecycle {
 
   fn launch(&self, ctx: &LaunchContext, resume_id: Option<String>) -> anyhow::Result<Launch> {
     let backend_kwargs = launch_kwargs(ctx, true)?;
-    Ok(Launch { backend_kwargs, resume_id, prompt: None, account_label: None, private: None })
+    Ok(Launch { backend_kwargs, resume_id, prompt: None, account_label: None, login_record: None, private: None })
   }
 }
 
@@ -204,6 +204,11 @@ impl ClaudeCodeLifecycle {
     );
     let decision = Arc::new(Mutex::new(None));
     let account_label = account.label.clone();
+    let login_record = if ctx.kind == LaunchKind::Turn {
+      Some(master_cc_relay::turn_login_record(&self.state, ctx, &account_label, claude_accounts::now_or(None))?)
+    } else {
+      None
+    };
     used.insert(account_label.clone());
     let private = PooledLaunch { account, relays, used, decision, handle };
     Ok(Launch {
@@ -211,6 +216,7 @@ impl ClaudeCodeLifecycle {
       resume_id,
       prompt,
       account_label: Some(account_label),
+      login_record,
       private: Some(Arc::new(private) as Arc<dyn Any + Send + Sync>),
     })
   }

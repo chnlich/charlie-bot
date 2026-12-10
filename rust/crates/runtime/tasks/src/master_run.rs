@@ -33,6 +33,7 @@ use crate::run_support::{
   extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel, subprocess_buffer_bytes,
 };
 
+mod turn_launch;
 mod watchdog;
 use crate::spawner_backends;
 
@@ -553,16 +554,13 @@ impl RunProcess for TurnProcess<'_> {
             )
             .await?;
           }
-          tracing::info!(
-            target: "charliebot_tasks",
-            session = %metadata.id,
-            backend = %self.option.backend_type,
-            model = %self.option.model,
-            prompt_chars = process_prompt.chars().count(),
-            resume_session = resume_id.is_some_and(|id| !id.is_empty()),
-            cwd = %self.cwd.display(),
-            account = launch.account_label.as_deref(),
-            "master_cc_starting"
+          turn_launch::log_turn_start(
+            &metadata.id,
+            &self.option,
+            process_prompt.chars().count(),
+            resume_id.is_some_and(|id| !id.is_empty()),
+            &self.cwd,
+            launch,
           );
         }
         let (extra_flags, resume_session_id) = build_extra_flags(&self.features, &self.option, launch, self.item)?;
@@ -1510,6 +1508,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   })
 }
 
+#[cfg(test)]
+mod turn_launch_tests;
 #[cfg(test)]
 mod unresolved_turn_tests;
 

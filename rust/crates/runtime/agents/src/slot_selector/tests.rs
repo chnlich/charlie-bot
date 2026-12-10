@@ -884,7 +884,7 @@ fn a_healthy_login_of_any_option_comes_before_a_near_full_login_that_resets_soon
 }
 
 #[test]
-fn among_one_options_logins_the_weekly_score_ranks_and_an_idle_login_comes_first() {
+fn among_one_options_logins_the_weekly_score_ranks() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main", "ext-1"]);
   // Both logins have 10% of their week used. `main` resets in 20 hours, `ext-1` has no weekly reset.
@@ -893,14 +893,6 @@ fn among_one_options_logins_the_weekly_score_ranks_and_an_idle_login_comes_first
   set_reading("haiku", "ext-1", reading(&[(0.10, Some(10_080), None)], None));
   let selector = fixture.selector();
   assert_eq!(chosen(&selector.select("auto", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "main")));
-
-  let mut busy = fixture.ctx();
-  busy.busy.insert(sub_slot("haiku", "main"));
-  assert_eq!(
-    chosen(&selector.peek("auto", &busy).unwrap()),
-    Some(sub_slot("haiku", "ext-1")),
-    "an idle login ranks before a busy one"
-  );
 }
 
 #[test]

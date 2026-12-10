@@ -11,10 +11,10 @@ pub use crate::registry::{
   BackendTypeRegistration, CLAUDE_ACCOUNT_KWARG, CLAUDE_INSTRUCTIONS_FILE_NAME, ChildEnvFn, CompactionOutcome,
   CompactionRun, CompactionRunFn, ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
   FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT, IdleArmContext, IdleStartGate, Launch,
-  LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, OptionModel, ReadingLimitsFn, ReattachHold,
-  RecordAccountFn, Registry, RemoteLaunch, ResumeStyle, RetryAfter, RunningTurnsFn, ServeProcessSpec, ServeTransport,
-  ServeTurn, ServeTurnArgs, ServeTurnResult, SessionContextStateFn, Translate, TransportKind, UsageResolver,
-  UsageResolverConstructor, UsageResolverHost,
+  LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, LoginRecord, OptionModel, ReadingLimitsFn,
+  ReattachHold, RecordAccountFn, Registry, RemoteLaunch, ResumeStyle, RetryAfter, RunningTurnsFn, ServeProcessSpec,
+  ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, SessionContextStateFn, Translate, TransportKind,
+  UsageResolver, UsageResolverConstructor, UsageResolverHost,
 };
 
 /// The translator of a run with live input: each raw event goes through the codec (`DeliveryState::observe`).

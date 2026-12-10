@@ -1090,6 +1090,15 @@ pub struct LaunchContext {
   pub resumed: bool,
 }
 
+/// The login facts that a lead turn's launch record names beyond the login's label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoginRecord {
+  /// The login's latest utilization reading, `None` when no reading is held.
+  pub utilization: Option<f64>,
+  /// The other sessions whose running turns run on the login at the launch, sorted by session id. Empty when none.
+  pub holders: Vec<String>,
+}
+
 /// The plan for one process of a run: the factory arguments, the conversation to resume, and after a relay the
 /// prompt to send.
 pub struct Launch {
@@ -1099,6 +1108,8 @@ pub struct Launch {
   pub prompt: Option<String>,
   /// The login that the run's log lines name.
   pub account_label: Option<String>,
+  /// The login facts of a lead turn's launch on a pooled login. `None` for every other launch.
+  pub login_record: Option<LoginRecord>,
   /// Lifecycle-private state, such as a relay count. The runtime does not read it.
   pub private: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -1146,6 +1157,7 @@ pub trait BackendLifecycle: Send + Sync {
         resume_id: ctx.held_native_id.clone(),
         prompt: None,
         account_label: None,
+        login_record: None,
         private: None,
       })
     })

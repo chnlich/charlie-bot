@@ -2,7 +2,6 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
-use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,7 +14,9 @@ use charliebot_agents::slot_selector::{SwitchMode, log_switch};
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_registry::backend::{LaunchContext, LaunchKind, LaunchRefused, MemberFailure, RunningTurnsFn};
+use charliebot_registry::backend::{
+  LaunchContext, LaunchKind, LaunchRefused, LoginRecord, MemberFailure, RunningTurnsFn,
+};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 pub const GUARD_REFUSED_NEWER_TRANSCRIPT: &str = "guard_refused_newer_transcript";
@@ -131,28 +132,8 @@ pub async fn place_turn(
   last_request_at: Option<UtcDateTime>,
   now: Option<UtcDateTime>,
 ) -> Result<Placement, LaunchRefused> {
-  place_turn_with_hook(state, pool, ctx, resume_id, context_tokens, last_request_at, now, std::future::ready(())).await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn place_turn_with_hook<F>(
-  state: &ClaudeAccountStateRef,
-  pool: &BackendPool,
-  ctx: &LaunchContext,
-  resume_id: Option<&str>,
-  context_tokens: Option<i64>,
-  last_request_at: Option<UtcDateTime>,
-  now: Option<UtcDateTime>,
-  after_running_turns: F,
-) -> Result<Placement, LaunchRefused>
-where
-  F: Future<Output = ()> + Send,
-{
   let pool_choice = state.pool_choice.lock().await;
   probe_reconcile_label(ctx, resume_id).await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
-  let running_turns =
-    read_running_turns(ctx.running_turns.as_ref()).map_err(|error| refusal(error, MemberFailure::Other, None))?;
-  after_running_turns.await;
   let meta = session_metadata(ctx);
   let moment = claude_accounts::now_or(now);
   let (placement, cold) = match claude_pool::choose_turn(
@@ -163,7 +144,6 @@ where
     &meta,
     last_request_at,
     resume_id.is_some_and(|id| !id.is_empty()),
-    &running_turns,
     &claude_accounts::run_key(ctx),
     moment,
   )
@@ -235,6 +215,29 @@ where
     .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   }
   Ok(placement)
+}
+
+/// The login facts of a lead turn's launch on `label`: the login's latest utilization reading, and the other sessions
+/// whose running turns run on that login now. It reads the running turns the launch context names and the account state
+/// in memory, so it adds no disk or network read to a launch.
+pub fn turn_login_record(
+  state: &ClaudeAccountState,
+  ctx: &LaunchContext,
+  label: &str,
+  now: UtcDateTime,
+) -> anyhow::Result<LoginRecord> {
+  let session_id = session_metadata(ctx).id;
+  let running_turns = read_running_turns(ctx.running_turns.as_ref())?;
+  let utilization = claude_accounts::latest_reading(state, label, Some(&ctx.option.model), Some(now))
+    .map(|reading| reading.utilization);
+  let mut holders = running_turns
+    .iter()
+    .filter(|metadata| metadata.id != session_id)
+    .filter(|metadata| claude_metadata::account_of(metadata).as_deref() == Some(label))
+    .map(|metadata| metadata.id.clone())
+    .collect::<Vec<_>>();
+  holders.sort();
+  Ok(LoginRecord { utilization, holders })
 }
 
 async fn report_login_required(ctx: &LaunchContext, account: &ClaudeAccount, reason: &str) -> anyhow::Result<()> {
@@ -406,9 +409,11 @@ pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 #[cfg(test)]
 mod tests {
 
+  use charliebot_agents::quota_ledger::CooldownReason;
   use charliebot_registry::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
+  use serde_json::json;
 
   use crate::login_dirs;
   use crate::test_support::PoolFixture;
@@ -511,5 +516,104 @@ mod tests {
 
     assert_eq!(refused.failure, MemberFailure::AccessRefused);
     assert_eq!(refused.resets_at, Some(UtcDateTime::parse("2025-01-01T12:30:00Z").unwrap()));
+  }
+
+  /// A running turn of another session, on the login `label`.
+  fn turn_on(session_id: &str, label: &str) -> SessionMetadata {
+    let mut metadata = SessionMetadata::new(session_id, "Other", TaskProfile::Manager);
+    claude_metadata::set_account(&mut metadata, Some(label));
+    metadata
+  }
+
+  /// Places a warm continuation of a conversation: it resumes `conversation`, and its last request came a minute
+  /// before `now`, inside the prompt cache's life.
+  async fn place_warm_turn(
+    fixture: &PoolFixture,
+    ctx: &LaunchContext,
+    now: UtcDateTime,
+  ) -> Result<Placement, LaunchRefused> {
+    let last_request = UtcDateTime::parse("2025-01-01T11:59:00Z").unwrap();
+    place_turn(&fixture.state, &fixture.pool, ctx, Some("conversation"), None, Some(last_request), Some(now)).await
+  }
+
+  #[tokio::test]
+  async fn a_warm_continuation_turn_stays_on_its_login_while_another_turn_holds_it() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let a = root.path().join("a");
+    account_credentials(&a);
+    let fixture = owners(&home, &[("a", &a)]);
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    let ctx = context(
+      Arc::clone(&fixture.cfg),
+      "turn",
+      Some("a"),
+      None,
+      Arc::new(|| vec![turn_on("other", "a")]),
+      record_account(),
+    );
+
+    let placed = place_warm_turn(&fixture, &ctx, now).await.unwrap();
+
+    assert_eq!(placed.account.label, "a");
+  }
+
+  #[tokio::test]
+  async fn a_warm_continuation_turn_leaves_a_login_that_a_quota_rejection_holds_out() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let a = root.path().join("a");
+    account_credentials(&a);
+    let fixture = owners(&home, &[("a", &a)]);
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    let option = fixture.cfg.backends.options[0].clone();
+    fixture
+      .pool
+      .selector(&fixture.cfg)
+      .record_failure(
+        &claude_pool::login_slot(&option, "a"),
+        Some(claude_accounts::ALL_MODELS),
+        CooldownReason::QuotaError,
+        "API Error: 402 Insufficient Balance",
+        Some(UtcDateTime::parse("2025-01-01T14:00:00Z").unwrap()),
+        now,
+      )
+      .unwrap();
+    let ctx = context(Arc::clone(&fixture.cfg), "turn", Some("a"), None, Arc::new(Vec::new), record_account());
+
+    let refused = place_warm_turn(&fixture, &ctx, now).await.expect_err("the only login is cooling down");
+
+    assert_eq!(refused.failure, MemberFailure::Quota);
+  }
+
+  #[test]
+  fn the_turn_login_record_names_the_login_reading_and_the_other_sessions_on_it() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    account_credentials(&a);
+    account_credentials(&b);
+    let fixture = owners(&home, &[("a", &a), ("b", &b)]);
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    claude_accounts::observe_rate_limit(
+      &fixture.state,
+      "a",
+      &json!({"unifiedWindows": {"five_hour": {"utilization": 0.42}}}),
+      Some(now),
+    );
+    let running =
+      vec![turn_on("other-on-a", "a"), turn_on("other-on-b", "b"), turn_on("early-on-a", "a"), turn_on("turn", "a")];
+    let ctx =
+      context(Arc::clone(&fixture.cfg), "turn", Some("a"), None, Arc::new(move || running.clone()), record_account());
+
+    let record = turn_login_record(&fixture.state, &ctx, "a", now).unwrap();
+    assert_eq!(
+      record,
+      LoginRecord { utilization: Some(0.42), holders: vec!["early-on-a".to_string(), "other-on-a".to_string()] }
+    );
+
+    let unread = turn_login_record(&ClaudeAccountState::new(), &ctx, "a", now).unwrap();
+    assert_eq!(unread.utilization, None);
   }
 }

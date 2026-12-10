@@ -5,28 +5,28 @@
 //! The check reads text as the reader sees it. A quoted id alone (`「T978」`) is under discussion, not cited, and a
 //! page's `.demo` blocks show before and after examples, so neither is judged. Ids outside the store are left to the
 //! model reader.
+//!
+//! The cutover is the running release's start, read by `charliebot_core::release_start` from the `current` link that
+//! the release switch makes, so it needs no value set by hand. A page with a finding passes when it was last modified
+//! before that start: it was written by a server without this check. The link is read only for a page with a finding.
+//! Every text that a caller passes here is judged. A caller passes only the texts that the stored status does not hold
+//! unchanged, so this module keeps no cutover for text: `features/web_reply` leaves out each Waiting on you item, Now,
+//! goal and Remaining entry that the stored status already holds.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use anyhow::Context;
-use charliebot_registry::taste_hooks::ShorthandText;
+use charliebot_core::release_start::release_started_at;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
 
 use crate::citation_check;
 use crate::store::{self, Row, Store};
-
-/// The instant the check went live, as an RFC 3339 instant. A text stored before it and unchanged since, and a page
-/// written before it, pass: they were written before the check existed.
-const LIVE_AT_TEXT: &str = "2026-12-10T02:30:00Z";
-
-static LIVE_AT: LazyLock<OffsetDateTime> =
-  LazyLock::new(|| OffsetDateTime::parse(LIVE_AT_TEXT, &Rfc3339).expect("LIVE_AT_TEXT is an RFC 3339 instant"));
 
 /// The closing sentence of every refusal, verbatim.
 const FROM_NOW_ON: &str =
@@ -35,36 +35,46 @@ const FROM_NOW_ON: &str =
 /// The quote pairs that make an id alone inside them a quoted id, which is under discussion and not cited.
 const QUOTE_PAIRS: [(char, char); 4] = [('「', '」'), ('『', '』'), ('“', '”'), ('"', '"')];
 
-/// The refusal for the texts a command would deliver, or `None` when every text passes. An unchanged text stored before
-/// the check went live passes; every other text is judged.
-pub fn check_texts(texts: &[ShorthandText<'_>], home: &Path) -> anyhow::Result<Option<String>> {
+/// The refusal for the texts a command would deliver, or `None` when every text passes. A caller passes only the texts
+/// that it must judge: an unchanged text the stored state already holds is not among them.
+pub fn check_texts(texts: &[&str], home: &Path) -> anyhow::Result<Option<String>> {
   let taste = store::load_store(&store::taste_dir(home))?;
   let mut findings = Vec::new();
-  for unit in texts {
-    if unit.stored_at.is_some_and(|stored| stored.into_inner() < *LIVE_AT) {
-      continue;
-    }
-    findings.extend(text_findings(unit.text, &taste)?);
+  for text in texts {
+    findings.extend(text_findings(text, &taste)?);
   }
   Ok(refusal(findings))
 }
 
 /// The refusal for the HTML page at `page`, or `None` when it passes. A file that is not an HTML page passes, and so
-/// does a page not written since the check went live.
+/// does a page whose findings are all before the running release started.
 pub fn check_page(page: &Path, home: &Path) -> anyhow::Result<Option<String>> {
+  check_page_with(page, home, || release_started_at().map_err(anyhow::Error::from))
+}
+
+/// [`check_page`] with the release start supplied by `released`, which runs only when the page has a finding.
+pub(crate) fn check_page_with(
+  page: &Path,
+  home: &Path,
+  released: impl FnOnce() -> anyhow::Result<SystemTime>,
+) -> anyhow::Result<Option<String>> {
   if page.extension().and_then(OsStr::to_str) != Some("html") || !page.is_file() {
-    return Ok(None);
-  }
-  let modified = fs::metadata(page)
-    .and_then(|metadata| metadata.modified())
-    .with_context(|| format!("could not read the modification time of {}", page.display()))?;
-  if OffsetDateTime::from(modified) < *LIVE_AT {
     return Ok(None);
   }
   let html = fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   let taste = store::load_store(&store::taste_dir(home))?;
   let text = citation_check::visible_text(&html, true)?;
-  Ok(refusal(text_findings(&text, &taste)?))
+  let findings = text_findings(&text, &taste)?;
+  if findings.is_empty() {
+    return Ok(None);
+  }
+  let modified = fs::metadata(page)
+    .and_then(|metadata| metadata.modified())
+    .with_context(|| format!("could not read the modification time of {}", page.display()))?;
+  if modified < released()? {
+    return Ok(None);
+  }
+  Ok(refusal(findings))
 }
 
 /// The findings of one text: each store id whose first occurrence in the text lacks its gloss, in text order.
@@ -85,9 +95,17 @@ fn text_findings(text: &str, taste: &Store) -> anyhow::Result<Vec<String>> {
     judged.insert(found.id.clone());
     let (month, day) = decided_month_day(row)?;
     match bracket_after(text, found.end) {
-      Some(gloss) if is_gloss(gloss) => {
-        if !has_date(gloss, month, day) {
-          findings.push(format!("shorthand-glossed: {id} gloss lacks its UTC date {month}-{day}"));
+      Some(bracket) if is_gloss(bracket) => {
+        let date = date_span(bracket, month, day);
+        let mut missing = Vec::new();
+        if date.is_none() {
+          missing.push(format!("its UTC date {month}-{day}"));
+        }
+        if !states_key_point(bracket, date) {
+          missing.push("its key point".to_owned());
+        }
+        if !missing.is_empty() {
+          findings.push(format!("shorthand-glossed: {id} gloss lacks {}", missing.join(" and ")));
         }
       }
       _ => findings.push(format!(
@@ -128,10 +146,10 @@ fn bracket_after(text: &str, end: usize) -> Option<&str> {
   Some(&body[..body.find(close)?])
 }
 
-/// Whether a bracket is a gloss: at least two characters, and not a list that opens with another id.
+/// Whether a bracket is a gloss attempt: it holds text and does not open with another id, which makes it a list.
 fn is_gloss(bracket: &str) -> bool {
   let trimmed = bracket.trim();
-  trimmed.chars().count() >= 2 && !starts_with_id(trimmed)
+  !trimmed.is_empty() && !starts_with_id(trimmed)
 }
 
 /// Whether the text opens with a `T` followed by a digit, which is an id.
@@ -140,14 +158,32 @@ fn starts_with_id(text: &str) -> bool {
   chars.next() == Some('T') && chars.next().is_some_and(|digit| digit.is_ascii_digit())
 }
 
-/// Whether the bracket holds the month and day as two runs of digits joined by `-`, `/` or `月`, padded or not.
-fn has_date(bracket: &str, month: u8, day: u8) -> bool {
+/// Whether the bracket states a key point: at least two letters or ideographs once the date span is removed. Digits,
+/// punctuation and spaces do not count, so `10-19` alone states none.
+fn states_key_point(bracket: &str, date: Option<(usize, usize)>) -> bool {
+  let rest: String = match date {
+    Some((start, end)) => format!("{}{}", &bracket[..start], &bracket[end..]),
+    None => bracket.to_owned(),
+  };
+  rest.chars().filter(|character| character.is_alphabetic()).count() >= 2
+}
+
+/// The byte span of the month and day that the bracket holds as two runs of digits joined by `-`, `/` or `月`, padded or
+/// not. A `月` form takes the `日` that follows the day, so the span is the whole date.
+fn date_span(bracket: &str, month: u8, day: u8) -> Option<(usize, usize)> {
   let runs = digit_runs(bracket);
-  runs.windows(2).any(|pair| {
+  runs.windows(2).find_map(|pair| {
     let (first, second) = (pair[0], pair[1]);
-    matches!(&bracket[first.1..second.0], "-" | "/" | "月")
+    let separator = &bracket[first.1..second.0];
+    let matches = matches!(separator, "-" | "/" | "月")
       && number(bracket, first) == Some(u32::from(month))
-      && number(bracket, second) == Some(u32::from(day))
+      && number(bracket, second) == Some(u32::from(day));
+    if !matches {
+      return None;
+    }
+    let end =
+      if separator == "月" && bracket[second.1..].starts_with('日') { second.1 + '日'.len_utf8() } else { second.1 };
+    Some((first.0, end))
   })
 }
 
@@ -180,9 +216,7 @@ fn refusal(findings: Vec<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-  use std::time::SystemTime;
-
-  use charliebot_core::utc_datetime::UtcDateTime;
+  use std::time::Duration;
 
   use super::*;
   use crate::store::{Mark, Record, RowKind, Source, SourceRef};
@@ -238,13 +272,20 @@ mod tests {
   }
 
   #[test]
-  fn a_bracket_with_the_decided_date_glosses_the_id_padded_or_not() {
+  fn a_bracket_with_the_decided_date_and_a_key_point_glosses_the_id_padded_or_not() {
     assert!(findings("T978（10-19：中英混写要打回）").is_empty());
     assert!(findings("T978(10-19: bounce it)").is_empty());
     assert!(findings("T978（10/19：中英混写要打回）").is_empty());
     assert!(findings("T978（2026-10-19：中英混写要打回）").is_empty());
     assert!(findings("T636（10月5日：一个代码常量）").is_empty());
     assert!(findings("T636（10-05：一个代码常量）").is_empty());
+  }
+
+  #[test]
+  fn a_date_without_a_key_point_is_refused_and_the_refusal_says_what_is_missing() {
+    assert_eq!(findings("T978（10-19）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
+    assert_eq!(findings("T978（10-19：）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
+    assert_eq!(findings("T978（10-19：2026）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
   }
 
   #[test]
@@ -256,8 +297,17 @@ mod tests {
   }
 
   #[test]
+  fn a_key_point_without_a_date_names_the_date_it_lacks() {
+    assert_eq!(findings("T978（中英混写要打回）"), vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19"]);
+    assert_eq!(
+      findings("T978（10-18）"),
+      vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19 and its key point"]
+    );
+  }
+
+  #[test]
   fn a_refusal_names_each_finding_and_ends_with_the_closing_sentence() {
-    let refused = refusal(findings("T978（10-18：x）")).unwrap();
+    let refused = refusal(findings("T978（10-18：中英混写要打回）")).unwrap();
 
     assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {FROM_NOW_ON}"));
     assert_eq!(refusal(Vec::new()), None);
@@ -279,8 +329,8 @@ mod tests {
 
   #[test]
   fn a_bracket_must_be_right_after_the_first_occurrence() {
-    assert!(findings("T978（10-19：x） 后又 T978").is_empty());
-    let found = findings("先 T978，后 T978（10-19：x）");
+    assert!(findings("T978（10-19：中英混写要打回） 后又 T978").is_empty());
+    let found = findings("先 T978，后 T978（10-19：中英混写要打回）");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("shorthand-glossed: T978 has no gloss"), "{found:?}");
   }
@@ -301,7 +351,7 @@ mod tests {
   }
 
   #[test]
-  fn the_gloss_must_state_a_key_point() {
+  fn an_empty_bracket_is_no_gloss() {
     let found = findings("T978（）");
     assert!(found[0].starts_with("shorthand-glossed: T978 has no gloss"), "{found:?}");
   }
@@ -321,36 +371,46 @@ mod tests {
     fs::write(dir.join(store::ROWS_FILENAME), lines.join("\n") + "\n").unwrap();
   }
 
-  fn text_unit(text: &str, stored_at: Option<UtcDateTime>) -> ShorthandText<'_> {
-    ShorthandText { text, stored_at }
-  }
-
   #[test]
-  fn an_unchanged_text_stored_before_the_cutover_passes_and_a_later_one_is_judged() {
+  fn the_texts_a_caller_passes_are_each_judged() {
     let home = tempfile::tempdir().unwrap();
     home_with_rows(home.path());
-    let before = UtcDateTime::from(*LIVE_AT - time::Duration::seconds(1));
-    let after = UtcDateTime::from(*LIVE_AT + time::Duration::seconds(1));
 
-    assert_eq!(check_texts(&[text_unit("推翻 T636", Some(before))], home.path()).unwrap(), None);
-    assert!(check_texts(&[text_unit("推翻 T636", Some(after))], home.path()).unwrap().is_some());
-    assert!(check_texts(&[text_unit("推翻 T636", None)], home.path()).unwrap().is_some());
+    assert!(check_texts(&["推翻 T636"], home.path()).unwrap().is_some());
+    assert_eq!(check_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap(), None);
+  }
+
+  /// Writes a page whose visible text holds `text`, last modified at `modified`.
+  fn write_page(dir: &Path, name: &str, text: &str, modified: SystemTime) -> std::path::PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("<p>{text}</p>")).unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    path
   }
 
   #[test]
-  fn a_page_written_before_the_cutover_passes_and_a_later_one_is_judged() {
+  fn a_page_modified_before_the_release_started_passes_and_one_modified_after_is_refused() {
     let home = tempfile::tempdir().unwrap();
     home_with_rows(home.path());
     let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("old.html");
-    let new = dir.path().join("new.html");
-    for (path, when) in [(&old, *LIVE_AT - time::Duration::seconds(1)), (&new, *LIVE_AT + time::Duration::seconds(1))] {
-      fs::write(path, "<p>推翻 T636</p>").unwrap();
-      fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::from(when)).unwrap();
-    }
+    let released = SystemTime::now();
+    let old = write_page(dir.path(), "old.html", "推翻 T636", released - Duration::from_secs(3600));
+    let new = write_page(dir.path(), "new.html", "推翻 T636", released + Duration::from_secs(3600));
+    let release = || Ok(released);
 
-    assert_eq!(check_page(&old, home.path()).unwrap(), None);
-    assert!(check_page(&new, home.path()).unwrap().is_some());
+    assert_eq!(check_page_with(&old, home.path(), release).unwrap(), None);
+    assert!(check_page_with(&new, home.path(), release).unwrap().is_some());
+  }
+
+  #[test]
+  fn a_page_without_a_finding_never_reads_the_release_start() {
+    let home = tempfile::tempdir().unwrap();
+    home_with_rows(home.path());
+    let dir = tempfile::tempdir().unwrap();
+    let page = write_page(dir.path(), "glossed.html", "推翻 T636（10-05：一个代码常量）", SystemTime::now());
+    let release = || anyhow::bail!("the release start was read");
+
+    assert_eq!(check_page_with(&page, home.path(), release).unwrap(), None);
   }
 
   #[test]

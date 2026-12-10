@@ -1,20 +1,20 @@
 //! The `shorthand-glossed` gate of a web reply and of a status set. Each command checks its text in the unread step,
-//! before any cold read starts, so a refused text records no cold-read check. A goal, Now or Remaining text that the
-//! stored status already holds is not judged, and a Waiting on you item carries the time it was first stored, so the
-//! cutover passes the texts that predate the check.
+//! before any cold read starts, so a refused text records no cold-read check. A goal, Now, Remaining step or Waiting on
+//! you item that the stored status already holds unchanged is not checked: the stored status was either checked when it
+//! was written or written before the check existed, and an unchanged text says nothing new. An edited text is checked.
+//! This needs no cutover instant: the comparison is with the stored text, whatever time it was written.
 
 use axum::http::StatusCode;
 use charliebot_registry::FeatureContext;
-use charliebot_registry::taste_hooks::ShorthandText;
 
 use crate::metadata::WaitingItem;
 use crate::reply_shared::WebReplyError;
 use crate::status_patch::StatusPatch;
-use crate::status_record::{WebStatus, effective_waiting};
+use crate::status_record::WebStatus;
 
 /// Refuse a reply text that the check judges unglossed.
 pub(crate) fn refuse_unglossed_reply(features: &FeatureContext, text: &str) -> Result<(), WebReplyError> {
-  refuse(features, &[ShorthandText { text, stored_at: None }])
+  refuse(features, &[text])
 }
 
 /// Refuse a status set whose texts the check judges unglossed. `stored` is the status the set would replace.
@@ -26,7 +26,7 @@ pub(crate) fn refuse_unglossed_status(
   refuse(features, &status_texts(patch, stored))
 }
 
-fn refuse(features: &FeatureContext, texts: &[ShorthandText<'_>]) -> Result<(), WebReplyError> {
+fn refuse(features: &FeatureContext, texts: &[&str]) -> Result<(), WebReplyError> {
   match features.refuse_unglossed(texts).map_err(WebReplyError::Failed)? {
     Some(reason) => Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason)),
     None => Ok(()),
@@ -34,29 +34,31 @@ fn refuse(features: &FeatureContext, texts: &[ShorthandText<'_>]) -> Result<(), 
 }
 
 /// The texts of a status set that the check judges, in the order the set names them: Goal, Now, each Waiting on you
-/// item's text and context, then each Remaining step. A goal, Now or step that the stored status already holds passes:
-/// it predates the check, or it was judged when it was stored.
-fn status_texts<'a>(patch: &'a StatusPatch, stored: Option<&'a WebStatus>) -> Vec<ShorthandText<'a>> {
-  let stored_waiting = stored.map(effective_waiting).unwrap_or_default();
+/// item's text and context, then each Remaining step. A goal, Now or step that the stored status holds passes, and so
+/// does a Waiting on you item that the stored status holds with the same text and context.
+fn status_texts<'a>(patch: &'a StatusPatch, stored: Option<&'a WebStatus>) -> Vec<&'a str> {
+  let stored_waiting: &[WaitingItem] = stored.map_or(&[], |status| status.waiting.as_slice());
   let held_goal = |text: &String| stored.is_some_and(|status| status.goal.as_ref() == Some(text));
   let held_now = |text: &String| stored.is_some_and(|status| status.now.as_ref() == Some(text));
   let held_step = |text: &String| stored.is_some_and(|status| status.remaining.contains(text));
   let mut texts = Vec::new();
   for goal in patch.goal.iter().flatten().filter(|goal| !held_goal(goal)) {
-    texts.push(ShorthandText { text: goal.as_str(), stored_at: None });
+    texts.push(goal.as_str());
   }
   for now in patch.now.iter().flatten().filter(|now| !held_now(now)) {
-    texts.push(ShorthandText { text: now.as_str(), stored_at: None });
+    texts.push(now.as_str());
   }
   for item in patch.waiting.iter().flatten() {
-    let stored_at = stored_waiting.iter().find(|old| same_item(old, item)).and_then(|old| old.since);
-    texts.push(ShorthandText { text: item.text.as_str(), stored_at });
+    if stored_waiting.iter().any(|old| same_item(old, item)) {
+      continue;
+    }
+    texts.push(item.text.as_str());
     if let Some(context) = &item.context {
-      texts.push(ShorthandText { text: context.as_str(), stored_at });
+      texts.push(context.as_str());
     }
   }
   for step in patch.remaining.iter().flatten().filter(|step| !held_step(step)) {
-    texts.push(ShorthandText { text: step.as_str(), stored_at: None });
+    texts.push(step.as_str());
   }
   texts
 }

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::taste_hooks::{PageForksSource, ShorthandText, TasteHooks};
+use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::Store;
 
@@ -25,7 +25,7 @@ impl TasteHooks for TasteGate {
     citation_check::verdict(html, home)
   }
 
-  fn check_shorthand_texts(&self, texts: &[ShorthandText<'_>], home: &Path) -> anyhow::Result<Option<String>> {
+  fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Option<String>> {
     gloss_check::check_texts(texts, home)
   }
 

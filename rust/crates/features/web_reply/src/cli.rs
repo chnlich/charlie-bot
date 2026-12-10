@@ -234,8 +234,12 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;
   // One read serves the Now check and the taste gate; `null` when the set needs neither.
-  let current =
-    taste_delivery::stored_status_for_set(requested_now.is_some(), &submitted_pages, || status_read(&session_id))?;
+  let current = taste_delivery::stored_status_for_set(
+    requested_now.is_some(),
+    &submitted_pages,
+    taste_delivery::release_start,
+    || status_read(&session_id),
+  )?;
 
   let now_to_check = match requested_now {
     Some(now) => should_cold_read_now(&now, &current)?.then_some(now),
@@ -447,10 +451,16 @@ fn gate_taste_delivery(
   if submitted.is_empty() {
     return Ok(());
   }
+  let released = taste_delivery::release_start()?;
   let host = lazy_host.get().map_err(anyhow_exit)?;
-  if let Some(reason) =
-    taste_delivery::waiting_refusal(&host.registry, &host.cfg.charliebot_home, session_id, submitted, current)?
-  {
+  if let Some(reason) = taste_delivery::waiting_refusal(
+    &host.registry,
+    &host.cfg.charliebot_home,
+    session_id,
+    submitted,
+    current,
+    released,
+  )? {
     println!("{reason}");
     println!("Nothing was stored.");
     std::process::exit(3);
@@ -744,20 +754,20 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::{render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links};
-  use crate::taste_delivery::{check_taste_pages, taste_gate_live_at, waiting_refusal};
+  use crate::taste_delivery::{check_taste_pages, waiting_refusal};
 
-  struct RefusingTasteHooks;
+  /// The gate's stand-in judge. It refuses every page, or with `bare_id_only` only a page whose text holds the bare id
+  /// `T636`: the gloss check of `features/taste` judges the pages of the real gate, and its own rule is tested there.
+  struct RefusingTasteHooks {
+    bare_id_only: bool,
+  }
 
   impl TasteHooks for RefusingTasteHooks {
     fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
       Ok((true, "no citations".to_owned()))
     }
 
-    fn check_shorthand_texts(
-      &self,
-      _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
-      _home: &Path,
-    ) -> anyhow::Result<Option<String>> {
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
     }
 
@@ -784,6 +794,9 @@ mod tests {
       _session_id: &str,
       page: &Path,
     ) -> anyhow::Result<Option<String>> {
+      if self.bare_id_only && !fs::read_to_string(page)?.contains("T636") {
+        return Ok(None);
+      }
       Ok(Some(format!("unchecked page {}", page.display())))
     }
 
@@ -802,7 +815,20 @@ mod tests {
   fn refusing_registry() -> Registry {
     let mut registry = Registry::new();
     registry
-      .register_package("tests.taste", |registry| registry.register_taste_hooks(Arc::new(RefusingTasteHooks)))
+      .register_package("tests.taste", |registry| {
+        registry.register_taste_hooks(Arc::new(RefusingTasteHooks { bare_id_only: false }))
+      })
+      .unwrap();
+    registry
+  }
+
+  /// The registry whose stand-in judge refuses only a page that holds the bare id `T636`.
+  fn bare_id_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry
+      .register_package("tests.taste", |registry| {
+        registry.register_taste_hooks(Arc::new(RefusingTasteHooks { bare_id_only: true }))
+      })
       .unwrap();
     registry
   }
@@ -906,7 +932,7 @@ mod tests {
   #[test]
   fn a_status_set_refuses_only_the_waiting_pages_it_adds_changes_or_writes_after_the_gate() {
     let temp = tempfile::tempdir().unwrap();
-    let gate = taste_gate_live_at();
+    let gate = SystemTime::UNIX_EPOCH + Duration::from_secs(3_600);
     let page = |name: &str, modified: SystemTime| {
       let path = temp.path().join(name);
       fs::write(&path, "<html></html>").unwrap();
@@ -927,7 +953,7 @@ mod tests {
     let refused = |current: &Value, waiting: Value| {
       let submitted = json!({"now": "Unchanged", "waiting": waiting}).to_string();
       let pages = waiting_page_links(&submitted).unwrap();
-      waiting_refusal(&refusing_registry(), temp.path(), "session", &pages, current).unwrap().is_some()
+      waiting_refusal(&refusing_registry(), temp.path(), "session", &pages, current, gate).unwrap().is_some()
     };
 
     assert!(!refused(&stored, json!([{"text": "old, reworded", "context": "New wording.", "link": old}])));
@@ -935,5 +961,34 @@ mod tests {
     assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "new", "link": after}])));
     assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "again", "link": old}])));
     assert!(refused(&status_result(Value::Null), json!([{"text": "first set", "link": old}])));
+  }
+
+  #[test]
+  fn a_waiting_item_linking_a_page_with_a_bare_id_is_refused_and_an_unchanged_old_one_passes() {
+    let temp = tempfile::tempdir().unwrap();
+    let released = SystemTime::UNIX_EPOCH + Duration::from_secs(3_600);
+    let page = |name: &str, modified: SystemTime| {
+      let path = temp.path().join(name);
+      fs::write(&path, "<p>推翻 T636 的选择</p>").unwrap();
+      OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+      format!("/absolute_filepath{}", path.display())
+    };
+    let old = page("old.html", released - Duration::from_secs(60));
+    let new = page("new.html", released + Duration::from_secs(60));
+    let stored = status_result(json!({
+      "waiting": [{"text": "old decision", "link": old}],
+      "remaining": []
+    }));
+    let registry = bare_id_registry();
+    let refusal = |current: &Value, waiting: Value| {
+      let submitted = json!({"waiting": waiting}).to_string();
+      let pages = waiting_page_links(&submitted).unwrap();
+      waiting_refusal(&registry, temp.path(), "session", &pages, current, released).unwrap()
+    };
+
+    let reason = refusal(&status_result(Value::Null), json!([{"text": "new decision", "link": new}]))
+      .expect("a new item that links a page with a bare id is refused");
+    assert!(reason.contains("new.html"), "{reason}");
+    assert_eq!(refusal(&stored, json!([{"text": "old decision", "link": old}])), None);
   }
 }

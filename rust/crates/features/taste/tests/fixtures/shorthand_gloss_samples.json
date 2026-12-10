@@ -1,6 +1,6 @@
 {
-  "rule": "A taste row id (T<n> naming a row of the store) in text the user reads needs its gloss at its first occurrence: a bracket right after the id, with at least two characters and not opening with another id, that holds the row's decided month and day in UTC. A quote pair holding the id alone is exempt; a page's .demo blocks are exempt.",
-  "source": "understanding_taste_id_gloss_v1.html: the nine real originals (the three 原句 of examples A, B and C and the six 原文 table rows) and the three rewrites (改后). The rewrites carry each row's decided date as section 1 requires: 例 B's T145 reads 7-22 and 例 C's T392 and T622 read 8-12 and 9-26, where the page gave only the month.",
+  "rule": "A taste row id (T<n> naming a row of the store) in text the user reads needs its gloss at its first occurrence: a bracket right after the id that holds the row's decided month and day in UTC and a key point of at least two letters or ideographs besides that date, and does not open with another id. A quote pair holding the id alone is exempt; a page's .demo blocks are exempt.",
+  "source": "understanding_taste_id_gloss_v1.html: the nine real originals (the three 原句 of examples A, B and C and the six 原文 table rows) and the three rewrites (改后). Example A's rewrite uses the wording of plan_taste_id_gloss_v3.html, which quotes its T978 and T1400 brackets. The rewrites carry each row's decided date as section 1 requires: 例 B's T145 reads 7-22 and 例 C's T392 and T622 read 8-12 and 9-26, where the page gave only the month.",
   "rows": {
     "T17": "2026-06-27T06:13:39.27347Z",
     "T122": "2026-07-21T20:07:41.700409Z",
@@ -59,6 +59,10 @@
       "text": "新线程首请求多 7,998 tokens（+20.6%，推翻 T636）"
     },
     {
+      "name": "日期后没有重点（计划第 1 节的反例）",
+      "text": "按 T978（10-19）推进，等你定"
+    },
+    {
       "name": "待办项 context · 委派会话原文",
       "text": "选「6 列出」（推荐，T17/T395/T265/T1632）：不进合计，页上显示「未计入」一行"
     },
@@ -74,7 +78,7 @@
   "passed": [
     {
       "name": "例 A 改后",
-      "text": "两处都按你以前的选择定了。① 本机设定加自动检查：你几次都选了“光写规则不够，要配检查”——T978（10-19：中英混写要打回）、T1400（11-10：留代码检查）、T1756（11-20：反复的要求当天进规则）、T1880（12-04：加配置检查防再犯）。② 范围原则写进“要求变规则”那条规定：T1116（11-03：只留通用办法）。"
+      "text": "两处都按你以前的选择定了。① 本机设定加自动检查：你几次都选了“光写规则不够，要配检查”——T978（10-19：你写中文而回复是英文时，在你读到前打回）、T1400（11-10：只靠文字的流程义务删掉、留代码强制的检查）、T1756（11-20：反复的要求当天进规则）、T1880（12-04：加配置检查防再犯）。② 范围原则写进“要求变规则”那条规定：T1116（11-03：只留通用办法）。"
     },
     {
       "name": "例 B 改后",

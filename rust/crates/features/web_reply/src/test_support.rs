@@ -42,11 +42,7 @@ impl TasteHooks for StubTasteHooks {
     Ok((true, "no citations".to_owned()))
   }
 
-  fn check_shorthand_texts(
-    &self,
-    _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
-    _home: &Path,
-  ) -> anyhow::Result<Option<String>> {
+  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
     Ok(None)
   }
 

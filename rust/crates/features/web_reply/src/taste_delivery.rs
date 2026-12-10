@@ -9,13 +9,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
 use charliebot_core::event_types;
+use charliebot_core::release_start::release_started_at;
 use charliebot_registry::{FeatureContext, Registry};
 use serde_json::Value;
 
@@ -38,45 +38,48 @@ pub fn unchecked_taste_reason(
   )
 }
 
-/// The instant the status taste gate went live: `2026-12-05T13:26:41Z` (`1_796_477_201` Unix seconds), the
-/// `scheduler_started` event of Switch 53. A page written before it predates the gate, so a status set does not gate
-/// an unchanged link to that page. A page written at or after it is always gated.
-static TASTE_GATE_LIVE_AT: LazyLock<SystemTime> =
-  LazyLock::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_477_201));
-
-/// The instant the status taste gate went live.
-pub(crate) fn taste_gate_live_at() -> SystemTime {
-  *TASTE_GATE_LIVE_AT
+/// The start of the running release, which the page cutover of a status set judges the submitted pages against: a page
+/// last modified before it was written by a server without the gate. The start is read by `charliebot_core`, from the
+/// release link the switch makes, so no instant is set by hand.
+pub(crate) fn release_start() -> Result<SystemTime, CliExit> {
+  release_started_at().map_err(|error| CliExit::error(error.to_string()))
 }
 
 /// The stored status that a status set reads: one `status_read` when the set changes Now (`needs_now`) or when a
-/// submitted page predates the gate, the only pages that a stored link can exempt. Otherwise the set reads nothing and
-/// gets `null`.
+/// submitted page predates the release, the only pages that a stored link can exempt. Otherwise the set reads nothing
+/// and gets `null`. `released` runs only when the set submits a page, so a set that links none reads no release start.
 pub(crate) fn stored_status_for_set(
   needs_now: bool,
   submitted: &[PathBuf],
+  released: impl FnOnce() -> Result<SystemTime, CliExit>,
   read: impl FnOnce() -> Result<Value, CliExit>,
 ) -> Result<Value, CliExit> {
-  let predates_gate = submitted.iter().any(|page| predates(page, taste_gate_live_at(), modified_on_disk));
-  if needs_now || predates_gate { read() } else { Ok(Value::Null) }
+  let predates_release = if submitted.is_empty() {
+    false
+  } else {
+    let released = released()?;
+    submitted.iter().any(|page| predates(page, released, modified_on_disk))
+  };
+  if needs_now || predates_release { read() } else { Ok(Value::Null) }
 }
 
 /// The refusal for the submitted Waiting on you pages of a status set, or `None` when no selected page is refused.
 /// `current` is the stored status from `stored_status_for_set`, or `null` when that read nothing. Then no submitted page
-/// predates the gate, so every submitted page is checked.
+/// predates the release, so every submitted page is checked.
 pub(crate) fn waiting_refusal(
   registry: &Registry,
   home: &Path,
   session_id: &str,
   submitted: &[PathBuf],
   current: &Value,
+  released: SystemTime,
 ) -> Result<Option<String>, CliExit> {
   let stored = if current.is_null() {
     Vec::new()
   } else {
     waiting_pages(field(current, event_types::WEB_STATUS)?.get(WAITING_FIELD))?
   };
-  let gated = gated_waiting_pages(submitted, &stored, taste_gate_live_at(), modified_on_disk);
+  let gated = gated_waiting_pages(submitted, &stored, released, modified_on_disk);
   check_taste_pages(registry, home, session_id, &gated).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
@@ -112,11 +115,11 @@ pub(crate) fn check_taste_pages(
 ///
 /// Each stored entry exempts one submitted entry for the same page, so a second item that links an old page is checked.
 /// A submitted page is exempt only when its link is carried over and `modified` returns a time strictly before
-/// `gate_live_at`. An error from `modified` keeps the page in the result.
+/// `released`, the start of the running release. An error from `modified` keeps the page in the result.
 fn gated_waiting_pages(
   submitted: &[PathBuf],
   stored: &[PathBuf],
-  gate_live_at: SystemTime,
+  released: SystemTime,
   modified: impl Fn(&Path) -> io::Result<SystemTime>,
 ) -> Vec<PathBuf> {
   let mut carried: HashMap<&Path, usize> = HashMap::new();
@@ -133,16 +136,16 @@ fn gated_waiting_pages(
         }
         _ => false,
       };
-      !(unchanged && predates(page, gate_live_at, &modified))
+      !(unchanged && predates(page, released, &modified))
     })
     .cloned()
     .collect()
 }
 
-/// Whether the file at `page` was written before `gate_live_at`. A time that `modified` cannot read does not count, so
-/// the page stays gated and its taste check reads the file.
-fn predates(page: &Path, gate_live_at: SystemTime, modified: impl Fn(&Path) -> io::Result<SystemTime>) -> bool {
-  modified(page).is_ok_and(|time| time < gate_live_at)
+/// Whether the file at `page` was last modified before `released`. A time that `modified` cannot read does not count,
+/// so the page stays gated and its taste check reads the file.
+fn predates(page: &Path, released: SystemTime, modified: impl Fn(&Path) -> io::Result<SystemTime>) -> bool {
+  modified(page).is_ok_and(|time| time < released)
 }
 
 /// The modification time of the file at `page`.
@@ -155,13 +158,15 @@ mod tests {
   use std::cell::Cell;
   use std::ffi::OsStr;
   use std::fs::OpenOptions;
+  use std::time::Duration;
 
   use serde_json::json;
 
   use super::*;
 
+  /// The running release's start in these tests: a fixed fixture instant, with pages written before, at and after it.
   fn gate() -> SystemTime {
-    taste_gate_live_at()
+    SystemTime::UNIX_EPOCH + Duration::from_secs(3_600)
   }
 
   fn before() -> SystemTime {
@@ -277,10 +282,15 @@ mod tests {
   /// nothing.
   fn stored_reads(needs_now: bool, submitted: &[PathBuf]) -> usize {
     let reads = Cell::new(0);
-    let status = stored_status_for_set(needs_now, submitted, || {
-      reads.set(reads.get() + 1);
-      Ok(json!({"web_status": null}))
-    })
+    let status = stored_status_for_set(
+      needs_now,
+      submitted,
+      || Ok(gate()),
+      || {
+        reads.set(reads.get() + 1);
+        Ok(json!({"web_status": null}))
+      },
+    )
     .unwrap();
     assert_eq!(status.is_null(), reads.get() == 0);
     reads.get()

@@ -702,6 +702,13 @@ fn run_case(case_path: &Path) -> Result<(), String> {
   let substitute =
     |text: &str| text.replace("{root}", &root).replace("{port}", &stub.port.to_string()).replace("{repo}", &repo);
 
+  // The running release: the link `scripts/switch-server.sh` makes before it starts a release. It is made before the
+  // case's files, so a page the case writes is written after the release started.
+  let releases = temp.path().join("releases");
+  std::fs::create_dir_all(&releases).map_err(|error| format!("{}: {error}", releases.display()))?;
+  std::os::unix::fs::symlink("sha-running", releases.join("current"))
+    .map_err(|error| format!("{}: {error}", releases.display()))?;
+
   if let Some(files) = case.get("files").and_then(Value::as_object) {
     for (relative, content) in files {
       let path = temp.path().join(substitute(relative));
@@ -769,6 +776,7 @@ fn run_case(case_path: &Path) -> Result<(), String> {
     .env("HOME", temp.path().join("user-home"))
     .env("PATH", std::env::var_os("PATH").unwrap_or_default())
     .env("CHARLIEBOT_REPO_ROOT", temp.path().join("repo"))
+    .env("CHARLIEBOT_RELEASES_DIR", &releases)
     .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());

@@ -201,7 +201,7 @@ async fn a_reply_with_a_bare_id_is_refused_before_any_cold_read_record_and_a_glo
 }
 
 #[tokio::test]
-async fn an_unchanged_waiting_item_stored_before_the_cutover_passes_the_status_unread() {
+async fn an_unchanged_waiting_item_with_a_bare_id_passes_the_status_unread() {
   let stored = json!({
     "goal": null,
     "now": null,
@@ -231,7 +231,7 @@ async fn an_unchanged_waiting_item_stored_before_the_cutover_passes_the_status_u
 }
 
 #[tokio::test]
-async fn an_unchanged_waiting_item_stored_after_the_cutover_is_refused_by_the_status_unread() {
+async fn an_unchanged_waiting_item_stored_after_the_release_started_passes_the_status_unread() {
   let stored = json!({
     "goal": null,
     "now": null,
@@ -256,6 +256,36 @@ async fn an_unchanged_waiting_item_stored_after_the_cutover_is_refused_by_the_st
   )
   .await;
 
+  let detail = body["detail"].as_str().unwrap_or_default();
+  assert!(!detail.contains("shorthand-glossed"), "{status} {body}");
+}
+
+#[tokio::test]
+async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread() {
+  let stored = json!({
+    "goal": null,
+    "now": null,
+    "waiting": [{
+      "text": "选哪个方案？",
+      "context": "推翻 T636 的选择",
+      "link": null,
+      "kind": "user_action",
+      "since": "2026-12-10T03:00:00Z",
+      "since_exact": true,
+    }],
+    "remaining": [],
+    "updated_at": "2026-12-10T03:00:00Z",
+  });
+  let server = Server::new(Some(stored));
+  let app = server.app();
+
+  let (status, body) = post(
+    &app,
+    STATUS_UNREAD,
+    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T636 的选择，改过了")}),
+  )
+  .await;
+
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"), "{body}");
 }
@@ -273,7 +303,7 @@ async fn a_posted_reply_with_a_bare_id_is_refused_and_leaves_no_event() {
 }
 
 #[tokio::test]
-async fn an_unchanged_now_stored_before_the_cutover_passes_after_a_later_write_and_a_changed_one_is_refused() {
+async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
   let stored = json!({
     "goal": null,
     "now": "推翻 T636 的做法",

@@ -21,7 +21,6 @@ use charliebot_core::text_repr::sha256_hex;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
-use charliebot_registry::taste_hooks::ShorthandText;
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
@@ -74,7 +73,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   let session_id = model.session_id;
   let platform_name = model.platform;
   let text = model.body;
-  match features.refuse_unglossed(&[ShorthandText { text: &text, stored_at: None }]) {
+  match features.refuse_unglossed(&[text.as_str()]) {
     Ok(None) => {}
     Ok(Some(reason)) => return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason),
     Err(error) => return internal(error.to_string()),

@@ -433,11 +433,7 @@ mod tests {
       StubTasteHooks.check_citations(html, home)
     }
 
-    fn check_shorthand_texts(
-      &self,
-      _texts: &[charliebot_registry::taste_hooks::ShorthandText<'_>],
-      _home: &Path,
-    ) -> anyhow::Result<Option<String>> {
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
       Ok(None)
     }
 

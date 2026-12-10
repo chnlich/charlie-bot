@@ -151,3 +151,15 @@ pub fn registry() -> Registry {
   registry.register_package("tests.page_forks", register_forks).expect("the page forks reader registers");
   registry
 }
+
+/// Makes the running release start now: a fresh releases root whose `current` link is made now, named by
+/// `CHARLIEBOT_RELEASES_DIR` for the rest of the test process. A page written after this call is judged by the page
+/// cutover, and a page written before it passes. The guard keeps the root alive.
+pub fn running_release_started_now() -> TempDir {
+  let root = tempfile::tempdir().expect("the releases root is created");
+  std::os::unix::fs::symlink("sha-running", root.path().join("current")).expect("the current link is made");
+  // SAFETY: `set_var` is unsafe because C code may read the environment on another thread. This binary's tests read the
+  // releases root only through a page with a finding, and only the page test that calls this judges one.
+  unsafe { std::env::set_var(charliebot_core::release_start::RELEASES_DIR_ENV, root.path()) };
+  root
+}

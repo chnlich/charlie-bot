@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::taste_hooks::{PageForksSource, ShorthandText, TasteHooks};
+use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_registry::{Registry, RegistryError};
 
 struct PassingTasteHooks;
@@ -13,7 +13,7 @@ impl TasteHooks for PassingTasteHooks {
     Ok((true, "no citations".to_owned()))
   }
 
-  fn check_shorthand_texts(&self, _texts: &[ShorthandText<'_>], _home: &Path) -> anyhow::Result<Option<String>> {
+  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
     Ok(None)
   }
 

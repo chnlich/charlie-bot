@@ -266,7 +266,9 @@ fn refusal(page: &Path, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::test_support::{Home, SESSION, active_row, delegation, delegation_listing, registry, report};
+  use crate::test_support::{
+    Home, SESSION, active_row, delegation, delegation_listing, registry, report, running_release_started_now,
+  };
 
   const CLEAN_OMISSION: &str =
     "mismatch | Which store? | omitted-taste; T1 | a plan precedent applies\nRESULT: 1 mismatch (0 approval)";
@@ -722,6 +724,7 @@ mod tests {
   #[test]
   fn a_page_with_a_bare_taste_id_is_refused_by_the_page_check_and_by_a_reply_link() {
     let home = Home::new();
+    let _release = running_release_started_now();
     home.rows(&[decided_10_19("T978")]);
     let page = fixture_page(&home, "plan_bare_v1.html", include_str!("../tests/fixtures/pages/bare_taste_id.html"));
 

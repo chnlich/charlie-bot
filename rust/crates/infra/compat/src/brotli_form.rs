@@ -17,6 +17,7 @@
 //! link carries about 12.5 KB per second, so those bytes save about 107 ms on it.
 
 use brotli::CompressorWriter;
+use brotli::enc::BrotliEncoderParams;
 
 /// The brotli quality of a memoized body, paid once per body version.
 pub const MEMO_QUALITY: u32 = 10;
@@ -49,12 +50,8 @@ pub fn stream_writer() -> CompressorWriter<Vec<u8>> {
 /// The brotli form of `data` at `quality`, at the window every form in this module uses. The output is deterministic
 /// for equal input and quality, so a test recompresses a served body at its table quality to check it.
 pub fn with_quality(data: &[u8], quality: u32) -> Vec<u8> {
-  let params = brotli::enc::BrotliEncoderParams {
-    quality: quality as i32,
-    lgwin: LGWIN as i32,
-    size_hint: data.len(),
-    ..Default::default()
-  };
+  let params =
+    BrotliEncoderParams { quality: quality as i32, lgwin: LGWIN as i32, size_hint: data.len(), ..Default::default() };
   let mut out = Vec::new();
   brotli::BrotliCompress(&mut &data[..], &mut out, &params).expect("compressing into a Vec cannot fail");
   out

@@ -2,7 +2,7 @@
 //! code, and the platform's message. A channel crate's client raises it and the reply path renders it as a 502
 //! refusal. The bot token and the request body never reach it.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 
 use charliebot_core::text_repr;
 
@@ -17,8 +17,8 @@ pub struct ApiError {
   pub message: String,
 }
 
-impl fmt::Display for ApiError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ApiError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     let code = self.code.map_or_else(|| "None".to_string(), |code| code.to_string());
     write!(
       formatter,

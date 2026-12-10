@@ -1,11 +1,13 @@
 //! Shared outbound transport settings, TLS roots, and HTTPS proxy selection.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charliebot_core::proxy_env::{HTTPS_PROXY, NO_PROXY};
+use http::Uri;
 use hyper_util::client::proxy::matcher::Matcher;
+use reqwest::{Proxy, Url};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
@@ -44,8 +46,8 @@ pub enum ClientError {
   Reqwest(reqwest::Error),
 }
 
-impl fmt::Display for ClientError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ClientError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       ClientError::Tls(message) | ClientError::Proxy(message) => f.write_str(message),
       ClientError::Reqwest(error) => write!(f, "{error}"),
@@ -71,21 +73,20 @@ impl From<reqwest::Error> for ClientError {
 
 /// A validated HTTPS proxy and its shared `NO_PROXY` matcher.
 pub(crate) struct ProxySettings {
-  pub(crate) url: reqwest::Url,
+  pub(crate) url: Url,
   matcher: Arc<Matcher>,
 }
 
 impl ProxySettings {
-  pub(crate) fn should_proxy_http_url(&self, url: &reqwest::Url) -> bool {
-    let uri = url.as_str().parse::<http::Uri>().expect("a reqwest URL is a valid HTTP URI");
+  pub(crate) fn should_proxy_http_url(&self, url: &Url) -> bool {
+    let uri = url.as_str().parse::<Uri>().expect("a reqwest URL is a valid HTTP URI");
     self.matcher.intercept(&uri).is_some()
   }
 
   pub(crate) fn should_proxy_wss_host(&self, host: &str, port: u16) -> bool {
     let authority_host =
       if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
-    let uri =
-      format!("https://{authority_host}:{port}/").parse::<http::Uri>().expect("a WebSocket host is a URI authority");
+    let uri = format!("https://{authority_host}:{port}/").parse::<Uri>().expect("a WebSocket host is a URI authority");
     self.matcher.intercept(&uri).is_some()
   }
 }
@@ -95,8 +96,8 @@ pub(crate) fn proxy_settings(settings: &Settings) -> Result<Option<ProxySettings
   let Some(raw_url) = settings.https_proxy.as_deref() else {
     return Ok(None);
   };
-  let _validated = reqwest::Proxy::https(raw_url)?;
-  let url = reqwest::Url::parse(raw_url).map_err(|error| ClientError::Proxy(error.to_string()))?;
+  let _validated = Proxy::https(raw_url)?;
+  let url = Url::parse(raw_url).map_err(|error| ClientError::Proxy(error.to_string()))?;
   let matcher = Matcher::builder().https(raw_url).no(settings.no_proxy.as_deref().unwrap_or_default()).build();
   Ok(Some(ProxySettings { url, matcher: Arc::new(matcher) }))
 }

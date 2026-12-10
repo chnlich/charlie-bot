@@ -8,7 +8,8 @@
 //! first passes, so a directory that appears later serves without a restart. A missing one answers 500.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{File, Metadata};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use bytes::Bytes;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::{int_text, paths, posix_path, text_repr, timefmt};
 use futures_util::stream;
+use http::response::Builder;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use md5::{Digest, Md5};
 
@@ -146,11 +148,11 @@ pub fn serve(
     Ok(metadata) => metadata,
     Err(error) => {
       return match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename => {
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename => {
           responses::http_exception(StatusCode::NOT_FOUND)
         }
-        std::io::ErrorKind::InvalidInput => responses::http_exception(StatusCode::NOT_FOUND),
-        std::io::ErrorKind::PermissionDenied => responses::http_exception(StatusCode::UNAUTHORIZED),
+        ErrorKind::InvalidInput => responses::http_exception(StatusCode::NOT_FOUND),
+        ErrorKind::PermissionDenied => responses::http_exception(StatusCode::UNAUTHORIZED),
         _ => responses::internal_error("OSError", format!("{}: {error}", full_path.display())),
       };
     }
@@ -169,7 +171,7 @@ fn directory_failure(directory: &Path) -> Option<Response> {
       "RuntimeError",
       format!("StaticFiles path '{}' is not a directory.", directory.display()),
     )),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(responses::internal_error(
+    Err(error) if error.kind() == ErrorKind::NotFound => Some(responses::internal_error(
       "RuntimeError",
       format!("StaticFiles directory '{}' does not exist.", directory.display()),
     )),
@@ -191,7 +193,7 @@ struct FileHeaders {
 impl FileHeaders {
   fn of(
     path: &Path,
-    metadata: &std::fs::Metadata,
+    metadata: &Metadata,
     mime_types: &MimeTypes,
     content_encoding: Option<&'static str>,
     etag_source: EtagSource,
@@ -213,7 +215,7 @@ impl FileHeaders {
     })
   }
 
-  fn apply(&self, builder: http::response::Builder) -> http::response::Builder {
+  fn apply(&self, builder: Builder) -> Builder {
     let builder = builder
       .header(header::CONTENT_TYPE, &self.content_type)
       .header(header::ACCEPT_RANGES, "bytes")
@@ -240,9 +242,9 @@ impl FileHeaders {
 /// form. `vary` is true when the sibling exists, so every encoding of the file names `Vary`.
 fn precompressed(
   path: &Path,
-  metadata: &std::fs::Metadata,
+  metadata: &Metadata,
   headers: &HeaderMap,
-) -> (PathBuf, std::fs::Metadata, Option<&'static str>, bool) {
+) -> (PathBuf, Metadata, Option<&'static str>, bool) {
   let accepts = header_text(headers, &header::ACCEPT_ENCODING);
   if !accepts.split(',').any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br")) {
     return (path.to_path_buf(), metadata.clone(), None, false);
@@ -261,7 +263,7 @@ fn precompressed(
 
 fn file_response(
   path: &Path,
-  metadata: &std::fs::Metadata,
+  metadata: &Metadata,
   mime_types: &MimeTypes,
   etag_source: EtagSource,
   method: &Method,
@@ -530,12 +532,12 @@ fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u
 /// `count` random bytes in hex: the multipart boundary.
 pub fn random_hex(count: usize) -> std::io::Result<String> {
   let mut bytes = vec![0u8; count];
-  std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+  Read::read_exact(&mut File::open("/dev/urandom")?, &mut bytes)?;
   Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The identity a file's bytes are memoized under: its path, mtime and size.
-pub fn file_identity(path: &Path, metadata: &std::fs::Metadata) -> FileBodyKey {
+pub fn file_identity(path: &Path, metadata: &Metadata) -> FileBodyKey {
   FileBodyKey {
     path: path.to_path_buf(),
     mtime_ns: i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec()),
@@ -554,13 +556,13 @@ fn identity_etag(mtime: f64, size: u64, precompressed: bool) -> String {
 
 /// The identity ETag of a file version, as the static tree serves it. A handler whose coded form of
 /// the file names the identity answer's tag starts from this one.
-pub fn file_identity_etag(metadata: &std::fs::Metadata, precompressed: bool) -> String {
+pub fn file_identity_etag(metadata: &Metadata, precompressed: bool) -> String {
   identity_etag(timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.size(), precompressed)
 }
 
 /// The ETag of a file's bytes: the md5 of the bytes the response carries. A release that rewrites a file with the same
 /// bytes keeps its tag, so a revalidation of a stored copy answers 304 with no body. The tag is read once per identity.
-fn content_etag(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<String> {
+fn content_etag(path: &Path, metadata: &Metadata) -> std::io::Result<String> {
   let key = file_identity(path, metadata);
   if let Some(etag) = ETAG_MEMO.lock().expect("the static file tag memo mutex is not poisoned").get(&key) {
     return Ok(etag.clone());
@@ -576,7 +578,7 @@ fn content_etag(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<St
 
 /// The whole file's body: the bytes the memo holds while the file's identity still holds, else a read that the
 /// memo keeps for the next request.
-fn whole_file_body(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<Body> {
+fn whole_file_body(path: &Path, metadata: &Metadata) -> std::io::Result<Body> {
   let key = file_identity(path, metadata);
   if let Some(bytes) = FILE_BODY_MEMO.lock().expect("the static file body memo mutex is not poisoned").get(&key) {
     return Ok(streamed_body(bytes, true));
@@ -612,7 +614,7 @@ fn streamed_body(slice: Bytes, whole_file: bool) -> Body {
 
 /// Seek to `[start, end)` and read only that range.
 fn read_file_range(path: &Path, start: u64, end: u64) -> std::io::Result<Bytes> {
-  let mut file = std::fs::File::open(path)?;
+  let mut file = File::open(path)?;
   read_range(&mut file, start, end)
 }
 

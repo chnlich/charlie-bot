@@ -8,7 +8,7 @@
 # tool directory first on PATH, so gh and charliebot are the live revision's. Then the live revision's github-post.sh
 # runs with the arguments, and its exit code is the script's own.
 #
-# A merge does not go through this entry. pr-merge runs through merge-outside-round.sh, which checks the merge's
+# A merge does not go through this entry. pr-merge runs through merge-outside-round-fresh.sh, which checks the merge's
 # evidence before it calls github-post.sh, so this entry refuses it.
 set -euo pipefail
 
@@ -17,7 +17,7 @@ source "$script_dir/outside-round.sh"
 
 [[ $# -ge 1 ]] || { printf 'usage: github-post-outside-round.sh <verb> [arguments...]\n' >&2; exit 2; }
 [[ $1 != pr-merge ]] \
-  || refuse "pr-merge runs through merge-outside-round.sh, which checks the merge's evidence first"
+  || refuse "pr-merge runs through merge-outside-round-fresh.sh, which checks the merge's claims and evidence first"
 
 # Each --evidence-dir names a directory. A relative one resolves here, against the current directory, so the live script
 # reads the directory the caller meant.

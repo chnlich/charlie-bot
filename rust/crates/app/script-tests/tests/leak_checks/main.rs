@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use charliebot_tasks::web_screenshots::{WindowSize, window_sizes};
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use round_cgroup::RoundCgroup;
 use web_fixtures::{DEMO_FILE, write_demo, write_png};
@@ -223,10 +224,25 @@ fn write_inflight_list(env: &Env, claims: &[(&str, &str)]) {
   write_inflight_list_lines(env, &lines);
 }
 
-/// Writes `claims` as the in-flight list that a round keeps in its evidence directory: `path<TAB>branch` per claim.
+/// Writes `claims` as the in-flight list of the claim directory `dir`: `path<TAB>branch` per claim.
 fn write_claims_into(dir: &Path, claims: &[(&str, &str)]) {
   let list: String = claims.iter().map(|(path, branch)| format!("{path}\t{branch}\n")).collect();
+  write_claim_dir(dir, &list);
+}
+
+/// The lowercase hex sha256 of `text`, as a claim directory's record names a list.
+fn sha256_hex(text: &str) -> String {
+  Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes `dir` as the claim directory that merge-outside-round-fresh.sh sends for an in-flight list: the list, its
+/// repository fact, the local-only directory and the record of the list's sha256.
+fn write_claim_dir(dir: &Path, list: &str) {
+  std::fs::create_dir_all(dir.join("local-only")).unwrap();
   std::fs::write(dir.join("inflight-files.txt"), list).unwrap();
+  std::fs::write(dir.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
+  let record = format!("sha256 {}\nbuilt 2026-12-10T10:00:00Z\n", sha256_hex(list));
+  std::fs::write(dir.join("inflight-files.record"), record).unwrap();
 }
 
 #[test]
@@ -2291,12 +2307,18 @@ impl MergeWorld {
     world.env.remove("IMPROVE_SKILLS_DIR");
     world.env.remove("CHARLIEBOT_SESSION_CGROUP");
     std::fs::write(world.evidence.join("inflight-files.txt"), "").unwrap();
+    write_claim_dir(&world.claims_dir(), "");
     std::fs::write(world.evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     let revision = runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
     std::fs::write(world.evidence.join("kit-revision"), format!("{revision}\n")).unwrap();
     world.round_events = world.evidence.join("round-events.ndjson");
     std::fs::write(&world.round_events, "").unwrap();
     world
+  }
+
+  /// The claim directory of an outside-round merge: the list that merge-outside-round-fresh.sh builds at merge time.
+  fn claims_dir(&self) -> PathBuf {
+    self.sandbox.root().join("claims")
   }
 
   /// The skills directory that the evidence's kit revision names, as a round at that revision names it:
@@ -2314,7 +2336,8 @@ impl MergeWorld {
   /// `pr-merge` outside a round with `extra` environment: `--evidence-dir` names this world's evidence directory.
   fn merge_from_evidence_with_env(&self, args: &[&str], extra: &[(&str, &str)]) -> Run {
     let evidence = self.evidence.display().to_string();
-    let mut all = vec!["--evidence-dir", evidence.as_str()];
+    let claims = self.claims_dir().display().to_string();
+    let mut all = vec!["--claims-dir", claims.as_str(), "--evidence-dir", evidence.as_str()];
     all.extend_from_slice(args);
     self.merge_with_env(&all, extra)
   }
@@ -3101,9 +3124,9 @@ fn a_pr_merge_outside_a_round_passes_a_clean_change_on_its_evidence_directory_al
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_merge_outside_a_round_refuses_a_claimed_path_from_the_evidence_copy() {
+fn a_pr_merge_outside_a_round_refuses_a_claimed_path_from_the_claim_directory() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
-  write_claims_into(&world.evidence, &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
+  write_claims_into(&world.claims_dir(), &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
 
   let run = world.merge_from_evidence(&["5046"]);
 
@@ -3304,7 +3327,8 @@ fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_t
   world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
   let evidence = world.evidence.display().to_string();
-  let args = ["--evidence-dir", evidence.as_str(), "5046"];
+  let claims = world.claims_dir().display().to_string();
+  let args = ["--claims-dir", claims.as_str(), "--evidence-dir", evidence.as_str(), "5046"];
   // An outside-round call's bound is MERGE_TURN_WAIT_SECS, which the script passes to the queue verb as --bound.
   let mut bounded = FAST_QUEUE.to_vec();
   bounded.push(("MERGE_TURN_WAIT_SECS", "2"));
@@ -3465,7 +3489,8 @@ fn a_signalled_outside_round_pr_merge_removes_its_temp_directory() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   world.hold_turn("another writer");
   let evidence = world.evidence.display().to_string();
-  let args = ["--evidence-dir", evidence.as_str(), "5046"];
+  let claims = world.claims_dir().display().to_string();
+  let args = ["--claims-dir", claims.as_str(), "--evidence-dir", evidence.as_str(), "5046"];
 
   let (_, status) = terminate_waiting_merge(&world, world.merge_command(&args, &FAST_QUEUE));
 
@@ -3636,6 +3661,7 @@ impl RoundHost {
     std::fs::write(evidence.join("round-events.ndjson"), "").unwrap();
     std::fs::write(evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     std::fs::write(evidence.join("kit-revision"), format!("{kit_revision}\n")).unwrap();
+    write_claim_dir(&home.join("claims"), "");
     let record = evidence.join("review-events.ndjson");
     std::fs::write(&record, "").unwrap();
     RoundHost { sandbox, env, bin, evidence, record, calls, kit_revision }
@@ -3646,6 +3672,8 @@ impl RoundHost {
     let mut command = harness::command("bash", &self.env);
     command
       .arg(merge_outside_round())
+      .arg("--claims-dir")
+      .arg(self.sandbox.root().join("claims"))
       .arg("--evidence-dir")
       .arg(&self.evidence)
       .arg("--review-record")
@@ -3686,6 +3714,8 @@ fn a_merge_outside_a_round_runs_the_live_kit_in_the_round_environment_when_every
     "pr-merge".to_string(),
     "--evidence-dir".to_string(),
     host.evidence.display().to_string(),
+    "--claims-dir".to_string(),
+    host.sandbox.root().join("claims").display().to_string(),
     "--review-record".to_string(),
     host.record.display().to_string(),
     "5046".to_string(),
@@ -3766,7 +3796,13 @@ fn a_merge_outside_a_round_refuses_to_run_inside_a_round() {
   let mut env = host.env.clone();
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), host.evidence.display().to_string());
   let mut command = harness::command("bash", &env);
-  command.arg(merge_outside_round()).arg("--evidence-dir").arg(&host.evidence).arg("5046");
+  command
+    .arg(merge_outside_round())
+    .arg("--claims-dir")
+    .arg(host.sandbox.root().join("claims"))
+    .arg("--evidence-dir")
+    .arg(&host.evidence)
+    .arg("5046");
   let run = run_in(&mut command, host.sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("IMPROVE_LAUNCH_DIR"), "{}", run.describe());
@@ -4042,12 +4078,13 @@ fn a_merge_outside_a_round_resolves_a_relative_evidence_directory_and_names_one_
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   live_entry_host(&world);
   git_in(&world.env, world.sandbox.root(), &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
+  let claims = world.claims_dir().display().to_string();
   // The evidence directory is named relative to the clone the entry runs in, and resolves to that clone's evidence.
-  let run = run_merge_entry(&world, &["--evidence-dir", "evidence", "5046"]);
+  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", "evidence", "5046"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
   // A relative path that does not resolve is refused by name, and the refusal says that the path is relative.
-  let run = run_merge_entry(&world, &["--evidence-dir", "no-such-evidence", "5046"]);
+  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", "no-such-evidence", "5046"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"), "{}", run.describe());
 }
@@ -4078,7 +4115,7 @@ fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_
   world.env.insert("GH_HEAD_SHA".to_string(), head.clone());
   world.set_comments(&[verdict_comment(&head, CLEAN_REVIEW)]);
   world.set_readback("MERGED", &head);
-  write_claims_into(&world.evidence, &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
+  write_claims_into(&world.claims_dir(), &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
 
   // The claim check runs in a clone without the head: it names the missing object and reports no conflict.
   let run = world.merge_from_evidence(&["5046"]);
@@ -4089,7 +4126,8 @@ fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_
 
   // The entry fetches the pull request's head into the clone, and the same claim check then passes.
   let evidence = world.evidence.display().to_string();
-  let run = run_merge_entry(&world, &["--evidence-dir", &evidence, "5046"]);
+  let claims = world.claims_dir().display().to_string();
+  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", &evidence, "5046"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains("claim passed"), "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
@@ -5356,10 +5394,22 @@ fn a_pr_merge_from_a_directory_outside_any_clone_names_the_round_repository_in_i
     elsewhere.root().parent().expect("the scratch directory has a parent").display().to_string(),
   );
   let mut outside = harness::command("bash", &env);
-  outside.arg(github_post()).args(["pr-merge", "--evidence-dir"]).arg(&world.evidence).arg("5046");
+  outside
+    .arg(github_post())
+    .args(["pr-merge", "--claims-dir"])
+    .arg(world.claims_dir())
+    .args(["--evidence-dir"])
+    .arg(&world.evidence)
+    .arg("5046");
   let outside_run = run_in(&mut outside, elsewhere.root());
   let mut inside = harness::command("bash", &world.env);
-  inside.arg(github_post()).args(["pr-merge", "--evidence-dir"]).arg(&world.evidence).arg("5046");
+  inside
+    .arg(github_post())
+    .args(["pr-merge", "--claims-dir"])
+    .arg(world.claims_dir())
+    .args(["--evidence-dir"])
+    .arg(&world.evidence)
+    .arg("5046");
   let inside_run = run_in(&mut inside, world.sandbox.root());
 
   assert_eq!(outside_run.code, 2, "{}", outside_run.describe());

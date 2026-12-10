@@ -5,7 +5,7 @@
 # direction's switch from that list (round_merge_switch) and ships it in its payload as the file enable-round-merge,
 # which holds 1 or 0. The runner exports it to the round (round_merge_export), and github-post.sh pr-merge refuses a
 # merge inside the round while it is off (round_merge_refuse). Outside a round the switch does nothing:
-# merge-outside-round.sh is the merge path there.
+# merge-outside-round-fresh.sh is the merge path there.
 #
 # Sourced, not run: this file defines functions and runs nothing.
 
@@ -30,9 +30,10 @@ round_merge_export() {
   esac
 }
 
-# round_merge_refuse: exit 2 when a pr-merge inside a round finds the switch off, and name merge-outside-round.sh as the
-# merge path. An unset switch means 1; 0 and false turn it off; any other value refuses, so a bad value is named and
-# nothing is merged. Outside a round this returns at once. It runs before any call to GitHub.
+# round_merge_refuse: exit 2 when a pr-merge inside a round finds the switch off, and name
+# merge-outside-round-fresh.sh as the merge path. An unset switch means 1; 0 and false turn it off; any other value
+# refuses, so a bad value is named and nothing is merged. Outside a round this returns at once. It runs before any call
+# to GitHub.
 round_merge_refuse() {
   [[ -n ${IMPROVE_LAUNCH_DIR-} ]] || return 0
   case ${ENABLE_ROUND_MERGE-1} in
@@ -40,8 +41,8 @@ round_merge_refuse() {
     0 | false)
       printf '%s\n' \
         'Refused pr-merge inside a round: round merges are off for this direction (ENABLE_ROUND_MERGE is 0 or false).' \
-        'Merge the pull request outside a round with dev/improve/merge-outside-round.sh; nothing was merged and the' \
-        'pull request stays open.' >&2
+        'Merge the pull request outside a round with dev/improve/merge-outside-round-fresh.sh; nothing was merged and' \
+        'the pull request stays open.' >&2
       exit 2
       ;;
     *)

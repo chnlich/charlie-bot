@@ -7,6 +7,10 @@
 # SSH identity is readable, and with one it gives the call the clone's SSH push URL. The stub ssh answers `ssh -G`, and
 # the clone's GitHub origin is rewritten to a local bare repository, so the fetch and the live script stay local.
 #
+# The last cases run merge-outside-round-fresh.sh, which builds the claim list at merge time from a checkout and ships
+# it to the round host's merge-outside-round.sh: a claim that the launch list named and that a merged pull request has
+# dropped does not refuse the merge, a claim made after the launch does, and a failed build sends nothing.
+#
 #   dev/improve/round-merge.test.sh
 set -euo pipefail
 
@@ -95,8 +99,8 @@ run_pr_merge() {
 expect_refused_before_gh() {
   run_pr_merge "$1"
   (( got == 2 )) || fail_case "exit $got, want 2"
-  grep -qF 'dev/improve/merge-outside-round.sh' "$TMP_ROOT/stderr" \
-    || fail_case "the refusal does not name dev/improve/merge-outside-round.sh"
+  grep -qF 'dev/improve/merge-outside-round-fresh.sh' "$TMP_ROOT/stderr" \
+    || fail_case "the refusal does not name dev/improve/merge-outside-round-fresh.sh"
   if [[ -e $GH_LOG ]]; then
     fail_case "gh was called: $(<"$GH_LOG")"
   fi
@@ -170,12 +174,27 @@ grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refu
 
 case_name='merge-outside-round.sh keeps its own refusals with the switch off'
 got=0
-env -u ENABLE_ROUND_MERGE -u IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE=0 "$MERGE_OUTSIDE" --evidence-dir "$evidence" 5 \
+env -u ENABLE_ROUND_MERGE -u IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE=0 \
+  "$MERGE_OUTSIDE" --claims-dir "$TMP_ROOT/no-such-claims" --evidence-dir "$evidence" 5 \
   >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
 (( got == 2 )) || fail_case "exit $got, want 2"
 grep -qF 'round profile home is missing' "$TMP_ROOT/stderr" \
   || fail_case "the outside merge did not reach its own setup check"
 grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refused the outside merge"
+
+# claim_dir_from <dir> <list> <packs>: write the claim directory that merge-outside-round-fresh.sh sends for a list: the
+# list, its local-only packs, the repository fact and the record of the list's sha256.
+claim_dir_from() {
+  local dir=$1 list=$2 packs=$3 sha
+  mkdir -p -- "$dir/local-only"
+  cp -- "$list" "$dir/inflight-files.txt"
+  if compgen -G "$packs/*.pack" > /dev/null; then
+    cp -- "$packs"/*.pack "$dir/local-only/"
+  fi
+  printf 'github.com/chnlich/charlie-bot\n' >"$dir/repository"
+  sha=$(sha256sum -- "$dir/inflight-files.txt" | cut -d' ' -f1)
+  printf 'sha256 %s\nbuilt 2026-12-10T10:00:00Z\n' "$sha" >"$dir/inflight-files.record"
+}
 
 # outside_round_host <name>: build one round host under $TMP_ROOT/<name> for a merge of PR 5 outside a round. Its home
 # holds the round profile home, the live revision's tools and kit (a stub github-post.sh that records its arguments and
@@ -213,6 +232,7 @@ EOF
   : >"$root/evidence/round-events.ndjson"
   printf '%s\n' "$rev" >"$root/evidence/kit-revision"
   printf 'github.com/chnlich/charlie-bot\n' >"$root/evidence/repository"
+  claim_dir_from "$root/claims" "$root/evidence/inflight-files.txt" "$root/evidence/local-only"
 
   # The bare repository holds PR 5's head at refs/pull/5/head, which the clone's fetch reads.
   git init -q --bare "$root/origin.git"
@@ -253,7 +273,7 @@ run_outside_merge() {
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0="url.$root/origin.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/chnlich/charlie-bot
     unset ENABLE_ROUND_MERGE IMPROVE_LAUNCH_DIR
-    "$MERGE_OUTSIDE" --evidence-dir "$root/evidence" 5
+    "$MERGE_OUTSIDE" --claims-dir "$root/claims" --evidence-dir "$root/evidence" 5
   ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
 }
 
@@ -290,5 +310,292 @@ run_outside_merge local-origin
 (( got == 2 )) || fail_case "exit $got, want 2"
 grep -qF 'names no GitHub repository' "$TMP_ROOT/stderr" || fail_case "the refusal does not name the origin"
 [[ ! -e $TMP_ROOT/local-origin/gh.log ]] || fail_case "gh was called before the origin check"
+
+# The fresh-list cases run merge-outside-round-fresh.sh from a checkout of this host, and the round host's real
+# merge-outside-round.sh and github-post.sh, in one world under $TMP_ROOT/<name>. ssh is a stub that runs its remote
+# command on this machine with HOME set to the round host's home. gh is a stub that answers the merge's reads.
+# origin.git stands in for GitHub: main holds f.txt, and PR 5's head changes f.txt.
+DEV_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+MERGE_COMMIT=1234567890123456789012345678901234567890
+world=
+
+# test_commit <repo> <message>: commit every change under a fixed identity.
+test_commit() {
+  git -C "$1" add -A
+  git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m "$2"
+}
+
+# fresh_world <name>: build one world under $TMP_ROOT/<name> and set world to it. The round host's home holds the
+# profile home, the runner's live revision whose kit's dev/ is this worktree's dev/, the perf round's evidence
+# directory, and the direction clone of PR 5. This host's checkout holds the fresh entry and the two kit files it runs.
+fresh_world() {
+  local root=$TMP_ROOT/$1 home host runner rev ev
+  world=$root
+  home=$root/home
+  host=$root/host/charlie-bot
+  runner=$home/improve/runner
+  ev=$home/improve/perf/evidence/R1
+  mkdir -p -- "$root/bin" "$root/state" "$root/profile/sessions" "$root/host-home" "$host/dev/improve" \
+    "$home/bin" "$home/.ssh" "$home/improve/home" "$runner/bin" "$ev/local-only"
+  : >"$home/.ssh/id_ed25519"
+  printf 'improve-test-pattern-never-present\n' >"$home/improve/home/skills_leak_patterns.local.txt"
+  printf '## Evidence\nno screenshot needed.\n' >"$root/body"
+  printf 'f.txt\n' >"$root/pr-files"
+  : >"$root/merged-branches"
+
+  git init -q --bare -b main "$root/origin.git"
+  git init -q -b main "$host"
+  printf 'base\n' >"$host/f.txt"
+  cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/github-repo.sh" \
+    "$host/dev/improve/"
+  test_commit "$host" base
+  git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
+  git -C "$host" push -q "$root/origin.git" main
+  git -C "$host" switch -q -c pr5
+  printf 'pr\n' >"$host/f.txt"
+  test_commit "$host" pr
+  git -C "$host" push -q "$root/origin.git" HEAD:refs/pull/5/head
+  git -C "$host" switch -q main
+  git -C "$host" branch -q -D pr5
+  git clone -q -- "$root/origin.git" "$home/improve/perf/charlie-bot"
+  git -C "$home/improve/perf/charlie-bot" remote set-url origin https://github.com/chnlich/charlie-bot
+
+  git init -q "$runner/charlie-bot"
+  mkdir -p -- "$runner/charlie-bot/skills"
+  printf 'skill\n' >"$runner/charlie-bot/skills/readme.md"
+  test_commit "$runner/charlie-bot" kit
+  rev=$(git -C "$runner/charlie-bot" rev-parse HEAD)
+  printf '#!/bin/sh\nexit 0\n' >"$runner/bin/charliebot-$rev"
+  chmod 755 -- "$runner/bin/charliebot-$rev"
+  ln -s -- "charliebot-$rev" "$runner/bin/charliebot"
+  mkdir -p -- "$runner/bin/$rev/kit"
+  ln -s -- "../charliebot-$rev" "$runner/bin/$rev/charliebot"
+  ln -s -- "$DEV_DIR" "$runner/bin/$rev/kit/dev"
+  printf '%s\n' "$rev" >"$ev/kit-revision"
+  printf 'github.com/chnlich/charlie-bot\n' >"$ev/repository"
+  : >"$ev/round-events.ndjson"
+  : >"$ev/inflight-files.txt"
+
+  cat >"$root/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# The stub answers the reads and the merge of PR 5 and the merged pull requests of a branch. Any other call fails.
+printf '%s\n' "$*" >>"$GH_LOG"
+case "$*" in
+  'pr merge'*) : >"$GH_STATE/merged" ;;
+  *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
+  'pr list --repo '*'--state open'*) ;;
+  'pr list --repo '*'--state merged'*)
+    args="$*"
+    head=${args#*--head }
+    head=${head%% *}
+    line=$(awk -F '\t' -v h="$head" '$1 == h { print $2 "\t" $3 }' "$GH_MERGED")
+    [[ -n $line ]] || exit 0
+    if [[ $* == *mergedAt* ]]; then printf '%s\n' "$line"; else printf '%s\n' "${line%%$'\t'*}"; fi
+    ;;
+  *'pulls/'*'/files'*) cat -- "$GH_PR_FILES" ;;
+  *'--json isDraft'*) printf 'false\n' ;;
+  *'--json headRefOid'*) printf '%s\n' "$GH_HEAD" ;;
+  *'--json number --jq'*) printf '5\n' ;;
+  *'--json headRefName'*) printf '%s\n' "$GH_PR_BRANCH" ;;
+  *'--json body'*) cat -- "$GH_BODY" ;;
+  *'--json comments'*) printf 'Review verdict on %s\nCode review: no issues found.\n' "$GH_HEAD" ;;
+  *'--json number,state,headRefOid,mergeCommit'*)
+    if [[ -e $GH_STATE/merged ]]; then
+      printf '5\tMERGED\t%s\t%s\n' "$GH_HEAD" "$GH_MERGE_COMMIT"
+    else
+      printf '5\tOPEN\t%s\t\n' "$GH_HEAD"
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat >"$root/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+# The stub records each call. It answers `ssh -G <host>` with the identity line of a host whose key is readable, and
+# runs the call's last argument, the remote command, here with HOME set to the round host's home.
+printf '%s\n' "$*" >>"$SSH_LOG"
+if [[ $1 == -G ]]; then
+  printf 'identityfile ~/.ssh/id_ed25519\n'
+  exit 0
+fi
+HOME=$SSH_REMOTE_HOME exec bash -c "${@: -1}"
+EOF
+  chmod 755 -- "$root/bin/gh" "$root/bin/ssh"
+}
+
+# fresh_env <world>: the environment of a call in a world: this host's home and profile, the stubs, and the rewrite of
+# GitHub's URL to origin.git for every git call of either side.
+fresh_env() {
+  local root=$1
+  export HOME=$root/host-home PATH=$root/bin:$PATH
+  export CHARLIEBOT_HOME=$root/profile CHARLIEBOT_LAND_TURN=1 IMPROVE_REMOTE_HOST=round-host.test
+  export SSH_REMOTE_HOME=$root/home SSH_LOG=$root/ssh.log GH_LOG=$root/gh.log GH_STATE=$root/state
+  export GH_MERGED=$root/merged-branches GH_PR_FILES=$root/pr-files GH_BODY=$root/body GH_PR_BRANCH=charliebot/task-pr5
+  export GH_MERGE_COMMIT=$MERGE_COMMIT
+  GH_HEAD=$(git -C "$root/origin.git" rev-parse refs/pull/5/head)
+  export GH_HEAD
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$root/origin.git.insteadOf"
+  export GIT_CONFIG_VALUE_0=https://github.com/chnlich/charlie-bot
+  unset IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE
+}
+
+# launch_list <world>: write the perf round's launch list as a launch on this host builds it, with the local-only packs
+# beside the list in the round's evidence directory.
+launch_list() {
+  local ev=$1/home/improve/perf/evidence/R1
+  (
+    fresh_env "$1"
+    cd -- "$1/host/charlie-bot"
+    INFLIGHT_LOCAL_ONLY_DIR="$ev/local-only" ./dev/improve/inflight-files.sh "improve/perf/" >"$ev/inflight-files.txt"
+  ) 2>"$TMP_ROOT/stderr" || fail_case "the launch list could not be built: $(<"$TMP_ROOT/stderr")"
+}
+
+# claimant <world> <branch> <content> <date>: commit a change to f.txt on a new branch in a worktree of this host's
+# checkout. origin lacks the commit, so the in-flight list marks the branch's claim local-only.
+claimant() {
+  local root=$1 branch=$2 content=$3 when=$4 wt
+  wt=$root/worktrees/${branch//\//_}
+  mkdir -p -- "$root/worktrees"
+  git -C "$root/host/charlie-bot" worktree add -q -b "$branch" "$wt" main
+  printf '%s\n' "$content" >"$wt/f.txt"
+  GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when test_commit "$wt" "claim $branch"
+}
+
+# run_host_merge <world> <claims dir> [option...]: run the round host's merge-outside-round.sh for PR 5 in its direction
+# clone, as the remote side of the fresh entry runs it. The status goes to got, the streams to the test's files.
+run_host_merge() {
+  local root=$1 claims=$2 ev
+  shift 2
+  ev=$root/home/improve/perf/evidence/R1
+  got=0
+  rm -f -- "$root/gh.log"
+  (
+    fresh_env "$root"
+    export HOME=$root/home
+    cd -- "$root/home/improve/perf/charlie-bot"
+    "$root/home/improve/runner/bin/$(<"$ev/kit-revision")/kit/dev/improve/merge-outside-round.sh" \
+      --claims-dir "$claims" --evidence-dir "$ev" "$@" 5
+  ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+}
+
+# fresh_call <world> <entry argument...>: run the fresh entry from this host's checkout, as a line runs it.
+fresh_call() {
+  local root=$1
+  shift
+  got=0
+  rm -f -- "$root/gh.log" "$root/ssh.log"
+  (
+    fresh_env "$root"
+    cd -- "$root/host/charlie-bot"
+    ./dev/improve/merge-outside-round-fresh.sh "$@"
+  ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+}
+
+case_name='a claim of a merged branch that the launch list still names does not refuse the fresh merge'
+fresh_world reproduce
+ev=$world/home/improve/perf/evidence/R1
+claimant "$world" charliebot/task-1796867065-f5c6cc16 claim 2026-12-09T12:00:00Z
+launch_list "$world"
+grep -qF $'\tcharliebot/task-1796867065-f5c6cc16\tlocal-only\t' "$ev/inflight-files.txt" \
+  || fail_case "the launch list does not hold the local-only claim"
+launch_sha=$(sha256sum -- "$ev/inflight-files.txt" | cut -d' ' -f1)
+# PR 6498 of that branch merged at 10:00Z, after its commit of 09 December: the fresh list drops the claim.
+printf 'charliebot/task-1796867065-f5c6cc16\t6498\t2026-12-10T10:00:00Z\n' >"$world/merged-branches"
+
+# The launch list, as the claim directory, refuses the merge with exit 2: it still names the merged branch's claim.
+stale=$world/stale-claims
+claim_dir_from "$stale" "$ev/inflight-files.txt" "$ev/local-only"
+run_host_merge "$world" "$stale"
+(( got == 2 )) || fail_case "the launch list gave exit $got, want 2"
+grep -qF 'claimed by charliebot/task-1796867065-f5c6cc16' "$TMP_ROOT/stderr" \
+  || fail_case "the refusal does not name the claim"
+if [[ -e $world/gh.log ]] && grep -qF 'pr merge' "$world/gh.log"; then
+  fail_case "the stale launch list reached the merge"
+fi
+
+# The fresh merge: the entry builds the list now, the merged branch's claim is gone, and the merge proceeds.
+fresh_call "$world" --evidence-dir "$ev" 5
+(( got == 0 )) || fail_case "the fresh merge gave exit $got, want 0"
+grep -qF 'pr merge --squash 5' "$world/gh.log" || fail_case "the fresh merge sent no merge"
+grep -qF 'round-host.test' "$world/ssh.log" || fail_case "the fresh merge did not reach the round host"
+claim_dirs=("$world"/home/improve/outside-round/claims/*)
+(( ${#claim_dirs[@]} == 1 )) || fail_case "the round host holds ${#claim_dirs[@]} claim directories, want 1"
+claims=${claim_dirs[0]}
+recorded=$(sed -n 's/^sha256 //p' "$claims/inflight-files.record")
+[[ $recorded == "$(sha256sum -- "$claims/inflight-files.txt" | cut -d' ' -f1)" ]] \
+  || fail_case "the record does not name the shipped list"
+grep -qF "claim list checked: $claims/inflight-files.txt (sha256 $recorded" "$TMP_ROOT/stdout" \
+  || fail_case "the merge's output does not name the list it checked"
+if grep -qF 'charliebot/task-1796867065-f5c6cc16' "$claims/inflight-files.txt"; then
+  fail_case "the fresh list still holds the merged branch's claim"
+fi
+[[ $(sha256sum -- "$ev/inflight-files.txt" | cut -d' ' -f1) == "$launch_sha" ]] \
+  || fail_case "the launch list in the evidence directory was rewritten"
+
+case_name='a claim made after the launch refuses the fresh merge'
+fresh_world late
+ev=$world/home/improve/perf/evidence/R1
+launch_list "$world"
+[[ ! -s $ev/inflight-files.txt ]] || fail_case "the launch list names a claim before the claim was made"
+claimant "$world" charliebot/task-late late 2026-12-10T09:00:00Z
+fresh_call "$world" --evidence-dir "$ev" 5
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'claimed path f.txt, claimed by charliebot/task-late' "$TMP_ROOT/stderr" \
+  || fail_case "the refusal does not name the later claim"
+if [[ -e $world/gh.log ]] && grep -qF 'pr merge' "$world/gh.log"; then
+  fail_case "the refused merge reached gh's merge"
+fi
+
+case_name='a fresh list that cannot be built stops the merge and sends nothing'
+fresh_world unbuilt
+ev=$world/home/improve/perf/evidence/R1
+got=0
+(
+  fresh_env "$world"
+  unset CHARLIEBOT_HOME
+  cd -- "$world/host/charlie-bot"
+  ./dev/improve/merge-outside-round-fresh.sh --evidence-dir "$ev" 5
+) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 1 )) || fail_case "exit $got, want 1"
+grep -qF 'CHARLIEBOT_HOME is unset' "$TMP_ROOT/stderr" || fail_case "the builder's error is not named"
+grep -qF 'could not be built; nothing was merged' "$TMP_ROOT/stderr" || fail_case "the stop is not named"
+[[ ! -e $world/ssh.log ]] || fail_case "the call reached ssh"
+if [[ -e $world/gh.log ]] && grep -qF 'pr merge' "$world/gh.log"; then
+  fail_case "gh was asked to merge"
+fi
+
+case_name='the round host refuses a claim directory whose record names another list, and a merge without one'
+fresh_world mismatch
+ev=$world/home/improve/perf/evidence/R1
+claim_dir_from "$world/mismatched" "$ev/inflight-files.txt" "$ev/local-only"
+printf 'f.txt\tcharliebot/other\n' >>"$world/mismatched/inflight-files.txt"
+run_host_merge "$world" "$world/mismatched"
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'does not name the sha256 and build time' "$TMP_ROOT/stderr" || fail_case "the mismatch is not named"
+[[ ! -e $world/gh.log ]] || fail_case "gh was called for a mismatched list"
+got=0
+(
+  fresh_env "$world"
+  export HOME=$world/home
+  cd -- "$world/home/improve/perf/charlie-bot"
+  "$world/home/improve/runner/bin/$(<"$ev/kit-revision")/kit/dev/improve/merge-outside-round.sh" \
+    --evidence-dir "$ev" 5
+) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 2 )) || fail_case "a merge without --claims-dir gave exit $got, want 2"
+grep -qF 'usage: merge-outside-round.sh --claims-dir' "$TMP_ROOT/stderr" \
+  || fail_case "the usage does not name --claims-dir"
+[[ ! -e $world/gh.log ]] || fail_case "gh was called without a claim directory"
+
+case_name='pr-merge names its flags in one line when it refuses an unknown flag'
+got=0
+(
+  unset ENABLE_ROUND_MERGE
+  export IMPROVE_LAUNCH_DIR=$round IMPROVE_SKILLS_DIR=$TMP_ROOT/skills
+  cd -- "$ROUND_CLONE"
+  exec "$POST" pr-merge --bogus 5
+) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qxF 'Refused --bogus: pr-merge takes --evidence-dir, --claims-dir, --review-record, --repo and one PR selector.' \
+  "$TMP_ROOT/stderr" || fail_case "the refusal of an unknown flag is not named"
 
 printf 'round-merge tests passed\n'

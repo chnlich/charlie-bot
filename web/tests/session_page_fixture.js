@@ -8,14 +8,13 @@
 // The fixture serves two session modes. A bound session is SESSION_ID, and the page's task list holds one prompt task
 // bound to it, whose prompt carries four fenced code blocks. An unbound session is the same page with an empty task list.
 //
-// CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
+// The browser launch is lib/browser_driver.js; CHARLIEBOT_TEST_CHROME_BIN names its Chrome binary.
 // ---------------------------------------------------------------------------
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 
-const {readPackageStatic} = require('./read_static');
+const {readPackageStatic} = require('./lib/static_sources');
 const {MARKED_URL, fetchUrl} = require('./marked_renderer_harness');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -221,39 +220,6 @@ async function startFixtureServer({usage = {providers: {}}, bound = false} = {})
   });
 }
 
-async function launchChrome(profileDir) {
-  const binary = process.env.CHARLIEBOT_TEST_CHROME_BIN;
-  if (!binary) throw new Error('CHARLIEBOT_TEST_CHROME_BIN must name a headless Chrome binary');
-  if (!fs.existsSync(binary)) throw new Error(`CHARLIEBOT_TEST_CHROME_BIN names a missing file: ${binary}`);
-  const {CdpConnection} = await import('../../dev/poor-network/chrome.mjs');
-  const child = spawn(binary, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-pipe',
-    '--window-size=1280,900',
-    'about:blank',
-  ], {detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const exited = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`Chrome exited (${code ?? signal}) before it answered`)));
-  });
-  const cdp = new CdpConnection(child.stdio[3], child.stdio[4]);
-  await Promise.race([cdp.send('Browser.getVersion'), exited]);
-  return {child, cdp};
-}
-
-function stopChrome({child, cdp}) {
-  cdp.close();
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch (err) {
-    if (err.code !== 'ESRCH') throw err;
-  }
-}
-
 // A page at one viewport, loaded at `url`. The metrics are set before the navigation, so the page lays out at them.
 // A touch page takes touch input and the phone viewport, as the screenshot check's touch sizes do.
 async function openPage(cdp, url, {width, height, touch = false}) {
@@ -283,8 +249,6 @@ module.exports = {
   renderJinja,
   sessionPageHtml,
   startFixtureServer,
-  launchChrome,
-  stopChrome,
   openPage,
   until,
 };

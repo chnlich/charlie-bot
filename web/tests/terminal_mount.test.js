@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readPackageStatic } = require('./read_static');
+const { readPackageStatic } = require('./lib/static_sources');
 
 const TERMINAL_MOUNT_JS = readPackageStatic('features', 'terminal', 'terminal_mount.js');
 const PACKAGE_SCRIPTS_HTML =

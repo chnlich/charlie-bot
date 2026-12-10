@@ -2,8 +2,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { createFakeWebSocketClass } = require('./fake_websocket');
-const { readStatic } = require('./read_static');
+const { createFakeWebSocketClass } = require('./lib/browser_apis');
+const { loadScripts } = require('./lib/static_sources');
 const { bootstrapPayload, buildSidebarFilterElements, buildSwitchFlowHarness, makeSessionMeta, makeSidebarRow,
   sessionColumns } = require('./session_context_stub');
 
@@ -132,10 +132,9 @@ function buildOpenSocketPage({unread}) {
     },
   });
   const {context} = h;
-  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+  loadScripts(context, ['release-notice.js']);
   context.warmReleaseShell = () => Promise.resolve({stored: true});
-  vm.runInContext(readStatic('websocket.js'), context, {filename: 'websocket.js'});
-  vm.runInContext(readStatic('websocket-handlers.js'), context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['websocket.js', 'websocket-handlers.js']);
 
   function row(id) {
     return makeSessionMeta(id, {group: 'Work', has_unread: server.flags.get(id)});

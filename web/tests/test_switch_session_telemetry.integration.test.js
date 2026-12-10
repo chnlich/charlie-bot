@@ -4,8 +4,9 @@ const vm = require('node:vm');
 
 const {answerArchiveConfirmations, baseSessionContext, bootstrapPayload, createChatSidebarContext,
   installSessionDocumentLookups, makeSidebarRow, stubPageTimers} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
-const {readPackageStatic, readStatic} = require('./read_static');
+const {createElement, NoopObserver} = require('./lib/dom_vm');
+const {readPackageStatic, loadScripts} = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
 const NO_STORED_COPY = {get: () => null};
@@ -45,10 +46,7 @@ function loadSwitchTelemetry(context) {
   context.PerformanceObserver = undefined;
   // The package's newest-message watch observes the DOM for each rendered first screen. These switches render no
   // DOM mutations the harness reports, so the observer only has to exist.
-  context.MutationObserver = class {
-    observe() {}
-    disconnect() {}
-  };
+  context.MutationObserver = NoopObserver;
   vm.runInContext(readPackageStatic('features', 'diag', 'client-events.js'), context, {filename: 'client-events.js'});
   return resourceEntries;
 }
@@ -173,10 +171,10 @@ function buildSwitchHarness() {
     signals.push({url, signal: opts.signal || null});
     sequence.push('fetch:' + (match ? match[1] : url));
     if (!match || refuseBootstrap.has(match[1])) {
-      return {ok: false, status: 403, json: async () => ({})};
+      return jsonResponse({}, 403);
     }
     if (failBootstrap.has(match[1]) || failBootstrapOnce.delete(match[1])) {
-      return {ok: false, status: 500, json: async () => ({})};
+      return jsonResponse({}, 500);
     }
     const entry = {sessionId: match[1]};
     entry.done = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
@@ -207,8 +205,7 @@ function buildSwitchHarness() {
   // config.js and file-upload.js ride the page ahead of the module list's
   // runtime calls. The real saveDraftNow and showToast replace the base stubs,
   // and the upload gate answers the send path.
-  vm.runInContext(readStatic('config.js'), context, {filename: 'config.js'});
-  vm.runInContext(readStatic('file-upload.js'), context, {filename: 'file-upload.js'});
+  loadScripts(context, ['config.js', 'file-upload.js']);
   const resourceEntries = loadSwitchTelemetry(context);
   // The optimistic bubble's one observable: appendMessage records the bubble
   // it renders, so a test asserts which view the bubble was appended against

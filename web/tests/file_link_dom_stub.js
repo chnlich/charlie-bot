@@ -11,14 +11,12 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const { readStatic, readPackageStatic, runIconModule } = require('./read_static');
+const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
 
-const { escapeHtml } = require('./escape_html_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
 
-const { SESSIONS_ROOT, SESSION_ID, SESSION_DIR } = require('./sessions_root_stub');
+const { SESSIONS_ROOT, SESSION_ID, SESSION_DIR } = require('./lib/sandbox_globals');
 
-const NAMESPACE_JS = readStatic('chat/namespace.js');
-const FILE_LINKS_JS = readStatic('chat/file-links.js');
 const ARTIFACT_CARDS_JS = readPackageStatic('features', 'artifacts', 'artifact-cards.js');
 
 const PAGE_URL = 'https://charliebot.example/';
@@ -285,8 +283,7 @@ function loadArtifactsScript(opts) {
   context.Chat = {registerMessagePostProcessor: () => {}, activeTurnEngineFor: () => null};
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'chat/namespace.js'});
-  vm.runInContext(FILE_LINKS_JS, context, {filename: 'chat/file-links.js'});
+  loadScripts(context, ['chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(ARTIFACT_CARDS_JS, context, {filename: 'artifact-cards.js'});
   return {context, requests};
 }

@@ -21,8 +21,8 @@ const {
   makeSessionMeta,
   sessionColumns,
 } = require('./session_context_stub');
-const { createElement } = require('./dom_element_stub');
-const { readPackageStatic } = require('./read_static');
+const { createElement } = require('./lib/dom_vm');
+const { readPackageStatic } = require('./lib/static_sources');
 
 // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
 const NO_STORED_COPY = {get: () => null};

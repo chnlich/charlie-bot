@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {iconTable, readPackageStatic, runIconModule} = require('./read_static');
+const {iconTable, readPackageStatic, runIconModule} = require('./lib/static_sources');
+const {createElement} = require('./lib/dom_vm');
 
 // A row's check mark: the done icon's Lucide shapes, read from the icon table the page loads.
 const CHECK_SHAPES = iconTable().done.shapes;
@@ -30,40 +31,9 @@ const BACKENDS = [
   {id: 'muse', label: 'Muse Voice Transcribe', livePartials: true, unavailableReason: 'needs meta.model_api_key'},
 ];
 
+// The menu's element: the shared element, with a setAttribute that writes the dataset and a zero rect.
 function makeEl() {
-  const kids = [];
-  const classes = new Set();
-  const el = {
-    id: '', textContent: '', innerHTML: '', title: '', type: '', disabled: false, style: {}, dataset: {},
-    classList: {
-      contains: (name) => classes.has(name),
-      add: (...names) => names.forEach((n) => classes.add(n)),
-      remove: (...names) => names.forEach((n) => classes.delete(n)),
-      toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)),
-    },
-  };
-  // className and classList agree, as they do on a real element.
-  Object.defineProperty(el, 'className', {
-    get: () => Array.from(classes).join(' '),
-    set: (value) => {
-      classes.clear();
-      value.split(/\s+/).filter(Boolean).forEach((name) => classes.add(name));
-    },
-  });
-  el.children = kids;
-  el.appendChild = (child) => {
-    kids.push(child);
-    child.parentElement = el;
-    return child;
-  };
-  el.contains = (target) => target === el || kids.some((child) =>
-    child === target || (typeof child.contains === 'function' && child.contains(target)));
-  el.remove = () => {
-    if (!el.parentElement) return;
-    const index = el.parentElement.children.indexOf(el);
-    if (index >= 0) el.parentElement.children.splice(index, 1);
-    el.parentElement = null;
-  };
+  const el = createElement();
   el.setAttribute = (name, value) => {
     el.dataset[name] = value;
   };
@@ -100,7 +70,7 @@ function buildHarness({stored = null, defaultBackend = 'batch', backends = BACKE
   const caret = makeEl();
   caret.id = 'voice-backend-btn';
   const micGroup = makeEl(); // the template's mic + caret wrapper; the menu anchors here
-  caret.parentElement = micGroup;
+  caret.parentNode = micGroup;
   elements.set('voice-btn', voiceBtn);
   elements.set('voice-backend-btn', caret);
   const overflow = makeEl(); // the composer's ⋯ menu; the entry joins it at load

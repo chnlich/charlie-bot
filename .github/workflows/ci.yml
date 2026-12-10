@@ -45,8 +45,9 @@ jobs:
         working-directory: web
         run: npm install --no-audit --no-fund
 
-      # The suites that read inline scripts through read_static run on the minified text the server serves. The
-      # table's crate builds with the pinned toolchain, as the release job does, and its binary prints that text.
+      # The suites that read inline scripts through readStatic (web/tests/lib/static_sources.js) run on the minified
+      # text the server serves. The table's crate builds with the pinned toolchain, as the release job does, and its
+      # binary prints that text.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
 

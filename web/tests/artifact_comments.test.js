@@ -1,17 +1,14 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { readPackageStatic } = require('./read_static');
-
 const {dockOf, stackOf, findChildByClass, makeElement, clickElement, addBlockComment, flushPromises} =
   require('./artifact_comments_dom_stub');
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
+const {createStorage} = require('./lib/dom_vm');
 const {HEADING_11_12, REC_TEXT, Q1_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
 const {mulberry32} = require('./mulberry32');
-
-// Source of the script under test, for the assertions that pin constants in it.
-const ARTIFACT_COMMENTS_JS = readPackageStatic('features', 'artifacts', 'artifact-comments.js');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const SESSION_270_PLAN_PATH =
   '/absolute_filepath/data/home/user/.charliebot/sessions/session-270/artifacts/plan.html';
@@ -58,25 +55,16 @@ function sessionFetchStub(calls, sessionId, sessionName) {
   return async (url, options = {}) => {
     calls.push({url, method: options.method || 'GET'});
     if (url === '/api/sessions/' + sessionId) {
-      return {ok: true, status: 200, async json() { return {name: sessionName}; }};
+      return jsonResponse({name: sessionName});
     }
     if (url === '/api/chat/' + sessionId + '/message') {
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     }
     throw new Error('Unexpected fetch: ' + url);
   };
 }
 
-const FETCH_OK = async () => ({ok: true, status: 200, json: async () => ({name: 'S'})});
-
-function makeSessionStorage() {
-  const data = {};
-  return {
-    getItem(key) { return key in data ? data[key] : null; },
-    setItem(key, value) { data[key] = String(value); },
-    removeItem(key) { delete data[key]; },
-  };
-}
+const FETCH_OK = async () => (jsonResponse({name: 'S'}));
 
 function seedDraft(pathname, entries) {
   const artifactPath = decodeURIComponent(String(pathname || '').replace(/%2F/gi, '/'));
@@ -87,7 +75,7 @@ function seedDraft(pathname, entries) {
     context: String(e.context == null ? '' : e.context),
     comment: String(e.comment == null ? '' : e.comment),
   })));
-  const storage = makeSessionStorage();
+  const storage = createStorage();
   storage.setItem(key, data);
   return storage;
 }
@@ -172,10 +160,10 @@ test('hash session name 404 falls back to the injected server session id', async
         return {ok: false, status: 404};
       }
       if (url === '/api/sessions/server-session') {
-        return {ok: true, status: 200, async json() { return {name: 'Server Session'}; }};
+        return jsonResponse({name: 'Server Session'});
       }
       if (url === '/api/chat/server-session/message') {
-        return {ok: true, status: 202, async json() { return {}; }};
+        return jsonResponse({}, 202);
       }
       throw new Error('Unexpected fetch: ' + url);
     },
@@ -365,7 +353,6 @@ test('findBlock still returns pre and li blocks that own text', () => {
   assert.equal(findBlock(pre), pre);
   assert.equal(findBlock(li), li);
 });
-
 
 test('resolveEntryDraft returns default comment lines when no draft override', () => {
   const {window} = loadArtifactCommentsScript(
@@ -1333,10 +1320,10 @@ function capturePostFetch(calls, sessionId) {
   return async (url, options = {}) => {
     calls.push({url, method: options.method || 'GET', body: options.body});
     if (url === '/api/sessions/' + sessionId) {
-      return {ok: true, status: 200, async json() { return {name: 'S'}; }};
+      return jsonResponse({name: 'S'});
     }
     if (url === '/api/chat/' + sessionId + '/message') {
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     }
     throw new Error('Unexpected fetch: ' + url);
   };
@@ -1551,8 +1538,6 @@ test('a whole-section comment does not gain before when its quote repeats on row
 
 // ---- Option picks on a plan page ----
 const PICK_PAGE_PATH = '/absolute_filepath/data/home/user/.charliebot/sessions/owner/artifacts/plan_picks.html';
-const TICK = '▸';
-const RETURN = '↳';
 
 function makeOption(text, demo = null) {
   const li = makeElement();
@@ -1611,7 +1596,7 @@ function pickFetchStub(calls, status = 202) {
   return async (url, options = {}) => {
     calls.push({url, method: options.method || 'GET', body: JSON.parse(options.body || 'null')});
     if (status !== 202) return {ok: false, status};
-    return {ok: true, status: 202, async json() { return {}; }};
+    return jsonResponse({}, 202);
   };
 }
 
@@ -1690,7 +1675,6 @@ test('a question inside a closed details or a demo is not a pick, all six genres
     assert.equal(findChildByClass(otherTray, '__cbc-tray-picks').style.display, 'none',
       'a page outside the six genres shows no pick row in the tray');
   });
-
 
 // ---- The one tray: picks and comments share its list, its count, its Send and its one message ----
 
@@ -1836,7 +1820,7 @@ test('Rest as recommended picks only the questions that have no pick yet', () =>
 });
 
 test('a pick and a comment stay pending across a reload, each on its own question', () => {
-  const storage = makeSessionStorage();
+  const storage = createStorage();
   const block = makeBlock('A paragraph.');
   const first = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
     hash: '#cbsession=viewer',
@@ -1865,10 +1849,10 @@ test('a 503 holds the tray on Sending through the retry, then the entries leave 
     const clock = manualTimers();
     let posts = 0;
     const fetch = async (url) => {
-      if (!url.endsWith('/message')) return {ok: true, status: 200, async json() { return {name: ''}; }};
+      if (!url.endsWith('/message')) return jsonResponse({name: ''});
       posts += 1;
       if (posts === 1) return {ok: false, status: 503};
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     };
     const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
       hash: '#cbsession=viewer',
@@ -1893,7 +1877,7 @@ test('a 503 holds the tray on Sending through the retry, then the entries leave 
 
 test('a 4xx shows the error, keeps the entries pending, and lets Send run again', async () => {
   const fetch = async (url) => {
-    if (!url.endsWith('/message')) return {ok: true, status: 200, async json() { return {name: ''}; }};
+    if (!url.endsWith('/message')) return jsonResponse({name: ''});
     return {ok: false, status: 403};
   };
   const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
@@ -1913,7 +1897,7 @@ test('a 500 shows the error at once, posts once, and lets Send run again', async
   const clock = manualTimers();
   let posts = 0;
   const fetch = async (url) => {
-    if (!url.endsWith('/message')) return {ok: true, status: 200, async json() { return {name: ''}; }};
+    if (!url.endsWith('/message')) return jsonResponse({name: ''});
     posts += 1;
     return {ok: false, status: 500};
   };
@@ -1998,7 +1982,7 @@ test('the not-a-question pick toggles, stays mutually exclusive with option pick
   async () => {
     const calls = [];
     const clock = manualTimers();
-    const storage = makeSessionStorage();
+    const storage = createStorage();
     const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
       hash: '#cbsession=viewer',
       bodyChildren: [pickForkOne()],
@@ -2063,7 +2047,7 @@ test('a send to an archived primary session posts to it and the tray reports the
           },
         };
       }
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     };
     const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
       bodyChildren: [pickForkOne()],

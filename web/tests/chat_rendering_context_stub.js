@@ -9,14 +9,9 @@
 // (tailwind_class_coverage.test.js).
 const vm = require('node:vm');
 
-const { createEscapingElement } = require('./dom_element_stub');
-const { FakeElement } = require('./fake_dom');
-const { readStatic, runIconModule, FOR_YOU_RULE } = require('./read_static');
-
-const UTILS_JS = readStatic('utils.js');
-const NAMESPACE_JS = readStatic('chat/namespace.js');
-const SHARED_JS = readStatic('chat/shared.js');
-const RENDERING_JS = readStatic('chat/rendering.js');
+const { createEscapingElement } = require('./lib/dom_vm');
+const { FakeElement } = require('./lib/dom_vm');
+const { readStatic, runIconModule, FOR_YOU_RULE, loadScripts, createVmContext } = require('./lib/static_sources');
 
 // markdown-renderer.js's real wc2chIsWide: the renderer registers with marked
 // at load and reads nothing else there. A scratch context with a stub marked
@@ -25,26 +20,25 @@ function loadRealWc2chIsWide() {
   const scratch = {
     marked: {Renderer: function() { return {}; }, use() {}, parse: (s) => String(s || '')},
   };
-  vm.createContext(scratch);
-  vm.runInContext(readStatic('markdown-renderer.js'), scratch, {filename: 'markdown-renderer.js'});
+  createVmContext(scratch, ['markdown-renderer.js']);
   return scratch.wc2chIsWide;
 }
 const REAL_WC2CH_IS_WIDE = loadRealWc2chIsWide();
 
 function loadChatRenderingModules(context) {
   // The page loads utils.js ahead of every chat module, and the chat's time label is utils.js formatTimeLabel.
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   runIconModule(context);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'chat/namespace.js'});
+  loadScripts(context, ['chat/namespace.js']);
   context.FOR_YOU_RULE = FOR_YOU_RULE;
-  vm.runInContext(SHARED_JS, context, {filename: 'chat/shared.js'});
+  loadScripts(context, ['chat/shared.js']);
   if (context.getDisplayedSessionPlatform === undefined) context.getDisplayedSessionPlatform = () => null;
   // The page loads markdown-renderer.js ahead of rendering.js; a context that
   // loaded its own renderer keeps that copy.
   if (context.wc2chIsWide === undefined) context.wc2chIsWide = REAL_WC2CH_IS_WIDE;
   context.Chat.renderRoundRatingButtons = () => '';
   context.Chat.markFileLinks = () => {};
-  vm.runInContext(RENDERING_JS, context, {filename: 'chat/rendering.js'});
+  loadScripts(context, ['chat/rendering.js']);
 }
 
 // The harnesses that assert rendered markup share this context: createElement

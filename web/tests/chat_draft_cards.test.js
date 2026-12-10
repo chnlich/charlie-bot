@@ -12,7 +12,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const {loadChatRendering} = require('./chat_rendering_context_stub');
-const {readPackageStatic} = require('./read_static');
+const {readPackageStatic} = require('./lib/static_sources');
 
 const LOADER = path.join(__dirname, '..', 'templates', 'drafts', 'draft-cards.js');
 

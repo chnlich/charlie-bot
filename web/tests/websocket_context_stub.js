@@ -12,14 +12,8 @@
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
 
-const { createFakeWebSocketClass } = require('./fake_websocket');
-const { readStatic } = require('./read_static');
-
-const PAGE_TIMERS_JS = readStatic('page-timers.js');
-const RELOAD_STATE_JS = readStatic('reload-state.js');
-const WEBSOCKET_JS = readStatic('websocket.js');
-const STREAM_DRAFT_JS = readStatic('stream-draft.js');
-const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
+const { createFakeWebSocketClass } = require('./lib/browser_apis');
+const { loadScripts } = require('./lib/static_sources');
 
 // websocket.js's connect deadline, one timer per connect attempt. Harnesses that record timers leave it out.
 const CONNECT_DEADLINE_MS = 4000;
@@ -94,12 +88,10 @@ function loadWebsocketContext(extraContext) {
 function loadWebsocketModules(context) {
   prepareWebsocketGlobals(context);
   if (typeof context.recordPageLoadCause !== 'function') {
-    vm.runInContext(RELOAD_STATE_JS, context, {filename: 'reload-state.js'});
+    loadScripts(context, ['reload-state.js']);
   }
   loadPageTimersOnce(context);
-  vm.runInContext(STREAM_DRAFT_JS, context, {filename: 'stream-draft.js'});
-  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
-  vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['stream-draft.js', 'websocket.js', 'websocket-handlers.js']);
 }
 
 // The page events websocket.js announces (socket closes, opens, replays and
@@ -118,7 +110,7 @@ function prepareWebsocketGlobals(context) {
 function loadPageTimersOnce(context) {
   if (context.document && !context.document.addEventListener) context.document.addEventListener = () => {};
   if (typeof context.deferWhileHidden !== 'function') {
-    vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
+    loadScripts(context, ['page-timers.js']);
   }
 }
 

@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
 
 // The menu root is the only element row-menu.js measures.
 const MENU_RECT = {top: 0, bottom: 80, left: 0, right: 120, width: 120, height: 80};
@@ -76,8 +76,7 @@ function buildContext({innerWidth = 640, innerHeight = 800} = {}) {
   context.globalThis = context;
   vm.createContext(context);
   // namespace.js first, as on the page: it supplies Sidebar.wire.
-  vm.runInContext(readStatic('sidebar/namespace.js'), context, {filename: 'namespace.js'});
-  vm.runInContext(readStatic('sidebar/row-menu.js'), context, {filename: 'row-menu.js'});
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/row-menu.js']);
   return {context, doc, body, sessionList, win};
 }
 

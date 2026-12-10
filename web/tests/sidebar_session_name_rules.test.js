@@ -15,13 +15,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic} = require('./read_static');
-const {escapeHtml, escapeHtmlText} = require('./escape_html_stub');
-
-const UTILS_JS = readStatic('utils.js');
-const NAMESPACE_JS = readStatic('sidebar/namespace.js');
-const GROUPS_JS = readStatic('sidebar/groups.js');
-const STATUS_JS = readStatic('sidebar/status.js');
+const {loadScripts, createVmContext} = require('./lib/static_sources');
+const {escapeHtml, escapeHtmlText} = require('./lib/sandbox_globals');
 
 function loadNameContext() {
   const context = {
@@ -50,11 +45,9 @@ function loadNameContext() {
   // utils.js first, as the page loads it ahead of every sidebar module: groups.js reads expandSessionColumns and
   // sessionUpdatedMs from it. Its real time forms replace the stub above, so it lands back after its load.
   const stubs = {relativeTime: context.relativeTime};
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   Object.assign(context, stubs);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
-  vm.runInContext(STATUS_JS, context, {filename: 'status.js'});
-  vm.runInContext(GROUPS_JS, context, {filename: 'groups.js'});
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/status.js', 'sidebar/groups.js']);
   return context;
 }
 
@@ -163,8 +156,7 @@ test('the chat header paints the session name and thread platform badge', () => 
       })[id] || null,
     },
   };
-  vm.createContext(context);
-  vm.runInContext(readStatic('chat/displayed-session.js'), context, {filename: 'chat/displayed-session.js'});
+  createVmContext(context, ['chat/displayed-session.js']);
 
   const longName = `${'A long session name, '.repeat(7)}${'x'.repeat(40)}`;
   context.refreshDisplayedSessionName('s1', longName);

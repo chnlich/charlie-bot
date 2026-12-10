@@ -6,7 +6,9 @@ const {dockOf, stackOf, findChildByClass, makeElement, clickElement, addBlockCom
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
 const {HEADING_11_12, REC_TEXT, Q1_TEXT, Q2_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
-const {SESSIONS_ROOT} = require('./sessions_root_stub');
+const {SESSIONS_ROOT} = require('./lib/sandbox_globals');
+const {createStorage} = require('./lib/dom_vm');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const ARTIFACT_PATH = '/absolute_filepath' + SESSIONS_ROOT + '/sess-draft/artifacts/plan.html';
 const DRAFT_KEY = 'cbc-draft:' + ARTIFACT_PATH;
@@ -18,28 +20,12 @@ function jsonEqual(actual, expected) {
   assert.equal(JSON.stringify(actual), JSON.stringify(expected));
 }
 
-function makeStorage() {
-  const store = new Map();
-  return {
-    store,
-    getItem(key) {
-      return store.has(key) ? store.get(key) : null;
-    },
-    setItem(key, value) {
-      store.set(key, String(value));
-    },
-    removeItem(key) {
-      store.delete(key);
-    },
-  };
-}
-
 function silentConsole() {
   return {warn() {}, error() {}, log() {}};
 }
 
 function loadScript(opts = {}) {
-  const storage = opts.storage || makeStorage();
+  const storage = opts.storage || createStorage();
   const {context, window, body, listeners} = loadArtifactCommentsContext({
     pathname: opts.pathname || ARTIFACT_PATH,
     hash: opts.hash,
@@ -168,8 +154,8 @@ test('save/load/clear round-trip: empty -> save -> restore (el:null) -> clear', 
   ];
   window.__cbcSaveDraft(entries, ARTIFACT_PATH);
 
-  assert.equal(storage.store.has(DRAFT_KEY), true, 'save writes the keyed entry');
-  const raw = storage.store.get(DRAFT_KEY);
+  assert.equal(storage.items.has(DRAFT_KEY), true, 'save writes the keyed entry');
+  const raw = storage.items.get(DRAFT_KEY);
   assert.equal(JSON.parse(raw)[0].el, undefined, 'el stripped before storage');
 
   const restored = window.__cbcLoadDraft(ARTIFACT_PATH);
@@ -182,7 +168,7 @@ test('save/load/clear round-trip: empty -> save -> restore (el:null) -> clear', 
   assert.equal(restored[1].kind, 'improve');
 
   window.__cbcClearDraft(ARTIFACT_PATH);
-  assert.equal(storage.store.has(DRAFT_KEY), false, 'clear removes the key');
+  assert.equal(storage.items.has(DRAFT_KEY), false, 'clear removes the key');
   jsonEqual(window.__cbcLoadDraft(ARTIFACT_PATH), [], 'empty after clear');
 });
 
@@ -209,10 +195,10 @@ test('restored el:null entries do not break buildBatchMessage output format', ()
 function sessionFetch(ok) {
   return async (url) => {
     if (url === '/api/sessions/sess-draft') {
-      return {ok: true, status: 200, async json() { return {name: 'Draft Session'}; }};
+      return jsonResponse({name: 'Draft Session'});
     }
     if (url === '/api/chat/sess-draft/message') {
-      return ok ? {ok: true, status: 202, async json() { return {}; }} : {ok: false, status: 400};
+      return ok ? jsonResponse({}, 202) : {ok: false, status: 400};
     }
     throw new Error('unexpected fetch: ' + url);
   };
@@ -223,7 +209,7 @@ async function addShortcutAndSend(fetch, storage) {
   const shortcuts = findChildByClass(stackOf(res.body), '__cbc-shortcuts');
   const shortcutBtn = findChildByClass(shortcuts, '__cbc-shortcut');
   clickElement(shortcutBtn);
-  assert.equal(res.storage.store.has(DRAFT_KEY), true, 'add persisted the draft');
+  assert.equal(res.storage.items.has(DRAFT_KEY), true, 'add persisted the draft');
 
   const tray = findChildByClass(stackOf(res.body), '__cbc-tray');
   const actions = findChildByClass(tray, '__cbc-tray-actions');
@@ -234,13 +220,13 @@ async function addShortcutAndSend(fetch, storage) {
 }
 
 test('successful send clears the draft', async () => {
-  const res = await addShortcutAndSend(sessionFetch(true), makeStorage());
-  assert.equal(res.storage.store.has(DRAFT_KEY), false, 'successful send clears the draft');
+  const res = await addShortcutAndSend(sessionFetch(true), createStorage());
+  assert.equal(res.storage.items.has(DRAFT_KEY), false, 'successful send clears the draft');
 });
 
 test('failed send keeps the draft', async () => {
-  const res = await addShortcutAndSend(sessionFetch(false), makeStorage());
-  assert.equal(res.storage.store.has(DRAFT_KEY), true, 'failed send keeps the draft');
+  const res = await addShortcutAndSend(sessionFetch(false), createStorage());
+  assert.equal(res.storage.items.has(DRAFT_KEY), true, 'failed send keeps the draft');
 });
 
 // ---------------------------------------------------------------------------
@@ -290,7 +276,7 @@ test('script loads with no sessionStorage global at all (try/catch guards access
 // ---------------------------------------------------------------------------
 
 test('tray restores pending draft on init with el null', () => {
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(
     DRAFT_KEY,
     JSON.stringify([
@@ -302,7 +288,7 @@ test('tray restores pending draft on init with el null', () => {
     storage,
     fetch: async (url) => {
       if (url === '/api/sessions/sess-draft') {
-        return {ok: true, status: 200, async json() { return {name: 'Draft Session'}; }};
+        return jsonResponse({name: 'Draft Session'});
       }
       throw new Error('unexpected fetch: ' + url);
     },
@@ -347,7 +333,7 @@ test('draft round-trip preserves every shortcut kind and coerces unknown kinds t
 });
 
 test('send puts shortcut entries ahead of block comments and keeps their order', async () => {
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(
     DRAFT_KEY,
     JSON.stringify([
@@ -360,11 +346,11 @@ test('send puts shortcut entries ahead of block comments and keeps their order',
   let posted = null;
   const fetch = async (url, options = {}) => {
     if (url === '/api/sessions/sess-draft') {
-      return {ok: true, status: 200, async json() { return {name: 'Draft Session'}; }};
+      return jsonResponse({name: 'Draft Session'});
     }
     if (url === '/api/chat/sess-draft/message') {
       posted = JSON.parse(options.body).content;
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     }
     throw new Error('unexpected fetch: ' + url);
   };
@@ -418,20 +404,20 @@ test('a draft on a row whose quote repeats stores the words before it; a unique 
 });
 
 test('an unattached draft keeps its stored before and occurrence when it is saved again', () => {
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note', before: 'stored words', occurrence: 1},
   ]));
   const {window} = loadScript({storage, bodyChildren: [], fetch: sessionFetch(true)});
   window.__cbcSaveDraft(window.__cbcLoadDraft(ARTIFACT_PATH), ARTIFACT_PATH);
-  jsonEqual(JSON.parse(storage.store.get(DRAFT_KEY)), [
+  jsonEqual(JSON.parse(storage.items.get(DRAFT_KEY)), [
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note', occurrence: 1, before: 'stored words'},
   ]);
 });
 
 test('a stored draft with a before attaches to the one row whose quote and before both match', () => {
   const page = makeForkPage();
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note',
       before: page.fork2.q.textContent.slice(-32), occurrence: 0},
@@ -449,7 +435,7 @@ test('a draft with a before and several matching rows takes the row at its store
     fork2: makeFork('2', SAME_QUESTION),
   };
   page.children = [page.heading, page.fork1.fork, page.fork2.fork];
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note', before: SAME_BEFORE, occurrence: 1},
   ]));
@@ -466,7 +452,7 @@ test('a draft with a before stays unattached when its stored occurrence row is n
     fork3: makeFork('3', SAME_QUESTION),
   };
   page.children = [page.heading, page.fork1.fork, page.fork2.fork, page.fork3.fork];
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note', before: SAME_BEFORE, occurrence: 1},
   ]));
@@ -478,7 +464,7 @@ test('a draft with a before stays unattached when its stored occurrence row is n
 
 test('a stored draft without a before stays unattached when its quote repeats', () => {
   const page = makeForkPage();
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: REC_TEXT, context: 'ctx', comment: 'note'},
   ]));
@@ -495,11 +481,11 @@ test('a stored draft without a before stays unattached when its quote repeats', 
 function capturingFetch(posted) {
   return async (url, options = {}) => {
     if (url === '/api/sessions/sess-draft') {
-      return {ok: true, status: 200, async json() { return {name: 'Draft Session'}; }};
+      return jsonResponse({name: 'Draft Session'});
     }
     if (url === '/api/chat/sess-draft/message') {
       posted.push(JSON.parse(options.body).content);
-      return {ok: true, status: 202, async json() { return {}; }};
+      return jsonResponse({}, 202);
     }
     throw new Error('unexpected fetch: ' + url);
   };
@@ -554,7 +540,7 @@ test('a draft saved on a unique row attaches to the one other row that holds its
   const SENTENCE = '只出现一次的句子，原来的那一行之后会被删掉。';
   const before = loadScript({bodyChildren: [blockOf('标题'), blockOf(SENTENCE)], fetch: sessionFetch(true)});
   addBlockComment(before.body, before.listeners, before.body.children[1], 'note');
-  assert.equal('before' in JSON.parse(before.storage.store.get(DRAFT_KEY))[0], false,
+  assert.equal('before' in JSON.parse(before.storage.items.get(DRAFT_KEY))[0], false,
     'a quote that held one row stores no before');
 
   const moved = blockOf(SENTENCE);
@@ -565,7 +551,7 @@ test('a draft saved on a unique row attaches to the one other row that holds its
 });
 
 test('an unattached draft with a stored before sends no before line and no (k of m)', async () => {
-  const storage = makeStorage();
+  const storage = createStorage();
   storage.setItem(DRAFT_KEY, JSON.stringify([
     {kind: 'block', quote: 'Shared sentence in two rows', context: 'Plan', comment: 'first note',
       before: 'the words before', occurrence: 0},

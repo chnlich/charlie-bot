@@ -3,15 +3,14 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const { readStatic } = require('./read_static');
+const { loadScripts } = require('./lib/static_sources');
 
-const FILE_UPLOAD_JS = readStatic('file-upload.js');
-const DISPLAYED_SESSION_JS = readStatic('chat/displayed-session.js');
 const { loadChatRenderingModules } = require('./chat_rendering_context_stub');
 const { loadSidebarStatusContext } = require('./sidebar_status_context_stub');
 
-const { FakeElement } = require('./fake_dom');
-const { createElement } = require('./dom_element_stub');
+const { FakeElement } = require('./lib/dom_vm');
+const { createElement, createStorage } = require('./lib/dom_vm');
+const {jsonResponse, createFetchMock} = require('./lib/fetch_mock');
 
 function makeDocument(elements) {
   // The chat control layer registers document listeners at load (the pending-send store's echo
@@ -48,16 +47,6 @@ function makeDocument(elements) {
 }
 
 // The browser's localStorage, as far as the chat module's draft and pending-send keys use it.
-function makeStorage() {
-  const items = new Map();
-  return {
-    items,
-    getItem: (key) => (items.has(key) ? items.get(key) : null),
-    setItem: (key, value) => { items.set(key, String(value)); },
-    removeItem: (key) => { items.delete(key); },
-  };
-}
-
 function fakeHeaderButton() {
   return {
     disabled: false,
@@ -72,7 +61,7 @@ function loadChatContext(elements) {
   const context = {
     CustomEvent,
     document: makeDocument(elements),
-    localStorage: makeStorage(),
+    localStorage: createStorage(),
     console: { error: () => {}, log: () => {} },
     marked: { parse: (v) => String(v || '') },
     fixNestedFences: (v) => String(v || ''),
@@ -85,7 +74,7 @@ function loadChatContext(elements) {
     CSS: { escape: (v) => String(v) },
     SESSION_ID: 'session-a',
     confirm: () => true,
-    fetch: () => Promise.resolve({ok: true, status: 202, json: async () => ({})}),
+    fetch: () => Promise.resolve(jsonResponse({}, 202)),
     crypto: {randomUUID: () => `request-${++requestSequence}`},
     // No stored key: mirrors page-load order config.js → websocket.js on the no-key path.
     wsUrlWithToken: (path) => path,
@@ -100,14 +89,12 @@ function loadChatContext(elements) {
   vm.createContext(context);
   // The real file-upload.js rides the page before chat/input.js; its gate
   // (blockIfUploadsInFlight) is what compactContext and sendMessage share.
-  vm.runInContext(FILE_UPLOAD_JS, context, { filename: 'file-upload.js' });
+  loadScripts(context, ['file-upload.js']);
   loadChatRenderingModules(context);
   loadPageTimersOnce(context);
-  vm.runInContext(readStatic('websocket.js'), context, { filename: 'websocket.js' });
-  vm.runInContext(DISPLAYED_SESSION_JS, context, { filename: 'chat/displayed-session.js' });
-  vm.runInContext(readStatic('stream-draft.js'), context, { filename: 'stream-draft.js' });
-  vm.runInContext(readStatic('websocket-handlers.js'), context, { filename: 'websocket-handlers.js' });
-  vm.runInContext(readStatic('chat/input.js'), context, { filename: 'chat/input.js' });
+  loadScripts(context, [
+    'websocket.js', 'chat/displayed-session.js', 'stream-draft.js', 'websocket-handlers.js', 'chat/input.js',
+  ]);
   return context;
 }
 
@@ -155,8 +142,8 @@ test('updateBackendHeaderControls reads #compact-btn state and title from BACKEN
 test('a disabled compact-btn never reaches fetch no matter how many times it is clicked', () => {
   const elements = new Map([['messages', new FakeElement('DIV')]]);
   const context = loadChatContext(elements);
-  const calls = [];
-  context.fetch = (...args) => { calls.push(args); return Promise.resolve({ ok: true }); };
+  const {fetch, calls} = createFetchMock(() => ({ok: true}));
+  context.fetch = fetch;
   context.confirm = () => true;
 
   const compactBtn = { disabled: true };
@@ -180,7 +167,7 @@ test('compactContext posts the exact same request shape as the shared message-se
   const calls = [];
   context.fetch = (url, opts) => {
     calls.push({url, opts});
-    return Promise.resolve({ok: true, status: 202, json: async () => ({})});
+    return Promise.resolve(jsonResponse({}, 202));
   };
 
   await context.compactContext();
@@ -217,7 +204,7 @@ test('a /compact the server refuses fails its bubble without ending a thinking r
   };
   context.fetch = async () => {
     attempts += 1;
-    return {ok: false, status: 409, json: async () => ({})};
+    return jsonResponse({}, 409);
   };
 
   await context.compactContext();
@@ -248,7 +235,7 @@ test('a typed /compact posts through the shared message-send path like the Compa
   const calls = [];
   context.fetch = (url, opts) => {
     calls.push({url, opts});
-    return Promise.resolve({ok: true, status: 202, json: async () => ({})});
+    return Promise.resolve(jsonResponse({}, 202));
   };
 
   await context.sendMessage();
@@ -292,7 +279,7 @@ test('a dictated message posts input_mode voice and the next typed message posts
   const calls = [];
   context.fetch = (url, opts) => {
     calls.push({url, opts});
-    return Promise.resolve({ok: true, status: 202, json: async () => ({})});
+    return Promise.resolve(jsonResponse({}, 202));
   };
 
   context.Chat.setInputMode('voice');
@@ -326,7 +313,7 @@ test('emptying the composer clears the input mode', async () => {
   const calls = [];
   context.fetch = (url, opts) => {
     calls.push({url, opts});
-    return Promise.resolve({ok: true, status: 202, json: async () => ({})});
+    return Promise.resolve(jsonResponse({}, 202));
   };
 
   context.Chat.setInputMode('voice');

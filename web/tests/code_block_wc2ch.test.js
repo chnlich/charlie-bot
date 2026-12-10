@@ -6,8 +6,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic } = require('./read_static');
-const { FakeElement } = require('./fake_dom');
+const { loadScripts } = require('./lib/static_sources');
+const { FakeElement } = require('./lib/dom_vm');
 const { buildRendererContext } = require('./renderer_vm_context');
 const { loadChatRenderingModules } = require('./chat_rendering_context_stub');
 
@@ -46,8 +46,7 @@ function loadChatSurfaceContext() {
   vm.createContext(context);
   vm.runInContext('Math.random = () => 0.5', context);
   vm.runInContext(FAKE_MARKED_SRC, context, { filename: 'marked-fake.js' });
-  vm.runInContext(readStatic('math-scanner.js'), context, { filename: 'math-scanner.js' });
-  vm.runInContext(readStatic('markdown-renderer.js'), context, { filename: 'markdown-renderer.js' });
+  loadScripts(context, ['math-scanner.js', 'markdown-renderer.js']);
   loadChatRenderingModules(context);
   return context;
 }
@@ -71,8 +70,7 @@ globalThis.marked = {
   const context = buildRendererContext({ withTimers: true });
   vm.createContext(context);
   vm.runInContext(markedSrc, context, { filename: 'marked-code-fake.js' });
-  vm.runInContext(readStatic('math-scanner.js'), context, { filename: 'math-scanner.js' });
-  vm.runInContext(readStatic('markdown-renderer.js'), context, { filename: 'markdown-renderer.js' });
+  loadScripts(context, ['math-scanner.js', 'markdown-renderer.js']);
   const els = [];
   context.document = {
     querySelectorAll(sel) {

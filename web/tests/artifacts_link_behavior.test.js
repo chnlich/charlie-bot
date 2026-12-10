@@ -3,7 +3,7 @@ const test = require('node:test');
 
 const { loadArtifactsScript } = require('./artifacts_context_stub');
 
-const { escapeHtml } = require('./escape_html_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
 
 function countBaseTags(html) {
   const matches = html.match(/<base\b[^>]*>/gi);

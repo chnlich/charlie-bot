@@ -11,7 +11,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {indexScriptPaths, readStatic} = require('./read_static');
+const {indexScriptPaths, readStatic} = require('./lib/static_sources');
 
 const ROOT = path.join(__dirname, '..');
 const readLoader = () => fs.readFileSync(path.join(ROOT, 'templates/js/chat/status-panel.js'), 'utf8');

@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic, readPackageStatic } = require('./read_static');
+const { readPackageStatic, createVmContext } = require('./lib/static_sources');
 const { loadChatRendering } = require('./chat_rendering_context_stub');
 const { loadWebsocketContext } = require('./websocket_context_stub');
 
@@ -37,8 +37,7 @@ function loadTabsContext({isMobile = false} = {}) {
     platform: {isMobile},
   };
   context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(readStatic('tabs.js'), context, {filename: 'tabs.js'});
+  createVmContext(context, ['tabs.js']);
   return {context, elements, calls};
 }
 
@@ -238,9 +237,7 @@ test('the artifacts package registers its cards and its file link family', () =>
     window: {addEventListener: () => {}},
     Chat: {registerMessagePostProcessor: (processor) => processors.push(processor)},
   };
-  vm.createContext(context);
-  vm.runInContext(readStatic('chat/namespace.js'), context, {filename: 'chat/namespace.js'});
-  vm.runInContext(readStatic('chat/file-links.js'), context, {filename: 'chat/file-links.js'});
+  createVmContext(context, ['chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-cards.js'), context, {filename: 'artifact-cards.js'});
   const family = {name: 'artifact-pages', textSource: 'x', answersFor: () => false, recognizes: () => false};
 

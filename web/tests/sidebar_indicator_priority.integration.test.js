@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { buildSidebarIndicatorContext, makeSessionMeta, paintListReply } = require('./session_context_stub');
-const { createFakeWebSocketClass } = require('./fake_websocket');
+const { createFakeWebSocketClass } = require('./lib/browser_apis');
 const { loadWebsocketModules } = require('./websocket_context_stub');
 
 const at = (hour) => `2026-04-02T${String(hour).padStart(2, '0')}:00:00Z`;

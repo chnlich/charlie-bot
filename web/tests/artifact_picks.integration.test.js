@@ -29,10 +29,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const test = require('node:test');
 
-const {iconTable, iconTableScript} = require('./read_static');
+const {iconTable, iconTableScript} = require('./lib/static_sources');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -131,29 +131,6 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
   });
 }
 
-async function launchChrome(profileDir) {
-  const binary = process.env.CHARLIEBOT_TEST_CHROME_BIN;
-  if (!binary) throw new Error('CHARLIEBOT_TEST_CHROME_BIN must name a headless Chrome binary');
-  if (!fs.existsSync(binary)) throw new Error(`CHARLIEBOT_TEST_CHROME_BIN names a missing file: ${binary}`);
-  const {CdpConnection} = await import('../../dev/poor-network/chrome.mjs');
-  const child = spawn(binary, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-pipe',
-    'about:blank',
-  ], {detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const exited = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`Chrome exited (${code ?? signal}) before it answered`)));
-  });
-  const cdp = new CdpConnection(child.stdio[3], child.stdio[4]);
-  await Promise.race([cdp.send('Browser.getVersion'), exited]);
-  return {child, cdp};
-}
-
 // Opens `url` and waits until the expression `ready` is true in the page.
 async function openPage(cdp, url, viewport, ready) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
@@ -202,18 +179,11 @@ async function withPlanPage(check, {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
-    chrome = await launchChrome(profileDir);
+    chrome = await launchChrome(profileDir, null);
     const page = await openPage(chrome.cdp, `${base}${url}`, viewport, ready);
     await check(inFrame ? inPanelFrame(page) : page, sent);
   } finally {
-    if (chrome) {
-      chrome.cdp.close();
-      try {
-        process.kill(-chrome.child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-    }
+    if (chrome) stopChrome(chrome);
     server.closeAllConnections();
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});

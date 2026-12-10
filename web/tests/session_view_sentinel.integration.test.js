@@ -4,7 +4,7 @@ const {TextDecoder, TextEncoder} = require('node:util');
 
 const {baseSessionContext, buildUsageElements, createChatSidebarContext, installSessionDocumentLookups,
   stubPageTimers} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
+const {createElement} = require('./lib/dom_vm');
 
 const encoder = new TextEncoder();
 

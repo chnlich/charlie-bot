@@ -7,9 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const INDEX_HTML = path.join(__dirname, '..', 'templates', 'index.html');
+// web/, the root the page's templates, static files and feature packages live under.
+const WEB_ROOT = path.join(__dirname, '..', '..');
+const INDEX_HTML = path.join(WEB_ROOT, 'templates', 'index.html');
 // The page's scripts stand in the tail partial index.html names, so the harness reads both files in page order.
-const CHAT_SCRIPTS = path.join(__dirname, '..', 'templates', 'partials', 'chat_scripts.html');
+const CHAT_SCRIPTS = path.join(WEB_ROOT, 'templates', 'partials', 'chat_scripts.html');
 
 // Server-artifact mode: CHARLIEBOT_INLINE_JS_TABLE names the JSON object that `inline-js-table` (charliebot-inline-js)
 // prints, the minified text the server serves for each inline module body. A module the object names reads as that
@@ -21,13 +23,13 @@ const servedScripts = INLINE_JS_TABLE ? JSON.parse(fs.readFileSync(INLINE_JS_TAB
 function readStatic(...parts) {
   const name = `js/${parts.join('/')}`;
   if (servedScripts && Object.hasOwn(servedScripts, name)) return servedScripts[name];
-  return fs.readFileSync(path.join(__dirname, '..', 'static', 'js', ...parts), 'utf8');
+  return fs.readFileSync(path.join(WEB_ROOT, 'static', 'js', ...parts), 'utf8');
 }
 
 // A package's source: web/<kind>/<name>/templates/<name>/<parts> for a script or style a page part includes in the
 // document. Else web/<kind>/<name>/static/<parts> for a file the server serves at /static/<kind>/<name>/.
 function readPackageStatic(kind, name, ...parts) {
-  const packageRoot = path.join(__dirname, '..', kind, name);
+  const packageRoot = path.join(WEB_ROOT, kind, name);
   const included = path.join(packageRoot, 'templates', name, ...parts);
   return fs.readFileSync(fs.existsSync(included) ? included : path.join(packageRoot, 'static', ...parts), 'utf8');
 }
@@ -55,7 +57,21 @@ const UTILS_JS = readStatic('utils.js');
 
 // The page's FOR_YOU_RULE: the store's for_you::page_rule(), which the Rust test the_page_rule_is_the_fixture_the_js_harness_loads
 // checks against this file.
-const FOR_YOU_RULE = JSON.parse(fs.readFileSync(path.join(__dirname, 'for_you_rule.json'), 'utf8'));
+const FOR_YOU_RULE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'for_you_rule.json'), 'utf8'));
+
+// Runs each named source into the context in list order, labelling stack traces with the name as its filename.
+// A name is relative to web/static/js, as readStatic takes it.
+function loadScripts(context, names) {
+  for (const name of names) vm.runInContext(readStatic(name), context, {filename: name});
+  return context;
+}
+
+// A vm context over `globals`, the object the sources read as their global scope, with the named sources run into
+// it. Returns `globals`, now the context.
+function createVmContext(globals = {}, names = []) {
+  vm.createContext(globals);
+  return loadScripts(globals, names);
+}
 
 // Run each file into the vm context in list order, labelling stack traces with
 // the real file name. The page loads utils.js ahead of every chat and sidebar
@@ -72,9 +88,7 @@ function runStaticModules(context, files) {
     for (const [name, value] of stubs) context[name] = value;
   }
   runIconModule(context);
-  for (const file of files) {
-    vm.runInContext(readStatic(file), context, {filename: file});
-  }
+  loadScripts(context, files);
 }
 
 // The meaning table the page carries: each meaning's Lucide file, its fill flag when set, and the children of the
@@ -82,7 +96,7 @@ function runStaticModules(context, files) {
 // rust/crates/runtime/registry/src/icons.rs), so a test's markup matches the server's. The table is built from the
 // committed icons.json and the Lucide files.
 function iconTable() {
-  const iconsDir = path.join(__dirname, '..', 'static', 'icons');
+  const iconsDir = path.join(WEB_ROOT, 'static', 'icons');
   const meanings = JSON.parse(fs.readFileSync(path.join(iconsDir, 'icons.json'), 'utf8'));
   const table = {};
   for (const [key, meaning] of Object.entries(meanings)) {
@@ -110,7 +124,7 @@ function runIconModule(context) {
   if (typeof context.cbIcon === 'function') return;
   vm.runInContext('if (typeof window === \'undefined\') { globalThis.window = globalThis; }', context);
   vm.runInContext(iconTableScript(), context, {filename: 'icons.table.js'});
-  vm.runInContext(readStatic('icons.js'), context, {filename: 'icons.js'});
+  loadScripts(context, ['icons.js']);
   vm.runInContext('globalThis.CB_ICON_TABLE = window.CB_ICON_TABLE; globalThis.cbIcon = window.cbIcon;', context);
 }
 
@@ -120,6 +134,8 @@ module.exports = {
   indexScriptPaths,
   chatModules: () => scopedModules('chat/'),
   sidebarModules: () => scopedModules('sidebar/'),
+  loadScripts,
+  createVmContext,
   runStaticModules,
   runIconModule,
   iconTable,

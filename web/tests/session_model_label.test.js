@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic, runIconModule } = require('./read_static');
+const { runIconModule, loadScripts } = require('./lib/static_sources');
 
 // The page's server-rendered label table: BACKEND_LABELS[backend][member || ""] is the [full, compact] pair
 // BackendsConfig::session_model_label writes. The ids are synthetic: this test reads the browser lookup, not a host.
@@ -30,8 +30,7 @@ function loadSharedLabel() {
   context.globalThis = context;
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(readStatic('chat/namespace.js'), context, { filename: 'chat/namespace.js' });
-  vm.runInContext(readStatic('chat/shared.js'), context, { filename: 'chat/shared.js' });
+  loadScripts(context, ['chat/namespace.js', 'chat/shared.js']);
   return context;
 }
 

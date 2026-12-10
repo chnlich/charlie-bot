@@ -15,7 +15,7 @@ const {
   makeSessionMeta,
   sessionColumns,
 } = require('./session_context_stub');
-const { createElement } = require('./dom_element_stub');
+const { createElement } = require('./lib/dom_vm');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 

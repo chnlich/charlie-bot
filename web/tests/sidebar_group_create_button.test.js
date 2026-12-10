@@ -18,7 +18,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
 const {loadGroups} = require('./sidebar_groups_context_stub');
 
 const SESSION_GROUP_COLLAPSED_STORAGE_KEY = 'session-group-collapsed';
@@ -75,8 +75,7 @@ test('the "(No group)" header renders no create button', () => {
 
 test('a named group header\u2019s Settings gear reads the group name and builds the menu items', async () => {
   const {context, nav} = buildContext();
-  vm.runInContext(readStatic('sidebar/session-actions.js'), context, {filename: 'session-actions.js'});
-  vm.runInContext(readStatic('sidebar/session-menus.js'), context, {filename: 'session-menus.js'});
+  loadScripts(context, ['sidebar/session-actions.js', 'sidebar/session-menus.js']);
   // A package's registered item leads the menu and receives the group name.
   const calls = [];
   context.registerGroupMenuItem({label: 'Package item', onSelect: (name) => calls.push(['package', name])});

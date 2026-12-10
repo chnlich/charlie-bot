@@ -16,8 +16,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const { createElement, createEscapingElement } = require('./dom_element_stub');
-const { readStatic } = require('./read_static');
+const { createElement, createEscapingElement, createMatchMedia } = require('./lib/dom_vm');
+const { loadScripts } = require('./lib/static_sources');
 const { baseSessionContext, buildSidebarFilterElements, createChatSidebarContext, inlinePageTimers,
   loadCronPackage, makeSessionMeta } = require('./session_context_stub');
 
@@ -294,7 +294,7 @@ test('the archived Settings menu: root moves groups then deletes; a child only d
 
   // The touch branch keys off (hover: none) at open time; the desktop list is
   // asserted with the media query not matching.
-  context.window.matchMedia = (query) => ({matches: false, media: query});
+  context.window.matchMedia = createMatchMedia(false);
   context.switchSidebarFilter('archived');
   await new Promise(setImmediate);
   const deletes = [];
@@ -334,7 +334,7 @@ test('touch archived menus lead with the Later toggle and Unarchive; a child kee
   ];
   const {context, nav} = archivedContext([makePage(sessions)]);
 
-  context.window.matchMedia = (query) => ({matches: true, media: query});
+  context.window.matchMedia = createMatchMedia(true);
   context.switchSidebarFilter('archived');
   await new Promise(setImmediate);
   const calls = [];
@@ -597,8 +597,7 @@ function liveArchivedContext(dataset, {search = []} = {}) {
   // This harness drives no socket, so the reconnect registration only needs to exist.
   context.registerWsConnectHandler = () => {};
   loadPageTimersOnce(context);
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-  vm.runInContext(readStatic('websocket-handlers.js'), context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['stream-draft.js', 'websocket-handlers.js']);
   const broadcast = () => handlers.task_tree_changed({type: 'task_tree_changed'});
   return {context, nav, elements, fetchCalls, writes, broadcast};
 }

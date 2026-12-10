@@ -10,7 +10,7 @@
 // reports the queue length. requestAnimationFrame stays deliberately absent,
 // because the renderer must schedule through setTimeout.
 // ---------------------------------------------------------------------------
-const { hljsStub } = require('./hljs_stub');
+const { hljsStub } = require('./lib/sandbox_globals');
 
 function buildRendererContext({ withTimers = false } = {}) {
   const timers = [];

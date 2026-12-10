@@ -15,8 +15,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const {readStatic, readPackageStatic} = require('./read_static');
-const {createElement, createClassList} = require('./dom_element_stub');
+const {readPackageStatic, loadScripts} = require('./lib/static_sources');
+const {createElement, createClassList} = require('./lib/dom_vm');
+const {jsonResponse} = require('./lib/fetch_mock');
 const {
   baseSessionContext,
   installSessionDocumentLookups,
@@ -24,9 +25,6 @@ const {
   createChatSidebarContext,
 } = require('./session_context_stub');
 
-const FILE_UPLOAD_JS = readStatic('file-upload.js');
-const WEBSOCKET_JS = readStatic('websocket.js');
-const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
 const VOICE_EVENTS_JS = readPackageStatic('features', 'voice', 'voice-events.js');
 const VOICE_INPUT_JS = readPackageStatic('features', 'voice', 'voice-input.js');
 
@@ -125,11 +123,9 @@ function buildLockHarness() {
   // Page-order tail: the gate/lock file lands before voice-input.js, whose
   // transcription windows report into it. Every cross-file read here happens at
   // call time, so the load order only mirrors the page's dependency.
-  vm.runInContext(FILE_UPLOAD_JS, context, {filename: 'file-upload.js'});
+  loadScripts(context, ['file-upload.js']);
   loadPageTimersOnce(context);
-  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-  vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['websocket.js', 'stream-draft.js', 'websocket-handlers.js']);
   vm.runInContext(VOICE_EVENTS_JS, context, {filename: 'voice-events.js'});
   vm.runInContext(readPackageStatic('features', 'voice', 'voice-backend-menu.js'), context,
       {filename: 'voice-backend-menu.js'});
@@ -172,7 +168,7 @@ test('sending a message starts a thinking round but never locks the send button'
   assert.equal(sendGreyed(h), false);
   assert.equal(h.context.__pendingRequestIds().length, 1);
 
-  resolveSend({ok: true, status: 202, json: async () => ({})});
+  resolveSend(jsonResponse({}, 202));
   await flush();
   assert.equal(sendLocked(h), false);
 });
@@ -314,7 +310,7 @@ test('two sends fired back to back skip their matching echoes and draw every oth
   assert.match(messages.children[2].innerHTML, /from another tab/);
   assert.match(messages.children[3].innerHTML, /legacy echo/);
 
-  resolvers.forEach((resolve) => resolve({ok: true, status: 202, json: async () => ({})}));
+  resolvers.forEach((resolve) => resolve(jsonResponse({}, 202)));
   await flush();
 });
 
@@ -347,7 +343,7 @@ test('a network error retries with the same request id and keeps one optimistic 
   h.fetchImpl = async () => {
     attempt += 1;
     if (attempt === 1) throw new TypeError('offline');
-    return {ok: true, status: 202, json: async () => ({})};
+    return jsonResponse({}, 202);
   };
   h.elements.get('msg-input').value = 'network retry';
 
@@ -379,7 +375,7 @@ test('a retry lands in the session the message was typed in after the view switc
   h.fetchImpl = async () => {
     attempt += 1;
     if (attempt === 1) throw new TypeError('offline');
-    return {ok: true, status: 202, json: async () => ({})};
+    return jsonResponse({}, 202);
   };
   h.elements.get('msg-input').value = 'typed in session a';
 
@@ -402,11 +398,11 @@ test('a 5xx retries with the same request id', async () => {
     return 1;
   };
   h.fetchImpl = async (url) => {
-    if (!String(url).includes('/message')) return {ok: true, status: 200, json: async () => ({})};
+    if (!String(url).includes('/message')) return jsonResponse({});
     if (h.fetchCalls.filter((call) => String(call.url).includes('/message')).length === 1) {
       return {ok: false, status: 503};
     }
-    return {ok: true, status: 202, json: async () => ({})};
+    return jsonResponse({}, 202);
   };
   h.elements.get('msg-input').value = 'server retry';
 
@@ -428,9 +424,9 @@ test('a 4xx stops retries, marks the bubble failed, and shows the existing failu
   h.fetchImpl = async (url) => {
     if (String(url).includes('/message')) {
       messageAttempts += 1;
-      return {ok: false, status: 409, json: async () => ({})};
+      return jsonResponse({}, 409);
     }
-    return {ok: true, status: 200, json: async () => ({})};
+    return jsonResponse({});
   };
   let stopped = 0;
   h.context.stopThinking = () => {
@@ -454,7 +450,7 @@ test('a 202 dispatch_error keeps the bubble sent and adds one system line withou
   let attempts = 0;
   h.fetchImpl = async () => {
     attempts += 1;
-    return {ok: true, status: 202, json: async () => ({dispatch_error: 'run already active'})};
+    return jsonResponse({dispatch_error: 'run already active'}, 202);
   };
   h.elements.get('msg-input').value = 'accepted message';
 

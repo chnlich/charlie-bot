@@ -13,7 +13,7 @@ const test = require('node:test');
 
 const { loadArtifactsScript } = require('./artifacts_context_stub');
 const { makeAnchor, makeProseRoot } = require('./chat_prose_stub');
-const { SESSION_DIR } = require('./sessions_root_stub');
+const { SESSION_DIR } = require('./lib/sandbox_globals');
 
 const ARTIFACT_HREF = '/absolute_filepath' + SESSION_DIR + '/artifacts/report.html';
 

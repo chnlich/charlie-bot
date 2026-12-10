@@ -12,7 +12,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createElement } = require('./dom_element_stub');
+const { createElement } = require('./lib/dom_vm');
 const { answerArchiveConfirmations, baseSessionContext, buildSidebarFilterElements, createChatSidebarContext,
   inlinePageTimers, loadCronPackage, makeSessionMeta, makeSidebarRow } = require('./session_context_stub');
 

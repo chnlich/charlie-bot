@@ -13,7 +13,6 @@
 // ---------------------------------------------------------------------------
 
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,11 +20,13 @@ import path from 'node:path';
 import test from 'node:test';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import browserDriver from './lib/browser_driver.js';
 
-import {CdpConnection, Page} from '../../dev/poor-network/chrome.mjs';
+import {Page} from '../../dev/poor-network/chrome.mjs';
 
 const require = createRequire(import.meta.url);
-const {indexScriptPaths, iconTableScript} = require('./read_static');
+const {indexScriptPaths, iconTableScript} = require('./lib/static_sources');
+const {launchChrome, stopChrome} = browserDriver;
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -135,29 +136,6 @@ function startServer() {
   });
 }
 
-async function launchChrome(profileDir) {
-  const binary = process.env.CHARLIEBOT_TEST_CHROME_BIN;
-  if (!binary) throw new Error('CHARLIEBOT_TEST_CHROME_BIN must name a headless Chrome binary');
-  if (!fs.existsSync(binary)) throw new Error(`CHARLIEBOT_TEST_CHROME_BIN names a missing file: ${binary}`);
-  const child = spawn(binary, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-pipe',
-    '--window-size=1280,900',
-    'about:blank',
-  ], {detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const exited = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`Chrome exited (${code ?? signal}) before it answered`)));
-  });
-  const cdp = new CdpConnection(child.stdio[3], child.stdio[4]);
-  await Promise.race([cdp.send('Browser.getVersion'), exited]);
-  return {child, cdp};
-}
-
 async function openPage(cdp) {
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -202,7 +180,7 @@ test('each resize grip drags the artifact frame by the dragged distance', {timeo
   const {server, base} = await startServer();
   let chrome = null;
   try {
-    chrome = await launchChrome(profileDir);
+    chrome = await launchChrome(profileDir, '1280,900');
     const page = await openPage(chrome.cdp);
     await page.send('Page.navigate', {url: `${base}/`});
     await until(page, 'typeof window.gripProbe === "object"', 'the chat modules and the grip probe to load');
@@ -232,14 +210,7 @@ test('each resize grip drags the artifact frame by the dragged distance', {timeo
       }
     }
   } finally {
-    if (chrome) {
-      chrome.cdp.close();
-      try {
-        process.kill(-chrome.child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-    }
+    if (chrome) stopChrome(chrome);
     server.closeAllConnections();
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});

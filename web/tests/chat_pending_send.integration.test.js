@@ -17,12 +17,12 @@
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
 const {baseSessionContext, bootstrapPayload, installSessionDocumentLookups, makeSidebarRow,
   stubPageTimers, createChatSidebarContext} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
-const {readStatic} = require('./read_static');
+const {createElement} = require('./lib/dom_vm');
+const {loadScripts} = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const flush = async () => { await tick(); await tick(); };
@@ -79,14 +79,13 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
     if (bootstrapMatch) return {ok: true, status: 200, headers: {get: () => null},
       json: async () => bootstraps_[bootstrapMatch[1]]};
-    return {ok: true, status: 200, json: async () => ({})};
+    return jsonResponse({});
   };
   stubPageTimers(context);
   createChatSidebarContext(context);
   // config.js and file-upload.js ride the page ahead of the module list's runtime calls, so the
   // draft writer (saveDraftNow) and the upload gate are the real ones.
-  vm.runInContext(readStatic('config.js'), context, {filename: 'config.js'});
-  vm.runInContext(readStatic('file-upload.js'), context, {filename: 'file-upload.js'});
+  loadScripts(context, ['config.js', 'file-upload.js']);
   // The optimistic bubble's one observable, the way the switch-telemetry harness records it.
   const appendedMessages = [];
   context.appendMessage = (role, content, inputMode, timestamp, files, requestId) => {
@@ -155,7 +154,7 @@ test('two pending sends come back in click order after a reload', async () => {
 test('a send refused 4xx keeps its entry and comes back after a reload', async () => {
   const h1 = buildHarness();
   sendUnanswered(h1, 'hello');
-  h1.heldChatPosts[0].resolve({ok: false, status: 400, json: async () => ({})});
+  h1.heldChatPosts[0].resolve(jsonResponse({}, 400));
   await flush();
   assert.deepEqual(storedEntries(h1), [{request_id: h1.chatPosts[0].requestId, content: 'hello'}],
       'a refused send keeps its entry');
@@ -188,7 +187,7 @@ test('a send answered 202 records at the click and leaves no entry to put back',
   sendUnanswered(h1, 'hello');
   assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), true);
 
-  h1.heldChatPosts[0].resolve({ok: true, status: 202, json: async () => ({})});
+  h1.heldChatPosts[0].resolve(jsonResponse({}, 202));
   await flush();
   assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), false, 'the 202 removed the entry');
 
@@ -227,7 +226,7 @@ test('the echo marks the bubble Sent and clears the entry before the 202', async
       'the echo ends the bubble’s Sending… before the POST response does');
   assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), false, 'the echo removed the entry');
 
-  h1.heldChatPosts[0].resolve({ok: true, status: 202, json: async () => ({})});
+  h1.heldChatPosts[0].resolve(jsonResponse({}, 202));
   await flush();
   assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), false);
 });

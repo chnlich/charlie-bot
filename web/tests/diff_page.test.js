@@ -2,8 +2,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { createClassList } = require('./dom_element_stub');
-const { readPackageStatic, runIconModule } = require('./read_static');
+const { createClassList, createMatchMedia } = require('./lib/dom_vm');
+const { readPackageStatic, runIconModule } = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const DIFF_PAGE_JS = readPackageStatic('features', 'diff_view', 'diff_page.js');
 
@@ -319,20 +320,20 @@ function loadDiffPage({search = '', repos = [], manifest = null, manifestFailure
         return {ok: false, status: manifestFailure.status, async json() { return manifestFailure.body; }};
       }
       if (path === '/api/git/diff/file' && fileDiff !== null) {
-        return {ok: true, status: 200, async json() { return fileDiff; }};
+        return jsonResponse(fileDiff);
       }
       if (path === '/api/git/diff/lines' && lines !== null) {
         return lines(url);
       }
       assert.ok(path in answers, `unexpected request ${url}`);
-      return {ok: true, status: 200, async json() { return answers[path]; }};
+      return jsonResponse(answers[path]);
     },
     history: {replaceState() {}},
     location: {search, pathname: '/diff'},
     window: {
       dispatchEvent() { return true; },
       addEventListener() {},
-      matchMedia() { return {matches: phone}; },
+      matchMedia: createMatchMedia(phone),
     },
   };
   vm.createContext(context);
@@ -709,9 +710,7 @@ test('expand down and expand up fill the top gap in line order with both sides\'
     const end = Math.min(Number(params.get('end')), FIXTURE_TOTAL);
     const linesOut = [];
     for (let n = start; n <= end; n += 1) linesOut.push({line: n, text: `${side} text ${n}`});
-    return {ok: true, status: 200, async json() {
-      return {path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut};
-    }};
+    return jsonResponse({path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut});
   };
   const page = await expandFirstFile({tree: sideBySideWrapper(), lines});
 
@@ -756,9 +755,7 @@ test('the between-hunk and bottom gaps expand toward their own edges', async () 
     const end = Math.min(Number(params.get('end')), FIXTURE_TOTAL);
     const linesOut = [];
     for (let n = start; n <= end; n += 1) linesOut.push({line: n, text: `${side} text ${n}`});
-    return {ok: true, status: 200, async json() {
-      return {path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut};
-    }};
+    return jsonResponse({path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut});
   };
   const page = await expandFirstFile({tree: sideBySideWrapper(), lines});
 
@@ -807,9 +804,7 @@ test('a short gap expands whole in one click and its strip goes away', async () 
     const end = Math.min(Number(params.get('end')), 20);
     const linesOut = [];
     for (let n = start; n <= end; n += 1) linesOut.push({line: n, text: `${side} text ${n}`});
-    return {ok: true, status: 200, async json() {
-      return {path: 'lib/app.py', side, start, end, total: 20, lines: linesOut};
-    }};
+    return jsonResponse({path: 'lib/app.py', side, start, end, total: 20, lines: linesOut});
   };
   const shortWrapper = (() => {
     const wrapper = new FakeNode('DIV');
@@ -867,9 +862,7 @@ test('Whole file reveals every line of both sides once', async () => {
     const end = Math.min(Number(params.get('end')), FIXTURE_TOTAL);
     const linesOut = [];
     for (let n = start; n <= end; n += 1) linesOut.push({line: n, text: `${side} text ${n}`});
-    return {ok: true, status: 200, async json() {
-      return {path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut};
-    }};
+    return jsonResponse({path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut});
   };
   const page = await expandFirstFile({tree: sideBySideWrapper(), lines});
 
@@ -892,9 +885,7 @@ test('Whole file reveals every line of both sides once', async () => {
 test('a failed line read reports its error in the strip and reveals nothing', async () => {
   const lines = (url) => {
     if (url.includes('side=base')) {
-      return {ok: false, status: 404, async json() {
-        return {detail: 'nope.txt does not exist at 1111111'};
-      }};
+      return jsonResponse({detail: 'nope.txt does not exist at 1111111'}, 404);
     }
     return {ok: true, status: 200, async json() {
       return {path: 'lib/app.py', side: 'head', start: 1, end: 20, total: FIXTURE_TOTAL,
@@ -918,9 +909,7 @@ test('the line-by-line format reveals rows carrying both sides\' numbers', async
     const end = Math.min(Number(params.get('end')), FIXTURE_TOTAL);
     const linesOut = [];
     for (let n = start; n <= end; n += 1) linesOut.push({line: n, text: `${side} text ${n}`});
-    return {ok: true, status: 200, async json() {
-      return {path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut};
-    }};
+    return jsonResponse({path: 'lib/app.py', side, start, end, total: FIXTURE_TOTAL, lines: linesOut});
   };
   const page = await expandFirstFile({tree: unifiedWrapper(), lines});
 

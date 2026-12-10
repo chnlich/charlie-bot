@@ -4,10 +4,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const {loadPageTimersOnce} = require('./websocket_context_stub');
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
 const {baseSessionContext, createChatSidebarContext, installSessionDocumentLookups, stubPageTimers}
   = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
+const {createElement} = require('./lib/dom_vm');
 
 // A page whose draft accumulator and WebSocket handlers are loaded: the frame
 // path a live page runs, with the paint and append hooks recording instead.
@@ -50,11 +50,9 @@ function buildPage() {
   context.globalThis = context;
   vm.createContext(context);
   loadPageTimersOnce(context);
-  vm.runInContext(readStatic('websocket.js'), context, {filename: 'websocket.js'});
-  vm.runInContext(readStatic('chat/namespace.js'), context, {filename: 'chat/namespace.js'});
+  loadScripts(context, ['websocket.js', 'chat/namespace.js']);
   context.Chat.activeTurnEngineFor = () => null;
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-  vm.runInContext(readStatic('websocket-handlers.js'), context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['stream-draft.js', 'websocket-handlers.js']);
   return {context, errors, toasts, appended, painted};
 }
 
@@ -215,7 +213,7 @@ test('a manager bootstrap whose draft holds only tool rows seeds the rows and pa
   installSessionDocumentLookups(context, elements, elements.get('messages'), []);
   stubPageTimers(context);
   createChatSidebarContext(context);
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
+  loadScripts(context, ['stream-draft.js']);
 
   context.renderSessionView({
     session: {id: 'session-a', backend: 'claude-opus-4.6', round_ratings: {}},

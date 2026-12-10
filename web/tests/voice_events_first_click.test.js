@@ -6,31 +6,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readPackageStatic} = require('./read_static');
+const {readPackageStatic} = require('./lib/static_sources');
+const {createElement} = require('./lib/dom_vm');
 
 const VOICE_EVENTS_JS = readPackageStatic('features', 'voice', 'voice-events.js');
-
-function makeEl(id = '') {
-  const kids = [];
-  const classes = new Set();
-  const attributes = {};
-  return {
-    id,
-    type: '',
-    textContent: '',
-    title: '',
-    dataset: {},
-    attributes,
-    children: kids,
-    classList: {
-      contains: (name) => classes.has(name),
-      add: (...names) => names.forEach((n) => classes.add(n)),
-      remove: (...names) => names.forEach((n) => classes.delete(n)),
-    },
-    appendChild: (child) => kids.push(child),
-    setAttribute: (name, value) => { attributes[name] = value; },
-  };
-}
 
 function buildHarness() {
   const ran = [];
@@ -40,8 +19,8 @@ function buildHarness() {
   const scriptLoads = [];
   const idleCallbacks = [];
   const documentListeners = new Map();
-  const overflow = makeEl('overflow-menu');
-  const button = makeEl('voice-btn');
+  const overflow = createElement({id: 'overflow-menu'});
+  const button = createElement({id: 'voice-btn'});
   let stoppedTracks = 0;
   const stream = {getTracks: () => [{stop() { stoppedTracks += 1; }}]};
   const audioContexts = [];
@@ -71,7 +50,7 @@ function buildHarness() {
     performance: {now: () => Date.now()},
     document: {
       getElementById: (id) => (id === 'overflow-menu' ? overflow : id === 'voice-btn' ? button : null),
-      createElement: () => makeEl(''),
+      createElement: () => createElement(),
       addEventListener: (name, callback) => documentListeners.set(name, callback),
     },
     window: {

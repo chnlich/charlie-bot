@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readPackageStatic, runIconModule} = require('./read_static');
+const {readPackageStatic, runIconModule} = require('./lib/static_sources');
 
 const EXPLAIN_JS = readPackageStatic('features', 'explain', 'explain.js');
 

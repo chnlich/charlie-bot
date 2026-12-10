@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
 const {
   FakeElement,
@@ -11,7 +10,8 @@ const {
   installScrollTopClamp,
 } = require('./turn_engine_harness');
 const {baseSessionContext, createChatSidebarContext} = require('./session_context_stub');
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // ---------------------------------------------------------------------------
 // The session page's view at open: a manager session, root or child and bound to
@@ -81,12 +81,12 @@ function pageRig() {
   installEngineTimers(context, timers);
   context.setInterval = () => 0;
   context.clearInterval = () => {};
-  context.fetch = async () => ({ok: false, status: 500, json: async () => ({})});
+  context.fetch = async () => (jsonResponse({}, 500));
   context.marked = {parse: (text) => text, Renderer: function Renderer() {}, use() {}};
   createChatSidebarContext(context);
   // markdown-renderer.js loads after the chat modules, as the page loads it; a stub
   // marked stands in for the CDN build, which the load never calls.
-  vm.runInContext(readStatic('markdown-renderer.js'), context, {filename: 'markdown-renderer.js'});
+  loadScripts(context, ['markdown-renderer.js']);
   context.Chat.buildTurnEngineMessageNode = fakeEngineNode;
   return {context, root, stream, timers, toggles};
 }

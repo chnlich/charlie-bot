@@ -16,7 +16,10 @@ const {
   settle,
   eMsg,
 } = require('./turn_engine_harness');
-const {readStatic, readPackageStatic, chatModules, runStaticModules} = require('./read_static');
+const {
+  readPackageStatic, chatModules, runStaticModules, loadScripts, createVmContext,
+} = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // ---------------------------------------------------------------------------
 // The For-you projection of the turn engine, on the same fake DOM as the
@@ -28,10 +31,9 @@ const {readStatic, readPackageStatic, chatModules, runStaticModules} = require('
 // The page's script order for these modules: markdown-renderer.js first, then
 // the chat modules. The message rows render through its prose rules.
 function loadPageModules(context) {
-  vm.createContext(context);
-  vm.runInContext(readStatic('markdown-renderer.js'), context, {filename: 'markdown-renderer.js'});
+  createVmContext(context, ['markdown-renderer.js']);
   // The page loads utils.js ahead of every chat module; the chat's time label is utils.js formatTimeLabel.
-  vm.runInContext(readStatic('utils.js'), context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   runStaticModules(context, chatModules());
 }
 
@@ -87,7 +89,7 @@ function loadRoundActionModules(context, wsHandlers) {
   context.getDefaultBackendId = () => 'test';
   context.location = {};
   context.alert = () => {};
-  vm.runInContext(readStatic('sidebar/modals.js'), context, {filename: 'sidebar/modals.js'});
+  loadScripts(context, ['sidebar/modals.js']);
   // The page's document carries the loader in place of the module; it registers the separator line's
   // Clone and Elon-e buttons at load, and the module's copy leaves that registration to it.
   context.Sidebar.deferSidebarInteractions = () => {};
@@ -95,7 +97,7 @@ function loadRoundActionModules(context, wsHandlers) {
     fs.readFileSync(path.join(__dirname, '..', 'templates', 'js', 'sidebar', 'modals.js'), 'utf8'),
     context, {filename: 'templates/js/sidebar/modals.js'});
   context.AbortController = AbortController;
-  vm.runInContext(readStatic('view-requests.js'), context, {filename: 'view-requests.js'});
+  loadScripts(context, ['view-requests.js']);
   vm.runInContext(readPackageStatic('features', 'explain', 'explain.js'), context, {filename: 'explain.js'});
 }
 
@@ -715,7 +717,7 @@ test('rating and Explain state repaint the round group each view places', async 
     const body = JSON.parse(options.body);
     ratings = Object.assign({}, ratings, {'round-s': body.rating});
     if (body.rating === null) delete ratings['round-s'];
-    return {ok: true, status: 200, json: async () => ({round_ratings: ratings})};
+    return jsonResponse({round_ratings: ratings});
   };
   await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
   assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_down')

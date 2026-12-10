@@ -15,7 +15,7 @@ const {
   makeSidebarRow,
   OFFLINE_PANEL_MARK,
 } = require('./session_context_stub');
-const { createElement } = require('./dom_element_stub');
+const { createElement } = require('./lib/dom_vm');
 
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';

@@ -10,20 +10,14 @@
 // after status.js's load, so the suites keep the empty indicators they had.
 // The sandbox `escapeHtmlAttr`
 // global wraps `escapeHtml`, not escapeHtmlText: that is the wrapper
-// escape_html_stub.js documents as reproducing production escapeHtmlAttr, and
+// lib/sandbox_globals.js documents as reproducing production escapeHtmlAttr, and
 // groups.js interpolates its output into title/data attributes.
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic, runIconModule} = require('./read_static');
-const {escapeHtml, escapeHtmlText} = require('./escape_html_stub');
+const {readPackageStatic, runIconModule, loadScripts} = require('./lib/static_sources');
+const {escapeHtml, escapeHtmlText} = require('./lib/sandbox_globals');
 
-const UTILS_JS = readStatic('utils.js');
-const NAMESPACE_JS = readStatic('sidebar/namespace.js');
-const CHAT_NAMESPACE_JS = readStatic('chat/namespace.js');
-const CHAT_SHARED_JS = readStatic('chat/shared.js');
-const STATUS_JS = readStatic('sidebar/status.js');
-const GROUPS_JS = readStatic('sidebar/groups.js');
 const CRON_JS = readPackageStatic('features', 'cron', 'cron.js');
 
 const BACKEND_OPTIONS = {
@@ -89,21 +83,20 @@ function loadGroups() {
   // utils.js first, as on the page, which loads it ahead of every chat and sidebar module: groups.js reads
   // expandSessionColumns and sessionUpdatedMs from it. Its real time forms replace the stubs above, so those land
   // back after its load.
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   context.relativeTime = () => 'Jul 29, 5:12 PM';
   context.formatBubbleTime = () => '';
   // namespace.js next: it supplies the shared sidebar namespace.
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
+  loadScripts(context, ['sidebar/namespace.js']);
   // chat/shared.js carries sessionModelLabel, the one label function the sidebar rows read. The page loads it after
   // sidebar/namespace.js; its exports overwrite the escape and bubble-time stubs, so those land back after its load.
-  vm.runInContext(CHAT_NAMESPACE_JS, context, {filename: 'chat/namespace.js'});
-  vm.runInContext(CHAT_SHARED_JS, context, {filename: 'chat/shared.js'});
+  loadScripts(context, ['chat/namespace.js', 'chat/shared.js']);
   context.escapeHtml = escapeHtmlText;
   context.escapeHtmlAttr = (value) => escapeHtml(value == null ? '' : String(value));
   context.formatBubbleTime = () => '';
-  vm.runInContext(STATUS_JS, context, {filename: 'status.js'});
+  loadScripts(context, ['sidebar/status.js']);
   Object.assign(context, STATUS_FAKES);
-  vm.runInContext(GROUPS_JS, context, {filename: 'groups.js'});
+  loadScripts(context, ['sidebar/groups.js']);
   return context;
 }
 

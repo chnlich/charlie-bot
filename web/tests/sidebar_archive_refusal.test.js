@@ -20,8 +20,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, runIconModule} = require('./read_static');
-const {escapeHtml} = require('./escape_html_stub');
+const {runIconModule, loadScripts} = require('./lib/static_sources');
+const {escapeHtml} = require('./lib/sandbox_globals');
+const {createMatchMedia} = require('./lib/dom_vm');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // One element of the harness document. Writing innerHTML registers each <button id> the markup names, so the
 // confirmation's buttons are elements a test can answer; fire() runs an element's click or key listeners.
@@ -130,13 +132,13 @@ function buildContext({fetchImpl, showToastImpl, archivedForgetSessionImpl = () 
   runIconModule(context);
   // namespace.js first, as on the page: it supplies Sidebar.wire and the
   // currentFilter state the actions module reads.
-  vm.runInContext(readStatic('sidebar/namespace.js'), context, {filename: 'namespace.js'});
+  loadScripts(context, ['sidebar/namespace.js']);
   // refusalDetail is the page's shared helper: utils.js defines it, and the page loads utils.js before the sidebar.
-  vm.runInContext(readStatic('utils.js'), context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   // Of the modules the page loads between namespace and session-actions, the
   // archive path touches one helper: Sidebar.removeSessionFromRenderedList.
   context.Sidebar.removeSessionFromRenderedList = () => true;
-  vm.runInContext(readStatic('sidebar/session-actions.js'), context, {filename: 'session-actions.js'});
+  loadScripts(context, ['sidebar/session-actions.js']);
   return context;
 }
 
@@ -154,7 +156,7 @@ const archivePosts = (context) => context.fetchCalls
   .filter((call) => call.opts && call.opts.method === 'POST' && call.url.endsWith('/archive'))
   .map((call) => call.url);
 
-const okJson = (body = {}) => async () => ({ok: true, status: 200, json: async () => body});
+const okJson = (body = {}) => async () => (jsonResponse(body));
 
 test('a 409 archive refusal shows the server message and its blockers', async () => {
   const toasts = [];
@@ -181,7 +183,7 @@ test('a plain-string refusal detail shows as-is; a bodyless refusal keeps the st
     fetchImpl: async () => {
       call += 1;
       if (call === 1) {
-        return {ok: false, status: 403, json: async () => ({detail: 'archiving a task requires operator credentials'})};
+        return jsonResponse({detail: 'archiving a task requires operator credentials'}, 403);
       }
       return {ok: false, status: 500, json: async () => {
         throw new Error('not json');
@@ -249,8 +251,8 @@ test('the touch row-menu Archive item opens the same confirmation', () => {
   context.Sidebar.sessionMenuItemSources = [];
   context.registerSessionMenuItems = () => {};
   context.openRowMenu = (_anchor, menuItems) => { items = menuItems; };
-  context.window = {matchMedia: () => ({matches: true})};
-  vm.runInContext(readStatic('sidebar/session-menus.js'), context, {filename: 'session-menus.js'});
+  context.window = {matchMedia: createMatchMedia(true)};
+  loadScripts(context, ['sidebar/session-menus.js']);
 
   context.Sidebar.openSessionRowMenu({dataset: {}}, 'leaf-1');
   const archive = items.find((item) => item.label === 'Archive');
@@ -388,7 +390,7 @@ test('a refused group rename or delete shows its status line in the toast', asyn
 test('a refused set-group move shows the server detail, or the status line without a body', async () => {
   const toasts = [];
   const answers = [
-    {ok: false, status: 404, json: async () => ({detail: 'Session not found'})},
+    jsonResponse({detail: 'Session not found'}, 404),
     {
       ok: false,
       status: 500,

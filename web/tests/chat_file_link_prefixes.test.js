@@ -26,7 +26,7 @@ const {
   statusResponder,
 } = require('./file_link_dom_stub');
 
-const { SESSION_ID, SESSION_DIR } = require('./sessions_root_stub');
+const { SESSION_ID, SESSION_DIR } = require('./lib/sandbox_globals');
 
 const PREFIXES = ['/absolute_filepath'];
 

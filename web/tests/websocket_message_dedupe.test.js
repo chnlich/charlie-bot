@@ -3,9 +3,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const {createElement, createEscapingElement} = require('./dom_element_stub');
-const {createFakeWebSocketClass} = require('./fake_websocket');
-const {readStatic, runIconModule, FOR_YOU_RULE} = require('./read_static');
+const {createElement, createEscapingElement} = require('./lib/dom_vm');
+const {createFakeWebSocketClass} = require('./lib/browser_apis');
+const {runIconModule, FOR_YOU_RULE, loadScripts} = require('./lib/static_sources');
 
 // renderMessages loads the real chat/rendering.js, so each engine node holds the markup renderMessage builds.
 function buildPage(initialMessages = [], sessionId = 'session-a', {renderMessages = false} = {}) {
@@ -68,11 +68,11 @@ function buildPage(initialMessages = [], sessionId = 'session-a', {renderMessage
   context.globalThis = context;
   vm.createContext(context);
   loadPageTimersOnce(context);
-  vm.runInContext(readStatic('websocket.js'), context, {filename: 'websocket.js'});
+  loadScripts(context, ['websocket.js']);
   runIconModule(context);
-  vm.runInContext(readStatic('chat/namespace.js'), context, {filename: 'chat/namespace.js'});
+  loadScripts(context, ['chat/namespace.js']);
   context.FOR_YOU_RULE = FOR_YOU_RULE;
-  vm.runInContext(readStatic('chat/shared.js'), context, {filename: 'chat/shared.js'});
+  loadScripts(context, ['chat/shared.js']);
   if (renderMessages) {
     // escapeHtml round-trips text through an element's innerHTML, so the rendered markup needs the escaping stub.
     context.document.createElement = (tag) => createEscapingElement(tag);
@@ -91,7 +91,7 @@ function buildPage(initialMessages = [], sessionId = 'session-a', {renderMessage
     context.formatTimeLabel = (value) => String(value);
     context.Chat.renderRoundRatingButtons = () => '';
     context.Chat.markFileLinks = () => {};
-    vm.runInContext(readStatic('chat/rendering.js'), context, {filename: 'chat/rendering.js'});
+    loadScripts(context, ['chat/rendering.js']);
     // The harness parses no HTML, so the node holds no toggles for the engine to carry open state across.
     context.Chat.buildTurnEngineMessageNode = (msg, sid) => ({
       innerHTML: context.renderMessage(msg, sid),
@@ -100,9 +100,7 @@ function buildPage(initialMessages = [], sessionId = 'session-a', {renderMessage
   } else {
     context.Chat.buildTurnEngineMessageNode = () => createElement();
   }
-  vm.runInContext(readStatic('chat/turn-engine.js'), context, {filename: 'chat/turn-engine.js'});
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-  vm.runInContext(readStatic('websocket-handlers.js'), context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['chat/turn-engine.js', 'stream-draft.js', 'websocket-handlers.js']);
   const engine = context.Chat.TurnEngine.mountIfAvailable(messages, initialMessages, sessionId);
   const socket = connect(context);
   return {context, engine, messages, socket, renderedMessages};

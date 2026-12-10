@@ -13,7 +13,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {launchChrome, openPage, startFixtureServer, stopChrome, until} = require('./session_page_fixture');
+const {openPage, startFixtureServer, until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const WINDOW_SIZES = require('../../dev/window-sizes.json');
 const STATES = [
@@ -29,7 +30,7 @@ let profileDir;
 before(async () => {
   fixture = await startFixtureServer({bound: true});
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notice-chrome-'));
-  chrome = await launchChrome(profileDir);
+  chrome = await launchChrome(profileDir, '1280,900');
 });
 
 after(() => {

@@ -11,12 +11,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic} = require('./read_static');
-const {createElement} = require('./dom_element_stub');
-const {escapeHtmlText} = require('./escape_html_stub');
+const {readPackageStatic, loadScripts, createVmContext} = require('./lib/static_sources');
+const {createElement} = require('./lib/dom_vm');
+const {escapeHtmlText} = require('./lib/sandbox_globals');
 
-const NAMESPACE_JS = readStatic('sidebar/namespace.js');
-const MODALS_JS = readStatic('sidebar/modals.js');
 const CRON_JS = readPackageStatic('features', 'cron', 'cron.js');
 
 function jsonResponse(status, body) {
@@ -58,10 +56,9 @@ function buildHarness(routes, {beforeModals = () => {}} = {}) {
   };
   context.__proseCalls = proseCalls;
   context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
+  createVmContext(context, ['sidebar/namespace.js']);
   beforeModals(context);
-  vm.runInContext(MODALS_JS, context, {filename: 'modals.js'});
+  loadScripts(context, ['sidebar/modals.js']);
   return {context, overlay, title, body, calls};
 }
 

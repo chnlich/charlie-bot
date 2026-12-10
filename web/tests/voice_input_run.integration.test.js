@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic} = require('./read_static');
+const {readPackageStatic, loadScripts} = require('./lib/static_sources');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -375,7 +375,7 @@ function buildHarness({sessionId = 'session-a', micError = null} = {}) {
   // Page order: file-upload.js lands before the voice parts and owns the
   // send-button lock the transcription windows report to; the voice-events
   // part registers the badge and the mic title before the recording module.
-  vm.runInContext(readStatic('file-upload.js'), context, {filename: 'file-upload.js'});
+  loadScripts(context, ['file-upload.js']);
   vm.runInContext(readPackageStatic('features', 'voice', 'voice-events.js'), context, {filename: 'voice-events.js'});
   vm.runInContext(readPackageStatic('features', 'voice', 'voice-backend-menu.js'), context,
       {filename: 'voice-backend-menu.js'});

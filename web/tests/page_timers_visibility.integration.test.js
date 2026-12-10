@@ -7,63 +7,18 @@
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const {readStatic, chatModules, sidebarModules, runStaticModules} = require('./read_static');
+const {chatModules, sidebarModules, runStaticModules, createVmContext} = require('./lib/static_sources');
 const {standInForUsageJs, standInForOfflineShell} = require('./session_context_stub');
-
-const PAGE_TIMERS_JS = readStatic('page-timers.js');
-function createFakeDocument() {
-  const listeners = new Map();
-  return {
-    hidden: false,
-    elements: new Map(),
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    removeEventListener() {},
-    dispatch(type) {
-      (listeners.get(type) || []).forEach((fn) => fn());
-    },
-    getElementById(id) {
-      return this.elements.get(id) || null;
-    },
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    createElement: () => ({style: {}, classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}}),
-    body: {appendChild() {}, style: {}},
-  };
-}
-
-function createTimerHarness() {
-  const intervals = new Map();
-  const cleared = [];
-  let nextId = 1;
-  return {
-    intervals,
-    cleared,
-    live() {
-      return Array.from(intervals.values());
-    },
-    setInterval(fn, ms) {
-      const id = nextId++;
-      intervals.set(id, {id, fn, ms});
-      return id;
-    },
-    clearInterval(id) {
-      cleared.push(id);
-      intervals.delete(id);
-    },
-  };
-}
+const {createDocument} = require('./lib/dom_vm');
+const {createTimerHarness} = require('./lib/browser_apis');
 
 // ---------------------------------------------------------------------------
 // The real sidebar timers
 // ---------------------------------------------------------------------------
 
 function buildSidebarContext() {
-  const document = createFakeDocument();
+  const document = createDocument();
   const timers = createTimerHarness();
   const context = {
     document,
@@ -101,8 +56,7 @@ function buildSidebarContext() {
   };
   context.window = {addEventListener() {}, innerHeight: 800};
   context.CSS = {escape: (v) => String(v)};
-  vm.createContext(context);
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
+  createVmContext(context, ['page-timers.js']);
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);

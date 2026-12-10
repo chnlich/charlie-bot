@@ -11,7 +11,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {loadChatRendering} = require('./chat_rendering_context_stub');
-const {runIconModule} = require('./read_static');
+const {runIconModule} = require('./lib/static_sources');
 
 const ROOT = path.join(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(ROOT, 'static/js/chat', name), 'utf8');

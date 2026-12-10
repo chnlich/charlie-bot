@@ -14,7 +14,6 @@
 // ---------------------------------------------------------------------------
 
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,11 +21,13 @@ import path from 'node:path';
 import test from 'node:test';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import browserDriver from './lib/browser_driver.js';
 
-import {CdpConnection, Page} from '../../dev/poor-network/chrome.mjs';
+import {Page} from '../../dev/poor-network/chrome.mjs';
 
 const require = createRequire(import.meta.url);
-const {iconTable} = require('./read_static');
+const {iconTable} = require('./lib/static_sources');
+const {launchChrome, stopChrome} = browserDriver;
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATIC_DIR = path.join(WEB_DIR, 'static');
@@ -229,31 +230,6 @@ function startStubServer() {
   });
 }
 
-async function launchChrome(profileDir) {
-  const binary = process.env.CHARLIEBOT_TEST_CHROME_BIN;
-  if (!binary) throw new Error('CHARLIEBOT_TEST_CHROME_BIN must name a headless Chrome binary');
-  if (!fs.existsSync(binary)) throw new Error(`CHARLIEBOT_TEST_CHROME_BIN names a missing file: ${binary}`);
-  const child = spawn(binary, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    // Headless Chrome reports no pointer at all; the desktop viewport names a mouse, and the
-    // mobile viewport's touch emulation takes that back to (hover: none).
-    '--blink-settings=primaryHoverType=2,primaryPointerType=4',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-pipe',
-    'about:blank',
-  ], {detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const exited = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`Chrome exited (${code ?? signal}) before it answered`)));
-  });
-  const cdp = new CdpConnection(child.stdio[3], child.stdio[4]);
-  await Promise.race([cdp.send('Browser.getVersion'), exited]);
-  return {child, cdp};
-}
-
 async function openPage(cdp) {
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -413,20 +389,15 @@ test('the Move under picker keeps each row at its natural height and scrolls its
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-move-chrome-'));
   let chrome = null;
   try {
-    chrome = await launchChrome(profileDir);
+    // Headless Chrome reports no pointer at all; the desktop viewport names a mouse, and the mobile viewport's
+    // touch emulation takes that back to (hover: none).
+    chrome = await launchChrome(profileDir, null, ['--blink-settings=primaryHoverType=2,primaryPointerType=4']);
     const page = await openPage(chrome.cdp);
     for (const viewport of VIEWPORTS) {
       await checkViewport(page, base, viewport, state);
     }
   } finally {
-    if (chrome) {
-      chrome.cdp.close();
-      try {
-        process.kill(-chrome.child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-    }
+    if (chrome) stopChrome(chrome);
     server.closeAllConnections();
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});

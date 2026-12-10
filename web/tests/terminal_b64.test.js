@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readPackageStatic } = require('./read_static');
+const { readPackageStatic } = require('./lib/static_sources');
 
 const TERMINAL_B64_JS = readPackageStatic('features', 'terminal', 'terminal_b64.js');
 

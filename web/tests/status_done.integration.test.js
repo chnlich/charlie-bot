@@ -22,10 +22,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const test = require('node:test');
 
-const {iconTableScript} = require('./read_static');
+const {iconTableScript} = require('./lib/static_sources');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const WEB_DIR = path.join(__dirname, '..');
 const PARENT = 'parent-session';
@@ -134,29 +134,6 @@ function serve(mobile) {
   });
 }
 
-async function launchChrome(profileDir) {
-  const binary = process.env.CHARLIEBOT_TEST_CHROME_BIN;
-  if (!binary) throw new Error('CHARLIEBOT_TEST_CHROME_BIN must name a headless Chrome binary');
-  if (!fs.existsSync(binary)) throw new Error(`CHARLIEBOT_TEST_CHROME_BIN names a missing file: ${binary}`);
-  const {CdpConnection} = await import('../../dev/poor-network/chrome.mjs');
-  const child = spawn(binary, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-pipe',
-    'about:blank',
-  ], {detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const exited = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`Chrome exited (${code ?? signal}) before it answered`)));
-  });
-  const cdp = new CdpConnection(child.stdio[3], child.stdio[4]);
-  await Promise.race([cdp.send('Browser.getVersion'), exited]);
-  return {child, cdp};
-}
-
 // Resolves once the status panel module has wired its open function. shared.js wires window.__status before the
 // module loads and carries no openSessionStatusPanel, so the object alone does not show that the module has run.
 async function openPage(cdp, url) {
@@ -195,20 +172,13 @@ async function withStatusPanel(check, {mobile = false} = {}) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-done-chrome-'));
   let chrome = null;
   try {
-    chrome = await launchChrome(profileDir);
+    chrome = await launchChrome(profileDir, null);
     const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`);
     await page.evaluate('window.__status.openSessionStatusPanel({id: ' + JSON.stringify(PARENT) + '})');
     await waitForCheckbox(page);
     await check(page);
   } finally {
-    if (chrome) {
-      chrome.cdp.close();
-      try {
-        process.kill(-chrome.child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-    }
+    if (chrome) stopChrome(chrome);
     server.closeAllConnections();
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});

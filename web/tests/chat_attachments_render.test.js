@@ -2,13 +2,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, runIconModule} = require('./read_static');
-const { createClassList } = require('./dom_element_stub');
+const {runIconModule, loadScripts} = require('./lib/static_sources');
+const { createClassList } = require('./lib/dom_vm');
 
-const { escapeHtml } = require('./escape_html_stub');
-
-const FILE_UPLOAD_JS = readStatic('file-upload.js');
-const DISPLAYED_SESSION_JS = readStatic('chat/displayed-session.js');
+const { escapeHtml } = require('./lib/sandbox_globals');
 
 class FakeElement {
   constructor() {
@@ -65,8 +62,7 @@ function loadFileUploadScript(fetchImpl) {
   runIconModule(context);
   // The displayed-session module rides the page ahead of file-upload.js; its
   // bind answers the upload's composer target.
-  vm.runInContext(DISPLAYED_SESSION_JS, context, {filename: 'chat/displayed-session.js'});
-  vm.runInContext(FILE_UPLOAD_JS, context, {filename: 'file-upload.js'});
+  loadScripts(context, ['chat/displayed-session.js', 'file-upload.js']);
   return {context, fileChips, sendButton};
 }
 

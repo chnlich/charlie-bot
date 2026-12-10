@@ -7,19 +7,12 @@
 const vm = require('node:vm');
 const {TextDecoder} = require('node:util');
 
-const {readStatic, readPackageStatic, chatModules, sidebarModules, runStaticModules, runIconModule} =
-  require('./read_static');
-const {createElement, createEscapingElement} = require('./dom_element_stub');
+const {
+  readPackageStatic, createVmContext, loadScripts, chatModules, sidebarModules, runStaticModules, runIconModule,
+} = require('./lib/static_sources');
+const {createElement, createEscapingElement} = require('./lib/dom_vm');
 
-const PAGE_TIMERS_JS = readStatic('page-timers.js');
-const RELOAD_STATE_JS = readStatic('reload-state.js');
-// The page loads utils.js ahead of the chat and sidebar modules; the chat's time label is utils.js
-// formatTimeLabel, so the harnesses load it in the same place.
-const UTILS_JS = readStatic('utils.js');
 const CRON_JS = readPackageStatic('features', 'cron', 'cron.js');
-// The connection layer's request-abort registry; the page loads it before every chat and
-// sidebar module, so the harnesses run it before those too.
-const VIEW_REQUESTS_JS = readStatic('view-requests.js');
 
 // The sandbox's own fixed time forms. utils.js supplies the real ones, and the suites read these fixed strings
 // from the sidebar rows and the trigger tray, so they land again after utils.js runs.
@@ -195,16 +188,16 @@ function baseSessionContext(overrides = {}) {
 // in web/templates/index.html. The chat and sidebar lists are that page's
 // /static/js/chat/ and /static/js/sidebar/ script tags in document order.
 function createChatSidebarContext(context, options = {}) {
-  vm.createContext(context);
-  vm.runInContext(RELOAD_STATE_JS, context, {filename: 'reload-state.js'});
+  createVmContext(context, ['reload-state.js']);
   // The page inlines the icon module ahead of every script (partials/chat_scripts.html), and the
   // offline panels paint through it at event time.
   runIconModule(context);
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  // The chat's time label is utils.js formatTimeLabel, so the harnesses load it in the same place as the page.
+  loadScripts(context, ['utils.js']);
   // A suite that reads real time strings keeps utils.js's own forms; the rest read SANDBOX_TIME_FORMS.
   if (!options.realTimeForms) Object.assign(context, SANDBOX_TIME_FORMS);
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
-  vm.runInContext(VIEW_REQUESTS_JS, context, {filename: 'view-requests.js'});
+  // The connection layer's request-abort registry; the page loads it before every chat and sidebar module.
+  loadScripts(context, ['page-timers.js', 'view-requests.js']);
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);

@@ -1,20 +1,16 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 const {loadPageTimersOnce} = require('./websocket_context_stub');
 
-const { readStatic } = require('./read_static');
-const { createElement } = require('./dom_element_stub');
-const { escapeHtml } = require('./escape_html_stub');
+const { loadScripts } = require('./lib/static_sources');
+const { createElement } = require('./lib/dom_vm');
+const { escapeHtml } = require('./lib/sandbox_globals');
 const { answerArchiveConfirmations, baseSessionContext, buildSidebarFilterElements, buildUsageElements,
   createChatSidebarContext, loadCronPackage, makeSessionMeta, makeSidebarRow,
   sessionColumns } = require('./session_context_stub');
 
 // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
 const NO_STORED_COPY = {get: () => null};
-
-const WEBSOCKET_JS = readStatic('websocket.js');
-const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
 
 // The usage payload the usage-header tests render: the fields every test shares
 // with one value. Each call passes the fields it varies (context_tokens, model,
@@ -231,11 +227,9 @@ test('a result WebSocket event forces a poll without writing the header directly
   ]);
   const {context} = buildContext({elements});
   loadPageTimersOnce(context);
-  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+  loadScripts(context, ['release-notice.js']);
   context.warmReleaseShell = () => Promise.resolve({stored: true});
-  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
-  vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-  vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['websocket.js', 'stream-draft.js', 'websocket-handlers.js']);
 
   let pollCall = null;
   context.pollActiveSessionView = (opts) => { pollCall = opts; };
@@ -656,11 +650,10 @@ test('in-place refresh paths preserve group expansion', async () => {
       name: 'websocket session_group_changed event',
       setup(context) {
         loadPageTimersOnce(context);
-        vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+        loadScripts(context, ['release-notice.js']);
   context.warmReleaseShell = () => Promise.resolve({stored: true});
-  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
-        vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
-        vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['websocket.js']);
+        loadScripts(context, ['stream-draft.js', 'websocket-handlers.js']);
       },
       drive(context) {
         context.handleWSEvent({type: 'session_group_changed', session_id: 'session-a', group: 'Work'}, 'session-a', 0);

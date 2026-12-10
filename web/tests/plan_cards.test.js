@@ -3,7 +3,7 @@ const test = require('node:test');
 
 const { loadArtifactsScript } = require('./artifacts_context_stub');
 
-const { SESSIONS_ROOT, SESSION_ID, SESSION_DIR } = require('./sessions_root_stub');
+const { SESSIONS_ROOT, SESSION_ID, SESSION_DIR } = require('./lib/sandbox_globals');
 
 const { makePlan, makeVersion } = require('./plan_factories_stub');
 

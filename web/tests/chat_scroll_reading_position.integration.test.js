@@ -19,6 +19,7 @@ const {
   installScrollTopClamp,
 } = require('./turn_engine_harness');
 const {baseSessionContext, createChatSidebarContext} = require('./session_context_stub');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // Each transcript rig owns its timer queue; the helpers read it back off the
 // context the harness installed.
@@ -243,7 +244,7 @@ function transcriptRig(prefix, turns) {
   // reads the registered fn back out of the registry map.
   context.setInterval = (fn) => 0;
   context.clearInterval = () => {};
-  context.fetch = async () => ({ok: false, status: 500, json: async () => ({})});
+  context.fetch = async () => (jsonResponse({}, 500));
   createChatSidebarContext(context);
   context.Chat.buildTurnEngineMessageNode = fakeEngineNode;
   context.renderSessionView({
@@ -579,7 +580,7 @@ function stripRig(prefix, turns) {
     },
   });
   installEngineTimers(context, timers);
-  context.fetch = async () => ({ok: false, status: 500, json: async () => ({})});
+  context.fetch = async () => (jsonResponse({}, 500));
   context.Chat.buildTurnEngineMessageNode = (msg) => {
     const el = fakeEngineNode(msg);
     if (/^step/.test(msg.content)) el.classList.add('hidden');

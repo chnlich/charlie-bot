@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic, runIconModule } = require('./read_static');
+const { runIconModule, loadScripts } = require('./lib/static_sources');
 
 // Minimal fake for a badge element. `innerHTML` replacement produces a
 // queriable `select[data-backend-switch]` child; `textContent` assignment
@@ -85,12 +85,9 @@ function loadSessionContext({elements, BACKEND_OPTIONS, BACKEND_POOLS, ACTIVE_PO
   context.registerSubscribeRefusedHandler = () => {};
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(readStatic('sidebar/namespace.js'), context, { filename: 'sidebar/namespace.js' });
-  vm.runInContext(readStatic('sidebar/last-state.js'), context, { filename: 'sidebar/last-state.js' });
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/last-state.js']);
   // The page loads chat/shared.js before session-view.js; the header's label comes from its sessionModelLabel.
-  vm.runInContext(readStatic('chat/namespace.js'), context, { filename: 'chat/namespace.js' });
-  vm.runInContext(readStatic('chat/shared.js'), context, { filename: 'chat/shared.js' });
-  vm.runInContext(readStatic('sidebar/session-view.js'), context, { filename: 'sidebar/session-view.js' });
+  loadScripts(context, ['chat/namespace.js', 'chat/shared.js', 'sidebar/session-view.js']);
   return context;
 }
 

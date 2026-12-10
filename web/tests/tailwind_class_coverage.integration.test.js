@@ -20,7 +20,7 @@ const BUILD_ENV = Object.assign({}, process.env, {
   PATH: `${NODE_BIN_DIR}:${process.env.PATH || ''}`,
 });
 
-const { readStatic, runIconModule, FOR_YOU_RULE } = require('./read_static');
+const { runIconModule, FOR_YOU_RULE, loadScripts } = require('./lib/static_sources');
 const { loadArtifactsScript } = require('./artifacts_context_stub');
 const { makeChatRenderContext } = require('./chat_rendering_context_stub');
 
@@ -32,17 +32,16 @@ function loadChatContext(elements) {
   const context = makeChatRenderContext(elements);
   vm.createContext(context);
   // The page loads utils.js ahead of every chat module; the chat's time label is utils.js formatTimeLabel.
-  vm.runInContext(readStatic('utils.js'), context, { filename: 'utils.js' });
+  loadScripts(context, ['utils.js']);
   runIconModule(context);
-  vm.runInContext(readStatic('chat/namespace.js'), context, { filename: 'chat/namespace.js' });
+  loadScripts(context, ['chat/namespace.js']);
   context.FOR_YOU_RULE = FOR_YOU_RULE;
-  vm.runInContext(readStatic('chat/shared.js'), context, { filename: 'chat/shared.js' });
-  vm.runInContext(readStatic('chat/attachments.js'), context, { filename: 'chat/attachments.js' });
+  loadScripts(context, ['chat/shared.js', 'chat/attachments.js']);
   context.Chat.renderRoundRatingButtons = () => '<button class="round-rating-btn text-slate-500 hover:text-green-400"></button>';
   context.Chat.markFileLinks = () => {};
   // The voice package registers the badge a dictated message's bubble carries.
   context.Chat.registerInputMode('voice', '&#127908; Voice');
-  vm.runInContext(readStatic('chat/rendering.js'), context, { filename: 'chat/rendering.js' });
+  loadScripts(context, ['chat/rendering.js']);
   // The explain package's separator button.
   context.Chat.registerSeparatorButton(() => '<button class="explain-toggle p-0.5 text-slate-500" title="Explain this round with a chosen model"></button>');
   return context;

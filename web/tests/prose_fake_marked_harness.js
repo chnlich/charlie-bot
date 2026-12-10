@@ -4,7 +4,7 @@
 // against it in a vm context. The fake's Renderer/use surface is what
 // markdown-renderer.js touches at load.
 const vm = require('node:vm');
-const { readStatic } = require('./read_static');
+const { loadScripts } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
 
 // parse output embeds the body, deterministic per body, so a repeat render
@@ -39,8 +39,7 @@ function loadRenderer({ withTimers = false, codeParser = false } = {}) {
   vm.createContext(context);
   vm.runInContext(codeParser ? FAKE_MARKED_CODE_SRC : FAKE_MARKED_SRC, context,
       { filename: 'marked-fake.js' });
-  vm.runInContext(readStatic('math-scanner.js'), context, { filename: 'math-scanner.js' });
-  vm.runInContext(readStatic('markdown-renderer.js'), context, { filename: 'markdown-renderer.js' });
+  loadScripts(context, ['math-scanner.js', 'markdown-renderer.js']);
   return context;
 }
 

@@ -9,12 +9,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, runIconModule} = require('./read_static');
+const {runIconModule, loadScripts, createVmContext} = require('./lib/static_sources');
 const {loadGroups} = require('./sidebar_groups_context_stub');
-
-const NAMESPACE_JS = readStatic('sidebar/namespace.js');
-const UTILS_JS = readStatic('utils.js');
-const MODALS_JS = readStatic('sidebar/modals.js');
 
 // modals.js wires startRename as a bare global through Sidebar.wire; the fake
 // DOM below covers exactly what startRename touches: getElementById,
@@ -39,10 +35,7 @@ function loadModals(dom, fetchImpl) {
     refreshDisplayedSessionName: () => {},
   };
   context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
-  vm.runInContext(MODALS_JS, context, {filename: 'modals.js'});
+  createVmContext(context, ['sidebar/namespace.js', 'utils.js', 'sidebar/modals.js']);
   return context;
 }
 
@@ -260,7 +253,7 @@ test('the page loader registers the separator buttons before the first transcrip
   context.globalThis = context;
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
+  loadScripts(context, ['sidebar/namespace.js']);
   const loader = fs.readFileSync(
     path.join(__dirname, '..', 'templates', 'js', 'sidebar', 'modals.js'), 'utf8');
   vm.runInContext(loader, context, {filename: 'templates/js/sidebar/modals.js'});

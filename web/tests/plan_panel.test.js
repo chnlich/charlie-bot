@@ -3,13 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { escapeHtml } = require('./escape_html_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
 const { OFFLINE_PANEL_MARK } = require('./session_context_stub');
-const { createElement } = require('./dom_element_stub');
+const { createElement } = require('./lib/dom_vm');
 
-const { readPackageStatic, readStatic } = require('./read_static');
+const { readPackageStatic, loadScripts } = require('./lib/static_sources');
 
-const { SESSIONS_ROOT } = require('./sessions_root_stub');
+const { SESSIONS_ROOT } = require('./lib/sandbox_globals');
 
 const { makePlan, makeVersion } = require('./plan_factories_stub');
 
@@ -53,7 +53,7 @@ function loadPlanPanelScript(opts = {}) {
   vm.createContext(context);
   // The connection layer's request-abort registry: the page runs it before every chat and
   // sidebar module, and the panel's fetches take their signal from it.
-  vm.runInContext(readStatic('view-requests.js'), context, {filename: 'view-requests.js'});
+  loadScripts(context, ['view-requests.js']);
   vm.runInContext(PLAN_PANEL_JS, context, {filename: 'plan-panel.js'});
   const planPanel = vm.runInContext('planPanel', context);
   return {context, planPanel};

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { hljsStub } = require('./hljs_stub');
+const { hljsStub } = require('./lib/sandbox_globals');
 const { loadRenderer } = require('./prose_fake_marked_harness');
 
 test('repeat bodies serve from the memo without re-parsing', () => {

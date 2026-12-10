@@ -10,9 +10,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const {loadScripts} = require('./lib/static_sources');
 
 const ROOT = path.join(__dirname, '..');
-const readStatic = (name) => fs.readFileSync(path.join(ROOT, 'static/js', name), 'utf8');
 const readLoader = () => fs.readFileSync(path.join(ROOT, 'templates/js/file-upload.js'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -72,8 +72,7 @@ function loadPage() {
   vm.runInContext(readLoader(), context, {filename: 'templates/js/file-upload.js'});
   // The module reads the session the page displays; the page has that module before the upload one.
   const land = () => {
-    vm.runInContext(readStatic('chat/displayed-session.js'), context, {filename: 'displayed-session.js'});
-    vm.runInContext(readStatic('file-upload.js'), context, {filename: 'file-upload.js'});
+    loadScripts(context, ['chat/displayed-session.js', 'file-upload.js']);
   };
   return {
     context, calls, toasts, errors, input, attributes, classes, land,

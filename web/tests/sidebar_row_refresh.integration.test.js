@@ -8,18 +8,16 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic, chatModules, sidebarModules, runStaticModules} = require('./read_static');
-const {createFakeWebSocketClass} = require('./fake_websocket');
+const {
+  readPackageStatic, chatModules, sidebarModules, runStaticModules, loadScripts, createVmContext,
+} = require('./lib/static_sources');
+const {createFakeWebSocketClass} = require('./lib/browser_apis');
 const {standInForUsageJs, standInForOfflineShell} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
-const {escapeHtmlText} = require('./escape_html_stub');
+const {createElement} = require('./lib/dom_vm');
+const {escapeHtmlText} = require('./lib/sandbox_globals');
 
 // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
 const NO_STORED_COPY = {get: () => null};
-
-const PAGE_TIMERS_JS = readStatic('page-timers.js');
-const WEBSOCKET_JS = readStatic('websocket.js');
-const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -124,19 +122,14 @@ function buildPage({painted = [], filter = 'all', partial = true} = {}) {
     BACKEND_LABELS: {},
   };
   context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(readStatic('reload-state.js'), context, {filename: 'reload-state.js'});
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
-  vm.runInContext(readStatic('view-requests.js'), context, {filename: 'view-requests.js'});
+  createVmContext(context, ['reload-state.js', 'page-timers.js', 'view-requests.js']);
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);
   runStaticModules(context, sidebarModules());
   vm.runInContext(readPackageStatic('features', 'chat_threads', 'threads-filter.js'), context,
                   {filename: 'threads-filter.js'});
-  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
-  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
-  vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
+  loadScripts(context, ['release-notice.js', 'websocket.js', 'websocket-handlers.js']);
   context.registerWorkspaceBadge(() => {
     page.cronLoads += 1;
     return Promise.resolve('');

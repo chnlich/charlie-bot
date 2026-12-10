@@ -14,7 +14,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {launchChrome, stopChrome, until} = require('./session_page_fixture');
+const {until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {
   startFixture,
   openDiffPage,
@@ -35,7 +36,7 @@ let chrome = null;
 let fixture = null;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-tray-bar-chrome-'));
-  chrome = await launchChrome(profileDir);
+  chrome = await launchChrome(profileDir, '1280,900');
   fixture = await startFixture(posted);
 });
 after(() => {

@@ -11,7 +11,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createElement } = require('./dom_element_stub');
+const { createElement, createMatchMedia } = require('./lib/dom_vm');
 const { buildSidebarIndicatorContext: buildCoreSidebarContext, loadCronPackage, makeSessionMeta, paintListReply } =
   require('./session_context_stub');
 
@@ -619,7 +619,7 @@ test('openSessionRowMenu builds the item list from the button\u2019s data attrib
   const {context} = buildSidebarIndicatorContext([]);
   // The touch branch keys off (hover: none) at open time; the desktop list is
   // asserted with the media query not matching.
-  context.window.matchMedia = (query) => ({matches: false, media: query});
+  context.window.matchMedia = createMatchMedia(false);
   const calls = [];
   const click = {preventDefault() {}, stopPropagation() {}};
   context.openTaskContextModal = (...args) => calls.push(['taskContext', ...args]);
@@ -661,7 +661,7 @@ test('openSessionRowMenu builds the item list from the button\u2019s data attrib
 
 test('touch menus lead with the Later toggle and child creation and trail with Archive', () => {
   const {context} = buildSidebarIndicatorContext([]);
-  context.window.matchMedia = (query) => ({matches: true, media: query});
+  context.window.matchMedia = createMatchMedia(true);
   // The starred state is read off the row's star button (filters.js's
   // in-place repaint flips text-yellow-400); only the starred row's id
   // resolves here.

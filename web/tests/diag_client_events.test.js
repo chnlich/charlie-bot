@@ -2,9 +2,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic} = require('./read_static');
+const {readPackageStatic, createVmContext} = require('./lib/static_sources');
 const {loadWebsocketContext, CONNECT_DEADLINE_MS} = require('./websocket_context_stub');
-const {createFakeWebSocketClass} = require('./fake_websocket');
+const {createFakeWebSocketClass} = require('./lib/browser_apis');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // The wire path every client timing event posts to; an endpoint move on either
 // side breaks the pin.
@@ -104,7 +105,7 @@ function buildClientEventsHarness(overrides = {}) {
       if (url === CLIENT_EVENTS_URL) {
         posts.push(JSON.parse(opts.body));
         postOptions.push(opts);
-        return {ok: true, status: 200, json: async () => ({ok: true})};
+        return jsonResponse({ok: true});
       }
       throw new Error('unexpected fetch: ' + url);
     },
@@ -141,9 +142,7 @@ function buildClientEventsHarness(overrides = {}) {
     constructor(callback) { context.__trafficObserver = callback; }
     observe() {}
   };
-  vm.createContext(context);
-  vm.runInContext(readStatic('reload-state.js'), context, {filename: 'reload-state.js'});
-  vm.runInContext(readStatic('page-timers.js'), context, {filename: 'page-timers.js'});
+  createVmContext(context, ['reload-state.js', 'page-timers.js']);
   vm.runInContext(readPackageStatic('features', 'diag', 'client-events.js'), context, {filename: 'client-events.js'});
 
   return {
@@ -680,8 +679,7 @@ function openCaseOf(storage, sessionId) {
     URLSearchParams,
     console: {warn: () => {}},
   };
-  vm.createContext(context);
-  vm.runInContext(readStatic('opened-sessions.js'), context, {filename: 'opened-sessions.js'});
+  createVmContext(context, ['opened-sessions.js']);
   return vm.runInContext('OpenedSessions.openCase()', context);
 }
 

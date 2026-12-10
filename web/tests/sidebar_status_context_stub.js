@@ -8,10 +8,7 @@
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
 
-const { readStatic, runIconModule } = require('./read_static');
-
-const NAMESPACE_JS = readStatic('sidebar/namespace.js');
-const STATUS_JS = readStatic('sidebar/status.js');
+const { runIconModule, loadScripts } = require('./lib/static_sources');
 
 function loadSidebarStatusContext(extraContext) {
   const context = {
@@ -22,8 +19,7 @@ function loadSidebarStatusContext(extraContext) {
   };
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(NAMESPACE_JS, context, { filename: 'sidebar/namespace.js' });
-  vm.runInContext(STATUS_JS, context, { filename: 'sidebar/status.js' });
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/status.js']);
   return context;
 }
 

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {loadGroups} = require('./sidebar_groups_context_stub');
+const {createMatchMedia} = require('./lib/dom_vm');
 
 // A row's model label: `.session-backend.truncate`, whose classes the tap toggles.
 function labelElement({insideSidebar = true} = {}) {
@@ -53,7 +54,7 @@ function tapListener(context, {matches = true} = {}) {
     },
   };
   context.document.getElementById = (id) => (id === 'sidebar' ? sidebar : null);
-  context.window = {matchMedia: (query) => ({matches, query})};
+  context.window = {matchMedia: createMatchMedia(matches)};
   context.Sidebar.installSidebarLabelTap();
   assert.equal(listeners.length, 1, 'the sidebar holds one click listener');
   assert.equal(listeners[0].type, 'click');

@@ -4,10 +4,10 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { escapeHtml } = require('./escape_html_stub');
-const {createEscapingElement} = require('./dom_element_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
+const {createEscapingElement} = require('./lib/dom_vm');
 const {loadChatRendering} = require('./chat_rendering_context_stub');
-const {readPackageStatic} = require('./read_static');
+const {readPackageStatic, createVmContext} = require('./lib/static_sources');
 
 function assertWellFormedMarkup(html, label = 'html') {
   assert.doesNotMatch(html, /<[^>]*</, `${label} contains a nested tag opener`);
@@ -300,7 +300,7 @@ test('the delegated card live state paints from the status poll', () => {
     querySelectorAll: (sel) => (sel.includes('child-1') ? [stateEl] : []),
   };
   const vm = require('node:vm');
-  const {readStatic} = require('./read_static');
+  const {readStatic} = require('./lib/static_sources');
   const context = {
     document,
     console: {error() {}, warn() {}, log() {}},
@@ -319,9 +319,7 @@ test('the delegated card live state paints from the status poll', () => {
   };
   context.globalThis = context;
   context.window = {addEventListener() {}};
-  vm.createContext(context);
-  vm.runInContext(readStatic('sidebar/namespace.js'), context, {filename: 'sidebar/namespace.js'});
-  vm.runInContext(readStatic('sidebar/status.js'), context, {filename: 'sidebar/status.js'});
+  createVmContext(context, ['sidebar/namespace.js', 'sidebar/status.js']);
   context.document = {
     getElementById: () => null,
     querySelectorAll: (sel) => (sel.includes('child-1') ? [stateEl] : []),

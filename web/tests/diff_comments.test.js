@@ -2,13 +2,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic, readPackageStatic, runIconModule } = require('./read_static');
+const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const DIFF_COMMENTS_JS = readPackageStatic('features', 'diff_view', 'diff_comments.js');
 const DIFF_TRAY_BAR_JS = readPackageStatic('features', 'diff_view', 'diff_tray_bar.js');
-const COMMENT_POST_JS = readStatic('comment_post.js');
 // The page loads utils.js before diff_comments.js, whose session picker reads expandSessionColumns there.
-const UTILS_JS = readStatic('utils.js');
 
 function makeElement() {
   return {
@@ -56,11 +55,9 @@ function sessionResponse(url) {
     }};
   }
   if (url === '/api/sessions/named') {
-    return {ok: true, status: 200, async json() {
-      return {id: 'named', name: 'Named session', updated_at: '2026-01-02T00:00:00Z'};
-    }};
+    return jsonResponse({id: 'named', name: 'Named session', updated_at: '2026-01-02T00:00:00Z'});
   }
-  if (url === '/api/sessions/missing') return {ok: false, status: 404, async json() { return null; }};
+  if (url === '/api/sessions/missing') return jsonResponse(null, 404);
   throw new Error(`unexpected session fetch: ${url}`);
 }
 
@@ -100,8 +97,7 @@ function loadDiffCommentsScript(fetched = [], search = '', respond = sessionResp
   };
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(COMMENT_POST_JS, context, {filename: 'comment_post.js'});
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  loadScripts(context, ['comment_post.js', 'utils.js']);
   vm.runInContext(DIFF_TRAY_BAR_JS, context, {filename: 'diff_tray_bar.js'});
   vm.runInContext(DIFF_COMMENTS_JS, context, {filename: 'diff_comments.js'});
   return window;
@@ -226,7 +222,7 @@ test('a failed session list load is retried by the next picker open', async () =
   const window = loadDiffCommentsScript(fetched, '', (url) => {
     if (url !== '/api/sessions/?compact=1') return sessionResponse(url);
     listCalls += 1;
-    if (listCalls === 1) return {ok: false, status: 500, async json() { return null; }};
+    if (listCalls === 1) return jsonResponse(null, 500);
     return sessionResponse(url);
   });
   await window.__cbdcLoadTarget();
@@ -243,7 +239,7 @@ test('a failed named-session load is retried by the next pending comment', async
   const window = loadDiffCommentsScript(fetched, '?session=named', (url) => {
     if (url !== '/api/sessions/named') return sessionResponse(url);
     namedCalls += 1;
-    if (namedCalls === 1) return {ok: false, status: 500, async json() { return null; }};
+    if (namedCalls === 1) return jsonResponse(null, 500);
     return sessionResponse(url);
   });
   await window.__cbdcLoadTarget();

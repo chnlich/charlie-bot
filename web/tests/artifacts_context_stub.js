@@ -15,9 +15,9 @@
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
 
-const { escapeHtml } = require('./escape_html_stub');
-const { readStatic, readPackageStatic } = require('./read_static');
-const { SESSIONS_ROOT } = require('./sessions_root_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
+const { readStatic, readPackageStatic, loadScripts } = require('./lib/static_sources');
+const { SESSIONS_ROOT } = require('./lib/sandbox_globals');
 
 function loadArtifactsScript(opts) {
   const o = opts || {};
@@ -38,8 +38,7 @@ function loadArtifactsScript(opts) {
   vm.createContext(context);
   // namespace.js runs inside the vm so expose() assigns onto the vm's own
   // globalThis, not the outer Node global.
-  vm.runInContext(readStatic('chat/namespace.js'), context, { filename: 'chat/namespace.js' });
-  vm.runInContext(readStatic('chat/file-links.js'), context, { filename: 'chat/file-links.js' });
+  loadScripts(context, ['chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-cards.js'), context, { filename: 'artifact-cards.js' });
   if (o.withScroll) vm.runInContext(readStatic('chat/scroll.js'), context, { filename: 'chat/scroll.js' });
   return context;

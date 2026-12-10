@@ -1,8 +1,9 @@
 //! Prints the minified text the server serves for each compressed module body, as one JSON object keyed by the loader's
 //! name.
 //!
-//! The node suites read this object in server-artifact mode (`web/tests/read_static.js`), so a suite reads the text the
-//! page serves rather than the source it was built from. A compressed name whose loader source is a stub is left out:
+//! The node suites read this object in server-artifact mode (`readStatic` in `web/tests/lib/static_sources.js`), so a
+//! suite reads the text the page serves rather than the source it was built from. A compressed name whose loader source
+//! is a stub is left out:
 //! the page inlines the stub, and the module the stub loads stays a static file that the suites read from its source.
 //! The build script decides which rows are module bodies.
 

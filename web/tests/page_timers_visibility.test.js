@@ -9,60 +9,15 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic, readPackageStatic} = require('./read_static');
-const PAGE_TIMERS_JS = readStatic('page-timers.js');
-const APP_JS = readStatic('app.js');
+const {readPackageStatic, createVmContext} = require('./lib/static_sources');
+// A script the page carries in its document runs while the document is still parsing, so the document reads
+// readyState 'loading' in every case below.
+const {createDocument} = require('./lib/dom_vm');
+const {createTimerHarness} = require('./lib/browser_apis');
 const EXT_USAGE_JS = readPackageStatic('features', 'usage', 'ext_usage.js');
 
-function createFakeDocument() {
-  const listeners = new Map();
-  return {
-    // A script the page carries in its document runs while the document is still parsing.
-    readyState: 'loading',
-    hidden: false,
-    elements: new Map(),
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    removeEventListener() {},
-    dispatch(type) {
-      (listeners.get(type) || []).forEach((fn) => fn());
-    },
-    getElementById(id) {
-      return this.elements.get(id) || null;
-    },
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    createElement: () => ({style: {}, classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}}),
-    body: {appendChild() {}, style: {}},
-  };
-}
-
-function createTimerHarness() {
-  const intervals = new Map();
-  const cleared = [];
-  let nextId = 1;
-  return {
-    intervals,
-    cleared,
-    live() {
-      return Array.from(intervals.values());
-    },
-    setInterval(fn, ms) {
-      const id = nextId++;
-      intervals.set(id, {id, fn, ms});
-      return id;
-    },
-    clearInterval(id) {
-      cleared.push(id);
-      intervals.delete(id);
-    },
-  };
-}
-
 function buildRegistryContext() {
-  const document = createFakeDocument();
+  const document = createDocument({readyState: 'loading'});
   const timers = createTimerHarness();
   const context = {
     document,
@@ -70,8 +25,7 @@ function buildRegistryContext() {
     clearInterval: timers.clearInterval,
     console: {error() {}, warn() {}, log() {}},
   };
-  vm.createContext(context);
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
+  createVmContext(context, ['page-timers.js']);
   return {context, document, timers};
 }
 
@@ -139,7 +93,7 @@ test('stopPageTimer clears the interval and drops the registration', () => {
 // ---------------------------------------------------------------------------
 
 function buildAppContext(href = 'http://charliebot.test/?session=session-a') {
-  const document = createFakeDocument();
+  const document = createDocument({readyState: 'loading'});
   const timers = createTimerHarness();
   const calls = [];
   const replaced = [];
@@ -196,9 +150,7 @@ function buildAppContext(href = 'http://charliebot.test/?session=session-a') {
     sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
   };
   context.window = {addEventListener() {}};
-  vm.createContext(context);
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
-  vm.runInContext(APP_JS, context, {filename: 'app.js'});
+  createVmContext(context, ['page-timers.js', 'app.js']);
   return {context, document, timers, calls, replaced};
 }
 
@@ -231,7 +183,7 @@ test('app.js schedules no sidebar-status poll while the tab loads hidden', () =>
 // ---------------------------------------------------------------------------
 
 function buildExtUsageContext() {
-  const document = createFakeDocument();
+  const document = createDocument({readyState: 'loading'});
   const timers = createTimerHarness();
   const fetches = [];
   const context = {
@@ -250,8 +202,7 @@ function buildExtUsageContext() {
     PROGRESS_BAR_FILL_CLASS: 'h-full rounded-full transition-all duration-300',
     registerWsMessageHandler() {},
   };
-  vm.createContext(context);
-  vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
+  createVmContext(context, ['page-timers.js']);
   vm.runInContext(EXT_USAGE_JS, context, {filename: 'ext_usage.js'});
   return {context, document, timers, fetches};
 }

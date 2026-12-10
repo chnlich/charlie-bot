@@ -18,16 +18,15 @@ import test, {after, before} from 'node:test';
 import {createRequire} from 'node:module';
 
 const require = createRequire(import.meta.url);
-const {
-  SESSION_ID, launchChrome, openPage, renderJinja, startFixtureServer, stopChrome, until,
-} = require('./session_page_fixture');
+const {SESSION_ID, openPage, renderJinja, startFixtureServer, until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 // One Chrome serves the file's cases; each case opens its own page and closes it.
 let profileDir = null;
 let chrome = null;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-page-chrome-'));
-  chrome = await launchChrome(profileDir);
+  chrome = await launchChrome(profileDir, '1280,900');
 });
 after(() => {
   if (chrome) stopChrome(chrome);

@@ -8,10 +8,9 @@
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
 const {loadWebsocketContext, CONNECT_DEADLINE_MS} = require('./websocket_context_stub');
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
 
 function buildContext(sessionId) {
   const messages = [];
@@ -168,8 +167,8 @@ test('a refused subscribe reaches the real session view failure path', () => {
     PAGE_REQUEST_RETRY_MAX_MS: 30000,
   });
   // The page's sidebar namespace and session view load for real: nothing stands in for sessionSubscribeFailed.
-  vm.runInContext(readStatic('sidebar/namespace.js'), context.context, {filename: 'sidebar/namespace.js'});
-  vm.runInContext(readStatic('sidebar/session-view.js'), context.context, {filename: 'sidebar/session-view.js'});
+  loadScripts(context.context, ['sidebar/namespace.js']);
+  loadScripts(context.context, ['sidebar/session-view.js']);
   context.context.connectWS();
   const socket = lastSocket(context);
   socket.emitOpen();

@@ -16,7 +16,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixture');
+const {openPage, until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -148,7 +149,7 @@ let chrome = null;
 let fixture = null;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plans-tab-chrome-'));
-  chrome = await launchChrome(profileDir);
+  chrome = await launchChrome(profileDir, '1280,900');
   fixture = await startServer();
 });
 after(() => {

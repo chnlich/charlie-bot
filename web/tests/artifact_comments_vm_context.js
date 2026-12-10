@@ -8,12 +8,12 @@
 const vm = require('node:vm');
 const {TextEncoder} = require('node:util');
 
-const { readStatic, readPackageStatic, runIconModule } = require('./read_static');
+const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
 const { makeElement } = require('./artifact_comments_dom_stub');
+const { NoopObserver } = require('./lib/dom_vm');
 
 const ARTIFACT_COMMENTS_JS = readPackageStatic('features', 'artifacts', 'artifact-comments.js');
 const FORK_COUNTS_JS = readPackageStatic('features', 'artifacts', 'fork-counts.js');
-const COMMENT_POST_JS = readStatic('comment_post.js');
 
 function loadArtifactCommentsContext(opts = {}) {
   const listeners = [];
@@ -94,10 +94,7 @@ function loadArtifactCommentsContext(opts = {}) {
     crypto: {randomUUID: () => `artifact-comment-request-${++requestSequence}`},
     TextEncoder,
     // The rail's stack is observed in a browser. The stub never reports a size change: a test drives each reflow.
-    ResizeObserver: class {
-      observe() {}
-      disconnect() {}
-    },
+    ResizeObserver: NoopObserver,
     // Timers run at once unless a suite supplies its own clock, as the pick undo tests do.
     setTimeout: opts.setTimeout || ((callback) => { callback(); return 1; }),
     clearTimeout: opts.clearTimeout || (() => {}),
@@ -107,7 +104,7 @@ function loadArtifactCommentsContext(opts = {}) {
   }
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(COMMENT_POST_JS, context, {filename: 'comment_post.js'});
+  loadScripts(context, ['comment_post.js']);
   vm.runInContext(FORK_COUNTS_JS, context, {filename: 'fork-counts.js'});
   vm.runInContext(ARTIFACT_COMMENTS_JS, context, {filename: 'artifact-comments.js'});
   return {context, window, head, body, documentElement, listeners};

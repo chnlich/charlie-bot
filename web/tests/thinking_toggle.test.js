@@ -12,7 +12,7 @@ const test = require('node:test');
 
 const { loadToggleHarness } = require('./chat_rendering_context_stub');
 
-const { FakeElement } = require('./fake_dom');
+const { FakeElement } = require('./lib/dom_vm');
 
 function loadContext() {
   return loadToggleHarness('usage.js', {restoreBottomPin: () => {}});

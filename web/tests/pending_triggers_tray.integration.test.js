@@ -12,7 +12,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const {createChatSidebarContext, baseSessionContext, OFFLINE_PANEL_MARK} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
+const {createElement} = require('./lib/dom_vm');
 
 // The tray's clock is fixed, so "(in 3h 52m)"-shaped text is assertable: the
 // module's Date.now() and bare new Date() both answer REAL_NOW.

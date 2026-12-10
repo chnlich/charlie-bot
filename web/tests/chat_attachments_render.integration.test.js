@@ -2,33 +2,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readPackageStatic, chatModules, runStaticModules} = require('./read_static');
-const { createClassList, createEscapingElement } = require('./dom_element_stub');
+const {readPackageStatic, chatModules, runStaticModules} = require('./lib/static_sources');
+const { createEscapingElement } = require('./lib/dom_vm');
 
-const { escapeHtml } = require('./escape_html_stub');
+const { escapeHtml } = require('./lib/sandbox_globals');
 
 const { makeAnchor, makeProseRoot } = require('./chat_prose_stub');
-
-class FakeElement {
-  constructor() {
-    this.innerHTML = '';
-    this.classList = createClassList();
-    this.attributes = new Map();
-    this.textContent = '';
-  }
-
-  setAttribute(name, value = '') {
-    this.attributes.set(name, value);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-}
 
 function loadChatScript() {
   const context = {

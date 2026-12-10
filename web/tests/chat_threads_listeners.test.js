@@ -8,8 +8,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readPackageStatic} = require('./read_static');
-const {createElement} = require('./dom_element_stub');
+const {readPackageStatic} = require('./lib/static_sources');
+const {createElement} = require('./lib/dom_vm');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const LISTENERS_JS = readPackageStatic('features', 'chat_threads', 'listeners.js');
 
@@ -43,7 +44,7 @@ function buildContext() {
     },
     fetch: async (url, options) => {
       requests.push({url, options});
-      return {ok: true, status: 200, json: async () => ({})};
+      return jsonResponse({});
     },
   };
   vm.createContext(context);

@@ -12,6 +12,7 @@ const {
   eMsg,
 } = require('./turn_engine_harness');
 const {baseSessionContext, createChatSidebarContext} = require('./session_context_stub');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // ---------------------------------------------------------------------------
 // Open landing position: an idle session opens at the top of its latest
@@ -70,7 +71,7 @@ function openRig({messages, session = {}, thinkingSince = null, pendingDraft = n
   installEngineTimers(context, timers);
   context.setInterval = () => 0;
   context.clearInterval = () => {};
-  context.fetch = async () => ({ok: false, status: 500, json: async () => ({})});
+  context.fetch = async () => (jsonResponse({}, 500));
   createChatSidebarContext(context);
   context.Chat.buildTurnEngineMessageNode = heightNodeFactory;
   const payloadSession = Object.assign(

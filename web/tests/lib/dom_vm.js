@@ -1,12 +1,19 @@
 // ---------------------------------------------------------------------------
-// DOM-element stub for the node --test vm harnesses (no jsdom): the superset
-// of every DOM member the loaded chat/sidebar bundle touches. A member the
-// script reads but the stub lacks throws inside the vm and fails the loading
-// test. addEventListener records handlers on `_listeners`; tests that
-// dispatch nothing pay nothing for the record.
+// Fake DOM for the node --test vm harnesses (no jsdom). Three builders:
+//
+// - createElement / createEscapingElement: the superset of every DOM member
+//   the loaded chat/sidebar bundle touches. A member the script reads but the
+//   stub lacks throws inside the vm and fails the loading test. addEventListener
+//   records handlers on `_listeners`; tests that dispatch nothing pay nothing
+//   for the record.
+// - FakeElement: the render collectors' element. Its innerHTML is the
+//   concatenation of its own literal string content plus its children's
+//   innerHTML, which mirrors both `renderMessagesIntoContainer` (wholesale
+//   `.innerHTML =`) and `_appendRenderedMessage` (discrete child appends)
+//   without an HTML parser.
+// - createStorage: the browser's localStorage / sessionStorage as a Map.
 // ---------------------------------------------------------------------------
-
-const { escapeHtml } = require('./escape_html_stub');
+const {escapeHtml, escapeHtmlText} = require('./sandbox_globals');
 
 function createClassList(initial = '') {
   const names = new Set(String(initial).split(/\s+/).filter(Boolean));
@@ -21,6 +28,10 @@ function createClassList(initial = '') {
       }
       if (force) names.add(item); else names.delete(item);
       return !!force;
+    },
+    replace: (value) => {
+      names.clear();
+      String(value).split(/\s+/).filter(Boolean).forEach((item) => names.add(item));
     },
     toString: () => Array.from(names).join(' '),
   };
@@ -47,6 +58,14 @@ function createElement(overrides = {}) {
       return this.parentNode && this.parentNode.tagName ? this.parentNode : null;
     },
     classList: createClassList(overrides.className || ''),
+    // className reads and writes the class list, as the DOM's does.
+    get className() { return this.classList.toString(); },
+    set className(value) { this.classList.replace(value); },
+    // Node.contains: the node itself, or a descendant of it.
+    contains(node) {
+      return node === this || this.children.some((child) =>
+        child === node || (typeof child.contains === 'function' && child.contains(node)));
+    },
     appendChild(child) {
       if (child && child.parentNode) child.parentNode.removeChild(child);
       if (child) child.parentNode = this;
@@ -156,4 +175,148 @@ function createEscapingElement(tagName) {
   return element;
 }
 
-module.exports = { createClassList, createElement, createEscapingElement };
+class FakeElement {
+  constructor(tag = 'DIV') {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentElement = null;
+    this.dataset = {};
+    this.classList = createClassList();
+    this._html = '';
+    this._text = '';
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+  }
+
+  get innerHTML() {
+    return this._html + this.children.map((c) => c.innerHTML).join('');
+  }
+
+  set innerHTML(html) {
+    this._html = html;
+    this.children = [];
+  }
+
+  get textContent() {
+    return this._text;
+  }
+
+  set textContent(value) {
+    this._text = String(value || '');
+    this.innerHTML = escapeHtmlText(this._text);
+  }
+
+  get firstElementChild() {
+    return this.children[0] || null;
+  }
+
+  appendChild(child) {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertAdjacentHTML(position, html) {
+    if (position !== 'beforeend') throw new Error(`FakeElement only fakes beforeend, got ${position}`);
+    // The real call leaves existing nodes untouched; the getter concatenates _html back.
+    this._html += html;
+  }
+
+  insertBefore(child, ref) {
+    child.parentElement = this;
+    if (!ref) {
+      this.children.push(child);
+      return child;
+    }
+    const idx = this.children.indexOf(ref);
+    this.children.splice(idx === -1 ? this.children.length : idx, 0, child);
+    return child;
+  }
+
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) this.children.splice(idx, 1);
+    return child;
+  }
+
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+  }
+
+  querySelector() {
+    return null;
+  }
+
+  querySelectorAll() {
+    return [];
+  }
+}
+
+// The page's document as the visibility and timer code reads it: a hidden flag, listeners that a test dispatches by
+// name, and element lookups by id. `readyState` is passed through as given, so a caller that omits it reads undefined.
+function createDocument({readyState} = {}) {
+  const listeners = new Map();
+  return {
+    readyState,
+    hidden: false,
+    elements: new Map(),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    dispatch(type) {
+      (listeners.get(type) || []).forEach((fn) => fn());
+    },
+    getElementById(id) {
+      return this.elements.get(id) || null;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({style: {}, classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}}),
+    body: {appendChild() {}, style: {}},
+  };
+}
+
+// A Storage-shaped Map: getItem answers null for an absent key, setItem stores the string form.
+// `items` is the backing Map, for suites that read what a run wrote.
+function createStorage(initial = {}) {
+  const items = new Map(Object.entries(initial));
+  return {
+    items,
+    getItem: (key) => (items.has(key) ? items.get(key) : null),
+    setItem: (key, value) => { items.set(key, String(value)); },
+    removeItem: (key) => { items.delete(key); },
+  };
+}
+
+// The window's matchMedia for a suite that fixes the answer: every query matches or misses alike, and the result
+// carries the query as `media`.
+function createMatchMedia(matches) {
+  return (query) => ({matches, media: query});
+}
+
+// The stand-in a suite assigns for ResizeObserver or MutationObserver: it takes the callback and does nothing.
+class NoopObserver {
+  observe() {}
+
+  disconnect() {}
+}
+
+// Resolves after `times` turns of the event loop: each await lets the promise jobs and one setImmediate run.
+async function settle(times = 1) {
+  for (let i = 0; i < times; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+module.exports = {
+  createClassList,
+  createElement,
+  createEscapingElement,
+  createDocument,
+  createMatchMedia,
+  FakeElement,
+  NoopObserver,
+  createStorage,
+  settle,
+};

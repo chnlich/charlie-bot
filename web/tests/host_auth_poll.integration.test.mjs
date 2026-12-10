@@ -25,8 +25,9 @@ import {fileURLToPath} from 'node:url';
 import windowSizes from '../../dev/window-sizes.json' with {type: 'json'};
 
 const require = createRequire(import.meta.url);
-const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixture');
-const {iconTable} = require('./read_static');
+const {openPage, until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {iconTable} = require('./lib/static_sources');
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATES_DIR = path.join(WEB_DIR, 'templates');
@@ -258,7 +259,7 @@ async function withChrome(body, {checkMs = 50} = {}) {
   let chrome = null;
   try {
     profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-auth-poll-'));
-    chrome = await launchChrome(profileDir);
+    chrome = await launchChrome(profileDir, '1280,900');
     await body(chrome, fixture);
   } finally {
     if (chrome) stopChrome(chrome);

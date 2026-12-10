@@ -2,46 +2,22 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { readStatic, readPackageStatic, runIconModule } = require('./read_static');
-const { escapeHtml, escapeHtmlText } = require('./escape_html_stub');
+const { readPackageStatic, runIconModule, loadScripts } = require('./lib/static_sources');
+const { escapeHtml, escapeHtmlText } = require('./lib/sandbox_globals');
+const { createElement } = require('./lib/dom_vm');
 
-const UTILS_JS = readStatic('utils.js');
-const GROUPS_JS = readStatic('sidebar/groups.js');
 const CRON_JS = readPackageStatic('features', 'cron', 'cron.js');
 
-function makeClassList() {
-  const classes = new Set();
-  return {
-    add: (...cls) => cls.forEach(c => classes.add(c)),
-    remove: (...cls) => cls.forEach(c => classes.delete(c)),
-    toggle: (cls, force) => {
-      const on = force === undefined ? !classes.has(cls) : force;
-      on ? classes.add(cls) : classes.delete(cls);
-    },
-    contains: (cls) => classes.has(cls),
-    set classes(arr) {},
-    _set: classes,
-  };
-}
-
-function makeEl() {
-  return {
-    value: '', textContent: '', readOnly: false, disabled: false,
-    checked: false, indeterminate: false, innerHTML: '',
-    classList: makeClassList(), style: {},
-    addEventListener() {},
-  };
-}
 
 // groups.js is an IIFE over globals defined by the other sidebar modules; the
 // sandbox supplies the ones the Workspace badge path reaches for.
 function loadGroups() {
-  const elements = {'session-list': makeEl()};
+  const elements = {'session-list': createElement()};
   const context = {
     Sidebar: {wire(globals, sidebarOnly) { Object.assign(this, globals, sidebarOnly || {}); }},
     console: {error: () => {}},
     localStorage: {getItem: () => null, setItem: () => {}},
-    document: {getElementById: (id) => elements[id] || (elements[id] = makeEl())},
+    document: {getElementById: (id) => elements[id] || (elements[id] = createElement())},
     setTimeout,
     escapeHtml: escapeHtmlText,
     escapeHtmlAttr: (value) => escapeHtml(value == null ? '' : String(value)),
@@ -60,9 +36,9 @@ function loadGroups() {
   // utils.js first, as the page loads it ahead of groups.js, which reads expandSessionColumns and sessionUpdatedMs
   // from it. Its real time forms replace the stubs above, so those land back after its load.
   const stubs = {updateRelativeTimes: context.updateRelativeTimes, relativeTime: context.relativeTime};
-  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   Object.assign(context, stubs);
-  vm.runInContext(GROUPS_JS, context, {filename: 'groups.js'});
+  loadScripts(context, ['sidebar/groups.js']);
   return {context, elements};
 }
 
@@ -104,7 +80,7 @@ function loadCron(fetch, {readyState = 'complete', sessionId = 'other-session', 
     console: {error: () => {}},
     document: {
       readyState,
-      getElementById: (id) => elements[id] || (elements[id] = makeEl()),
+      getElementById: (id) => elements[id] || (elements[id] = createElement()),
       addEventListener: (type, listener) => { listeners[type] = listener; },
     },
     escapeHtml: escapeHtmlText,

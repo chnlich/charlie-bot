@@ -10,7 +10,8 @@ const test = require('node:test');
 
 const {baseSessionContext, bootstrapPayload, createChatSidebarContext, installSessionDocumentLookups,
   stubPageTimers} = require('./session_context_stub');
-const {createElement} = require('./dom_element_stub');
+const {createElement} = require('./lib/dom_vm');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const CREATED = (n) => ({ok: true, status: 200, json: async () => (
   {id: 'task-new-' + n, name: 'Session 7', profile: 'manager', schema_version: 2, backend: 'claude-opus-4.6'})});
@@ -47,8 +48,8 @@ function buildHarness(overrides = {}) {
       return createResponse(h.posts.length);
     }
     const boot = url.match(/\/api\/sessions\/([^/]+)\/bootstrap$/);
-    if (boot) return {ok: true, status: 200, json: async () => bootstrapPayload(boot[1], 0, false)};
-    return {ok: true, status: 200, json: async () => ({})};
+    if (boot) return jsonResponse(bootstrapPayload(boot[1], 0, false));
+    return jsonResponse({});
   };
   stubPageTimers(context);
   createChatSidebarContext(context);
@@ -135,7 +136,7 @@ test('from the welcome screen a create lands through a full page load', async ()
 
 test('a failed create logs, shows the refusal in the page toast and leaves the current session in place', async () => {
   const h = buildHarness({
-    createResponse: () => ({ok: false, status: 409, json: async () => ({detail: 'The task tree refused the node'})}),
+    createResponse: () => (jsonResponse({detail: 'The task tree refused the node'}, 409)),
   });
   h.toasts = [];
   h.context.showToast = (msg, isError) => h.toasts.push([msg, isError]);

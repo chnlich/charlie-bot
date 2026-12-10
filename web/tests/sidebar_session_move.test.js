@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const {readStatic} = require('./read_static');
+const {loadScripts} = require('./lib/static_sources');
+const {createMatchMedia} = require('./lib/dom_vm');
 const {loadGroups} = require('./sidebar_groups_context_stub');
 
 const PLAN_FOOTER = 'After the move, this session follows the rules set by its new parent and the sessions above it, ' +
@@ -129,9 +130,7 @@ const LIST_ANSWERS = {
 
 function buildContext(answers) {
   const context = loadGroups();
-  vm.runInContext(readStatic('sidebar/session-actions.js'), context, {filename: 'session-actions.js'});
-  vm.runInContext(readStatic('sidebar/session-menus.js'), context, {filename: 'session-menus.js'});
-  vm.runInContext(readStatic('sidebar/session-move.js'), context, {filename: 'session-move.js'});
+  loadScripts(context, ['sidebar/session-actions.js', 'sidebar/session-menus.js', 'sidebar/session-move.js']);
   const document = fakeDocument();
   const nav = new FakeElement('div');
   document.getElementById = (id) => (id === 'session-list' ? nav : null);
@@ -140,7 +139,7 @@ function buildContext(answers) {
     document,
     fetch,
     JSON_HEADERS: {'Content-Type': 'application/json'},
-    window: {matchMedia: () => ({matches: false})},
+    window: {matchMedia: createMatchMedia(false)},
     updateRelativeTimes: () => {},
   });
   return {context, document, nav, calls};

@@ -15,9 +15,10 @@ const {
   eTurn,
 } = require('./turn_engine_harness');
 const {baseSessionContext, createChatSidebarContext, OFFLINE_PANEL_MARK} = require('./session_context_stub');
-const {createFakeWebSocketClass} = require('./fake_websocket');
+const {createFakeWebSocketClass} = require('./lib/browser_apis');
 const {loadWebsocketModules} = require('./websocket_context_stub');
-const {readStatic, runIconModule} = require('./read_static');
+const {runIconModule, loadScripts} = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 // ---------------------------------------------------------------------------
 // The session status surfaces (chat/status-panel.js) on a page of the real chat,
@@ -197,7 +198,7 @@ function panelRig() {
       if (result instanceof Error) throw result;
       return {ok: result.status >= 200 && result.status < 300, status: result.status, json: async () => ({})};
     }
-    return {ok: true, status: 200, json: async () => []};
+    return jsonResponse([]);
   };
   context.marked = {parse: (text) => text, Renderer: function Renderer() {}, use() {}};
   context.wsUrlWithToken = (path) => path;
@@ -207,8 +208,7 @@ function panelRig() {
   // tabs.js loads in the connection layer, before the sidebar module that calls switchTab on it.
   vm.createContext(context);
   runIconModule(context);
-  vm.runInContext(readStatic('comment_post.js'), context, {filename: 'comment_post.js'});
-  vm.runInContext(readStatic('tabs.js'), context, {filename: 'tabs.js'});
+  loadScripts(context, ['comment_post.js', 'tabs.js']);
   createChatSidebarContext(context);
   context.Chat.buildTurnEngineMessageNode = fakeEngineNode;
   loadWebsocketModules(context);

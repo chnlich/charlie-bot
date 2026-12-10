@@ -10,9 +10,10 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const {chatModules, readStatic, runStaticModules} = require('./read_static');
-const { createClassList } = require('./dom_element_stub');
-const { escapeHtmlText } = require('./escape_html_stub');
+const {chatModules, runStaticModules, loadScripts} = require('./lib/static_sources');
+const { createClassList } = require('./lib/dom_vm');
+const { escapeHtmlText } = require('./lib/sandbox_globals');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -387,7 +388,7 @@ function loadChatContext(document) {
 
   vm.createContext(context);
   // The page loads utils.js ahead of every chat module; the chat's time label is utils.js formatTimeLabel.
-  vm.runInContext(readStatic('utils.js'), context, {filename: 'utils.js'});
+  loadScripts(context, ['utils.js']);
   runStaticModules(context, chatModules());
   return {context, nowIso};
 }
@@ -613,7 +614,7 @@ function mountEngine(messages, {clientHeight = 900, clampScrollTop = false, view
     },
   });
   installEngineTimers(context, timers);
-  context.fetch = async () => ({ok: false, status: 500, json: async () => ({})});
+  context.fetch = async () => (jsonResponse({}, 500));
   context.Chat.buildTurnEngineMessageNode = fakeEngineNode;
   const engine = context.Chat.TurnEngine.mountIfAvailable(root, messages, 'sess-eng', view ? {view} : {});
   assert.ok(engine, 'engine mounts on a document with createTreeWalker');

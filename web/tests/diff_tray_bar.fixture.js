@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-const {readPackageStatic, readStatic, iconTableScript} = require('./read_static');
+const {readPackageStatic, readStatic, iconTableScript} = require('./lib/static_sources');
 
 const WEB_DIR = path.join(__dirname, '..');
 const SESSION_ID = 'diff-fixture-session';

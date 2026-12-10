@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { hljsStub } = require('./hljs_stub');
+const { hljsStub } = require('./lib/sandbox_globals');
 
 // Fake marked for behavior tests: parse marks its input so frames stay
 // deterministic. The Renderer/use surface is what markdown-renderer.js touches

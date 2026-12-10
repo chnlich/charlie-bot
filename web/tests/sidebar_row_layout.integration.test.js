@@ -17,7 +17,8 @@ const {after, before, test} = require('node:test');
 
 const {buildSidebarIndicatorContext, makeSessionMeta, paintListReply} = require('./session_context_stub');
 const {loadGroupsWithCron} = require('./sidebar_groups_context_stub');
-const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixture');
+const {openPage, until} = require('./session_page_fixture');
+const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const WEB_DIR = path.join(__dirname, '..');
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
@@ -167,7 +168,7 @@ let profileDir = null;
 let chrome = null;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-row-chrome-'));
-  chrome = await launchChrome(profileDir);
+  chrome = await launchChrome(profileDir, '1280,900');
 });
 after(() => {
   if (chrome) stopChrome(chrome);

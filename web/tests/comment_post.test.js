@@ -1,10 +1,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const { readStatic } = require('./read_static');
-
-const COMMENT_POST_JS = readStatic('comment_post.js');
+const { createVmContext } = require('./lib/static_sources');
+const {jsonResponse} = require('./lib/fetch_mock');
 
 function loadCommentPost(fetchImpl) {
   let requestSequence = 0;
@@ -13,8 +11,7 @@ function loadCommentPost(fetchImpl) {
     crypto: {randomUUID: () => `comment-request-${++requestSequence}`},
     setTimeout: (callback) => { callback(); return 1; },
   };
-  vm.createContext(context);
-  vm.runInContext(COMMENT_POST_JS, context, { filename: 'comment_post.js' });
+  createVmContext(context, ['comment_post.js']);
   return context;
 }
 
@@ -90,7 +87,7 @@ test('postCommentMessage sends the comment-tray request shape', async () => {
   const calls = [];
   const context = loadCommentPost(async (url, options = {}) => {
     calls.push({ url, options });
-    return {ok: true, status: 202, json: async () => ({})};
+    return jsonResponse({}, 202);
   });
 
   await context.postCommentMessage('session 7', 'two lines\nof comment');
@@ -142,7 +139,7 @@ test('postCommentMessage retries a network error and a 502, 503 or 504 with one 
     if (calls.length === 2) return {ok: false, status: 502};
     if (calls.length === 3) return {ok: false, status: 503};
     if (calls.length === 4) return {ok: false, status: 504};
-    return {ok: true, status: 202, json: async () => ({})};
+    return jsonResponse({}, 202);
   });
   const delays = [];
   context.setTimeout = (callback, delay) => { delays.push(delay); callback(); return 1; };
@@ -173,7 +170,7 @@ test('postCommentMessage treats a 202 dispatch_error as accepted without retry',
   let attempts = 0;
   const context = loadCommentPost(async () => {
     attempts += 1;
-    return {ok: true, status: 202, json: async () => ({dispatch_error: 'run already active'})};
+    return jsonResponse({dispatch_error: 'run already active'}, 202);
   });
 
   const result = await context.postCommentMessage('s', 'c');

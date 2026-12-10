@@ -92,7 +92,7 @@ test('an item cold-read check renders as the centered pill, under its own role a
 });
 
 test('the For you view lists the cold-read checks under no role', () => {
-  const {FOR_YOU_RULE} = require('./read_static');
+  const {FOR_YOU_RULE} = require('./lib/static_sources');
   for (const role of ['cold_read_check', 'web_ask_check', 'web_reply_check']) {
     assert.ok(!FOR_YOU_RULE.roles.includes(role), role);
   }

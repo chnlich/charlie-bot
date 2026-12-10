@@ -17,12 +17,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Body;
 use axum::response::Response;
+use brotli::CompressorWriter;
 use bytes::Bytes;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::text_repr::sha256_bytes_hex;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, StatusCode, header};
+use zstd::stream::write::Encoder;
 
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
@@ -259,18 +261,16 @@ impl ResponseEncoding {
 /// Incremental compressor for streamed responses whose whole body is not buffered.
 pub enum StreamCompressor {
   Gzip(GzEncoder<Vec<u8>>),
-  Zstd(zstd::stream::write::Encoder<'static, Vec<u8>>),
-  Brotli(Box<brotli::CompressorWriter<Vec<u8>>>),
+  Zstd(Encoder<'static, Vec<u8>>),
+  Brotli(Box<CompressorWriter<Vec<u8>>>),
 }
 
 impl StreamCompressor {
   /// Starts a stream compressor for `encoding` at the fast streaming level.
   pub fn new(encoding: CompressedEncoding) -> Self {
     match encoding {
-      CompressedEncoding::Gzip => Self::Gzip(GzEncoder::new(Vec::new(), flate2::Compression::new(1))),
-      CompressedEncoding::Zstd => {
-        Self::Zstd(zstd::stream::write::Encoder::new(Vec::new(), ZSTD_FAST_LEVEL).expect("a zstd encoder builds"))
-      }
+      CompressedEncoding::Gzip => Self::Gzip(GzEncoder::new(Vec::new(), DeflateLevel::new(1))),
+      CompressedEncoding::Zstd => Self::Zstd(Encoder::new(Vec::new(), ZSTD_FAST_LEVEL).expect("a zstd encoder builds")),
       CompressedEncoding::Brotli => Self::Brotli(Box::new(crate::brotli_form::stream_writer())),
     }
   }
@@ -513,7 +513,7 @@ fn deflate_head_into(out: &mut Vec<u8>, head: &[u8]) {
 }
 
 fn compress(data: &[u8], level: u32) -> Vec<u8> {
-  let mut encoder = GzEncoder::new(Vec::new(), flate2::Compression::new(level));
+  let mut encoder = GzEncoder::new(Vec::new(), DeflateLevel::new(level));
   encoder.write_all(data).expect("writing to a Vec cannot fail");
   encoder.finish().expect("finishing into a Vec cannot fail")
 }

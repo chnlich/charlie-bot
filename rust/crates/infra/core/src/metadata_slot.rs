@@ -1,8 +1,10 @@
+use serde_json::{Map, Value};
+
 /// The file name of a session's, a run's and a thread's metadata. [`MetadataFile`] names the kinds that hold it.
 pub const METADATA_FILE_NAME: &str = "metadata.json";
 
 /// One package's top-level keys in a metadata file.
-pub type MetadataSlotValidator = fn(&mut serde_json::Map<String, serde_json::Value>) -> Option<String>;
+pub type MetadataSlotValidator = fn(&mut Map<String, Value>) -> Option<String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetadataFile {
@@ -13,7 +15,7 @@ pub enum MetadataFile {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotField {
   pub name: &'static str,
-  pub default: serde_json::Value,
+  pub default: Value,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,12 +32,12 @@ pub struct MetadataSlot {
 /// A session's origin names the chat thread the session belongs to. A validator drops unlisted keys so the stored
 /// origin carries nothing beyond the platform's own fields. A platform that fills a field after creating the origin
 /// lists it as optional: Feishu's `thread_id` is absent until the bot's first reply creates the thread.
-pub fn valid_origin(value: &mut serde_json::Value, required: &[&str], optional: &[&str]) -> bool {
+pub fn valid_origin(value: &mut Value, required: &[&str], optional: &[&str]) -> bool {
   if value.is_null() {
     return true;
   }
   let Some(object) = value.as_object_mut() else { return false };
-  let valid = required.iter().all(|name| object.get(*name).is_some_and(serde_json::Value::is_string))
+  let valid = required.iter().all(|name| object.get(*name).is_some_and(Value::is_string))
     && optional.iter().all(|name| object.get(*name).is_none_or(|field| field.is_null() || field.is_string()));
   if valid {
     object.retain(|name, _| required.contains(&name.as_str()) || optional.contains(&name.as_str()));
@@ -55,10 +57,7 @@ pub struct ThreadSlot {
 }
 
 /// The refusal when `values` carries an origin that is not an object of its keys' strings; `None` when it holds.
-pub fn validate_thread_slot(
-  values: &mut serde_json::Map<String, serde_json::Value>,
-  slot: &ThreadSlot,
-) -> Option<String> {
+pub fn validate_thread_slot(values: &mut Map<String, Value>, slot: &ThreadSlot) -> Option<String> {
   if let Some(origin) = values.get_mut(slot.origin_field)
     && !valid_origin(origin, slot.origin_keys, &[])
   {

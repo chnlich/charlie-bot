@@ -67,6 +67,32 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
   .expect("the slow handler task ends");
 }
 
+/// A handler that fails records its fire as failed, and the bound session receives the whole error, cause included.
+#[tokio::test]
+async fn a_failed_handler_fire_is_recorded_failed_and_its_full_error_reaches_the_bound_session() {
+  let (home, features) = feature_context();
+  let path = write_task(
+    home.path(),
+    "failing-handler",
+    &json!({"cron":"0 8 * * *","handler":"failing_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&features));
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  wait_for_status(&features, session_id, "failing-handler", "failed").await;
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  let result = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+    .expect("the failed fire posts its result to the bound session");
+  assert_eq!(result["status"].as_str(), Some(charliebot_core::event_types::HANDLER_STATUS_ERROR));
+  let message = result["message"].as_str().unwrap();
+  assert!(message.contains("usage capture stopped"), "{message}");
+  assert!(message.contains("run run-claude does not split"), "{message}");
+}
+
 #[tokio::test]
 async fn stopping_waits_for_an_active_handler_to_finish() {
   let runs = HandlerRuns::default();

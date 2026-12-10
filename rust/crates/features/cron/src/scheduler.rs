@@ -506,7 +506,7 @@ impl CronScheduler {
         }
         Err(error) => {
           tracing::warn!(task = %task.name, error = %error, "handler_task_error");
-          json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": error.to_string()})
+          json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": format!("{error:#}")})
         }
       };
       let status = if event.get("status").and_then(Value::as_str) == Some(event_types::HANDLER_STATUS_OK) {

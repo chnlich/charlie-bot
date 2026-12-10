@@ -92,7 +92,27 @@ build slot locks, `slot-waits.log` for the slot wait record, `cargo/` and
 caches, and one `remote-exec-<hash>.pl` for each `remote-exec.pl` content a run has synced. A run
 executes the copy named for its own checkout's content hash.
 
+## Module checks
+
+A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command it owns. Before a run's first remote call,
+`dev/remote-run/module-checks.sh` runs each such check on the tree the sync would upload, with the sync root, the tree's
+origin commit (empty when it has none), the run's directory relative to the sync root (`.` at the root) and the command.
+The runner names no module: each check decides for itself whether the command is its own, and passes every other
+command. A check that exits non-zero stops the run with exit 2,
+after it prints its message. The checks come from the runner's own checkout, not from the synced tree, so an older tree
+meets the current check.
+
+The one check now is the poor-network one. It refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
+lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run.
+
+A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
+check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
+`~/workspace/charlie-bot/dev/remote-run/run.sh`.
+
 ## What one run does
+
+Before step 1, the module checks run; a run they refuse makes no remote call.
 
 1. The connectivity check: `ssh <host> true`, limited to 60 seconds. See "Exit codes".
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
@@ -180,7 +200,7 @@ the server's `CHARLIEBOT_HOME`. The task's file is in the host's `config.d/cron.
 | Code | Meaning |
 |---|---|
 | command's own code | The connectivity check passed; the exit code comes back unchanged, 255 included. |
-| 2 | The runner refused the run because an argument, configuration, ownership, process inspection, pre-sync or removal check failed. |
+| 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. |
 | 86 | The connectivity check saw a Tailscale login link. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL. |
 | 87 | The connectivity check failed any other way, or ran past its 60-second limit. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL. |
 

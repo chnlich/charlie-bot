@@ -63,6 +63,12 @@ names its scratch run lock with `BENCH_RUN_LOCK_FILE`. A run whose wait runs out
 75 and names the holder. The run lock excludes only another poor-network run. An improve side takes the bench lock
 alone, so it still runs between a run's steps.
 
+The runner refuses a run of `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run lock, which `e9ba1d6535`
+added. The check resolves each argument against the run's directory, so the run is refused whether it names the script
+from the tree root, by an absolute path, or as `./run.sh` or `run.sh` inside `dev/poor-network`. The refusal comes
+before the sync, from `dev/poor-network/remote-run-check.sh` (see "Module checks" in `dev/remote-run/README.md`). A
+`run.sh` that is started by ssh on the bench host is not checked.
+
 The bench holds the bench lock one step at a time: a preparation stage, or one measurement with the CPU probe
 that starts its segment inside the same step. After each step, when `/proc/locks` lists a process queued behind the
 lock, the bench gives the lock up, waits until that process has taken it, and queues again behind it (`step-gate.mjs`).

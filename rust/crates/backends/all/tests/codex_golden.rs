@@ -664,7 +664,15 @@ fn check_cost(cases: &[Value], python: &Value, failures: &mut Vec<String>) {
     let usage = case["usage"].as_object().unwrap();
     let cost = pricing::calculate_codex_usage_cost_usd(text(&case["model"]), usage).unwrap();
     let rust = json!({"model": case["model"], "usage": case["usage"], "cost": cost});
-    expect_eq(failures, &format!("cost {} {}", text(&case["model"]), case["usage"]), &rust, python_case);
+    // A cost matches the recorded decimal within a relative 1e-9: the sum of the same terms can round differently in
+    // its last bits. A rate that differs by any real amount still fails.
+    let mut reference = python_case.clone();
+    if let (Some(rust_cost), Some(recorded)) = (cost, python_case["cost"].as_f64())
+      && (rust_cost - recorded).abs() <= 1e-9 * recorded.abs()
+    {
+      reference["cost"] = json!(rust_cost);
+    }
+    expect_eq(failures, &format!("cost {} {}", text(&case["model"]), case["usage"]), &rust, &reference);
   }
 }
 

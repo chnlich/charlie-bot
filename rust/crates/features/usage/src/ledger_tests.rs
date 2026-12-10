@@ -32,6 +32,7 @@ fn record(record_id: &str, kind: RecordKind, sessions: &[&str]) -> UsageRecord {
     cache_read: 3,
     in_unsplit: 0,
     output: 5,
+    cache_write_1h: None,
     sessions: sessions.iter().map(|session| (*session).to_string()).collect(),
   }
 }

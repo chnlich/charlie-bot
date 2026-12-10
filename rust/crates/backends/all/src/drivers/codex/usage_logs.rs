@@ -170,6 +170,7 @@ fn read_rollout(codex_home: &Path, path: &Path, account: &str) -> anyhow::Result
       cache_read: cached,
       output,
       in_unsplit: 0,
+      cache_write_1h: None,
       sessions: vec![session.clone()],
     });
   }

@@ -120,6 +120,7 @@ fn fill_ledger(path: &Path) -> anyhow::Result<()> {
       cache_read: 2,
       in_unsplit: 0,
       output: 5,
+      cache_write_1h: None,
       sessions: vec!["fixture-session".to_string()],
     }],
   )?;
@@ -139,6 +140,7 @@ fn fill_ledger(path: &Path) -> anyhow::Result<()> {
       cache_read: 1,
       in_unsplit: 0,
       output: 4,
+      cache_write_1h: None,
       sessions: vec!["fallback-session".to_string()],
     }],
   )?;

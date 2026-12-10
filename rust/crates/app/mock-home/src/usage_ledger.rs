@@ -175,6 +175,7 @@ pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> R
           cache_read: call.cache_read,
           output: call.output,
           in_unsplit: 0,
+          cache_write_1h: None,
           sessions: Vec::new(),
         })
       })

@@ -99,6 +99,9 @@ pub const THINKING_SINCE: &str = "thinking_since";
 pub const RUN_BACKEND: &str = "run_backend";
 /// The session-metadata field saying whether a trigger waits for the session.
 pub const HAS_PENDING_TRIGGER: &str = "has_pending_trigger";
+/// The session-metadata field saying whether the session has a plan waiting for the user's approval. The sidebar state
+/// carries the same name, so it is spelled once, here.
+pub const HAS_PENDING_PLAN_APPROVAL: &str = "has_pending_plan_approval";
 /// The session-detail key holding the number of triggers waiting for the session. The count is read from the session's
 /// trigger files, not stored in the session metadata.
 pub const PENDING_TRIGGER_COUNT: &str = "pending_trigger_count";
@@ -571,7 +574,7 @@ pub const SESSION_DECLARED_FIELDS: &[&str] = &[
   WORK_STATE,
   HAS_PENDING_TRIGGER,
   NEXT_TRIGGER_AT,
-  "has_pending_plan_approval",
+  HAS_PENDING_PLAN_APPROVAL,
   "starred",
   THINKING_SINCE,
   RUN_BACKEND,
@@ -815,7 +818,7 @@ impl SessionMetadata {
       push(&mut declared, WORK_STATE, &self.work_state);
       push(&mut declared, HAS_PENDING_TRIGGER, &self.has_pending_trigger);
       push(&mut declared, NEXT_TRIGGER_AT, &self.next_trigger_at);
-      push(&mut declared, "has_pending_plan_approval", &self.has_pending_plan_approval);
+      push(&mut declared, HAS_PENDING_PLAN_APPROVAL, &self.has_pending_plan_approval);
     }
     push(&mut declared, "starred", &self.starred);
     if !exclude_transient {

@@ -9,6 +9,11 @@ use super::*;
 
 const HOME: &str = "/opt/profile";
 
+/// The OpenSSH client, by its absolute path. A bare `ssh` resolves through PATH, and an agent's ssh guard on PATH
+/// prepends `-o BatchMode=yes` to every call, so the load check's `ssh -G` would report that option instead of the
+/// test's own. The load check runs `ssh -G -F none`, which reads neither the user's nor the system's ssh configuration.
+const SYSTEM_SSH: &str = "/usr/bin/ssh";
+
 fn kube_file() -> String {
   format!("{HOME}/{READBACK_KUBECONFIG}")
 }
@@ -52,7 +57,7 @@ fn load_refusal(readback: &[&str]) -> Option<(&'static str, String)> {
 
 #[test]
 fn a_batch_mode_yes_ssh_call_and_the_read_only_kubectl_check_pass_the_load() {
-  let ssh = load_refusal(&["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-n", "host1", "true"]);
+  let ssh = load_refusal(&[SYSTEM_SSH, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-n", "host1", "true"]);
   assert!(ssh.is_none(), "the BatchMode yes call passes the load: {ssh:?}");
   let script = format!(
     "KUBECONFIG={}:/x/mgmt.yaml timeout 20 kubectl auth whoami >/dev/null 2>&1 || {{ echo no; exit 1; }}",
@@ -63,18 +68,20 @@ fn a_batch_mode_yes_ssh_call_and_the_read_only_kubectl_check_pass_the_load() {
 
 #[test]
 fn an_ssh_call_whose_effective_batch_mode_is_no_is_refused_at_load() {
-  let (rule, text) = load_refusal(&["ssh", "-T", "-n", "host1", "true"]).expect("the default is BatchMode no");
+  let (rule, text) = load_refusal(&[SYSTEM_SSH, "-T", "-n", "host1", "true"]).expect("the default is BatchMode no");
   assert_eq!(rule, "R1");
   assert!(text.contains("runs ssh with BatchMode no (rule R1)"), "{text}");
   // OpenSSH keeps the first value of a repeated option, so the earlier `no` is the effective one.
-  let repeated = ["ssh", "-o", "BatchMode=no", "-o", "BatchMode=yes", "host1", "true"];
+  let repeated = [SYSTEM_SSH, "-o", "BatchMode=no", "-o", "BatchMode=yes", "host1", "true"];
   assert_eq!(load_refusal(&repeated).expect("the first value is no").0, "R1");
 }
 
 #[test]
 fn an_ssh_call_inside_a_wrapper_or_a_script_is_judged_too() {
-  assert_eq!(load_refusal(&["/usr/bin/env", "-u", "X", "ssh", "-n", "host1", "true"]).expect("env runs ssh").0, "R1");
-  assert_eq!(load_refusal(&["/bin/sh", "-c", "echo start; ssh -n host1 true"]).expect("the script runs ssh").0, "R1");
+  let wrapped = ["/usr/bin/env", "-u", "X", SYSTEM_SSH, "-n", "host1", "true"];
+  assert_eq!(load_refusal(&wrapped).expect("env runs ssh").0, "R1");
+  let script = format!("echo start; {SYSTEM_SSH} -n host1 true");
+  assert_eq!(load_refusal(&["/bin/sh", "-c", script.as_str()]).expect("the script runs ssh").0, "R1");
 }
 
 #[test]
@@ -138,7 +145,7 @@ fn a_login_subcommand_is_refused_wherever_it_is_run() {
   assert_eq!(rule, "R4");
   assert!(text.contains("runs aws sso login"), "{text}");
   assert_eq!(load_refusal(&["/bin/sh", "-c", "gh auth refresh"]).expect("gh auth refresh in a script").0, "R4");
-  let remote = ["ssh", "-o", "BatchMode=yes", "-n", "host1", "env -u X databricks auth login"];
+  let remote = [SYSTEM_SSH, "-o", "BatchMode=yes", "-n", "host1", "env -u X databricks auth login"];
   assert_eq!(load_refusal(&remote).expect("the remote command runs a login").0, "R4");
   assert!(load_refusal(&["/bin/echo", "aws", "sso", "login"]).is_none(), "echo prints a login, it does not run one");
 }
@@ -171,17 +178,13 @@ fn env_s_and_another_rows_login_command_are_refused_at_load() {
 #[test]
 fn a_run_time_exec_of_ssh_reads_the_ssh_configuration() {
   let facts = facts();
-  let refused = run_exec(
-    &facts,
-    "/usr/bin/ssh",
-    &["-F".into(), "/dev/null".into(), "-n".into(), "host1".into(), "true".into()],
-    &[],
-  )
-  .expect_err("BatchMode defaults to no");
+  let refused =
+    run_exec(&facts, SYSTEM_SSH, &["-F".into(), "/dev/null".into(), "-n".into(), "host1".into(), "true".into()], &[])
+      .expect_err("BatchMode defaults to no");
   assert_eq!(refused.rule, "R1");
   let passing =
     ["-F".into(), "/dev/null".into(), "-o".into(), "BatchMode=yes".into(), "-n".into(), "host1".into(), "true".into()];
-  assert!(run_exec(&facts, "/usr/bin/ssh", &passing, &[]).is_ok());
+  assert!(run_exec(&facts, SYSTEM_SSH, &passing, &[]).is_ok());
 }
 
 #[test]
@@ -241,7 +244,7 @@ fn an_ssh_call_to_a_check_mode_host_passes_the_load_only_when_it_reuses_an_open_
     check_load(&RuleFacts::new(PathBuf::from(HOME), &logins, &hosts), &logins).err()
   };
   let reuse = [
-    "ssh",
+    SYSTEM_SSH,
     "-T",
     "-o",
     "BatchMode=yes",
@@ -256,8 +259,12 @@ fn an_ssh_call_to_a_check_mode_host_passes_the_load_only_when_it_reuses_an_open_
     "true",
   ];
   assert_eq!(load(&reuse), None, "a call that only reuses an open master passes");
-  let opens = ["ssh", "-T", "-o", "BatchMode=yes", "-n", "host3", "true"];
+  let opens = [SYSTEM_SSH, "-T", "-o", "BatchMode=yes", "-n", "host3", "true"];
   let text = load(&opens).expect("a call that can open a connection to the check-mode host is refused");
   assert!(text.contains("(rule R1h)"), "{text}");
-  assert_eq!(load(&["ssh", "-T", "-o", "BatchMode=yes", "-n", "host1", "true"]), None, "an unlisted host is not R1h's");
+  assert_eq!(
+    load(&[SYSTEM_SSH, "-T", "-o", "BatchMode=yes", "-n", "host1", "true"]),
+    None,
+    "an unlisted host is not R1h's"
+  );
 }

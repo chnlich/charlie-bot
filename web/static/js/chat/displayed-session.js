@@ -24,6 +24,17 @@ let displayedSessionId = SESSION_ID;
 let displayedSessionName = SESSION_NAME;
 let displayedSessionPlatform = null;
 
+// The header's platform slot. A package registers a renderer that answers the slot's HTML for the displayed
+// session, or '' when it has none to show. The first renderer that answers wins; the chat-thread platform badge is
+// the fallback.
+const headerSlotRenderers = [];
+
+function registerHeaderSlot(render) {
+  if (typeof render !== 'function') throw new Error('Invalid header slot registration');
+  if (headerSlotRenderers.includes(render)) throw new Error('Duplicate header slot registration');
+  headerSlotRenderers.push(render);
+}
+
 // The composer actions waiting for their session's switch to land. Each
 // carries the session it binds. Kind says how a switch that never lands
 // treats it: 'message' posts, 'interrupt' drops.
@@ -40,10 +51,10 @@ function paintDisplayedSession() {
   }
   const headerPlatform = document.getElementById('header-session-platform');
   if (headerPlatform) {
-    headerPlatform.className = displayedSessionPlatform !== null ? 'flex-shrink-0' : 'hidden flex-shrink-0';
-    headerPlatform.innerHTML = displayedSessionPlatform !== null
-      ? globalThis.Chat.platformBadgeHtml(displayedSessionPlatform)
-      : '';
+    const slot = headerSlotRenderers.map((render) => render()).find((html) => html) ?? '';
+    const badge = displayedSessionPlatform !== null ? globalThis.Chat.platformBadgeHtml(displayedSessionPlatform) : '';
+    headerPlatform.className = (slot || badge) ? 'flex-shrink-0' : 'hidden flex-shrink-0';
+    headerPlatform.innerHTML = slot || badge;
   }
   document.title = displayedSessionName
     ? displayedSessionName + ' · CharlieBot@' + PAGE_HOSTNAME
@@ -59,6 +70,11 @@ function setDisplayedSession(sessionId, sessionName) {
   displayedSessionId = sessionId;
   displayedSessionName = sessionName;
   displayedSessionPlatform = null;
+  paintDisplayedSession();
+}
+
+// Repaints the header's platform slot, for a package whose slot answer changed.
+function repaintDisplayedSessionHeader() {
   paintDisplayedSession();
 }
 

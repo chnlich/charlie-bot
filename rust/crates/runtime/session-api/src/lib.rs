@@ -10,6 +10,9 @@ mod entry;
 mod fork_routes;
 #[cfg(test)]
 mod hash_count_tests;
+mod listener_overlay;
+#[cfg(test)]
+mod listener_overlay_tests;
 pub mod listing;
 mod prompt_routes;
 mod route_support;

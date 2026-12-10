@@ -41,9 +41,12 @@ pub struct AttachedListener<'a> {
   pub label: &'a str,
 }
 
-/// The `listener` overlay of a session row: the label of the place the session listens to, and the place's scope.
+/// The `listener` overlay of a session: the platform and label of the place the session listens to, and the place's
+/// scope. The platform is the listener file's subdirectory name, so it is read, never stored.
 #[derive(Serialize)]
 pub struct ListenerOverlay<'a> {
+  /// The platform the place is on: `slack`, `discord` or `feishu`.
+  pub platform: &'a str,
   /// The place's display name.
   pub label: &'a str,
   /// `thread` for one thread of a channel, `channel` for the whole channel.
@@ -56,9 +59,9 @@ impl ListenerFile {
     AttachedListener { platform, place: place_key, label: &self.label }
   }
 
-  /// The sidebar overlay of this file's place, with the scope that the caller reads from the platform's key.
-  pub fn overlay<'a>(&'a self, scope: &'a str) -> ListenerOverlay<'a> {
-    ListenerOverlay { label: &self.label, scope }
+  /// The overlay of this file's place on `platform`, with the scope that the caller reads from the platform's key.
+  pub fn overlay<'a>(&'a self, platform: &'a str, scope: &'a str) -> ListenerOverlay<'a> {
+    ListenerOverlay { platform, label: &self.label, scope }
   }
 }
 
@@ -185,8 +188,8 @@ mod tests {
       serde_json::json!({"platform": "slack", "place": "T1-C2", "label": "Slack #alerts"}),
     );
     assert_eq!(
-      serde_json::json!(read.overlay("channel")),
-      serde_json::json!({"label": "Slack #alerts", "scope": "channel"}),
+      serde_json::json!(read.overlay("slack", "channel")),
+      serde_json::json!({"platform": "slack", "label": "Slack #alerts", "scope": "channel"}),
     );
     let keys: Vec<String> = list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string()]);

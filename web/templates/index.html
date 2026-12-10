@@ -172,6 +172,9 @@
           <h2 class="text-sm font-semibold truncate"
               id="header-session-name"></h2>
         </div>
+        <!-- The header's platform slot: a session's listener pill, else the platform badge of a chat-thread session
+             (displayed-session.js). The slot sits after the title. -->
+        <span id="header-session-platform" class="hidden flex-shrink-0"></span>
         <!-- Context usage indicator — starts hidden; the first /usage render fills it. It is a header item of its own, so
              it sits on the title line beside the title when the title leaves room (styles.css). -->
         <div id="usage-indicator" class="flex items-center gap-2 ml-3 mr-2 hidden">
@@ -184,7 +187,6 @@
           </div>
           <span id="usage-cost" class="text-xs text-slate-500 whitespace-nowrap"></span>
         </div>
-        <span id="header-session-platform" class="hidden flex-shrink-0"></span>
         <span id="backend-badge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 whitespace-nowrap" title="Session backend"></span>
         <!-- The controls group: one flex item, so it takes a line of its own when the name and the controls cannot share
              one (styles.css). -->

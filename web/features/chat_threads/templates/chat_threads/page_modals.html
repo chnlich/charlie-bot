@@ -1,33 +1,48 @@
 {% from 'partials/close_button.html' import close_button %}
-{#- The session listener dialog: one input takes a Slack, Discord or Feishu link. Save attaches the place, and moves it
-    when another session holds it. Remove appears when the session already listens to a place. It is sized like the
-    scheduled-task dialog. -#}
-<div id="listener-modal" class="diff-modal-overlay hidden p-4">
-  <div class="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-800 shadow-xl">
-    <div class="flex items-center justify-between px-5 py-4 border-b border-slate-700">
-      <div class="min-w-0">
-        <h3 id="listener-modal-title" class="text-sm font-semibold text-slate-100">Add listener</h3>
-        <div id="listener-modal-session" class="text-xs text-slate-400 truncate"></div>
+{#- The session listener dialog: one input takes a Slack, Discord or Feishu link. The card shows the place the session
+    listens to, with Remove beside it. The preview names the platform and scope the link carries, and Save attaches the
+    place, moving it when another session holds it. Escape and a click on the backdrop close it. -#}
+<div id="listener-modal" class="listener-modal hidden" onclick="closeListenerDialogOnBackdrop(event)">
+  <div class="listener-box" role="dialog" aria-modal="true" aria-labelledby="listener-modal-title">
+    <div class="listener-hdr">
+      <div class="listener-hdr-text">
+        <h3 id="listener-modal-title" class="listener-title">Add listener</h3>
+        <div id="listener-modal-session" class="listener-session"></div>
       </div>
-      {{ close_button('closeListenerDialog()', 'Close', 'text-slate-500 hover:text-slate-300 p-1') }}
+      {{ close_button('closeListenerDialog()', 'Close', 'listener-close') }}
     </div>
-    <div class="px-5 py-4 space-y-3">
-      <div id="listener-current" class="hidden text-xs text-green-300 break-words"></div>
-      <label for="listener-link" class="block text-xs text-slate-400">
-        <span id="listener-label-add">Slack, Discord or Feishu link of a channel or a thread</span>
-        <span id="listener-label-edit" class="hidden">Paste another link to listen there instead</span>
-      </label>
-      <input id="listener-link" type="text" placeholder="https://…" autocomplete="off"
-             onkeydown="if (event.key === 'Enter') saveListenerDialog()"
-             class="w-full bg-slate-900 border border-blue-600 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none" />
-      <div class="text-xs text-slate-400 break-words">A channel link listens to the whole channel; a message link listens to its thread. If another session listens there, Save moves it here.</div>
-      <div id="listener-error" class="hidden whitespace-pre-wrap break-words rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs px-3 py-2"></div>
+    <div class="listener-body">
+      <div id="listener-current" class="listener-card hidden">
+        <div class="listener-card-text">
+          <div class="listener-card-top">
+            <span id="listener-card-platform"></span>
+            <span id="listener-card-scope" class="listener-card-scope"></span>
+            <span class="listener-card-kind">Current listener</span>
+          </div>
+          <div id="listener-card-label" class="listener-card-label"></div>
+          <div id="listener-card-archived" class="listener-card-note hidden"></div>
+        </div>
+        <button type="button" id="listener-remove-btn" class="listener-btn danger"
+                onclick="removeListenerDialog()">Remove</button>
+      </div>
+      <div>
+        <label for="listener-link" class="listener-field-label">
+          <span id="listener-label-add">Slack, Discord or Feishu channel or message link</span>
+          <span id="listener-label-edit" class="hidden">Switch to another Slack, Discord or Feishu link</span>
+        </label>
+        <input id="listener-link" class="listener-input" type="text" placeholder="https://…" autocomplete="off"
+               oninput="updateListenerPreview()"
+               onkeydown="if (event.key === 'Enter') saveListenerDialog()" />
+      </div>
+      <div id="listener-preview" class="listener-preview"></div>
+      <div class="listener-hint">A channel link listens to the whole channel; a message link listens to its thread.
+        If another session listens there, Save moves it here.</div>
+      <div id="listener-error" class="listener-error hidden"></div>
     </div>
-    <div class="flex items-center gap-2 px-5 py-4 border-t border-slate-700">
-      <button id="listener-remove-btn" onclick="removeListenerDialog()" class="hidden px-3 py-2 rounded-lg border border-red-700 text-sm text-red-300 hover:bg-red-900/40 transition-colors">Remove</button>
-      <div class="flex-1"></div>
-      <button onclick="closeListenerDialog()" class="px-3 py-2 rounded-lg border border-slate-600 text-sm text-slate-300 hover:bg-slate-700 transition-colors">Cancel</button>
-      <button onclick="saveListenerDialog()" class="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm text-white transition-colors">Save</button>
+    <div class="listener-ftr">
+      <button type="button" class="listener-btn" onclick="closeListenerDialog()">Cancel</button>
+      <button type="button" id="listener-save-btn" class="listener-btn primary" disabled
+              onclick="saveListenerDialog()">Save</button>
     </div>
   </div>
 </div>

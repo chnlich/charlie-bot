@@ -197,8 +197,9 @@ function registerSessionRowLine(render) {
   sessionRowLines.push(render);
 }
 
-// A row note: render(s) returns the HTML of one more line under the row's line, or ''. The notes follow the line in
-// registration order, and the time line stays. A row keeps every note that answers.
+// A row note: render(s, filter) returns the HTML of one more line under the row's line, or ''. The notes follow the
+// line in registration order, and the time line stays. A row keeps every note that answers. The filter is the sidebar
+// view the row paints in.
 function registerSessionRowNote(render) {
   if (typeof render !== 'function') throw new Error('Invalid session row note registration');
   if (sessionRowNotes.includes(render)) throw new Error('Duplicate session row note');
@@ -917,7 +918,7 @@ function renderSessionItem(s, filter, options = {}) {
   // The first registered row line that answers replaces the time line. The row notes follow it.
   const line = (sessionRowLines.reduce((found, render) => found ?? render(s), null)
       ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime))
-      + sessionRowNotes.map(render => render(s)).join('');
+      + sessionRowNotes.map(render => render(s, filter)).join('');
   // A context row dims and carries the active tag on its name line. The tag
   // stays beside the name span, not inside it, so a long name truncates before
   // the tag does, and the time line keeps the column's full width.

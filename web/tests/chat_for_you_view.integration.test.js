@@ -480,8 +480,8 @@ test('For you shows thread replies and the summons that started them, each under
   const html = (msg) => rig.context.renderMessage(msg, 'sess-fy');
   const summonHtml = html(summon);
   assert.match(summonHtml, />Slack<\/span>/);
-  assert.match(summonHtml, /Thread summon/);
-  assert.doesNotMatch(summonHtml, /Slack thread summon/);
+  assert.match(summonHtml, /<span>@mention<\/span>/, 'a summon from an unlistened place is a mention');
+  assert.doesNotMatch(summonHtml, /Thread summon/);
   assert.match(summonHtml, /What drives the LIST traffic\?/);
   const slackHtml = html(slackReply);
   assert.match(slackHtml, />Slack<\/span>/, 'the reply carries the Slack badge');
@@ -491,6 +491,24 @@ test('For you shows thread replies and the summons that started them, each under
   assert.match(legacyHtml, /Channel update posted\./);
   assert.doesNotMatch(legacyHtml, /Posted to Discord:/, 'the legacy prefix is read, not shown');
   assert.match(html(feishuReply), />Feishu<\/span>/, 'the reply carries the Feishu badge');
+});
+
+test('an inbound platform message is labelled by its arrival: a mention, channel update or thread update', () => {
+  const mention = eMsg('agent_message', 'lm', 'Can you check the run?',
+      {slack: {channel_id: 'C1', place: 'C1', listener_arrival: 'mention'}});
+  const channel = eMsg('agent_message', 'lc', 'Idle GPUs are wasting time.',
+      {slack: {channel_id: 'C1', place: 'C1', listener_arrival: 'channel', bot_id: 'B1'}});
+  const thread = eMsg('agent_message', 'lt', 'A reply in the thread.',
+      {slack: {channel_id: 'C1', place: 'C1.5', listener_arrival: 'thread'}});
+  const earlier = eMsg('agent_message', 'le', 'A post stored before arrivals named their kind.',
+      {slack: {channel_id: 'C1', place: 'C1'}});
+  const rig = forYouRig([mention, channel, thread, earlier]);
+  const label = (msg) => rig.context.renderMessage(msg, 'sess-fy');
+  assert.match(label(mention), /<span>@mention<\/span>/);
+  assert.match(label(channel), /<span>Channel update<\/span>/);
+  assert.doesNotMatch(label(channel), /read-only/i, 'a channel update carries no read-only mark');
+  assert.match(label(thread), /<span>Thread update<\/span>/);
+  assert.match(label(earlier), /<span>Channel update<\/span>/);
 });
 
 // A thread-bound manager's bootstrap head carries its thread rows before the first screen, and the same rows arriving as

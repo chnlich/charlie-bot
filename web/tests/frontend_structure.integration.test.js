@@ -53,6 +53,7 @@
 //     registerWaitingCheckWriter  web/static/js/sidebar/namespace.js (the writer the Status view's done boxes report through)
 //     registerSidebarFilter       web/static/js/sidebar/filters.js (a sidebar filter button)
 //     registerTab                 web/static/js/tabs.js (a tab: its layout, show and hide callbacks)
+//     registerHeaderSlot          web/static/js/chat/displayed-session.js (a renderer of the header's platform slot)
 //     registerTaskContextSection  web/static/js/sidebar/namespace.js (a section of the Task & context dialog)
 //     registerWorkspaceBadge      web/static/js/sidebar/filters.js (a badge at the top of the Workspace list)
 //     registerWsConnectHandler    web/static/js/websocket.js (a handler of every socket (re)connect)
@@ -76,6 +77,9 @@
 //     charliebot:session-switched web/static/js/sidebar/session-view.js (the end of a session switch)
 //     charliebot:session-view-teardown
 //                                 web/static/js/sidebar/session-view.js (the active session view is torn down)
+//     charliebot:message-received web/static/js/websocket-handlers.js (a WebSocket message of the page's session)
+//     charliebot:session-archived web/static/js/sidebar/session-actions.js (a session archived from this tab)
+//     charliebot:session-unarchived web/static/js/sidebar/session-actions.js (a session unarchived from this tab)
 //
 // A landing that adds a registration entry or a page event extends these lists.
 //

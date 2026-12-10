@@ -86,7 +86,7 @@ pub async fn land_taken(
   if !archive_policy::record_inbound(features, &target.session_id).await? {
     return Ok(None);
   }
-  arrival::land(adapter, features, target, origin, message).await
+  arrival::land(adapter, features, target, origin, message, false).await
 }
 
 /// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
@@ -192,7 +192,7 @@ pub async fn land_all(
 ) -> Result<usize, ThreadReplyError> {
   let mut landed = 0;
   for message in messages {
-    if arrival::land(adapter, features, target, origin, message).await?.is_some() {
+    if arrival::land(adapter, features, target, origin, message, false).await?.is_some() {
       landed += 1;
     }
   }

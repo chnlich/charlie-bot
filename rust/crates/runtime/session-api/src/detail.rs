@@ -40,6 +40,7 @@ use http::header::HeaderValue;
 use serde_json::{Map, Value, json};
 
 use crate::api;
+use crate::listener_overlay;
 use crate::route_support::{Query, blocking_store};
 use crate::{listing, worker_transcript};
 
@@ -161,10 +162,18 @@ pub(crate) async fn session_detail(
     Err(error) => return store_error(error),
   };
   let store = Arc::clone(&features.store);
-  match blocking_store(move || session_detail_shown(&store, &meta.id)).await {
+  match blocking_store(move || session_detail_with_listener(&store, &meta.id)).await {
     Ok(payload) => responses::fast_json(StatusCode::OK, &payload),
     Err(error) => task_http_error(error),
   }
+}
+
+/// The session detail that the detail route answers with, carrying the `listener` overlay of the place it listens to.
+fn session_detail_with_listener(store: &Store, session_id: &str) -> StoreResult<Value> {
+  let mut detail = session_detail_shown(store, session_id)?;
+  let object = detail.as_object_mut().expect("a session detail is an object");
+  listener_overlay::insert_session_listener(object, &store.config().charliebot_home, session_id)?;
+  Ok(detail)
 }
 
 /// `GET /api/sessions/{session_id}/pending-triggers`: the session's pending delayed triggers, `fire_at` ascending.

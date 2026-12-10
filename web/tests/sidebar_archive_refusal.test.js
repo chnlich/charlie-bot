@@ -65,6 +65,14 @@ function makeElement(id, {name = ''} = {}) {
   return element;
 }
 
+// The page's CustomEvent: the archive announces the session it archived on document.
+class FakeCustomEvent {
+  constructor(type, init) {
+    this.type = type;
+    this.detail = init?.detail;
+  }
+}
+
 // The harness document: getElementById answers the session rows the test paints and the open confirmation; keydown
 // listeners are recorded so a test presses keys on the document.
 function makeDocument(rows) {
@@ -84,6 +92,7 @@ function makeDocument(rows) {
       return rows.get(id) || null;
     },
     querySelectorAll: () => [],
+    dispatchEvent: () => true,
     addEventListener(type, handler) {
       if (type === 'keydown') keyListeners.push(handler);
     },
@@ -126,6 +135,7 @@ function buildContext({fetchImpl, showToastImpl, archivedForgetSessionImpl = () 
     forgetSessionFacts: () => {},
     switchSidebarFilter: () => {},
     document: makeDocument(rows),
+    CustomEvent: FakeCustomEvent,
   };
   context.globalThis = context;
   vm.createContext(context);

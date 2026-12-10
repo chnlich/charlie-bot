@@ -1,8 +1,10 @@
 // The session header's split row, for windows 769 to 964 px wide. styles.css lays the two rows out in that range and
 // sets --split-header-row there, which this script reads as its range check. The first row holds the title, the
 // backend switch and the running badge; the second row holds the usage cell, Compact, the events link and the tabs.
-// The usage cell and the badge leave the controls group, so this script moves them into that order. It also measures
-// the badge's slot, its margin and its box, into --badge-slot: styles.css caps the title by that width.
+// The usage cell and the badge leave the controls group, so this script moves them into that order. A session's
+// listener pill (listener-ui.js, its `.listener-pill`) joins the second row beside the usage cell, so the backend switch
+// keeps its width on the first row. It also measures the badge's slot, its margin and its box, into --badge-slot:
+// styles.css caps the title by that width.
 // Outside the range each node goes back to the place the page's markup gives it. The script keeps no state.
 (() => {
   const header = document.querySelector('main > header');
@@ -11,6 +13,7 @@
   const backend = document.getElementById('backend-badge');
   const controls = header.querySelector(':scope > .header-controls');
   const badge = controls.querySelector(':scope > .cb-slot');
+  const platform = document.getElementById('header-session-platform');
   const OBSERVED = {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class']};
 
   function inSplitRange() {
@@ -22,6 +25,8 @@
     observer.disconnect();
     if (inSplitRange()) {
       controls.prepend(usage);
+      if (platform.querySelector(':scope > .listener-pill')) controls.prepend(platform);
+      else title.after(platform);
       backend.after(badge);
       header.classList.add('header-row-split');
       // The badge keeps its box when its content is hidden, so the slot is the same whether or not the badge shows.
@@ -30,7 +35,8 @@
     } else {
       header.classList.remove('header-row-split');
       header.style.removeProperty('--badge-slot');
-      title.after(usage);
+      title.after(platform);
+      platform.after(usage);
       controls.append(badge);
     }
     observer.observe(header, OBSERVED);

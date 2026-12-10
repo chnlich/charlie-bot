@@ -273,13 +273,15 @@ fn sorts_above_read_point(
 /// Land one message in the listener `target` names. Under the control lock the file must still name the session and the
 /// message must sort above its thread's read point; then the message is appended as an input and the read point moves
 /// to it. A channel's top-level post also moves the channel's top-level floor, which the catch-up reads. The session's
-/// own posts move the read point but are not stored. Returns the appended event, or None when nothing was stored.
+/// own posts move the read point but are not stored. `mention` marks a message that mentions the bot. Returns the
+/// appended event, or None when nothing was stored.
 pub async fn land(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   target: &Target,
   origin: &Value,
   message: &ThreadMessage,
+  mention: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let platform = adapter.platform();
   let home = home_of(features)?;
@@ -316,7 +318,8 @@ pub async fn land(
         );
         return Ok(None);
       };
-      let event = arrival_event(adapter.as_ref(), origin, &target.session_id, message, sender, &target.key);
+      let kind = arrival_kind(target, mention);
+      let event = arrival_event(adapter.as_ref(), origin, &target.session_id, message, sender, &target.key, kind);
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
       let held = features
         .store
@@ -353,11 +356,35 @@ pub async fn store_messages(
   };
   let mut appended = Vec::new();
   for message in messages {
-    if let Some(event) = land(adapter, features, &target, origin, message).await? {
+    if let Some(event) = land(adapter, features, &target, origin, message, false).await? {
       appended.push(event);
     }
   }
   Ok(appended)
+}
+
+/// The key of a listener arrival's platform block that names how the message arrived: `mention` for a message that
+/// mentions the bot, `thread` for a reply in a listened thread, and `channel` for a listened channel's post.
+pub const LISTENER_ARRIVAL: &str = "listener_arrival";
+
+/// The `listener_arrival` value of a message that mentions the bot.
+pub const ARRIVAL_MENTION: &str = "mention";
+
+/// The `listener_arrival` value of a message in a listened thread.
+pub const ARRIVAL_THREAD: &str = "thread";
+
+/// The `listener_arrival` value of a listened channel's post.
+pub const ARRIVAL_CHANNEL: &str = "channel";
+
+/// The `listener_arrival` value a message takes when it lands in `target`.
+fn arrival_kind(target: &Target, mention: bool) -> &'static str {
+  if mention {
+    ARRIVAL_MENTION
+  } else if target.thread {
+    ARRIVAL_THREAD
+  } else {
+    ARRIVAL_CHANNEL
+  }
 }
 
 /// The key of a platform block that names the platform user id of the message's author. The turn rule reads it: a block
@@ -378,8 +405,8 @@ pub fn summon_block(block: &Value, user: Option<&str>) -> Value {
 }
 
 /// The `agent_message` input a thread message stores as: its text, the sender's name the prompt frames it with, and the
-/// platform block that names the place and the message. The event id derives from the message id, so storing the
-/// message twice keeps one.
+/// platform block that names the place, the message and how it arrived. The event id derives from the message id, so
+/// storing the message twice keeps one.
 fn arrival_event(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
@@ -387,6 +414,7 @@ fn arrival_event(
   message: &ThreadMessage,
   sender: &str,
   place: &str,
+  arrival: &str,
 ) -> Value {
   let platform = adapter.platform();
   let request_id = format!("{}-arrival:{}", platform.name, message.id);
@@ -397,6 +425,7 @@ fn arrival_event(
   // The place the message landed in: a channel's message names the channel, so the place's waiting messages move with
   // it.
   block.insert(event_types::LISTENER_PLACE.to_string(), json!(place));
+  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival));
   if let Some(user) = &message.user {
     block.insert(SENDER_USER_ID.to_string(), json!(user));
   }

@@ -1,5 +1,6 @@
-// The Task & context dialog's Channel binding section for a thread-bound session: the platform origin the session
-// stores, shown read-only. The binding is managed on the platform, so the section holds no control.
+// The Task & context dialog's sections for a session that listens to a place or is bound to a chat thread. The listener
+// section reads the live overlay the session carries, and the channel binding section shows the platform origin the
+// session stores. Both are read-only: the listener is changed from the Settings menu, and the binding on the platform.
 //
 // Each platform names its stored origin field and the origin keys the section shows, in display order. A key the
 // stored origin does not hold is not shown: a Feishu thread id is absent until the bot's first reply creates it.
@@ -40,16 +41,34 @@ function channelBindingSection(entry, origin, session) {
   </div>`;
 }
 
-// The dialog's section loader for one session: the binding sections of the platform origins it stores, or '' for a
-// session bound to no platform. A failed session read rejects, and the dialog shows the error.
+// The listener section of a session that listens to a place: the platform, the place and its scope, and the paused note
+// while the session is archived.
+function listenerSection(listener, archived) {
+  const rows = [
+    Sidebar.taskContextField('Platform', escapeHtml(Chat.platformLabel(listener.platform))),
+    Sidebar.taskContextField('Place', escapeHtml(listener.label)),
+    Sidebar.taskContextField('Scope', escapeHtml(listenerScopeText(listener.scope))),
+  ].join('');
+  const paused = archived ? escapeHtml(LISTENER_ARCHIVED_TITLE) + '. ' : '';
+  return `<div class="space-y-3">
+    <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Listener</div>
+    <div class="space-y-3">${rows}</div>
+    <div class="text-xs text-slate-400">${paused}Read-only: change it from the session's Settings menu.</div>
+  </div>`;
+}
+
+// The dialog's section loader for one session: its listener section, then the binding sections of the platform origins
+// it stores. A session with neither gets ''. A failed session read rejects, and the dialog shows the error.
 async function loadChannelBindingSection(sessionId) {
   const res = await fetch('/api/sessions/' + sessionId);
   if (!res.ok) throw new Error(`session fetch failed: ${res.status}`);
   const session = await res.json();
-  return CHANNEL_BINDING_ORIGINS
+  const listener = session.listener ? listenerSection(session.listener, session.archived === true) : '';
+  const bindings = CHANNEL_BINDING_ORIGINS
     .filter((entry) => session[entry.origin])
     .map((entry) => channelBindingSection(entry, session[entry.origin], session))
     .join('');
+  return listener + bindings;
 }
 
 // A bound session's Task & context dialog shows the Channel binding section.

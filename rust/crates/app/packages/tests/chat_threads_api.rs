@@ -378,7 +378,10 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
   mark_sidebar_dirty(&root.id);
 
   let listed = listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await);
-  assert_eq!(listed["listener"], json!({"label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}));
+  assert_eq!(
+    listed["listener"],
+    json!({"platform": "slack", "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"})
+  );
 }
 
 #[tokio::test]
@@ -412,5 +415,8 @@ async fn an_archived_listened_row_carries_its_place_on_the_archived_route() {
   let rows: Vec<Value> =
     serde_json::from_value(body["sessions"].clone()).expect("the archived page lists its sessions");
   let listed = rows.into_iter().find(|row| row["id"] == archived.id).expect("the archived row lists");
-  assert_eq!(listed["listener"], json!({"label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}));
+  assert_eq!(
+    listed["listener"],
+    json!({"platform": "slack", "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"})
+  );
 }

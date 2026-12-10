@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use crate::event_text::event_str;
 use crate::{StoreError, StoreResult};
 
+/// The role of a listener event's transcript message. The For-you layer shows it (`FOR_YOU_ROLES`).
+pub const LISTENER_ROLE: &str = "listener";
+
 /// A listener's message. A `listener_moved` record (`departure`) names the place leaving this session, and a listener
 /// `system` event names the place attaching here. Either way the message carries the kind, the place label and scope,
 /// the count of waiting messages, and the session the place went to or came from, which the page draws from these
@@ -46,7 +49,7 @@ pub(crate) fn render_listener<E: EventFields>(event: &E, departure: bool) -> Sto
     other => return Err(StoreError::new(format!("a listener event names no kind it knows: {other:?}"))),
   };
   Ok(json!({
-    "role": "listener",
+    "role": LISTENER_ROLE,
     "kind": kind,
     "label": label,
     "scope": scope,

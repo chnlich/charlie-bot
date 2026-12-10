@@ -149,7 +149,11 @@ function _replaceCommittedMessage(msg) {
   if (!engine) throw new Error('message_update arrived with no message list to update');
   engine.replaceMessage(msg);
 }
-registerWsMessageHandler('message', (ev) => _commitMessage(ev.message || {}), {advancesCursor: true});
+registerWsMessageHandler('message', (ev) => {
+  const msg = ev.message || {};
+  _commitMessage(msg);
+  document.dispatchEvent(new CustomEvent('charliebot:message-received', {detail: msg}));
+}, {advancesCursor: true});
 registerWsMessageHandler('message_update', (ev) => _replaceCommittedMessage(ev.message), {advancesCursor: false});
 
 // A stream frame carries only the text added since the previous frame. The

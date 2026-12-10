@@ -48,5 +48,7 @@
   "comment": { "lucide": "message-square-plus" },
   "folder": { "lucide": "folder" },
   "file": { "lucide": "file" },
-  "offline-panel": { "lucide": "cloud-off" }
+  "offline-panel": { "lucide": "cloud-off" },
+  "listener": { "lucide": "radio" },
+  "listener-paused": { "lucide": "pause" }
 }

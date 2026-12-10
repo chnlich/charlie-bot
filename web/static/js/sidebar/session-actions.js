@@ -83,6 +83,7 @@ async function sendArchive(id) {
       body: JSON.stringify({request_id: crypto.randomUUID()}),
     });
     if (!res.ok) throw new Error(await refusalDetail(res, 'Archive failed'));
+    document.dispatchEvent(new CustomEvent('charliebot:session-archived', {detail: {sessionId: id}}));
     await removeSessionRowInline(id);
   } catch (err) {
     console.error('Archive failed:', err);
@@ -101,6 +102,7 @@ async function unarchiveSession(id) {
   try {
     const res = await fetch(`/api/sessions/${id}/unarchive`, { method: 'POST' });
     if (!res.ok) throw new Error(await refusalDetail(res, 'Unarchive failed'));
+    document.dispatchEvent(new CustomEvent('charliebot:session-unarchived', {detail: {sessionId: id}}));
     // A task node's restore answers with the restored ids: the target plus
     // its archived ancestor chain, so the archived list drops them all. A
     // legacy session's restore answers with the session metadata. Its row is

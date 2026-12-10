@@ -9,6 +9,7 @@ use charliebot_core::event_types::{
 };
 use serde_json::{Value, json};
 
+use crate::listener_render::LISTENER_ROLE;
 use crate::{Store, StoreResult, run_logs};
 
 /// The reply layer's roles: the user's messages, the agent's web replies and the notices that answer them. The web
@@ -16,8 +17,9 @@ use crate::{Store, StoreResult, run_logs};
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
 /// The role of the draft card, which the page shows from the pending draft and no event carries.
 pub const DRAFT_ROLE: &str = "draft";
-/// The roles the page's For-you layer shows: the reply layer, the thread replies and the draft card.
-pub const FOR_YOU_ROLES: [&str; 5] = [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE];
+/// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card and the
+/// listener events.
+pub const FOR_YOU_ROLES: [&str; 6] = [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE, LISTENER_ROLE];
 /// The role of a system line: an error row, or a legacy thread reply line.
 pub const SYSTEM_ROLE: &str = "system";
 /// The text an error row starts with. The aggregator's ASSISTANT_ERROR, ERROR and RUN_ERROR arms write it.
@@ -74,7 +76,10 @@ pub fn is_thread_row(message: &Value) -> bool {
 
 /// Whether a message is a For-you row: a reply-layer row, a thread row or an error row.
 pub fn is_for_you_row(message: &Value) -> bool {
-  is_reply_row(message) || is_thread_row(message) || is_error_row(message)
+  is_reply_row(message)
+    || is_thread_row(message)
+    || is_error_row(message)
+    || message["role"].as_str() == Some(LISTENER_ROLE)
 }
 
 /// The label a platform key takes in a legacy line: its key with a capital first letter (`slack` reads `Slack`).
@@ -216,6 +221,12 @@ mod tests {
     assert!(rule["roles"].as_array().unwrap().iter().any(|role| role == THREAD_REPLY_ROLE));
     assert_eq!(rule["thread"]["platforms"], json!(["slack", "discord", "feishu"]));
     assert_eq!(rule["thread"]["legacy_prefix"], LEGACY_THREAD_PREFIX);
+  }
+
+  #[test]
+  fn the_page_rule_shows_listener_events_in_the_for_you_roles() {
+    let rule = page_rule();
+    assert!(rule["roles"].as_array().unwrap().iter().any(|role| role == "listener"));
   }
 
   #[test]

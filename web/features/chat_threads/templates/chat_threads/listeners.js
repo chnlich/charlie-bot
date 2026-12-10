@@ -1,97 +1,90 @@
-// The session listener controls (chat_threads). A session listens to one Slack, Discord or Feishu place: its row's
-// Settings menu adds or edits the listener (Add listener… and Edit listener…), a row that listens shows a Listening
-// line under its time line, the dialog attaches a link (Save) or removes the listener (Remove), and the listener's
-// events draw in the transcript. The server answers the row overlay (`listener`: label and scope) and each event's
-// fields, so this file reads no event text. The server writes the events and the overlay: this file names no
-// platform.
+// The session listener's transcript events, Settings-menu entries and server calls (chat_threads). A session listens to
+// one Slack, Discord or Feishu place: its row's Settings menu adds or edits the listener (Add listener… and Edit
+// listener…), the dialog attaches a link (Save) or removes the listener (Remove), and the listener's events draw in the
+// transcript. The header pill, the sidebar line and the dialog are drawn by listener-ui.js. The server writes the
+// events and the overlay: this file names no platform.
 
-// The Listening line under a row that listens to a place.
-function listeningLineHtml(s) {
-  if (!s.listener) return '';
-  const text = 'Listening · ' + s.listener.label + ' · ' + s.listener.scope;
-  return '<span class="block text-xs text-green-300 break-words" title="' + escapeHtmlAttr(text) + '">'
-    + escapeHtml(text) + '</span>';
+// The Settings menu's row facts: the place a row listens to, and the session's name and archived state, ride the
+// Settings button as data attributes. The items read them back at click time, so the dialog needs no sidebar DOM.
+function listenerRowAttrs(s) {
+  const attrs = {listenerSessionName: s.name, listenerArchived: s.status === 'archived' ? 'true' : 'false'};
+  if (s.listener) {
+    attrs.listenerPlatform = s.listener.platform;
+    attrs.listenerLabel = s.listener.label;
+    attrs.listenerScope = s.listener.scope;
+  }
+  return attrs;
 }
 
-// The Settings menu's listener items: the place a row listens to rides the Settings button as data attributes, so the
-// item names Edit listener… and the dialog shows the place. A row that listens to none names Add listener….
+// The Settings menu's listener item: Edit listener… names the place the row listens to, and Add listener… a row that
+// listens to none.
 function listenerMenuItems(attrs, sessionId) {
-  const current = attrs.listenerLabel ? {label: attrs.listenerLabel, scope: attrs.listenerScope} : null;
+  const current = attrs.listenerLabel
+    ? {platform: attrs.listenerPlatform, label: attrs.listenerLabel, scope: attrs.listenerScope}
+    : null;
   return [{
     label: current ? 'Edit listener…' : 'Add listener…',
-    onSelect: () => openListenerDialog(sessionId, current),
+    onSelect: () => openListenerDialog({
+      id: sessionId,
+      name: attrs.listenerSessionName,
+      listener: current,
+      archived: attrs.listenerArchived === 'true',
+    }),
   }];
 }
 
-// The dialog's session, and the place it listens to (null when none). Save and Remove act on the session.
-let listenerDialogSessionId = null;
-
-function listenerScopeText(scope) {
-  return scope === 'channel' ? 'whole channel' : 'thread';
-}
-
-function openListenerDialog(sessionId, current) {
-  listenerDialogSessionId = sessionId;
-  const editing = current !== null;
-  document.getElementById('listener-modal-title').textContent = editing ? 'Edit listener' : 'Add listener';
-  document.getElementById('listener-modal-session').textContent =
-    document.getElementById('session-' + sessionId).querySelector('.session-name').textContent;
-  const currentLine = document.getElementById('listener-current');
-  currentLine.classList.toggle('hidden', !editing);
-  currentLine.textContent = editing ? 'Listening · ' + current.label + ' · ' + listenerScopeText(current.scope) : '';
-  document.getElementById('listener-label-add').classList.toggle('hidden', editing);
-  document.getElementById('listener-label-edit').classList.toggle('hidden', !editing);
-  document.getElementById('listener-remove-btn').classList.toggle('hidden', !editing);
-  document.getElementById('listener-link').value = '';
-  showListenerError('');
-  document.getElementById('listener-modal').classList.remove('hidden');
-  document.getElementById('listener-link').focus();
-}
-
-function closeListenerDialog() {
-  listenerDialogSessionId = null;
-  document.getElementById('listener-modal').classList.add('hidden');
-}
-
-function showListenerError(text) {
-  const box = document.getElementById('listener-error');
-  box.textContent = text;
-  box.classList.toggle('hidden', text === '');
-}
-
-// After a change the rows re-read: the Workspace memory holds the old overlay, and a search or the archived view
-// refetches the same way a group change does.
-function listenerChanged() {
-  closeListenerDialog();
-  Sidebar.invalidateWorkspaceMemory();
-  refetchSessionList();
+// The dialog's session, while it is open, and the place its Save and Remove act on.
+function listenerDialogSessionId() {
+  return listenerDialog.id;
 }
 
 // Save: the link attaches its place to the session, and moves the place when another session holds it. A refusal
 // (the link names no place, the place cannot be read) stays in the dialog with the server's reason.
 async function saveListenerDialog() {
-  const sessionId = listenerDialogSessionId;
+  if (document.getElementById('listener-save-btn').disabled) return;
+  const sessionId = listenerDialogSessionId();
   const link = document.getElementById('listener-link').value.trim();
-  const res = await fetch(`/api/sessions/${sessionId}/listener`, {
-    method: 'PUT',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({link, move: true}),
-  });
+  let res;
+  setListenerRequestPending(true);
+  try {
+    res = await fetch(`/api/sessions/${sessionId}/listener`, {
+      method: 'PUT',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({link, move: true}),
+    });
+  } finally {
+    setListenerRequestPending(false);
+  }
   if (!res.ok) {
     showListenerError(await refusalDetail(res, 'Save failed'));
     return;
   }
-  listenerChanged();
+  listenerChanged(sessionId);
 }
 
 async function removeListenerDialog() {
-  const sessionId = listenerDialogSessionId;
-  const res = await fetch(`/api/sessions/${sessionId}/listener`, {method: 'DELETE'});
+  const sessionId = listenerDialogSessionId();
+  let res;
+  setListenerRequestPending(true);
+  try {
+    res = await fetch(`/api/sessions/${sessionId}/listener`, {method: 'DELETE'});
+  } finally {
+    setListenerRequestPending(false);
+  }
   if (!res.ok) {
     showListenerError(await refusalDetail(res, 'Remove failed'));
     return;
   }
-  listenerChanged();
+  listenerChanged(sessionId);
+}
+
+// After a change the rows re-read: the Workspace memory holds the old overlay, and a search or the archived view
+// refetches the same way a group change does. The header pill follows the change when the session is the displayed one.
+function listenerChanged(sessionId) {
+  closeListenerDialog();
+  Sidebar.invalidateWorkspaceMemory();
+  refetchSessionList();
+  refreshDisplayedListener(sessionId).catch(reportListenerRefreshError);
 }
 
 // The transcript's listener events. A `listener` message names one move of the place from its fields: the kind, the
@@ -116,7 +109,8 @@ function listenerEventHtml(msg) {
         + ' · ' + waiting + ' moved with it';
       break;
     case 'moved_away':
-      body = '<b class="text-white font-semibold">Listener moved</b> · this ' + (msg.scope === 'channel' ? 'channel' : 'thread')
+      body = '<b class="text-white font-semibold">Listener moved</b> · this '
+        + (msg.scope === 'channel' ? 'channel' : 'thread')
         + ' now goes to <a class="text-blue-400" href="/?session=' + encodeURIComponent(msg.other_session_id) + '">'
         + escapeHtml(msg.other_session_name) + '</a>' + when + ' · ' + waiting + ' moved with it';
       break;
@@ -139,9 +133,9 @@ function listenerEventHtml(msg) {
 
 // Registrations run at page parse, before the session list paints: the row line and the Settings items are read on each
 // paint, and the role renderer on each transcript paint. The listener items list last in a row's Settings menu.
-registerSessionRowNote(listeningLineHtml);
+registerSessionRowNote(sidebarListenerNote);
 registerSessionMenuItems({
-  rowAttrs: (s) => (s.listener ? {listenerLabel: s.listener.label, listenerScope: s.listener.scope} : {}),
+  rowAttrs: listenerRowAttrs,
   items: listenerMenuItems,
   archivedItems: listenerMenuItems,
   last: true,

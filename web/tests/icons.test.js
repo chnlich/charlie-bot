@@ -15,7 +15,8 @@ test('the icon table has the approved meanings and licensed Lucide files', () =>
   const expectedKeys = [
     'add', 'archive', 'attachment', 'back', 'clone', 'close', 'comment', 'delegated', 'delete', 'diff', 'disclosure',
     'disclosure-open', 'done', 'download', 'dot', 'events', 'expand-down', 'expand-up', 'explain', 'failed', 'file',
-    'folder', 'home', 'leads-to', 'loading', 'menu', 'more', 'notification', 'open', 'plan', 'rate-down', 'rate-up',
+    'folder', 'home', 'leads-to', 'listener', 'listener-paused', 'loading', 'menu', 'more', 'notification', 'open',
+    'plan', 'rate-down', 'rate-up',
     'resize', 'retry', 'ring', 'scheduled', 'scroll-bottom', 'send', 'settings', 'star', 'starred', 'stop',
     'subtasks-running', 'unarchive', 'voice', 'waiting', 'waiting-on-you', 'warning', 'worker',
     'offline-panel',
@@ -28,7 +29,7 @@ test('the icon table has the approved meanings and licensed Lucide files', () =>
 
   const lucideDirectory = path.join(iconDirectory, 'lucide');
   const lucideNames = [...new Set(Object.values(iconTable).map((entry) => entry.lucide))].sort();
-  assert.equal(lucideNames.length, 48);
+  assert.equal(lucideNames.length, 50);
   assert.deepEqual(fs.readdirSync(lucideDirectory).filter((name) => name.endsWith('.svg')).sort(),
     lucideNames.map((name) => `${name}.svg`).sort());
   assert.ok(fs.statSync(path.join(iconDirectory, 'LICENSE')).isFile());

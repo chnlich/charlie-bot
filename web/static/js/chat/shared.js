@@ -298,6 +298,18 @@ function summonPlatformOf(msg) {
   return null;
 }
 
+// The label of an inbound platform message, read from its platform block. A message that mentions the bot is a mention,
+// and so is a summon from a place no session listens to. A listened thread's reply is a thread update, and a listened
+// channel's post is a channel update. An arrival stored before its kind was recorded names its place and no kind, so it
+// reads as a channel update.
+function inboundUpdateLabel(msg, platform) {
+  const block = msg[platform];
+  if (block.listener_arrival === 'thread') return 'Thread update';
+  if (block.listener_arrival === 'channel') return 'Channel update';
+  if (block.listener_arrival === 'mention' || !block.place) return '@mention';
+  return 'Channel update';
+}
+
 function isRenderedMessage(msg) {
   const id = messageRenderId(msg);
   if (!id) return false;
@@ -377,6 +389,7 @@ const CHAT_ONLY = {
   webBadgeHtml,
   threadReplyOf,
   summonPlatformOf,
+  inboundUpdateLabel,
   disclosureIcon,
   escapeJsSingleQuoted,
   messageIdentityAttrs,

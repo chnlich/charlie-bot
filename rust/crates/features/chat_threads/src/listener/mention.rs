@@ -42,7 +42,7 @@ pub async fn take_mention(
     if !archive_policy::record_inbound(features, session_id).await? {
       return Ok(None);
     }
-    arrival::land(adapter, features, target, origin, mention).await?
+    arrival::land(adapter, features, target, origin, mention, true).await?
   };
   let Some(stored) = stored else {
     return Ok(None);

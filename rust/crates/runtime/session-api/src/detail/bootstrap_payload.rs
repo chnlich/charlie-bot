@@ -15,7 +15,7 @@ use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{Store, StoreError, StoreResult, path_error};
 use serde_json::{Map, Value};
 
-use crate::{api, listing, worker_transcript};
+use crate::{api, listener_overlay, listing, worker_transcript};
 
 pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 
@@ -121,7 +121,13 @@ pub fn build_bootstrap_payload(
   // The payload's fields that no trim step changes, built once. Each step clones them and inserts
   // the tail it keeps, so a trim of the largest tail costs its turns' serializations alone.
   let mut base = Map::new();
-  base.insert("session".to_string(), listing::metadata_value(store, &response_meta)?);
+  let mut session = listing::metadata_value(store, &response_meta)?;
+  listener_overlay::insert_session_listener(
+    session.as_object_mut().expect("session metadata serializes to an object"),
+    &store.config().charliebot_home,
+    &meta.id,
+  )?;
+  base.insert("session".to_string(), session);
   base.insert(PENDING_DRAFT_FIELD.to_string(), pending_draft.unwrap_or(Value::Null));
   base.insert(EVENT_COUNT_FIELD.to_string(), Value::from(event_count));
   if let Some(summary) = worker_summary {
@@ -316,6 +322,7 @@ pub(super) struct PageBootstrapKey {
   run_backend: Option<String>,
   thinking_since: Option<UtcDateTime>,
   backend: Map<String, Value>,
+  listener: Option<Value>,
   config: Arc<CharlieBotConfig>,
   events: EventLogIdentity,
 }
@@ -328,6 +335,7 @@ pub(super) struct PageBootstrapInputs<'a> {
   run_backend: Option<String>,
   thinking_since: Option<UtcDateTime>,
   backend: Map<String, Value>,
+  listener: Option<Value>,
   config: &'a Arc<CharlieBotConfig>,
   events: EventLogIdentity,
 }
@@ -341,6 +349,7 @@ impl PageBootstrapKey {
       run_backend: inputs.run_backend.clone(),
       thinking_since: inputs.thinking_since,
       backend: inputs.backend.clone(),
+      listener: inputs.listener.clone(),
       config: Arc::clone(inputs.config),
       events: inputs.events,
     }
@@ -353,6 +362,7 @@ impl PageBootstrapKey {
       && self.run_backend == inputs.run_backend
       && self.thinking_since == inputs.thinking_since
       && self.backend == inputs.backend
+      && self.listener == inputs.listener
       && Arc::ptr_eq(&self.config, inputs.config)
       && self.events == inputs.events
   }
@@ -374,12 +384,14 @@ pub(super) fn page_bootstrap_inputs<'a>(
   // The payload renders the displayed backend from the row's own backend, its profile and its bound picker entries,
   // so the row itself carries every input this payload reads.
   let backend = active_backend_payload(store, meta, cfg)?;
+  let listener = listener_overlay::session_listener(&store.config().charliebot_home, &meta.id)?;
   Ok(Some(PageBootstrapInputs {
     session_id: &meta.id,
     meta,
     run_backend: listing::run_backend(store, meta)?,
     thinking_since: store.busy_since(&meta.id),
     backend,
+    listener,
     config: cfg,
     events,
   }))

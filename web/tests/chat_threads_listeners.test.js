@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
-// The session listener controls (chat_threads/listeners.js): the Save request that attaches a place and moves it from
-// the session that holds it, the Listening line a row draws from its listener overlay, and the transcript line of a
-// place that moved to another session, which links to that session. Each value comes from the server's fields, so the
-// script reads no event text. The harness loads the script into a vm context with the page helpers it calls.
+// The session listener's web controls (chat_threads): the Save request that attaches a place and moves it from the
+// session that holds it, the header pill as the page's events draw it, the sidebar line, the dialog's link preview
+// and its close rules, and the transcript line of a place that moved. Each value comes from the server's fields. The
+// harness loads the scripts into a vm context with the page helpers they call, and delivers the page's events to the
+// listeners the feature registers.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -12,63 +13,351 @@ const {readPackageStatic} = require('./lib/static_sources');
 const {createElement} = require('./lib/dom_vm');
 const {jsonResponse} = require('./lib/fetch_mock');
 
+const LISTENER_UI_JS = readPackageStatic('features', 'chat_threads', 'listener-ui.js');
 const LISTENERS_JS = readPackageStatic('features', 'chat_threads', 'listeners.js');
+const CHANNEL_BINDING_JS = readPackageStatic('features', 'chat_threads', 'channel-binding.js');
+
+const DIALOG_IDS = [
+  'listener-modal', 'listener-modal-title', 'listener-modal-session', 'listener-current', 'listener-card-platform',
+  'listener-card-scope', 'listener-card-label', 'listener-card-archived', 'listener-label-add', 'listener-label-edit',
+  'listener-link', 'listener-error', 'listener-remove-btn', 'listener-save-btn', 'listener-preview',
+];
+
+const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu'};
 
 function buildContext() {
+  lastRendered = {};
   const elements = new Map();
-  for (const id of ['listener-modal', 'listener-modal-title', 'listener-modal-session', 'listener-current',
-    'listener-label-add', 'listener-label-edit', 'listener-link', 'listener-error', 'listener-remove-btn']) {
-    elements.set(id, createElement());
-  }
-  const session = createElement();
-  session.id = 'session-s1';
-  session.querySelector = () => ({textContent: 'Synthetic session'});
-  elements.set('session-s1', session);
+  for (const id of DIALOG_IDS) elements.set(id, createElement());
+  const documentListeners = new Map();
   const requests = [];
-  const registrations = {notes: [], menus: [], roles: {}};
+  const toasts = [];
+  const repaints = {count: 0};
+  const displayed = {id: 'sd', name: 'Displayed session'};
+  const registrations = {notes: [], menus: [], roles: {}, headerSlots: [], taskContext: []};
   const context = {
     console,
-    document: {getElementById: (id) => elements.get(id) || null},
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      addEventListener: (type, handler) => {
+        if (!documentListeners.has(type)) documentListeners.set(type, []);
+        documentListeners.get(type).push(handler);
+      },
+    },
     escapeHtml: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    escapeHtmlAttr: (value) => String(value).replace(/"/g, '&quot;'),
+    escapeHtmlAttr: (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;'),
     formatBubbleTime: (iso) => `at ${iso}`,
+    cbIcon: (key, size, cls = '') => `<svg class="cb-icon ${cls}" data-icon="${key}" width="${size}"></svg>`,
     JSON_HEADERS: {'Content-Type': 'application/json'},
     refusalDetail: async (res, label) => `${label}: ${res.status}`,
     refetchSessionList: () => {},
-    Sidebar: {invalidateWorkspaceMemory: () => {}},
+    showToast: (text, isError) => toasts.push({text, isError}),
+    Sidebar: {
+      invalidateWorkspaceMemory: () => {},
+      taskContextField: (label, html) => label + ': ' + html,
+    },
+    formatTimeLabel: (iso) => iso,
+    registerTaskContextSection: (load) => registrations.taskContext.push(load),
+    composerTargetSession: () => ({id: displayed.id, name: displayed.name}),
+    repaintDisplayedSessionHeader: () => { repaints.count += 1; },
+    registerHeaderSlot: (render) => registrations.headerSlots.push(render),
     registerSessionRowNote: (render) => registrations.notes.push(render),
     registerSessionMenuItems: (source) => registrations.menus.push(source),
     Chat: {
+      platformLabel: (platform) => PLATFORM_LABELS[platform],
+      platformBadgeHtml: (platform) => `<b class="pbadge ${platform}">${PLATFORM_LABELS[platform]}</b>`,
       registerMessageRoleRenderer: (role, render) => { registrations.roles[role] = render; },
       openMessageWrapper: (layout) => `<div class="${layout}">`,
     },
     fetch: async (url, options) => {
       requests.push({url, options});
-      return jsonResponse({});
+      return jsonResponse(lastRendered);
     },
   };
   vm.createContext(context);
+  vm.runInContext(LISTENER_UI_JS, context, {filename: 'listener-ui.js'});
   vm.runInContext(LISTENERS_JS, context, {filename: 'listeners.js'});
-  return {context, elements, requests, registrations};
+  vm.runInContext(CHANNEL_BINDING_JS, context, {filename: 'channel-binding.js'});
+  return {context, elements, requests, registrations, documentListeners, toasts, displayed, repaints};
 }
+
+// Delivers a page event to the listeners the feature registered for it, as the page's own dispatch does.
+function dispatch(documentListeners, type, detail) {
+  for (const handler of documentListeners.get(type) ?? []) handler({type, detail});
+}
+
+// The session the page renders: its history landed beside the composer, with the session object it loaded.
+// The session the page last rendered. A read of the displayed session answers with it, as the detail route does.
+let lastRendered = {};
+
+function renderSession(documentListeners, session) {
+  lastRendered = session;
+  dispatch(documentListeners, 'charliebot:session-rendered', {sessionId: session.id, messages: [], session});
+}
+
+// The header slot's HTML: the first renderer that answers, as the displayed-session module paints it.
+function headerHtml(registrations) {
+  return registrations.headerSlots.map((render) => render()).find((html) => html) ?? '';
+}
+
+// The text a rendered fragment shows: its tags and attributes removed.
+function visibleText(html) {
+  return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// A plain copy of a value built in the vm context, so deepEqual compares structure across realms.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+const SLACK_CHANNEL_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts 2026-08-17 11:56',
+  scope: 'channel'};
+const SLACK_THREAD_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts 2026-08-17 11:56',
+  scope: 'thread'};
 
 test('Save sends the link with move set, so a place another session holds moves here', async () => {
   const {context, elements, requests} = buildContext();
-  context.openListenerDialog('s1', null);
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: null, archived: false});
+  assert.equal(elements.get('listener-save-btn').disabled, true);
   elements.get('listener-link').value = ' https://example.slack.com/archives/C0SYNTH ';
+  context.updateListenerPreview();
+  assert.equal(elements.get('listener-save-btn').disabled, false);
   await context.saveListenerDialog();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, '/api/sessions/s1/listener');
   assert.equal(requests[0].options.method, 'PUT');
-  assert.deepEqual(JSON.parse(requests[0].options.body), {link: 'https://example.slack.com/archives/C0SYNTH', move: true});
+  assert.deepEqual(JSON.parse(requests[0].options.body),
+    {link: 'https://example.slack.com/archives/C0SYNTH', move: true});
 });
 
-test('a row that listens draws its label and scope under its time line; a row that does not draws nothing', () => {
+test('a refused Save keeps the dialog open with the server reason', async () => {
+  const {context, elements, requests} = buildContext();
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: null, archived: false});
+  elements.get('listener-link').value = 'https://example.slack.com/archives/C0SYNTH';
+  context.updateListenerPreview();
+  context.fetch = async (url, options) => {
+    requests.push({url, options});
+    return {ok: false, status: 409, json: async () => ({})};
+  };
+  await context.saveListenerDialog();
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
+  assert.match(elements.get('listener-error').textContent, /Save failed: 409/);
+});
+
+test('Remove on the current listener card deletes the listener and then closes the dialog', async () => {
+  const {context, elements, requests} = buildContext();
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: SLACK_CHANNEL_LISTENER, archived: false});
+  assert.equal(elements.get('listener-current').classList.contains('hidden'), false);
+  await context.removeListenerDialog();
+  assert.equal(requests[0].url, '/api/sessions/s1/listener');
+  assert.equal(requests[0].options.method, 'DELETE');
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
+});
+
+test('the link preview names the platform and scope of each link form, and says nothing for an empty link', () => {
+  const {context} = buildContext();
+  const parse = (raw) => plain(context.parseListenerLinkClient(raw));
+  assert.deepEqual(parse('  '), {kind: 'idle'});
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK'),
+    {kind: 'ok', platform: 'slack', scope: 'channel'});
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK/p1796031704834899'),
+    {kind: 'ok', platform: 'slack', scope: 'thread'});
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK?thread_ts=1796031704.834899'),
+    {kind: 'ok', platform: 'slack', scope: 'thread'});
+  assert.deepEqual(parse('https://discord.com/channels/111/222/333'),
+    {kind: 'ok', platform: 'discord', scope: 'channel'});
+  assert.deepEqual(parse('https://example.larksuite.com/messenger/oc_abc123'),
+    {kind: 'ok', platform: 'feishu', scope: 'channel'});
+  assert.deepEqual(parse('https://example.feishu.cn/messenger/oc_abc123/om_def456'),
+    {kind: 'ok', platform: 'feishu', scope: 'thread'});
+  assert.deepEqual(parse('https://example.com/archives/C0BAGK46DKK'), {kind: 'err'});
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK/p17960317'), {kind: 'err'});
+  assert.deepEqual(parse('https://example.feishu.cn/messenger/'), {kind: 'err'});
+});
+
+test('the header slot draws a listening displayed session as a clickable pill, and an unbound one as nothing', () => {
+  const {registrations, documentListeners} = buildContext();
+  assert.equal(registrations.headerSlots.length, 1, 'the listener registers one header slot');
+  assert.equal(headerHtml(registrations), '', 'nothing draws before a session renders');
+
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_CHANNEL_LISTENER,
+    status: 'active'});
+  const pill = headerHtml(registrations);
+  assert.match(pill, /<button type="button" class="listener-pill"/);
+  assert.match(pill, /onclick="openDisplayedListenerDialog\(\)"/);
+  assert.match(pill, /data-icon="listener"/);
+  assert.match(pill, /class="lp-label">#synthetic-training-alerts 2026-08-17 11:56</);
+  assert.match(pill, /title="Slack #synthetic-training-alerts 2026-08-17 11:56 · whole channel/,
+    'the full label stays in the title');
+  assert.doesNotMatch(pill, /lp-label">Slack/, 'the badge names the platform, so the label does not repeat it');
+  assert.doesNotMatch(pill, /lp-pause/);
+
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', status: 'active'});
+  assert.equal(headerHtml(registrations), '', 'a session with no listener key shows no listener control');
+});
+
+test('the header slot draws nothing for a listener of a session that is not the displayed one', () => {
+  const {registrations, documentListeners} = buildContext();
+  renderSession(documentListeners, {id: 'other', name: 'Other', listener: SLACK_CHANNEL_LISTENER, status: 'active'});
+  assert.equal(headerHtml(registrations), '');
+});
+
+test('an archived listening session shows the pause icon with no text and a paused title', () => {
+  const {registrations, documentListeners} = buildContext();
+  // A session read names its archive in `archived`; its `status` stays the work state.
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+    status: 'active', archived: true});
+  const pill = headerHtml(registrations);
+  assert.match(pill, /class="listener-pill paused"/);
+  assert.match(pill, /<span class="lp-pause" title="Archived: listener paused until reopened">/);
+  assert.match(pill, /data-icon="listener-paused"/);
+  assert.doesNotMatch(visibleText(pill), /paused/i, 'the archived pill shows the icon, not a text');
+});
+
+test('unarchiving in this tab turns the displayed pill back to the live icon at once', () => {
+  const {registrations, documentListeners, requests} = buildContext();
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+    status: 'active', archived: true});
+  assert.match(headerHtml(registrations), /class="listener-pill paused"/);
+  const readsBefore = requests.length;
+  dispatch(documentListeners, 'charliebot:session-unarchived', {sessionId: 'sd'});
+  assert.doesNotMatch(headerHtml(registrations), /paused/);
+  assert.equal(requests.length, readsBefore, 'the unarchive in this tab reads nothing');
+});
+
+test('a page load whose rendered session names no archive paints the paused pill once the session read lands', async () => {
+  const {context, registrations, documentListeners} = buildContext();
+  // The rendered session carries the place but not the archive; the session read names the archive.
+  context.fetch = async () => ({ok: true, status: 200, json: async () => ({
+    id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER, status: 'active', archived: true,
+  })});
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+    status: 'active'});
+  await settle();
+  const pill = headerHtml(registrations);
+  assert.match(pill, /class="listener-pill paused"/);
+  assert.match(pill, /data-icon="listener-paused"/);
+});
+
+test('the Task & context section names a listened place, its scope and the paused note of an archived session', async () => {
+  const {context, registrations} = buildContext();
+  assert.equal(registrations.taskContext.length, 1, 'the channel binding section registers its loader');
+  context.fetch = async () => ({ok: true, status: 200, json: async () => ({
+    id: 'sd', status: 'active', archived: true, listener: SLACK_CHANNEL_LISTENER,
+  })});
+  const html = await context.loadChannelBindingSection('sd');
+  assert.match(html, /Platform: Slack/);
+  assert.match(html, /Place: Slack #synthetic-training-alerts 2026-08-17 11:56/);
+  assert.match(html, /Scope: whole channel/);
+  assert.match(html, /Archived: listener paused until reopened\. /);
+});
+
+test('archiving in this tab turns the displayed pill to the paused icon at once, with no re-read', () => {
+  const {registrations, documentListeners, requests, repaints} = buildContext();
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_CHANNEL_LISTENER,
+    status: 'active'});
+  const readsAtRender = requests.length;
+  dispatch(documentListeners, 'charliebot:session-archived', {sessionId: 'other'});
+  assert.doesNotMatch(headerHtml(registrations), /paused/);
+  const before = repaints.count;
+  dispatch(documentListeners, 'charliebot:session-archived', {sessionId: 'sd'});
+  assert.match(headerHtml(registrations), /class="listener-pill paused"/);
+  assert.equal(repaints.count, before + 1);
+  assert.equal(requests.length, readsAtRender, 'the archive in this tab reads nothing');
+});
+
+test('a listener event in the displayed stream re-reads the session and paints its pill', async () => {
+  const {context, registrations, documentListeners, requests} = buildContext();
+  context.fetch = async (url) => {
+    requests.push({url});
+    return {ok: true, status: 200, json: async () => ({id: 'sd', name: 'Displayed session', status: 'active',
+      listener: SLACK_CHANNEL_LISTENER})};
+  };
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', status: 'active'});
+  await settle();
+  requests.length = 0;
+  dispatch(documentListeners, 'charliebot:message-received', {role: 'agent_message'});
+  await settle();
+  assert.equal(requests.length, 0);
+  dispatch(documentListeners, 'charliebot:message-received', {role: 'listener', kind: 'attached'});
+  await settle();
+  assert.deepEqual(requests.map((request) => request.url), ['/api/sessions/sd']);
+  assert.match(headerHtml(registrations), /class="listener-pill"/);
+});
+
+test('a refresh of a session that is not displayed reads nothing', async () => {
+  const {context, requests} = buildContext();
+  await context.refreshDisplayedListener('other');
+  assert.equal(requests.length, 0);
+});
+
+test('the displayed header pill opens the dialog for that session with its place and archived note', () => {
+  const {context, elements, documentListeners} = buildContext();
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+    status: 'active', archived: true});
+  context.openDisplayedListenerDialog();
+  assert.equal(elements.get('listener-modal-session').textContent, 'Displayed session');
+  assert.equal(elements.get('listener-card-label').textContent, SLACK_THREAD_LISTENER.label);
+  assert.equal(elements.get('listener-card-archived').classList.contains('hidden'), false);
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
+});
+
+test('the dialog takes its session from the open call and closes on Escape and on a backdrop click', () => {
+  const {context, elements, documentListeners} = buildContext();
+  context.openListenerDialog({id: 's9', name: 'A session opened from the header', listener: null, archived: false});
+  assert.equal(elements.get('listener-modal-session').textContent, 'A session opened from the header');
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
+
+  documentListeners.get('keydown')[0]({key: 'Escape'});
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
+
+  context.openListenerDialog({id: 's9', name: 'A session', listener: null, archived: false});
+  context.closeListenerDialogOnBackdrop({target: 'inner', currentTarget: 'inner'});
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
+  context.openListenerDialog({id: 's9', name: 'A session', listener: null, archived: false});
+  context.closeListenerDialogOnBackdrop({target: 'card', currentTarget: 'overlay'});
+  assert.equal(elements.get('listener-modal').classList.contains('hidden'), false, 'a click inside the box stays open');
+});
+
+test('the sidebar row draws its listener on one line, and an archived row draws the pause icon with no text', () => {
   const {registrations} = buildContext();
-  const [listeningLine] = registrations.notes;
-  assert.equal(listeningLine({listener: null}), '');
-  const html = listeningLine({listener: {label: 'Slack #alerts', scope: 'channel'}});
-  assert.match(html, /Listening · Slack #alerts · channel/);
+  const [note] = registrations.notes;
+  const listening = note({listener: SLACK_CHANNEL_LISTENER, status: 'active'}, 'all');
+  assert.match(listening, /class="listener-note"/);
+  assert.match(listening, /data-icon="listener"/);
+  assert.match(listening, /<svg class="cb-icon ln-dot slack" data-icon="dot"/);
+  assert.match(listening, /class="ln-text">#synthetic-training-alerts 2026-08-17 11:56</);
+  assert.match(listening, /class="ln-scope">ch</);
+
+  const archived = note({listener: SLACK_THREAD_LISTENER, status: 'archived'}, 'archived');
+  assert.match(archived, /class="listener-note paused"/);
+  assert.match(archived, /<span class="ln-pause"><svg[^>]*data-icon="listener-paused"/);
+  assert.match(archived, /title="Archived: listener paused until reopened"/);
+  assert.doesNotMatch(visibleText(archived), /paused/i, 'the archived row shows the icon, not a text');
+});
+
+test('the Threads view draws no listener line on any row, and a row that listens to no place draws none', () => {
+  const {registrations} = buildContext();
+  const [note] = registrations.notes;
+  assert.equal(note({listener: SLACK_CHANNEL_LISTENER, status: 'active'}, 'threads'), '');
+  assert.equal(note({listener: SLACK_THREAD_LISTENER, status: 'archived'}, 'threads'), '');
+  assert.equal(note({status: 'active'}, 'all'), '');
+});
+
+test('the Settings menu item names Edit listener for a listening row and carries its name and archived state', () => {
+  const {context, registrations} = buildContext();
+  const [source] = registrations.menus;
+  assert.deepEqual(plain(source.rowAttrs({name: 'Row', status: 'archived', listener: SLACK_THREAD_LISTENER})), {
+    listenerSessionName: 'Row', listenerArchived: 'true', listenerPlatform: 'slack',
+    listenerLabel: SLACK_THREAD_LISTENER.label, listenerScope: 'thread',
+  });
+  const [edit] = source.items({listenerSessionName: 'Row', listenerArchived: 'false', listenerPlatform: 'slack',
+    listenerLabel: 'Slack #a', listenerScope: 'channel'}, 's7');
+  assert.equal(edit.label, 'Edit listener…');
+  edit.onSelect();
+  assert.equal(context.document.getElementById('listener-modal-session').textContent, 'Row');
+  const [add] = source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8');
+  assert.equal(add.label, 'Add listener…');
 });
 
 test('a moved-away event links to the session the place went to and names it', () => {

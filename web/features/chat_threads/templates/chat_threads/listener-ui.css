@@ -1,0 +1,127 @@
+/* The session listener's web controls (listener-ui.js): the header pill, the sidebar line and the Add or Edit dialog.
+   A pill and a line show the place in one line, so a long label ends in an ellipsis with the full text on hover. */
+
+/* The header pill. It takes the place after the title, and the title keeps its room beside it. */
+.listener-pill {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-width: 0; max-width: 290px;
+  height: 26px; padding: 0 9px; border-radius: 7px; cursor: pointer; font-family: inherit; font-size: 12px;
+  color: #86efac; background: rgba(20, 83, 45, 0.32); border: 1px solid rgba(74, 222, 128, 0.45);
+  transition: background 0.15s, border-color 0.15s;
+}
+.listener-pill:hover { background: rgba(20, 83, 45, 0.52); border-color: #4ade80; }
+.listener-pill.paused { color: #cbd5e1; background: rgba(51, 65, 85, 0.55); border-color: #64748b; }
+.listener-pill > svg { flex-shrink: 0; }
+.listener-pill .lp-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;
+}
+.listener-pill .lp-scope { flex-shrink: 0; font-size: 10.5px; opacity: 0.85; white-space: nowrap; }
+.lp-pause { display: inline-flex; align-items: center; flex-shrink: 0; color: #64748b; }
+@media (min-width: 769px) and (max-width: 964px) {
+  .listener-pill { max-width: 195px; }
+}
+@media (max-width: 768px) {
+  .listener-pill { max-width: calc(100vw - 68px); }
+}
+
+/* The listener line under a sidebar row: one line, the platform's dot against the place's name, and a scope tag. */
+.listener-note {
+  display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px;
+  font-size: 11.5px; line-height: 1.35; white-space: nowrap; color: #86efac;
+}
+.listener-note.paused { color: #94a3b8; }
+.listener-note > svg { flex-shrink: 0; }
+.listener-note .ln-text { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.listener-note .ln-scope {
+  flex-shrink: 0; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px;
+  background: rgba(134, 239, 172, 0.14); border: 1px solid rgba(134, 239, 172, 0.35); color: #86efac;
+}
+.listener-note.paused .ln-scope {
+  background: rgba(148, 163, 184, 0.12); border-color: rgba(148, 163, 184, 0.3); color: #94a3b8;
+}
+.listener-note .ln-dot { flex-shrink: 0; }
+.listener-note .ln-dot.slack { color: #c084fc; }
+.listener-note .ln-dot.discord { color: #818cf8; }
+.listener-note .ln-dot.feishu { color: #2dd4bf; }
+.listener-note .ln-pause { color: #64748b; }
+
+/* The dialog: a fixed backdrop, and a box that holds the session title, the current listener, the link and the
+   actions. */
+.listener-modal {
+  position: fixed; inset: 0; z-index: 200; padding: 16px; align-items: center; justify-content: center;
+  background: rgba(2, 6, 23, 0.6);
+}
+.listener-modal:not(.hidden) { display: flex; }
+.listener-box {
+  display: flex; flex-direction: column; width: 100%; max-width: 36rem; max-height: calc(100vh - 32px); overflow: auto;
+  background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+.listener-hdr {
+  display: flex; align-items: flex-start; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #334155;
+}
+.listener-hdr-text { min-width: 0; flex: 1 1 auto; }
+.listener-title { margin: 0; font-size: 14.5px; font-weight: 600; color: #f1f5f9; }
+/* The session title shows two lines, so a long title keeps its number in view on a phone. */
+.listener-session {
+  margin-top: 3px; font-size: 12px; color: #94a3b8; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.listener-close {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  padding: 4px; border-radius: 6px; color: #64748b; background: transparent; border: 0; cursor: pointer;
+}
+.listener-close:hover { color: #cbd5e1; background: #334155; }
+.listener-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+.listener-card {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px;
+  background: rgba(20, 83, 45, 0.22); border: 1px solid rgba(74, 222, 128, 0.35);
+}
+.listener-card.hidden { display: none; }
+.listener-card-text { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; min-width: 0; }
+.listener-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; color: #94a3b8; }
+.listener-card-scope { color: #cbd5e1; }
+.listener-card-label { font-size: 12.5px; font-weight: 600; color: #f1f5f9; overflow-wrap: anywhere; }
+.listener-card-note { font-size: 11.5px; color: #94a3b8; }
+.listener-card-note.hidden { display: none; }
+.listener-field-label { display: block; font-size: 12px; color: #94a3b8; }
+.listener-input {
+  width: 100%; min-height: 36px; padding: 8px 10px; border-radius: 8px; border: 1px solid #2563eb;
+  background: #0f172a; color: #f1f5f9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px;
+}
+.listener-input:focus { outline: none; border-color: #60a5fa; }
+.listener-preview {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 18px; font-size: 12px; color: #94a3b8;
+}
+.listener-preview.err { color: #fca5a5; }
+.listener-hint { font-size: 11.5px; color: #94a3b8; overflow-wrap: anywhere; }
+.listener-error {
+  padding: 8px 10px; border-radius: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: rgba(127, 29, 29, 0.4); border: 1px solid rgba(185, 28, 28, 0.5); color: #fca5a5;
+}
+.listener-error.hidden { display: none; }
+.listener-ftr {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 20px;
+  border-top: 1px solid #334155;
+}
+.listener-btn {
+  flex-shrink: 0; padding: 6px 12px; border-radius: 7px; font-size: 12.5px; cursor: pointer;
+  color: #cbd5e1; background: transparent; border: 1px solid #475569;
+}
+.listener-btn:hover { background: #334155; }
+.listener-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.listener-btn:disabled:hover { background: transparent; }
+.listener-btn.primary { color: #fff; background: #2563eb; border-color: #2563eb; font-weight: 500; }
+.listener-btn.primary:hover { background: #3b82f6; }
+.listener-btn.danger { color: #fca5a5; border-color: #b91c1c; }
+.listener-btn.danger:hover { background: rgba(127, 29, 29, 0.35); }
+
+/* Touch screens (no hover): the header pill, the dialog's buttons, its input and its close control keep a 44 px box. */
+@media (hover: none) {
+  .listener-pill { min-height: 44px; }
+  .listener-close { min-width: 44px; min-height: 44px; }
+  .listener-btn {
+    min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .listener-input { min-height: 44px; font-size: 16px; }
+}

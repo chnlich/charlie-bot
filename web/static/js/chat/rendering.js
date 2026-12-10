@@ -10,6 +10,7 @@
   const isErrorRow = Chat.isErrorRow;
   const threadReplyOf = Chat.threadReplyOf;
   const summonPlatformOf = Chat.summonPlatformOf;
+  const inboundUpdateLabel = Chat.inboundUpdateLabel;
   const platformBadgeHtml = Chat.platformBadgeHtml;
   const platformLabel = Chat.platformLabel;
   const webBadgeHtml = Chat.webBadgeHtml;
@@ -1033,7 +1034,7 @@ function renderMessage(msg, sessionId) {
     return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200">'
       + '<div class="flex items-center gap-2 mb-1 text-xs text-slate-400">'
       + platformBadgeHtml(summonPlatform)
-      + '<span>Thread summon</span></div>'
+      + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.

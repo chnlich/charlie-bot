@@ -6,6 +6,7 @@
 //! `<UTC time> [<level>] <location> <event> <key=value>...`, with the fields in call order and the location the
 //! file and line of the tracing call.
 
+use std::fmt::Debug;
 use std::io::Write;
 
 use serde_json::Value;
@@ -142,7 +143,7 @@ impl Visit for FieldMap {
     self.put(field, Value::from(value));
   }
 
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     self.put(field, Value::from(format!("{value:?}")));
   }
 }

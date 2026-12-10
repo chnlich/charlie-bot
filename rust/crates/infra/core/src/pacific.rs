@@ -2,6 +2,8 @@
 //! default zone read by. Every house date is an America/Los_Angeles calendar day, whatever zone the
 //! process runs in.
 
+use std::fmt::{Display, Formatter};
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -14,8 +16,8 @@ pub const ZONE: &str = "America/Los_Angeles";
 #[derive(Debug)]
 pub struct PacificError(String);
 
-impl std::fmt::Display for PacificError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for PacificError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.0)
   }
 }

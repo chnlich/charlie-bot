@@ -747,6 +747,10 @@ case " $* " in
       printf 'stub gh: pull request list did not name the expected repository\n' >&2
       exit 91
     fi
+    # The fixture names open pull requests only, so a merged-pull-request query has no row to answer.
+    if [[ " $* " == *" --state merged "* ]]; then
+      exit 0
+    fi
     while IFS=$'\t' read -r number head file; do
       printf '%s\t%s\n' "$number" "$head"
     done <"$FAKE_GH_PRS"

@@ -214,8 +214,11 @@ pub(crate) fn token_usage_context(read: &LedgerRead, registry: &Registry) -> any
   let to_date_merged = page_rows::merge(&read.to_date_rows, &read.config, registry, &cards)?;
   let usd_weeks = UsdWeeks::of(&week_merged, &previous_merged, &read.week_usd, &read.previous_usd)?;
   let rows = Value::Array(merged.iter().map(PageRow::to_json).collect());
-  let week_rows = Value::Array(week_merged.iter().map(|row| week_row_json(row, &read.week_usd)).collect());
-  let to_date_rows = Value::Array(to_date_merged.iter().map(|row| week_row_json(row, &read.to_date_usd)).collect());
+  let week_rows =
+    Value::Array(week_merged.iter().map(|row| week_row_json(row, &read.week_usd)).collect::<anyhow::Result<Vec<_>>>()?);
+  let to_date_rows = Value::Array(
+    to_date_merged.iter().map(|row| week_row_json(row, &read.to_date_usd)).collect::<anyhow::Result<Vec<_>>>()?,
+  );
   let (window_first, window_last) = window(&read.rows)?;
   let week_top = page_rows::first_max_by(week_merged.as_slice(), |row| row.output);
   let per_src = per_source(read, registry, &cards, &tot)?;
@@ -311,12 +314,12 @@ fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
 
 /// A row of a week (last week or this week to date) as the page's script reads it: its token fields, and its
 /// list-price equivalent in USD, which is null when the row carries `usd_reason` instead.
-fn week_row_json(row: &PageRow, window: &UsdWindow) -> Value {
+fn week_row_json(row: &PageRow, window: &UsdWindow) -> anyhow::Result<Value> {
   let mut value = row.to_json();
-  let price = usd::price_row(row, window);
+  let price = usd::price_row(row, window)?;
   value["usd"] = json!(price.usd());
   value["usd_reason"] = json!(price.reason());
-  value
+  Ok(value)
 }
 
 /// The rows a window keeps out of its total, as the page's 未计入 lines read them: the count and USD of the whole, then

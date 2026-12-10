@@ -786,6 +786,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-registry",
+ "charliebot-remote-tree-sweep",
  "charliebot-store",
  "charliebot-tasks",
  "chrono",
@@ -1147,6 +1148,7 @@ dependencies = [
  "charliebot-improve",
  "charliebot-memory",
  "charliebot-registry",
+ "charliebot-remote-tree-sweep",
  "charliebot-run-log-compaction",
  "charliebot-session-api",
  "charliebot-store",
@@ -1195,6 +1197,19 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "charliebot-remote-tree-sweep"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "charliebot-core",
+ "charliebot-registry",
+ "futures-util",
+ "nix",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

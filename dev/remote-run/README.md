@@ -54,6 +54,7 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
+| `ENABLE_HOURLY_TREE_SWEEP` | the environment; default `1` | `1` or `true` leaves the sweep out of each command's call: the hourly `remote_tree_sweep` handler runs `--sweep` instead (see "The hourly sweep"). `0` or `false` sweeps before each command, as the runner did before the hourly handler. Any other value stops every run with exit 2. |
 | `server.public_url` | the CharlieBot `config.yaml`, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
 
 Preview the sweep without running a project command:
@@ -69,9 +70,15 @@ one invocation with `REMOTE_RUN_TREE_RETENTION_DAYS`, for example:
 REMOTE_RUN_TREE_RETENTION_DAYS=45 dev/remote-run/run.sh --dry-run
 ```
 
+Run the sweep alone, as the hourly handler does. It prints how many trees it removed and kept, and syncs nothing:
+
+```sh
+dev/remote-run/run.sh --sweep
+```
+
 Print the usage without touching anything with `dev/remote-run/run.sh --help` (or `-h`). The usage prints before the
-config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` with more arguments,
-exits 2 with the usage on stderr, also before those steps.
+config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` or `--sweep` with
+more arguments, exits 2 with the usage on stderr, also before those steps.
 
 The build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
 synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>`,
@@ -90,7 +97,8 @@ executes the copy named for its own checkout's content hash.
 1. The connectivity check: `ssh <host> true`, limited to 60 seconds. See "Exit codes".
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
-3. The sweep: current-format records are considered only when their caller hostname matches this machine.
+3. The sweep, which runs before a command only when `ENABLE_HOURLY_TREE_SWEEP` is 0, and in `--dry-run` and `--sweep`
+   (see "The hourly sweep"). Current-format records are considered only when their caller hostname matches this machine.
    A tree whose current record names a local root that is gone takes the gone-root removal at once. Every other tree
    is removed once its last use is `REMOTE_RUN_TREE_RETENTION_DAYS` days old: a tree whose local root is live, a
    path-only legacy record (which proves no owner, so it never takes the gone-root removal), or no record at all.
@@ -113,7 +121,7 @@ executes the copy named for its own checkout's content hash.
    each tree for release tests that read history, and the dirty check reads that repository. It therefore reports
    changes that a run made after the last sync, and the next sync commits them. The sweep never stops a process. `--dry-run` runs the
    same checks and prints the same selection with each tree's allocated bytes, and it deletes no tree, record or
-   last-use file.
+   last-use file. `--sweep` runs the same checks and removals, and then prints `sweep: removed N trees, kept M trees`.
 4. The pre-sync check and claim: before a sync replaces an owned tree, `remote-exec.pl` checks its activity lock and
    every live process whose cwd, executable, open fd or command line is inside or names the tree. A held lock or a
    matching process keeps the tree and fails the run; sync never stops a process. The claim then writes the tree's
@@ -150,6 +158,22 @@ Stopping sends SIGTERM, then SIGKILL two seconds later; any process still alive 
 is named in the error output. Its pre-sync check and sweep both keep a tree whose activity lock or any process cwd,
 executable, open fd or command line uses it. Neither stops a process. Its TMPDIR directories under `/dev/shm`
 carry the owning process id and start time, and a later run reclaims the ones no process holds.
+
+## The hourly sweep
+
+By default a command's call does not sweep. The sweep runs hourly instead, as the CharlieBot scheduled task
+`remote-tree-sweep` (cron `17 * * * *`, handler `remote_tree_sweep`). The handler is in
+`rust/crates/features/remote_tree_sweep`: it runs `dev/remote-run/run.sh --sweep` in the charlie-bot checkout with
+the server's `CHARLIEBOT_HOME`. The task's file is in the host's `config.d/cron.d/`, not in this repository.
+
+- A successful sweep records its summary and its time in the task's `handler_result` line, in the session the task
+  is bound to. A failed sweep records the fire as failed and turns that session red. Its record carries the exit code
+  and the last stderr lines, so a Tailscale login link (exit 86) or a failed check (exit 87) shows there.
+- A sweep that runs past 600 seconds is stopped: the handler kills run.sh's process group, which holds run.sh and the
+  ssh processes it started, and records the fire as failed with `exceeded 600 seconds, stopped run.sh`. The connectivity check
+  runs under `timeout` in a group of its own; that group ends at its own 60-second limit, at most 65 seconds later.
+- A tree that is due for removal waits for the next full hour, where a call used to remove it. The sweep runs only
+  while the server and its scheduler run: a stopped server records no sweep and turns no session red.
 
 ## Exit codes
 

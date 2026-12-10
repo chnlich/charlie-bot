@@ -355,8 +355,14 @@ fn a_help_flag_prints_the_usage_and_touches_nothing() {
 #[test]
 #[ignore = "integration"]
 fn an_unknown_option_is_refused_before_any_remote_call() {
-  let refused: [&[&str]; 5] =
-    [&["--bogus"], &["-x"], &["--dry-run", "extra"], &["--help", "extra"], &["--", "echo", "remote"]];
+  let refused: [&[&str]; 6] = [
+    &["--bogus"],
+    &["-x"],
+    &["--dry-run", "extra"],
+    &["--sweep", "extra"],
+    &["--help", "extra"],
+    &["--", "echo", "remote"],
+  ];
   for arguments in refused {
     let label = arguments.join(" ");
     let sandbox = Sandbox::new();
@@ -590,9 +596,11 @@ fn now_epoch() -> u64 {
   SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is after 1970").as_secs()
 }
 
+/// The fake build home, with the hourly switch at 0: a command's call sweeps before it runs, as these tests expect.
 fn fake_build_home_env(sandbox: &Sandbox) -> Env {
   let mut env = run_env(sandbox, CONFIG);
   env.insert("FAKE_BUILD_HOME".to_string(), sandbox.root().join("build-home").display().to_string());
+  env.insert("ENABLE_HOURLY_TREE_SWEEP".to_string(), "0".to_string());
   env
 }
 
@@ -839,7 +847,7 @@ fn install_build_tree(base: &Path, name: &str, root: &Path, last_use: u64) -> Pa
 
 #[test]
 #[ignore = "integration"]
-fn a_closed_task_tree_is_removed_at_its_next_run_even_when_it_is_young() {
+fn a_closed_task_tree_is_removed_at_the_next_sweep_even_when_it_is_young() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
@@ -851,15 +859,61 @@ fn a_closed_task_tree_is_removed_at_its_next_run_even_when_it_is_young() {
   make_git_repo(&tree);
   let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
 
-  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "sweep: removed 1 trees, kept 0 trees\n", "{}", run.describe());
   assert!(
     run.stderr.contains("sweep: removed build host tree closed-task because its task is closed"),
     "{}",
     run.describe()
   );
   assert!(!tree.join("leftover.txt").exists(), "the closed task's tree survived: {}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(!log.contains("--claim-tree") && !log.contains("--run-tree"), "--sweep synced or ran a command: {log}");
+}
+
+/// `ENABLE_HOURLY_TREE_SWEEP` unset leaves a command's call without a sweep: the closed task's tree waits for the
+/// hourly sweep.
+#[test]
+#[ignore = "integration"]
+fn an_unset_hourly_switch_leaves_the_command_call_without_a_sweep() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+  let mut env = closed_roots_env(&sandbox, &closed_roots);
+  env.remove("ENABLE_HOURLY_TREE_SWEEP");
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!run.stderr.contains("sweep:"), "the call swept: {}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("--sweep-tree"), "the call made a sweep call");
+  assert!(tree.join("leftover.txt").exists(), "the call removed the closed task's tree: {}", run.describe());
+}
+
+/// A switch value other than 1, true, 0 or false stops every run with exit 2, before any config read or ssh call.
+#[test]
+#[ignore = "integration"]
+fn an_unknown_hourly_switch_value_is_refused_before_any_remote_call() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = recording_env(&sandbox);
+  env.insert("ENABLE_HOURLY_TREE_SWEEP".to_string(), "2".to_string());
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("ENABLE_HOURLY_TREE_SWEEP must be 1, true, 0 or false: 2"), "{}", run.describe());
+  assert!(cli_log(&sandbox).is_empty(), "the run read the config: {}", run.describe());
+  assert!(ssh_log(&sandbox).is_empty(), "the run reached ssh: {}", run.describe());
 }
 
 #[test]
@@ -876,7 +930,7 @@ fn an_open_task_tree_is_kept_by_the_sweep() {
   make_git_repo(&tree);
   let closed_roots = write_closed_roots(&sandbox, &[]);
 
-  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!run.stderr.contains("removed build host tree open-task"), "{}", run.describe());
@@ -898,7 +952,7 @@ fn a_closed_task_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() 
   fs::write(tree.join("only-here.txt"), "build output\n").expect("the untracked file");
   let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
 
-  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
@@ -926,7 +980,7 @@ fn a_gone_root_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() {
   fs::write(tree.join("only-here.txt"), "build output\n").expect("the unique remote file");
   let closed_roots = write_closed_roots(&sandbox, &[]);
 
-  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
@@ -952,7 +1006,7 @@ fn a_missing_closed_task_tree_drops_its_owner_record() {
     .expect("the stale owner record");
   let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
 
-  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!base.join("tree-owners/missing-tree").exists(), "the stale owner record survived: {}", run.describe());

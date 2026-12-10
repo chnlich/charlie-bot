@@ -213,6 +213,7 @@ rust/
 - `host_auth` — the host login status table at `/host-auth`
 - [`improve`](crates/features/improve/README.md) — the improve loop: `charliebot improve start` runs an iterative worker loop on the task tree as one sequence
 - `memory` — the labeled-entry memory store's server half and its turn contribution
+- `remote_tree_sweep` — the cron handler `remote_tree_sweep` that runs the remote runner's `--sweep` on the build host's trees, with a 600-second cap that kills the run's process group
 - `run_log_compaction` — the cron handler that stores a finished run's log files as `.zst` once a day old
 - `slack` — the Slack Socket Mode summon listener, thread reply routes and turn hooks
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution

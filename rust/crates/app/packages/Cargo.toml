@@ -27,6 +27,7 @@ charliebot-improve.workspace = true
 charliebot-memory.workspace = true
 charliebot-taste.workspace = true
 charliebot-registry.workspace = true
+charliebot-remote-tree-sweep.workspace = true
 charliebot-run-log-compaction.workspace = true
 charliebot-session-api.workspace = true
 charliebot-tasks.workspace = true

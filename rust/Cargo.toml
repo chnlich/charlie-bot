@@ -34,6 +34,7 @@ members = [
     "crates/features/google",
     "crates/features/host_auth",
     "crates/features/memory",
+    "crates/features/remote_tree_sweep",
     "crates/features/run_log_compaction",
     "crates/features/taste",
     "crates/features/terminal",
@@ -182,6 +183,7 @@ charliebot-packages = { path = "crates/app/packages" }
 charliebot-html = { path = "crates/infra/html" }
 charliebot-inline-js = { path = "crates/runtime/inline-js" }
 charliebot-registry = { path = "crates/runtime/registry" }
+charliebot-remote-tree-sweep = { path = "crates/features/remote_tree_sweep" }
 charliebot-run-log-compaction = { path = "crates/features/run_log_compaction" }
 charliebot-store = { path = "crates/runtime/store" }
 charliebot-session-api = { path = "crates/runtime/session-api" }

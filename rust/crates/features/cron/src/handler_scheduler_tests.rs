@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
-use crate::test_support::{feature_context, release_slow_handler, write_task};
+use crate::test_support::{feature_context, feature_context_with_repo_root, release_slow_handler, write_task};
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
   meta.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(LAST_RUN_STATUS).cloned()
@@ -89,4 +89,56 @@ async fn stopping_waits_for_an_active_handler_to_finish() {
   finish.notify_one();
   stopping.await.unwrap();
   assert!(!runs.is_running("slow-handler"));
+}
+
+/// A `remote_tree_sweep` fire whose runner exits 87 is recorded as failed, and its `handler_result` row carries the
+/// exit status and the runner's stderr.
+#[tokio::test]
+async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_status() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let repo = tempfile::tempdir().expect("a temporary checkout");
+  let runner = repo.path().join("dev/remote-run/run.sh");
+  std::fs::create_dir_all(runner.parent().expect("the runner has a directory")).expect("the runner directory");
+  std::fs::write(
+    &runner,
+    "#!/usr/bin/env bash\necho 'remote-run: The connectivity check to build-host failed (exit 7).' >&2\nexit 87\n",
+  )
+  .expect("the runner stub");
+  std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).expect("an executable runner stub");
+  let (home, features) = feature_context_with_repo_root(repo.path());
+  let task_path = write_task(
+    home.path(),
+    "remote-tree-sweep",
+    &json!({"cron":"17 * * * *","handler":"remote_tree_sweep","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&features));
+  let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
+
+  scheduler.tick_at(clock).await.unwrap();
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  // The fire writes its status before its handler_result row, so the row is the last thing a finished fire writes.
+  let events = tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let events = features.store.load_chat_events_sync(session_id).unwrap();
+      if events.iter().any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT)) {
+        return events;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .expect("the fire writes a handler_result row");
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "remote-tree-sweep"), Some(json!("failed")));
+  let result = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+    .expect("the fire writes a handler_result row");
+  assert_eq!(result["status"].as_str(), Some(charliebot_core::event_types::HANDLER_STATUS_ERROR));
+  let message = result["message"].as_str().unwrap();
+  assert!(message.contains("exit status 87"), "{message}");
+  assert!(message.contains("The connectivity check to build-host failed (exit 7)."), "{message}");
 }

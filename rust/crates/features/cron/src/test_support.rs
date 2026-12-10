@@ -170,6 +170,9 @@ fn feature_context_at(
   let mut registry = Registry::new();
   registry.register_package("features.cron", crate::register).expect("cron registration");
   registry.register_package("test.cron_handlers", register_test_handler).expect("handler registration");
+  registry
+    .register_package("test.remote_tree_sweep", charliebot_remote_tree_sweep::register)
+    .expect("handler registration");
   registry.register_package("test.cron_backend", register_test_backend).expect("backend registration");
   registry.register_package("test.host_auth", register_host_auth_stub).expect("host auth registration");
   registry

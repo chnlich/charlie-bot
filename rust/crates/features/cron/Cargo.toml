@@ -29,6 +29,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 charliebot-agents = { workspace = true, features = ["test-support"] }
+charliebot-remote-tree-sweep.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-tasks = { workspace = true, features = ["test-hooks", "test-fixtures"] }
 nix.workspace = true

@@ -1,0 +1,169 @@
+//! Runs the remote runner's `--sweep` in the checkout, in a process group of its own, and kills that group at the cap.
+
+use std::io;
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
+
+/// The runner's script, relative to the checkout's root.
+const RUNNER: &str = "dev/remote-run/run.sh";
+/// How many of the last stderr lines a failed sweep reports.
+const STDERR_TAIL_LINES: usize = 5;
+
+/// Runs `run.sh --sweep` in `repo_root` with `CHARLIEBOT_HOME` set to `charliebot_home`, and returns its stdout summary
+/// with the time it took. A non-zero exit is an error with the exit status and the last stderr lines. A run still going
+/// at `cap` is killed with its whole process group, and that is an error too.
+///
+/// The group matters because run.sh starts ssh processes of its own: killing only run.sh would leave them connected.
+/// The connectivity check runs under `timeout`, which puts it in a group of its own, so that check ends at its own limit.
+pub(crate) async fn run_sweep(repo_root: &Path, charliebot_home: &Path, cap: Duration) -> anyhow::Result<String> {
+  let started = Instant::now();
+  let mut child = Command::new(repo_root.join(RUNNER))
+    .arg("--sweep")
+    .current_dir(repo_root)
+    .env(CHARLIEBOT_HOME_ENV, charliebot_home)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .process_group(0)
+    .spawn()
+    .with_context(|| format!("cannot start {RUNNER} --sweep"))?;
+  let group = Pid::from_raw(i32::try_from(child.id().context("the started run.sh has no process id")?)?);
+  let stdout = child.stdout.take().context("the run.sh stdout is not piped")?;
+  let stderr = child.stderr.take().context("the run.sh stderr is not piped")?;
+
+  let finished =
+    tokio::time::timeout(cap, async { tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) }).await;
+  let (status, stdout, stderr) = match finished {
+    Ok(results) => results,
+    Err(_elapsed) => {
+      kill_group(group)?;
+      child.wait().await.context("cannot reap the stopped run.sh")?;
+      bail!("exceeded {} seconds, stopped run.sh", cap.as_secs());
+    }
+  };
+  let status = status.with_context(|| format!("cannot wait for {RUNNER} --sweep"))?;
+  let stdout = stdout.with_context(|| format!("cannot read the stdout of {RUNNER} --sweep"))?;
+  let stderr = stderr.with_context(|| format!("cannot read the stderr of {RUNNER} --sweep"))?;
+  if !status.success() {
+    bail!("{RUNNER} --sweep failed with {}: {}", describe_exit(status), stderr_tail(&stderr));
+  }
+  let summary = String::from_utf8_lossy(&stdout).trim().to_owned();
+  Ok(format!("{summary} in {:.1} s", started.elapsed().as_secs_f64()))
+}
+
+/// Reads a child's pipe to its end.
+async fn read_pipe<R: AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
+  let mut bytes = Vec::new();
+  pipe.read_to_end(&mut bytes).await?;
+  Ok(bytes)
+}
+
+/// Sends SIGKILL to every process in `group`. A group that has no process left is not an error.
+fn kill_group(group: Pid) -> anyhow::Result<()> {
+  match killpg(group, Signal::SIGKILL) {
+    Ok(()) | Err(Errno::ESRCH) => Ok(()),
+    Err(error) => Err(error).with_context(|| format!("cannot kill the process group {group}")),
+  }
+}
+
+fn describe_exit(status: ExitStatus) -> String {
+  match status.code() {
+    Some(code) => format!("exit status {code}"),
+    None => "a signal".to_string(),
+  }
+}
+
+/// The last `STDERR_TAIL_LINES` non-blank lines of a run's stderr, joined by newlines.
+fn stderr_tail(stderr: &[u8]) -> String {
+  let text = String::from_utf8_lossy(stderr);
+  let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+  let start = lines.len().saturating_sub(STDERR_TAIL_LINES);
+  lines[start..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+  use std::os::unix::fs::PermissionsExt;
+
+  use super::*;
+
+  /// A checkout whose runner is `script`, a shell script that runs as `dev/remote-run/run.sh`.
+  fn checkout_with_runner(script: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("a temporary checkout");
+    let runner = root.path().join(RUNNER);
+    fs::create_dir_all(runner.parent().expect("the runner has a directory")).expect("the runner directory");
+    fs::write(&runner, script).expect("the runner stub");
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("an executable runner stub");
+    root
+  }
+
+  #[tokio::test]
+  async fn a_clean_sweep_returns_its_summary_and_runs_with_the_server_home() {
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\nprintf '%s' \"$CHARLIEBOT_HOME\" > home.txt\necho 'sweep: removed 1 trees, kept 2 trees'\n",
+    );
+    let home = root.path().join("profile-home");
+
+    let summary = run_sweep(root.path(), &home, Duration::from_secs(60)).await.expect("the sweep succeeds");
+
+    assert!(summary.starts_with("sweep: removed 1 trees, kept 2 trees in "), "{summary}");
+    let recorded = fs::read_to_string(root.path().join("home.txt")).expect("the stub recorded its home");
+    assert_eq!(recorded, home.display().to_string());
+  }
+
+  #[tokio::test]
+  async fn a_failed_sweep_reports_its_exit_status_and_the_stderr_tail() {
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\necho 'remote-run: The connectivity check to build-host failed (exit 7).' >&2\nexit 87\n",
+    );
+
+    let error =
+      run_sweep(root.path(), root.path(), Duration::from_secs(60)).await.expect_err("a failed sweep is an error");
+
+    let message = error.to_string();
+    assert!(message.contains("failed with exit status 87"), "{message}");
+    assert!(message.contains("The connectivity check to build-host failed (exit 7)."), "{message}");
+  }
+
+  /// Waits out the two-second cap while a real runner runs, so it is an integration test: a unit test must finish
+  /// within 0.1 s.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_sweep_past_its_cap_is_stopped_with_its_whole_process_group() {
+    let root = checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let started = Instant::now();
+
+    let error = run_sweep(root.path(), root.path(), Duration::from_secs(2)).await.expect_err("the cap stops the sweep");
+
+    assert!(started.elapsed() < Duration::from_secs(20), "the cap did not stop the sweep: {:?}", started.elapsed());
+    assert_eq!(error.to_string(), "exceeded 2 seconds, stopped run.sh");
+    let runner_pid: i32 = fs::read_to_string(root.path().join("runner.pid"))
+      .expect("the stub recorded its process id")
+      .trim()
+      .parse()
+      .expect("the recorded process id is a number");
+    assert_group_gone(Pid::from_raw(runner_pid)).await;
+  }
+
+  /// Waits until no process is left in `group`, and fails when one still is after five seconds.
+  async fn assert_group_gone(group: Pid) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+      match killpg(group, None) {
+        Err(Errno::ESRCH) => return,
+        _ if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(50)).await,
+        other => panic!("process group {group} still has processes: {other:?}"),
+      }
+    }
+  }
+}

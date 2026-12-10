@@ -1,7 +1,7 @@
 //! The `closed-task-roots` verb: prints each local root whose task sessions are all closed, one per line, sorted.
-//! `dev/remote-run/run.sh` reads it to find the build trees whose task has ended. The task state is the store's own
-//! `task_state` fold, read through a store that the verb opens from the registry and the config, so no copy of the
-//! closure exists elsewhere.
+//! The remote runner's sweep (`dev/remote-run/sweep.sh`) reads it to find the build trees whose task has ended. The
+//! task state is the store's own `task_state` fold, read through a store that the verb opens from the registry and the
+//! config, so no copy of the closure exists elsewhere.
 //!
 //! A root counts as closed only when every session that ran in it is closed. A root that an open session still works
 //! in stays open, so the sweep never removes a tree that a live task uses.

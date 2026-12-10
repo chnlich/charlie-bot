@@ -34,6 +34,7 @@ const PACKAGES: &[(&str, RegisterFn)] = &[
   ("features.discord", charliebot_chat_threads::platforms::discord::register),
   ("features.feishu", charliebot_chat_threads::platforms::feishu::register),
   ("features.disk_sweep", charliebot_disk_sweep::register),
+  ("features.remote_tree_sweep", charliebot_remote_tree_sweep::register),
   ("features.run_log_compaction", charliebot_run_log_compaction::register),
   ("features.web_reply", charliebot_web_reply::register),
   ("features.host_auth", charliebot_host_auth::register),

@@ -1,52 +1,40 @@
 //! The `charliebot/screenshots` commit status that a landing writes on the head commit once its screenshot check passes.
 //!
-//! The write is one REST call with the App token that `github.app_token_command` mints for the repository. It does not
-//! run through `gh`: the agent's gh wrapper refuses every agent write of a commit status, and the landing is not an agent
-//! call.
+//! The write is one REST call with the token that `write_credential::write_token` chooses for the repository: the App's
+//! where the App is installed, the host identity's where it is not. It does not run through `gh`: the agent's gh
+//! wrapper refuses every agent write of a commit status, and the landing is not an agent call.
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use reqwest::header;
 use serde_json::json;
-use tokio::process::Command;
+
+use super::write_credential::{TokenCommands, write_token};
 
 /// The GitHub REST API base that the status write posts to.
 pub(super) const API_BASE: &str = "https://api.github.com/";
 /// The commit status context that the screenshot check writes.
 pub const SCREENSHOTS_CONTEXT: &str = "charliebot/screenshots";
 
-const TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Writes a success status for `sha` in `repo` (`owner/name`), with the App token that `token_command` mints for it.
-pub(super) async fn write_success(token_command: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
-  write_success_at(API_BASE, token_command, repo, sha).await
+/// Writes a success status for `sha` in `repo` (`owner/name`), with the token that `commands` chooses for it.
+pub(super) async fn write_success(commands: &TokenCommands, repo: &str, sha: &str) -> anyhow::Result<()> {
+  write_success_at(API_BASE, commands, repo, sha).await
 }
 
-/// The status write against `api_base`, with the token that `token_command` mints for `repo`. `write_success` names the
+/// The status write against `api_base`, with the token that `commands` chooses for `repo`. `write_success` names the
 /// GitHub API; a test names a stand-in server.
-pub(super) async fn write_success_at(api_base: &str, token_command: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
-  let token = mint_token(token_command, repo).await?;
+pub(super) async fn write_success_at(
+  api_base: &str,
+  commands: &TokenCommands,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<()> {
+  let token = write_token(commands, repo).await?;
   post_success(api_base, &token, repo, sha).await
-}
-
-/// The token that `command --write <repo>` prints. The command's stderr is not shown: it may name a credential.
-async fn mint_token(command: &str, repo: &str) -> anyhow::Result<String> {
-  let output = tokio::time::timeout(
-    TOKEN_TIMEOUT,
-    Command::new(command).args(["--write", repo]).stdin(Stdio::null()).stderr(Stdio::null()).output(),
-  )
-  .await
-  .with_context(|| format!("the App token command {command} timed out after {}s", TOKEN_TIMEOUT.as_secs()))?
-  .with_context(|| format!("the App token command {command} failed to start"))?;
-  anyhow::ensure!(output.status.success(), "the App token command {command} --write {repo} exited {}", output.status);
-  let token = String::from_utf8(output.stdout).context("the App token command printed no UTF-8 token")?;
-  let token = token.trim().to_string();
-  anyhow::ensure!(!token.is_empty(), "the App token command {command} --write {repo} printed no token");
-  Ok(token)
 }
 
 /// The POST of the success status. A per-call client, since a landing writes one status.

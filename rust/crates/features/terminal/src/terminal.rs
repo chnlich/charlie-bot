@@ -3,12 +3,13 @@ use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::home;
 use charliebot_core::text_repr::sha256_bytes_hex;
 use serde_json::json;
+use tokio::sync::Mutex;
 
-use crate::pty::{self, PtyAttachment};
+use crate::pty::{self, Grid, PtyAttachment};
 
 const TERMINAL_SESSION_ID: &str = "terminal";
 
-static ENSURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ENSURE_LOCK: Mutex<()> = Mutex::const_new(());
 
 pub(super) fn terminal_session_id() -> Result<String, String> {
   let profile_home = home::charliebot_home_dir().map_err(|error| error.to_string())?;
@@ -23,7 +24,7 @@ pub(super) fn terminal_tmux_name(session_id: &str) -> String {
   pty::tmux_session_name(session_id)
 }
 
-pub(super) async fn ensure_terminal_session(grid: pty::Grid) -> Result<(), String> {
+pub(super) async fn ensure_terminal_session(grid: Grid) -> Result<(), String> {
   let _guard = ENSURE_LOCK.lock().await;
   let session_id = terminal_session_id()?;
   if pty::tmux_session_exists(&session_id).await? {
@@ -48,7 +49,7 @@ pub(super) async fn ensure_terminal_session(grid: pty::Grid) -> Result<(), Strin
 
 /// The attachment of the socket to the profile's terminal. An `Err` is an exception that escaped the handler after
 /// accept. The caller logs it and drops the socket.
-pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: pty::Grid) -> Result<(), String> {
+pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: Grid) -> Result<(), String> {
   if let Err(error) = ensure_terminal_session(grid).await {
     tracing::error!(error = %error, "terminal_ensure_session_failed");
     if let Err(send_error) = pty::send_json(&mut socket, &json!({"type": pty::PTY_EXIT, "error": error})).await {
@@ -75,7 +76,7 @@ pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: pty::Gr
 /// The serving of one attachment. Its end is logged: `terminal_ws_disconnected` from the disconnect guard,
 /// then the exception that escaped the handler. A peer that resets the socket without a close frame is a
 /// disconnect, so that exception is logged at debug, not as an error.
-pub(super) async fn serve_attachment(socket: WebSocket, grid: pty::Grid) {
+pub(super) async fn serve_attachment(socket: WebSocket, grid: Grid) {
   let outcome = {
     let _disconnected = DisconnectLog;
     run_terminal_attachment(socket, grid).await

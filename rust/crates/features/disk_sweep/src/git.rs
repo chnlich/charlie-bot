@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::fs::DirEntry;
+use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{GIT_DIR_NAME, output_within};
 use charliebot_core::paths::VENV_DIR_NAME;
+use tokio::runtime::Handle;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_UNTRACKED_BYTES: u64 = 10 * 1024 * 1024;
@@ -141,13 +144,13 @@ fn venv_link_is_rebuildable(link: &Path, main_venv: &Path) -> Result<bool> {
     return Ok(false);
   }
   match fs::metadata(link) {
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
     Err(error) => Err(error).with_context(|| format!("inspecting ignored path {}", link.display())),
     Ok(_) => {
       let target = fs::canonicalize(link).with_context(|| format!("resolving {}", link.display()))?;
       match fs::canonicalize(main_venv) {
         Ok(main) => Ok(target == main),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).with_context(|| format!("resolving {}", main_venv.display())),
       }
     }
@@ -180,7 +183,7 @@ fn git_output(path: &Path, arguments: &[&str], input: Option<Vec<u8>>) -> Result
 pub(crate) fn run_git(path: &Path, arguments: &[&str], input: Option<Vec<u8>>) -> Result<Output> {
   // The sweep handlers already run on the blocking pool of the server runtime, so the async `git` subprocess rides
   // that runtime. The `block_on` call awaits the timed run that the core git module owns.
-  tokio::runtime::Handle::current().block_on(async {
+  Handle::current().block_on(async {
     let output = output_within(path, arguments, input, &[("GIT_OPTIONAL_LOCKS", "0")], GIT_TIMEOUT)
       .await
       .with_context(|| format!("running git {} in {}", arguments.join(" "), path.display()))?;
@@ -288,7 +291,7 @@ fn collect_untracked_leaves(directory: &Path, output: &mut HashSet<PathBuf>) -> 
   Ok(())
 }
 
-pub(crate) fn sorted_entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
+pub(crate) fn sorted_entries(path: &Path) -> Result<Vec<DirEntry>> {
   let mut entries = fs::read_dir(path)
     .with_context(|| format!("reading directory {}", path.display()))?
     .collect::<std::io::Result<Vec<_>>>()

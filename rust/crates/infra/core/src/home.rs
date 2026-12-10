@@ -4,7 +4,7 @@
 //! home the terminal passes to its panes. The environment is read only in [`raw_env_value`]. The rules are pure
 //! functions of the raw value, so tests pass that value in and set no environment variable.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 
 use crate::{paths, text_repr};
@@ -52,8 +52,8 @@ pub struct HomeError {
   raw: String,
 }
 
-impl fmt::Display for HomeError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for HomeError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(
       f,
       "{CHARLIEBOT_HOME_ENV} must be an absolute path or start with '~'; got {}",

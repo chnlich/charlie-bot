@@ -1,7 +1,7 @@
 //! HTML tokenizer events with code-point positions and UTF-8 byte offsets.
 
 use std::error::Error;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::sync::LazyLock;
 
 use charliebot_core::str_methods;
@@ -92,8 +92,8 @@ impl ParseError {
   }
 }
 
-impl fmt::Display for ParseError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ParseError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     write!(formatter, "{}: {}", self.exception, self.message)
   }
 }

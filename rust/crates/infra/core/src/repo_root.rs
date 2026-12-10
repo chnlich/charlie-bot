@@ -1,7 +1,7 @@
 //! The charlie-bot checkout the server serves, named by the `REPO_ROOT_ENV` environment variable.
 
 use std::ffi::OsString;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 
 pub const REPO_ROOT_ENV: &str = "CHARLIEBOT_REPO_ROOT";
@@ -33,8 +33,8 @@ pub enum RepoRootError {
   NonUnicode,
 }
 
-impl fmt::Display for RepoRootError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for RepoRootError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     let detail = match self {
       RepoRootError::Missing => "is not set; set it to the charlie-bot checkout the server serves",
       RepoRootError::Empty => "must not be empty; set it to the charlie-bot checkout the server serves",

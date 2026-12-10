@@ -4,6 +4,7 @@
 //! on the call is priced per call by the window's buckets (`long_prompt`), and the rows it keeps out of the total are
 //! listed with their count and USD.
 
+use anyhow::anyhow;
 use charliebot_core::list_price::{self, TokenCounts};
 
 use crate::count::Count;
@@ -24,7 +25,7 @@ impl WeekUsd {
   fn of(rows: &[PageRow], window: &UsdWindow) -> anyhow::Result<WeekUsd> {
     let mut week = WeekUsd { usd: 0.0, priced_tokens: Count::Int(0), left_out_tokens: Count::Int(0) };
     for row in rows {
-      match row_usd(row, window) {
+      match row_usd(row, window)? {
         Some(usd) => {
           week.usd += usd;
           week.priced_tokens = week.priced_tokens.add(row.total, "page priced tokens")?;
@@ -123,23 +124,23 @@ impl RowUsd {
 }
 
 /// A row's list-price classification. The ledger's `in_unsplit` input has no split into uncached and cached input, so
-/// a row that holds any cannot be priced. A model priced per call takes its figure from the window's buckets.
-pub(crate) fn price_row(row: &PageRow, window: &UsdWindow) -> RowUsd {
+/// a row that holds any cannot be priced. A model priced per call takes its figure from the window's buckets; a row of
+/// such a model that the window holds no bucket for is an error, since the aggregate and the rows disagree.
+pub(crate) fn price_row(row: &PageRow, window: &UsdWindow) -> anyhow::Result<RowUsd> {
   let Some(price) = list_price::lookup(&row.model) else {
-    return RowUsd::NoPublishedPrice;
+    return Ok(RowUsd::NoPublishedPrice);
   };
   if row.in_unsplit.as_f64() > 0.0 {
-    return RowUsd::UnsplitInput;
+    return Ok(RowUsd::UnsplitInput);
   }
   if per_call_priced(price) {
-    return match window.get(&canonical_model(&row.model)) {
-      Some(model) if model.unpriced => RowUsd::UnpricedCacheWrite,
-      Some(model) => RowUsd::Priced(model.usd),
-      None => RowUsd::Priced(0.0),
-    };
+    let model = window
+      .get(&canonical_model(&row.model))
+      .ok_or_else(|| anyhow!("{}: the window holds no per-call bucket for a row of it", row.model))?;
+    return Ok(if model.unpriced { RowUsd::UnpricedCacheWrite } else { RowUsd::Priced(model.usd) });
   }
   if row.cache_write.as_f64() > 0.0 && price.cache_write.is_none() {
-    return RowUsd::UnpricedCacheWrite;
+    return Ok(RowUsd::UnpricedCacheWrite);
   }
   let usd = price
     .usd(TokenCounts {
@@ -149,12 +150,12 @@ pub(crate) fn price_row(row: &PageRow, window: &UsdWindow) -> RowUsd {
       output: row.output.as_f64(),
     })
     .expect("the priced categories cover every case the classification admits");
-  RowUsd::Priced(usd)
+  Ok(RowUsd::Priced(usd))
 }
 
 /// A row's list-price equivalent in USD, or `None` when the row reads its reason instead.
-pub(crate) fn row_usd(row: &PageRow, window: &UsdWindow) -> Option<f64> {
-  price_row(row, window).usd()
+pub(crate) fn row_usd(row: &PageRow, window: &UsdWindow) -> anyhow::Result<Option<f64>> {
+  Ok(price_row(row, window)?.usd())
 }
 
 /// A dollar amount with two decimals and comma groups, such as `$1,234.56`.

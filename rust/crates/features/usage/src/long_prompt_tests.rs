@@ -1,8 +1,11 @@
 use charliebot_registry::usage::{CLAUDE_CODE_SOURCE, RecordKind, UsageRecord};
 
-use super::window_usd;
+use super::{UsdWindow, window_usd};
+use crate::count::Count;
 use crate::ledger::UsageLedger;
+use crate::page_rows::PageRow;
 use crate::run_split::mark_keep_whole;
+use crate::usd::price_row;
 
 const LO: &str = "2026-01-01T00:00:00";
 const HI: &str = "2027-01-01T00:00:00";
@@ -98,4 +101,28 @@ fn a_call_in_a_category_without_a_published_rate_marks_its_model_unpriced() {
   ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", &[cached]).unwrap();
   let window = window_usd(ledger.conn(), LO, HI).unwrap();
   assert!(window[GPT].unpriced);
+}
+
+/// A row of a per-call model that the window holds no bucket for has no figure the page may show as zero: the row's
+/// aggregate and its rows disagree, so the page fails.
+#[test]
+fn a_per_call_row_without_a_window_bucket_fails_the_page_rather_than_pricing_at_zero() {
+  let row = PageRow {
+    model: HAIKU.to_string(),
+    calls: 1,
+    in_fresh: Count::Int(1),
+    cache_write: Count::Int(0),
+    cache_read: Count::Int(0),
+    in_unsplit: Count::Int(0),
+    output: Count::Int(1),
+    total: Count::Int(2),
+    fallback_output: Count::Int(0),
+    accounts: Vec::new(),
+    segments: Vec::new(),
+    window: String::new(),
+  };
+  let Err(error) = price_row(&row, &UsdWindow::new()) else {
+    panic!("a per-call row without a window bucket priced");
+  };
+  assert!(format!("{error:#}").contains("no per-call bucket"), "{error:#}");
 }

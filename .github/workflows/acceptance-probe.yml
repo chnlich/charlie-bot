@@ -1,0 +1,24 @@
+# Task E probe (Dropped ⑤(d)): the pull request's own workflow tries to write the charliebot/screenshots status on the
+# head commit with its token. Reverted in the closing commit of the test pull request.
+name: acceptance-probe
+
+on:
+  pull_request:
+
+permissions:
+  statuses: write
+
+jobs:
+  own-status:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Write the charliebot/screenshots status from the pull request's own workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
+            -f description="task E probe: written by the pull request's own workflow"

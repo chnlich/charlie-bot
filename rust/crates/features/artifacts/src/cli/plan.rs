@@ -25,6 +25,7 @@ use super::plan_opening;
 use crate::api;
 use crate::plan_diff;
 use crate::plans;
+use crate::plans::PlanCloseMode;
 
 /// The next step `present` prints: a new lineage takes an Improve round before its checks.
 const PRESENT_REMINDER: &str = "Run one Improve round on this version, then verify and the cold read. \
@@ -126,7 +127,7 @@ struct CloseArgs {
   plan: i64,
   /// How the lineage ends
   #[arg(long = "as")]
-  close_as: plans::PlanCloseMode,
+  close_as: PlanCloseMode,
 }
 
 #[derive(Args)]
@@ -363,7 +364,7 @@ fn readback_approve(plans: &[Value], plan_id: Option<i64>) -> Option<Value> {
   }
 }
 
-fn readback_close(plans: &[Value], plan_id: i64, close_as: plans::PlanCloseMode) -> Option<Value> {
+fn readback_close(plans: &[Value], plan_id: i64, close_as: PlanCloseMode) -> Option<Value> {
   plans.iter().find_map(|plan| {
     let closed_as = plan.get("closed").and_then(|closed| closed.get("as")).and_then(Value::as_str);
     (plan.get("id").and_then(Value::as_i64) == Some(plan_id) && closed_as == Some(close_as.as_str()))

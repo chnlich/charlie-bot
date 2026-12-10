@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::anyhow;
 use charliebot_core::str_methods;
 use charliebot_html::{EventKind, parse_with};
+use serde_json::Value;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Element {
@@ -65,7 +66,7 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
     }
     EventKind::Data => {
       let text = match std::mem::take(&mut event.args[0]) {
-        serde_json::Value::String(text) => text,
+        Value::String(text) => text,
         other => unreachable!("a data event has text, got {other:?}"),
       };
       let parent = *stack.last().expect("the root remains on the parser stack");

@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # The one way to merge a pull request outside a round. Run it on the round host:
 #
-#   merge-outside-round.sh --evidence-dir <dir> [--review-record <file>] <PR>
+#   merge-outside-round.sh --claims-dir <dir> --evidence-dir <dir> [--review-record <file>] <PR>
+#
+# The claim directory is the in-flight list that the caller built at merge time (merge-outside-round-fresh.sh, on the
+# host with the task worktrees): inflight-files.txt, its repository fact, the local-only packs, and
+# inflight-files.record, which names the list's sha256 and build time. This script refuses a claim directory whose
+# record does not name the list's sha256, and it prints the record after the merge. The evidence directory's launch
+# list stays the round's record: no claim check reads it.
 #
 # The evidence's skills come from the runner checkout's git content (kit-skills.sh), so no skills directory of a
 # revision is kept there. outside-round.sh sets up the call: the round profile home as CHARLIEBOT_HOME, and the live
@@ -31,7 +37,7 @@ source "$script_dir/kit-skills.sh"
 source "$script_dir/github-repo.sh"
 
 usage() {
-  printf 'usage: merge-outside-round.sh --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
+  printf 'usage: merge-outside-round.sh --claims-dir <dir> --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
   exit 2
 }
 
@@ -65,18 +71,21 @@ set_push_url() {
   export "GIT_CONFIG_VALUE_$count=git@$host:$path.git"
 }
 
-evidence_dir='' review_record='' pr=''
+evidence_dir='' claims_dir='' review_record='' pr=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     --evidence-dir) [[ $# -ge 2 ]] || usage; evidence_dir=$2; shift 2 ;;
+    --claims-dir) [[ $# -ge 2 ]] || usage; claims_dir=$2; shift 2 ;;
     --review-record) [[ $# -ge 2 ]] || usage; review_record=$2; shift 2 ;;
     -*) usage ;;
     *) [[ -z $pr ]] || usage; pr=$1; shift ;;
   esac
 done
-[[ -n $evidence_dir && -n $pr ]] || usage
+[[ -n $evidence_dir && -n $claims_dir && -n $pr ]] || usage
 outside_round_absolute --evidence-dir "$evidence_dir"
 evidence_dir=$resolved_path
+outside_round_absolute --claims-dir "$claims_dir"
+claims_dir=$resolved_path
 
 outside_round_enter
 
@@ -88,6 +97,17 @@ evidence_revision=$(<"$evidence_dir/kit-revision")
   || refuse "$evidence_dir/kit-revision holds no full kit revision"
 kit_skills_dir "$evidence_revision" > /dev/null \
   || refuse "the runner checkout holds no skills tree for kit revision $evidence_revision"
+
+# The claim directory is the list the merge checks. Its record must name the list's sha256, so the record the merge
+# prints is the list it checked.
+for fact in inflight-files.txt inflight-files.record repository; do
+  [[ -r $claims_dir/$fact ]] || refuse "the claim directory lacks $claims_dir/$fact"
+done
+recorded_sha=$(sed -n 's/^sha256 //p' "$claims_dir/inflight-files.record")
+recorded_built=$(sed -n 's/^built //p' "$claims_dir/inflight-files.record")
+checked_sha=$(sha256sum -- "$claims_dir/inflight-files.txt" | cut -d' ' -f1)
+[[ -n $recorded_sha && $recorded_sha == "$checked_sha" && -n $recorded_built ]] \
+  || refuse "$claims_dir/inflight-files.record does not name the sha256 and build time of the claim list"
 
 # The queue entry's push goes to the clone's origin over SSH, as a round's push does. The origin names the GitHub
 # repository that the push reaches; the origin URL is not printed, because it may carry a credential.
@@ -108,6 +128,11 @@ fetch_error=$(git fetch --quiet --no-tags --no-write-fetch-head origin \
   "+refs/pull/$pr_number/head:refs/improve/pr-heads/$pr_number" 2>&1) \
   || refuse "cannot fetch the head of PR $pr_number from origin into $PWD: $(tr '\n' ' ' <<<"$fetch_error")"
 
-args=(pr-merge --evidence-dir "$evidence_dir")
+args=(pr-merge --evidence-dir "$evidence_dir" --claims-dir "$claims_dir")
 [[ -z $review_record ]] || args+=(--review-record "$review_record")
-exec "$live_script" "${args[@]}" "$pr"
+status=0
+"$live_script" "${args[@]}" "$pr" || status=$?
+# The record follows pr-merge's readback, so the merge's output names the list it checked, whatever the merge's result.
+printf 'claim list checked: %s (sha256 %s, built %s)\n' \
+  "$claims_dir/inflight-files.txt" "$checked_sha" "$recorded_built"
+exit "$status"

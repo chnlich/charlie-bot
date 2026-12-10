@@ -251,10 +251,16 @@ fn register_test_handler(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)
 }
 
-/// Fails with a cause under a context, the shape a handler's error takes when it wraps the failure it stopped on.
+/// Fails with the error chain a usage capture leaves when a run does not add up: the run's context over its cause.
 fn failing_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
-    Err(anyhow::anyhow!("run run-claude does not split: its result to 31 / 0 / 0").context("usage capture stopped"))
+    Err(
+      anyhow::anyhow!(
+        "run run-claude does not split: its messages sum to input 30 / cache write 0 / cache read 0, \
+       its result to 31 / 0 / 0"
+      )
+      .context("capturing run run-claude"),
+    )
   })
 }
 

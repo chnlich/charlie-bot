@@ -969,7 +969,7 @@ function seedRunFixture(dir) {
   for (const file of [
     'lock.sh', 'build-side.sh', 'side-commit.sh', 'side-root.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs',
     'profile.mjs', 'background-definition.mjs', 'reply.mjs', 'reply-fixture.txt', 'reply-text.mjs', 'chrome-binary.mjs',
-    'chrome-binary-path.mjs',
+    'chrome-binary-path.mjs', 'view-home.mjs',
   ]) {
     fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
   }
@@ -994,7 +994,8 @@ function seedRunFixture(dir) {
   const seedDir = path.join(dir, 'seed');
   fs.mkdirSync(seedDir);
   fs.writeFileSync(path.join(seedDir, 'sessions.json'), '[]\n');
-  fs.writeFileSync(path.join(seedDir, 'manifest.json'), '{"seed":1}\n');
+  // run.sh reads the view's row count from this manifest (view-home.mjs), so the fixture declares its session count.
+  fs.writeFileSync(path.join(seedDir, 'manifest.json'), '{"seed":1,"session_count":1}\n');
 
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir);

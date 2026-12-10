@@ -3,8 +3,8 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -78,7 +78,7 @@ fn choose_tempdir(
     }
   }
   Err(io::Error::new(
-    io::ErrorKind::NotFound,
+    ErrorKind::NotFound,
     format!("No usable temporary directory found in {}", path_list_repr(&candidates)),
   ))
 }
@@ -156,7 +156,7 @@ fn can_create_test_file(directory: &Path) -> io::Result<bool> {
     options.write(true).create_new(true).mode(0o600);
     let mut file = match options.open(&path) {
       Ok(file) => file,
-      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
       Err(error) => {
         tracing::debug!(path = %path.display(), error = %error, "temporary_directory_candidate_unusable");
         return Ok(false);
@@ -192,7 +192,7 @@ fn mkdtemp_with(
     let path = parent.join(name);
     match create_private_dir(&path) {
       Ok(()) => return Ok(TempDir { path }),
-      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
       Err(error) => return Err(error),
     }
   }
@@ -218,9 +218,9 @@ fn random_suffix() -> io::Result<String> {
 fn create_private_dir(path: &Path) -> io::Result<()> {
   use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-  let mut builder = fs::DirBuilder::new();
+  let mut builder = DirBuilder::new();
   builder.mode(0o700).create(path)?;
-  if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o700)) {
+  if let Err(error) = fs::set_permissions(path, Permissions::from_mode(0o700)) {
     return match fs::remove_dir(path) {
       Ok(()) => Err(error),
       Err(cleanup_error) => Err(io::Error::new(

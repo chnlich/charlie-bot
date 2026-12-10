@@ -6,10 +6,14 @@
 //! for step, not `std::fs::canonicalize`, which fails on a missing tail.
 
 use std::collections::HashMap;
+use std::env::VarError;
 use std::ffi::{OsStr, OsString};
+use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use nix::unistd::User;
 
 /// The search path a process without a `PATH` variable uses: the glibc default executable path.
 pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
@@ -27,7 +31,7 @@ pub fn process_home() -> Option<OsString> {
 }
 
 /// The `HOME` variable as text: `Err` when it is unset or not valid Unicode, as `std::env::var` reports it.
-pub fn process_home_text() -> Result<String, std::env::VarError> {
+pub fn process_home_text() -> Result<String, VarError> {
   std::env::var(HOME_ENV)
 }
 
@@ -37,7 +41,7 @@ pub fn process_path() -> Option<OsString> {
 }
 
 /// The `PATH` variable as text: `Err` when it is unset or not valid Unicode, as `std::env::var` reports it.
-pub fn process_path_text() -> Result<String, std::env::VarError> {
+pub fn process_path_text() -> Result<String, VarError> {
   std::env::var("PATH")
 }
 
@@ -53,13 +57,10 @@ pub fn expanduser(path: &str) -> String {
   let home = if end == 1 {
     match process_home() {
       Some(home) => Some(home.to_string_lossy().into_owned()),
-      None => nix::unistd::User::from_uid(nix::unistd::getuid())
-        .ok()
-        .flatten()
-        .map(|user| user.dir.to_string_lossy().into_owned()),
+      None => User::from_uid(nix::unistd::getuid()).ok().flatten().map(|user| user.dir.to_string_lossy().into_owned()),
     }
   } else {
-    nix::unistd::User::from_name(&path[1..end]).ok().flatten().map(|user| user.dir.to_string_lossy().into_owned())
+    User::from_name(&path[1..end]).ok().flatten().map(|user| user.dir.to_string_lossy().into_owned())
   };
   match home {
     None => path.to_string(),
@@ -190,7 +191,7 @@ pub fn name(path: &str) -> &str {
 }
 
 /// Whether `metadata` describes a regular file with an execute bit for someone. A directory never does.
-pub fn metadata_is_executable(metadata: &std::fs::Metadata) -> bool {
+pub fn metadata_is_executable(metadata: &Metadata) -> bool {
   metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
 }
 

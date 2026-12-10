@@ -2,15 +2,22 @@
 //! walkers scan backward.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::fmt::{Debug, Formatter};
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU64;
+use std::ops::Deref;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 
+#[cfg(feature = "test-support")]
+use std::cell::RefCell;
+
 use memmap2::Mmap;
 use nix::fcntl::{Flock, FlockArg};
+use nix::unistd::SysconfVar;
+use uuid::Uuid;
 
 /// `path` written with `text` through a uniquely named sibling `.<name>.<uuid hex>.tmp` swapped in by
 /// `rename`. A reader then sees the old content or the new, never a partial write. The sibling is
@@ -28,9 +35,9 @@ pub fn atomic_write_text_synced(path: &Path, text: &str) -> std::io::Result<()> 
 
 fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Result<()> {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
   let result = (|| {
-    let mut file = std::fs::File::create(&temporary)?;
+    let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     if sync {
       file.sync_all()?;
@@ -52,7 +59,7 @@ fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Re
 /// Remove the sibling that a failed write left behind. A sibling that was never created is not an error.
 fn remove_sibling(temporary: &Path) {
   if let Err(error) = std::fs::remove_file(temporary)
-    && error.kind() != std::io::ErrorKind::NotFound
+    && error.kind() != ErrorKind::NotFound
   {
     tracing::warn!(path = %temporary.display(), error = %error, "atomic_write_cleanup_failed");
   }
@@ -62,7 +69,7 @@ fn remove_sibling(temporary: &Path) {
 thread_local! {
   /// The steps of this thread's synced writes, in order: `sync` for the sibling's fsync, `rename` for the swap. A test
   /// reads it to check that the fsync comes before the swap.
-  static SYNCED_WRITE_STEPS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+  static SYNCED_WRITE_STEPS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Clear this thread's recorded synced-write steps.
@@ -93,7 +100,7 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
   write: impl FnOnce(&mut BufWriter<File>) -> Result<(), E>,
 ) -> Result<(), E> {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
   let result: Result<(), E> = (|| {
     let mut stream = BufWriter::new(File::create(&temporary)?);
     write(&mut stream)?;
@@ -115,12 +122,12 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
 pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
   let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
   let result = (|| {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
     file.write_all(bytes)?;
     // The creating umask can clear bits that `mode` sets, so the mode is applied to the open file.
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.set_permissions(Permissions::from_mode(mode))?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(&temporary, path)?;
@@ -142,11 +149,11 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
   build: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
   let result: Result<(), E> = (|| {
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
+    let file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
     // The creating umask can clear bits that `mode` sets, so the mode is applied to the open file.
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.set_permissions(Permissions::from_mode(mode))?;
     drop(file);
     build(&temporary)?;
     std::fs::rename(&temporary, path)?;
@@ -246,7 +253,7 @@ pub fn page_bytes() -> u64 {
   static PAGE_BYTES: OnceLock<NonZeroU64> = OnceLock::new();
   PAGE_BYTES
     .get_or_init(|| {
-      let page_bytes = nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
+      let page_bytes = nix::unistd::sysconf(SysconfVar::PAGE_SIZE)
         .expect("sysconf(_SC_PAGESIZE) must succeed")
         .expect("sysconf(_SC_PAGESIZE) must report a page size");
       let page_bytes = u64::try_from(page_bytes).expect("sysconf(_SC_PAGESIZE) must return a positive page size");
@@ -268,13 +275,13 @@ pub enum FileBytes {
   Mapped(Mmap),
 }
 
-impl std::fmt::Debug for FileBytes {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for FileBytes {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.debug_struct("FileBytes").field("len", &self.len()).finish_non_exhaustive()
   }
 }
 
-impl std::ops::Deref for FileBytes {
+impl Deref for FileBytes {
   type Target = [u8];
 
   fn deref(&self) -> &[u8] {

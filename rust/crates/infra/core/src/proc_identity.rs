@@ -6,9 +6,9 @@
 //! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries. The memory file
 //! (`mem`) is opened here too, and the held-call readback reads through the handle that it gets.
 
-use std::fmt;
-use std::fs;
-use std::io;
+use std::fmt::{self, Display, Formatter};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -94,8 +94,8 @@ pub fn read_process_executable(pid: u32) -> io::Result<PathBuf> {
 
 /// The memory file of a process, which the held-call readback opens to read a target's arguments. A process that has
 /// ended has no entry, so the open fails with `NotFound`; the caller decides what that absence means.
-pub fn open_memory(pid: u32) -> io::Result<fs::File> {
-  fs::File::open(format!("/proc/{pid}/mem"))
+pub fn open_memory(pid: u32) -> io::Result<File> {
+  File::open(format!("/proc/{pid}/mem"))
 }
 
 /// The directory entry of a process directory that names its working directory, read with [`read_link_target`].
@@ -191,8 +191,8 @@ pub enum StatFieldError {
   InvalidStartTick(ParseIntError),
 }
 
-impl fmt::Display for StatFieldError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for StatFieldError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       StatFieldError::NoCommandDelimiter => write!(f, "has no command name: no closing parenthesis follows it"),
       StatFieldError::MissingState => write!(f, "has no process state"),
@@ -226,8 +226,8 @@ pub enum PidStatError {
   Malformed(StatFieldError),
 }
 
-impl fmt::Display for PidStatError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for PidStatError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       PidStatError::Unreadable(error) => write!(f, "the stat file cannot be read: {error}"),
       PidStatError::Malformed(error) => write!(f, "the stat file {error}"),
@@ -248,8 +248,8 @@ pub fn try_read_pid_stat(pid: u32) -> Result<ProcessStat, PidStatError> {
 /// The host boot time from `/proc/stat`'s `btime` line.
 pub fn read_host_boot_time() -> io::Result<OffsetDateTime> {
   let seconds = i64::try_from(KernelStats::current().map_err(io::Error::other)?.btime)
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-  OffsetDateTime::from_unix_timestamp(seconds).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+  OffsetDateTime::from_unix_timestamp(seconds).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
 /// This process's storage reads from `/proc/self/io`: the bytes fetched from the storage layer (`read_bytes`)

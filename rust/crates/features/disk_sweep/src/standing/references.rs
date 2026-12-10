@@ -3,8 +3,8 @@
 //! path or the real path). A record that cannot be read fails the whole run.
 
 use std::borrow::Cow;
-use std::fs;
-use std::io;
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -169,7 +169,7 @@ fn read_text(path: &Path) -> Result<String> {
 fn read_optional_text(path: &Path) -> Result<Option<String>> {
   match fs::read_to_string(path) {
     Ok(text) => Ok(Some(text)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
 }
@@ -188,7 +188,7 @@ fn cron_files(dir: &Path) -> Result<Vec<PathBuf>> {
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
   let listing = match fs::read_dir(dir) {
     Ok(listing) => listing,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("reading directory {}", dir.display())),
   };
   let mut paths = Vec::new();
@@ -223,7 +223,7 @@ fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>> {
   Ok(dirs)
 }
 
-fn metadata_of(path: &Path) -> Result<fs::Metadata> {
+fn metadata_of(path: &Path) -> Result<Metadata> {
   fs::metadata(path).with_context(|| format!("inspecting {}", path.display()))
 }
 

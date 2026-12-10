@@ -14,6 +14,7 @@ use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::layout::metadata_path;
 use charliebot_store::metadata::read_session_metadata;
 use jiff::Timestamp;
+use serde_json::Value;
 
 /// The batch window: failures at or after `since` and before `until`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,14 +62,14 @@ fn fires(session_dir: &Path, task: &str) -> Result<Vec<Timestamp>> {
     for line in lines {
       let line = line.map_err(|error| anyhow::anyhow!("reading {}: {error}", path.display()))?;
       let Ok(event) = line.decode() else { continue };
-      if event.get("type").and_then(serde_json::Value::as_str) != Some(event_types::SCHEDULED_TRIGGER) {
+      if event.get("type").and_then(Value::as_str) != Some(event_types::SCHEDULED_TRIGGER) {
         continue;
       }
-      let Some(id) = event.get("id").and_then(serde_json::Value::as_str) else { continue };
+      let Some(id) = event.get("id").and_then(Value::as_str) else { continue };
       if !id.starts_with(&prefix) {
         continue;
       }
-      let Some(timestamp) = event.get("timestamp").and_then(serde_json::Value::as_str) else { continue };
+      let Some(timestamp) = event.get("timestamp").and_then(Value::as_str) else { continue };
       fires.push(timestamp.parse::<Timestamp>().with_context(|| format!("reading fire {id} in {}", path.display()))?);
     }
   }

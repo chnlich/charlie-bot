@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -39,7 +39,7 @@ pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
             ids.entry(id).or_insert_with(|| record_path.clone());
           }
         }
-        Err(MetadataReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => {
           return Err(error).with_context(|| format!("reading run record {}", record_path.display()));
         }
@@ -76,7 +76,7 @@ fn session_object(path: &Path) -> Result<Option<Map<String, Value>>> {
   match read_metadata_object(path) {
     Ok(Some(object)) => Ok(Some(object)),
     Ok(None) => bail!("session metadata {} is not a JSON object", path.display()),
-    Err(MetadataReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading session metadata {}", path.display())),
   }
 }
@@ -107,7 +107,7 @@ fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
 fn run_directories(runs: &Path) -> Result<Vec<PathBuf>> {
   match directories(runs) {
     Ok(found) => Ok(found),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error).with_context(|| format!("reading runs directory {}", runs.display())),
   }
 }

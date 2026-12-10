@@ -6,8 +6,9 @@
 //! is skipped and the other files are still compacted; the pass then fails and names each failed file with its cause. A
 //! run without a recorded end is left alone, and a second pass finds nothing to do.
 
+use std::env::VarError;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -16,6 +17,8 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RunLogKind};
 use charliebot_store::run_records::{RAW_LOG_NAME, RUN_METADATA_NAME, read_run_record_file};
 use time::{Duration, OffsetDateTime};
+use zstd::stream::read::Decoder;
+use zstd::stream::write::Encoder;
 
 /// The switch that turns the handler's work off. The module's default is on: a caller turns it off with `0` or
 /// `false`.
@@ -49,7 +52,7 @@ pub fn enabled() -> bool {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 
@@ -123,7 +126,7 @@ fn recorded_end(run_dir: &Path) -> anyhow::Result<Option<OffsetDateTime>> {
   let path = run_dir.join(RUN_METADATA_NAME);
   match read_run_record_file(&path) {
     Ok(record) => Ok(record.ended_at.map(UtcDateTime::into_inner)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(anyhow::anyhow!("reading {}: {error}", path.display())),
   }
 }
@@ -202,7 +205,7 @@ fn verify_or_remove(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
 fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   let mut input = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
   let output = File::create(compressed).with_context(|| format!("creating {}", compressed.display()))?;
-  let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(output), COMPRESSION_LEVEL)
+  let mut encoder = Encoder::new(BufWriter::new(output), COMPRESSION_LEVEL)
     .with_context(|| format!("starting the zstd frame for {}", compressed.display()))?;
   io::copy(&mut input, &mut encoder)
     .with_context(|| format!("compressing {} into {}", plain.display(), compressed.display()))?;
@@ -216,7 +219,7 @@ fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
 fn verify_equal(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   let mut expected = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
   let decoder = File::open(compressed).with_context(|| format!("opening {}", compressed.display()))?;
-  let mut actual = zstd::stream::read::Decoder::new(BufReader::new(decoder))
+  let mut actual = Decoder::new(BufReader::new(decoder))
     .with_context(|| format!("reading the zstd frame of {}", compressed.display()))?;
   let mut expected_bytes = vec![0u8; VERIFY_CHUNK_BYTES];
   let mut actual_bytes = vec![0u8; VERIFY_CHUNK_BYTES];
@@ -250,7 +253,7 @@ fn fill(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 fn remove_partial(path: &Path) {
   match fs::remove_file(path) {
     Ok(()) => {}
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    Err(error) if error.kind() == ErrorKind::NotFound => {}
     Err(error) => tracing::warn!(path = %path.display(), error = %error, "run_log_compaction_partial_cleanup_failed"),
   }
 }
@@ -259,7 +262,7 @@ fn remove_partial(path: &Path) {
 fn subdirectories(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
   let entries = match fs::read_dir(path) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("listing {}", path.display())),
   };
   let mut directories = Vec::new();

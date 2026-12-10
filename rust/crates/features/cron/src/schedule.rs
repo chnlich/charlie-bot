@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 
 use charliebot_store::metadata::UtcDateTime;
-use chrono::{Datelike, Offset};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, Offset, TimeZone, Utc};
+use time::{OffsetDateTime, UtcOffset};
 
 /// The IANA zone a task names. An unknown name fails with the name in the message; the parser's own error carries
 /// only its fixed text, so it is not repeated.
@@ -19,7 +20,7 @@ pub(crate) fn parse_timezone(name: &str) -> anyhow::Result<chrono_tz::Tz> {
 pub(crate) fn next_fire_iso(expression: &str, timezone: &str, now_utc: UtcDateTime) -> anyhow::Result<String> {
   let zone = parse_timezone(timezone)?;
   let inner = now_utc.into_inner();
-  let now = chrono::DateTime::<chrono::Utc>::from_timestamp(inner.unix_timestamp(), inner.nanosecond())
+  let now = DateTime::<Utc>::from_timestamp(inner.unix_timestamp(), inner.nanosecond())
     .ok_or_else(|| anyhow::anyhow!("UTC timestamp {} is outside the supported range", inner.unix_timestamp()))?;
   let next = CronExpression::parse(expression)?.next_after(now.with_timezone(&zone))?;
   isoformat_text(&next).map_err(|error| {
@@ -36,14 +37,14 @@ pub(crate) fn validate_schedule(cron: &str, timezone: &str) -> Result<String, St
   next_fire_iso(cron, timezone, UtcDateTime::now()).map_err(|error| format!("{error:#}"))
 }
 
-pub(crate) fn isoformat_text<Tz>(moment: &chrono::DateTime<Tz>) -> anyhow::Result<String>
+pub(crate) fn isoformat_text<Tz>(moment: &DateTime<Tz>) -> anyhow::Result<String>
 where
-  Tz: chrono::TimeZone,
+  Tz: TimeZone,
   Tz::Offset: Offset,
 {
-  let instant = time::OffsetDateTime::from_unix_timestamp(moment.timestamp())?
-    .replace_microsecond(moment.timestamp_subsec_micros())?;
-  let offset = time::UtcOffset::from_whole_seconds(moment.offset().fix().local_minus_utc())?;
+  let instant =
+    OffsetDateTime::from_unix_timestamp(moment.timestamp())?.replace_microsecond(moment.timestamp_subsec_micros())?;
+  let offset = UtcOffset::from_whole_seconds(moment.offset().fix().local_minus_utc())?;
   Ok(charliebot_core::timefmt::isoformat(instant.to_offset(offset)))
 }
 
@@ -88,36 +89,32 @@ impl CronExpression {
     })
   }
 
-  pub(crate) fn next_after<Tz: chrono::TimeZone + Clone>(
-    &self,
-    base: chrono::DateTime<Tz>,
-  ) -> anyhow::Result<chrono::DateTime<Tz>> {
+  pub(crate) fn next_after<Tz: TimeZone + Clone>(&self, base: DateTime<Tz>) -> anyhow::Result<DateTime<Tz>> {
     // The next fire is the earliest matching local time on the UTC minute grid. The scan stops at the eight-year
     // horizon (`NEXT_FIRE_HORIZON_DAYS`); an expression with no fire inside it is an error.
     self.next_after_with_work(base).0
   }
 
   /// The next fire and the work its search did, reported on the error path too.
-  fn next_after_with_work<Tz: chrono::TimeZone + Clone>(
+  fn next_after_with_work<Tz: TimeZone + Clone>(
     &self,
-    base: chrono::DateTime<Tz>,
-  ) -> (anyhow::Result<chrono::DateTime<Tz>>, CronSearchWork) {
-    let base_utc = base.with_timezone(&chrono::Utc);
+    base: DateTime<Tz>,
+  ) -> (anyhow::Result<DateTime<Tz>>, CronSearchWork) {
+    let base_utc = base.with_timezone(&Utc);
     let timezone = base.timezone().clone();
     let start = base_utc.timestamp().div_euclid(60) * 60 + 60;
     let end = start + NEXT_FIRE_HORIZON_DAYS * 24 * 60 * 60;
-    let first_date = chrono::DateTime::from_timestamp(start, 0)
+    let first_date = DateTime::from_timestamp(start, 0)
       .expect("a bounded Unix minute is representable")
       .with_timezone(&timezone)
       .date_naive();
-    let start_local = chrono::DateTime::from_timestamp(start, 0)
-      .expect("a bounded Unix minute is representable")
-      .with_timezone(&timezone);
+    let start_local =
+      DateTime::from_timestamp(start, 0).expect("a bounded Unix minute is representable").with_timezone(&timezone);
     let mut work = CronSearchWork::default();
-    let mut best: Option<chrono::DateTime<Tz>> = None;
+    let mut best: Option<DateTime<Tz>> = None;
 
     for day_offset in 0..=(NEXT_FIRE_HORIZON_DAYS + 3) {
-      let date = first_date + chrono::Duration::days(day_offset);
+      let date = first_date + Duration::days(day_offset);
       work.calendar_days += 1;
       // IANA offsets stay within 24 hours, giving a conservative UTC floor for local candidates on this date.
       let date_floor =
@@ -126,7 +123,7 @@ impl CronExpression {
         break;
       }
       if let Some(next) = best.as_ref()
-        && date_floor > next.with_timezone(&chrono::Utc).timestamp()
+        && date_floor > next.with_timezone(&Utc).timestamp()
       {
         return (Ok(next.clone()), work);
       }
@@ -134,32 +131,31 @@ impl CronExpression {
         continue;
       }
       if date == start_local.date_naive() && self.minute.values.len() == 60 && self.hour.values.len() == 24 {
-        let first = chrono::DateTime::from_timestamp(start, 0)
-          .expect("a bounded Unix minute is representable")
-          .with_timezone(&timezone);
+        let first =
+          DateTime::from_timestamp(start, 0).expect("a bounded Unix minute is representable").with_timezone(&timezone);
         return (Ok(first), work);
       }
       for hour in &self.hour.ordered {
         for minute in &self.minute.ordered {
           work.local_candidates += 1;
           let Some(local_time) = date.and_hms_opt(*hour, *minute, 0) else { continue };
-          let mut consider = |candidate: chrono::DateTime<Tz>| {
-            let timestamp = candidate.with_timezone(&chrono::Utc).timestamp();
+          let mut consider = |candidate: DateTime<Tz>| {
+            let timestamp = candidate.with_timezone(&Utc).timestamp();
             if timestamp >= start
               && timestamp < end
               && timestamp.rem_euclid(60) == 0
-              && best.as_ref().is_none_or(|current| timestamp < current.with_timezone(&chrono::Utc).timestamp())
+              && best.as_ref().is_none_or(|current| timestamp < current.with_timezone(&Utc).timestamp())
             {
               best = Some(candidate);
             }
           };
           match timezone.from_local_datetime(&local_time) {
-            chrono::LocalResult::Single(candidate) => consider(candidate),
-            chrono::LocalResult::Ambiguous(first, second) => {
+            LocalResult::Single(candidate) => consider(candidate),
+            LocalResult::Ambiguous(first, second) => {
               consider(first);
               consider(second);
             }
-            chrono::LocalResult::None => {}
+            LocalResult::None => {}
           }
         }
       }
@@ -168,7 +164,7 @@ impl CronExpression {
     (next, work)
   }
 
-  fn date_matches(&self, date: chrono::NaiveDate) -> bool {
+  fn date_matches(&self, date: NaiveDate) -> bool {
     let day_match = self.day.values.contains(&date.day());
     let weekday = date.weekday().num_days_from_sunday();
     let weekday_match = self.weekday.values.contains(&weekday) || (weekday == 0 && self.weekday.values.contains(&7));

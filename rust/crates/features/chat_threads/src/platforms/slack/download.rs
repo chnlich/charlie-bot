@@ -8,9 +8,10 @@
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::request::{self, Request};
+use charliebot_cli_common::request::{self, Request, Response};
 use charliebot_compat::mimetypes_table::TEXT_HTML;
-use serde_json::json;
+use reqwest::Method;
+use serde_json::{Value, json};
 
 use crate::platforms::slack::token::TokenKind;
 
@@ -20,7 +21,7 @@ const HTML_SNIFF_BYTES: usize = 15;
 /// The Slack file at `url`, written to `output`: the body is fetched with `token`, and the result is the number of
 /// bytes written.
 pub fn download(url: &str, output: &Path, kind: TokenKind, token: &str) -> Result<usize, CliExit> {
-  let request = Request::new(reqwest::Method::GET, url);
+  let request = Request::new(Method::GET, url);
   let response = request::send(&request.bearer(token), &[token])?;
   let body = file_body(&response, kind, token)?;
   std::fs::write(output, &body)
@@ -29,7 +30,7 @@ pub fn download(url: &str, output: &Path, kind: TokenKind, token: &str) -> Resul
 }
 
 /// The response body when the answer is the file. A sign-in page, a redirect or an API error is a loud failure.
-fn file_body(response: &request::Response, kind: TokenKind, token: &str) -> Result<Vec<u8>, CliExit> {
+fn file_body(response: &Response, kind: TokenKind, token: &str) -> Result<Vec<u8>, CliExit> {
   if (300..400).contains(&response.status) {
     return Err(not_the_file(response.status, "Slack redirected the request", kind));
   }
@@ -47,7 +48,7 @@ fn file_body(response: &request::Response, kind: TokenKind, token: &str) -> Resu
 }
 
 /// A `text/html` answer or a body that opens an HTML document: Slack's sign-in page standing in for the file.
-fn is_html(response: &request::Response) -> bool {
+fn is_html(response: &Response) -> bool {
   if response.content_type.as_deref().is_some_and(|value| value.to_ascii_lowercase().starts_with(TEXT_HTML)) {
     return true;
   }
@@ -58,7 +59,7 @@ fn is_html(response: &request::Response) -> bool {
 }
 
 /// Slack answers a file host request with `"ok": false` for a token or file it will not serve.
-fn slack_error(response: &request::Response) -> Option<String> {
+fn slack_error(response: &Response) -> Option<String> {
   let trimmed: &[u8] = {
     let start = response.body.iter().position(|byte| !byte.is_ascii_whitespace())?;
     &response.body[start..]
@@ -66,15 +67,15 @@ fn slack_error(response: &request::Response) -> Option<String> {
   if trimmed.first() != Some(&b'{') {
     return None;
   }
-  let payload: serde_json::Value = serde_json::from_slice(trimmed).ok()?;
-  if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
+  let payload: Value = serde_json::from_slice(trimmed).ok()?;
+  if payload.get("ok").and_then(Value::as_bool) != Some(false) {
     return None;
   }
-  Some(payload.get("error").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string())
+  Some(payload.get("error").and_then(Value::as_str).unwrap_or("unknown").to_string())
 }
 
 /// A non-2xx answer other than a redirect, with the redacted body and the likely cause.
-fn http_not_the_file(response: &request::Response, kind: TokenKind, token: &str) -> CliExit {
+fn http_not_the_file(response: &Response, kind: TokenKind, token: &str) -> CliExit {
   let cause = format!("Slack answered with HTTP status {}", response.status);
   let response_text = request::redact(&String::from_utf8_lossy(&response.body), &[token]);
   CliExit::contract(

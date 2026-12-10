@@ -9,10 +9,11 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::request::{self, Request, RequestArgs};
+use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs};
 use charliebot_cli_common::urlencode::urlencode;
 use charliebot_core::config;
 use charliebot_core::credentials::write_credentials;
@@ -25,6 +26,8 @@ use charliebot_core::oauth::{
 use charliebot_core::paths;
 use charliebot_core::str_methods;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use fancy_regex::Regex;
+use reqwest::Method;
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as Yaml};
 
@@ -164,7 +167,7 @@ fn execute_request(
 ) -> Result<Vec<u8>, CliExit> {
   let request = args.prepare()?;
   let account = account_for(table, account_name)?;
-  let client = request::HttpClient::new()?;
+  let client = HttpClient::new()?;
   let token = mint_access_token(&client, table, account, &endpoints.token_url)?;
   client.fetch(&request.bearer(&token), &[token.as_str()])
 }
@@ -174,7 +177,7 @@ fn execute_request(
 fn list_output(table: &AccountTable, check: bool, endpoints: &Endpoints) -> Result<String, CliExit> {
   let mut checked_emails: HashMap<String, String> = HashMap::new();
   if check {
-    let client = request::HttpClient::new()?;
+    let client = HttpClient::new()?;
     for account in &table.accounts {
       if is_pending(account) {
         continue;
@@ -637,10 +640,9 @@ fn add_account(
     (GRANT_TYPE_FIELD.to_string(), AUTHORIZATION_CODE_GRANT.to_string()),
     (REDIRECT_URI_FIELD.to_string(), REDIRECT_URI.to_string()),
   ]);
-  let exchange = Request::new(reqwest::Method::POST, &endpoints.token_url)
-    .header(CONTENT_TYPE, FORM_URLENCODED)
-    .body(form.into_bytes());
-  let client = request::HttpClient::new()?;
+  let exchange =
+    Request::new(Method::POST, &endpoints.token_url).header(CONTENT_TYPE, FORM_URLENCODED).body(form.into_bytes());
+  let client = HttpClient::new()?;
   let payload = open_json(&client, &exchange, "Google authorization-code exchange", &[&client_secret, &code])?;
   let refresh_token = required_response_string(&payload, REFRESH_TOKEN_FIELD, "Google authorization-code exchange")?;
   let access_token = required_response_string(&payload, ACCESS_TOKEN_FIELD, "Google authorization-code exchange")?;
@@ -1060,19 +1062,19 @@ fn plain_resolves_to_non_string(value: &str) -> bool {
   if BOOLS.contains(&value) || NULLS.contains(&value) {
     return true;
   }
-  static INT: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
-  static FLOAT: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
-  static TIMESTAMP: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
+  static INT: OnceLock<Regex> = OnceLock::new();
+  static FLOAT: OnceLock<Regex> = OnceLock::new();
+  static TIMESTAMP: OnceLock<Regex> = OnceLock::new();
   let int =
-    INT.get_or_init(|| fancy_regex::Regex::new(r"^[-+]?0b[0-1_]+$|^[-+]?0[0-7_]+$|^[-+]?(0|[1-9][0-9_]*)$|^[-+]?0x[0-9a-fA-F_]+$|^[-+]?[1-9][0-9_]*(:[0-5]?[0-9])+$|^[-+]?(0|[1-9][0-9_]*)(:[0-5]?[0-9])+$").expect("the int pattern is valid"));
+    INT.get_or_init(|| Regex::new(r"^[-+]?0b[0-1_]+$|^[-+]?0[0-7_]+$|^[-+]?(0|[1-9][0-9_]*)$|^[-+]?0x[0-9a-fA-F_]+$|^[-+]?[1-9][0-9_]*(:[0-5]?[0-9])+$|^[-+]?(0|[1-9][0-9_]*)(:[0-5]?[0-9])+$").expect("the int pattern is valid"));
   let float = FLOAT.get_or_init(|| {
-    fancy_regex::Regex::new(
+    Regex::new(
       r"^[-+]?[0-9][0-9_]*\.[0-9_]*([eE][-+][0-9]+)?$|^\.[0-9][0-9_]*([eE][-+][0-9]+)?$|^[-+]?[0-9][0-9_]*(:[0-5]?[0-9])+\.[0-9_]*$|^[-+]?\.(inf|Inf|INF)$|^\.(nan|NaN|NAN)$",
     )
     .expect("the float pattern is valid")
   });
   let timestamp = TIMESTAMP.get_or_init(|| {
-    fancy_regex::Regex::new(
+    Regex::new(
       r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]*)?([ \t]*(Z|[-+][0-9]{1,2}(:[0-9]{2})?))?$",
     )
     .expect("the timestamp pattern is valid")
@@ -1189,7 +1191,7 @@ fn dump_double_quoted(value: &str, allow_unicode: bool) -> String {
 // ---------------------------------------------------------------------------
 
 fn mint_access_token(
-  client: &request::HttpClient,
+  client: &HttpClient,
   table: &AccountTable,
   account: &Account,
   token_url: &str,
@@ -1205,20 +1207,19 @@ fn mint_access_token(
     (REFRESH_TOKEN_FIELD.to_string(), refresh_token.clone()),
     (GRANT_TYPE_FIELD.to_string(), REFRESH_TOKEN_GRANT.to_string()),
   ]);
-  let request =
-    Request::new(reqwest::Method::POST, token_url).header(CONTENT_TYPE, FORM_URLENCODED).body(form.into_bytes());
+  let request = Request::new(Method::POST, token_url).header(CONTENT_TYPE, FORM_URLENCODED).body(form.into_bytes());
   let payload = open_json(client, &request, "Google token refresh", &[&refresh_token, &client_secret])?;
   required_response_string(&payload, ACCESS_TOKEN_FIELD, "Google token refresh")
 }
 
-fn profile_email(client: &request::HttpClient, access_token: &str, profile_url: &str) -> Result<String, CliExit> {
-  let request = Request::new(reqwest::Method::GET, profile_url).bearer(access_token);
+fn profile_email(client: &HttpClient, access_token: &str, profile_url: &str) -> Result<String, CliExit> {
+  let request = Request::new(Method::GET, profile_url).bearer(access_token);
   let payload = open_json(client, &request, "Gmail profile lookup", &[access_token])?;
   required_response_string(&payload, "emailAddress", "Gmail profile lookup")
 }
 
 fn open_json(
-  client: &request::HttpClient,
+  client: &HttpClient,
   request: &Request,
   operation: &str,
   redactions: &[&str],

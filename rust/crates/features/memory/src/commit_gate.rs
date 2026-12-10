@@ -4,12 +4,14 @@
 //! repository's hooks.
 
 use std::fs;
+use std::fs::Permissions;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use charliebot_core::git::GIT_DIR_NAME;
+use tempfile::NamedTempFile;
 
 /// The hook git runs before each commit.
 const PRE_COMMIT_HOOK: &str = "pre-commit";
@@ -27,13 +29,10 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
   if hook_is_current(&hook, body.as_bytes()) {
     return Ok(());
   }
-  let mut temp = tempfile::NamedTempFile::new_in(&hooks)
-    .with_context(|| format!("create a temporary file in {}", hooks.display()))?;
+  let mut temp =
+    NamedTempFile::new_in(&hooks).with_context(|| format!("create a temporary file in {}", hooks.display()))?;
   temp.write_all(body.as_bytes()).with_context(|| format!("write the hook for {}", hook.display()))?;
-  temp
-    .as_file()
-    .set_permissions(fs::Permissions::from_mode(0o755))
-    .with_context(|| format!("chmod {}", hook.display()))?;
+  temp.as_file().set_permissions(Permissions::from_mode(0o755)).with_context(|| format!("chmod {}", hook.display()))?;
   temp.persist(&hook).with_context(|| format!("install {}", hook.display()))?;
   Ok(())
 }

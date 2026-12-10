@@ -6,6 +6,7 @@ use charliebot_compat::http_client;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
+use reqwest::Client;
 
 /// The endpoint's state: the config whose `backends.calls.web_search` option names the search, the profile's
 /// credentials and the outbound client.
@@ -16,7 +17,7 @@ use charliebot_core::hot_reload::HotReload;
 pub struct WebSearch {
   pub(crate) config: Arc<HotReload<CharlieBotConfig>>,
   pub(crate) credentials: Arc<HotReload<Credentials>>,
-  client: Option<reqwest::Client>,
+  client: Option<Client>,
 }
 
 impl WebSearch {
@@ -30,7 +31,7 @@ impl WebSearch {
     self
   }
 
-  pub(crate) fn client(&self) -> Result<reqwest::Client, String> {
+  pub(crate) fn client(&self) -> Result<Client, String> {
     match &self.client {
       Some(client) => Ok(client.clone()),
       None => http_client::shared_client().map_err(|error| format!("the web search HTTP client failed: {error}")),

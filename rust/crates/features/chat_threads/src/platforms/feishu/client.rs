@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use charliebot_core::headers::bearer_value;
 use http::{Method, StatusCode, header};
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -59,7 +60,7 @@ pub struct Page {
 /// The Feishu REST client of one app. It holds the app secret, so it is never printed.
 #[derive(Clone)]
 pub struct FeishuClient {
-  http: reqwest::Client,
+  http: Client,
   base_url: String,
   app_id: String,
   app_secret: String,
@@ -83,7 +84,7 @@ struct Answer {
 impl FeishuClient {
   /// A client that calls `base_url` (`BASE_URL` in production) as the app `app_id`.
   pub fn new(
-    http: reqwest::Client,
+    http: Client,
     base_url: impl Into<String>,
     app_id: impl Into<String>,
     app_secret: impl Into<String>,
@@ -122,7 +123,7 @@ impl FeishuClient {
     bearer: Option<&str>,
     body: Option<Value>,
   ) -> anyhow::Result<Answer> {
-    let mut url = reqwest::Url::parse(&format!("{}{path}", self.base_url))?;
+    let mut url = Url::parse(&format!("{}{path}", self.base_url))?;
     if !query.is_empty() {
       url.query_pairs_mut().extend_pairs(query.iter().map(|(name, value)| (*name, value.as_str())));
     }

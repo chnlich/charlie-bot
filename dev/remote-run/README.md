@@ -169,7 +169,8 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
 7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
    `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
    `nice -n 10`.
-8. The copy-back: rsync of the command's changes to the original directory.
+8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
+   status follows the Exit codes table.
 
 `remote-exec.pl` makes itself a child subreaper on the build host, so daemons the command starts,
 tmux servers included, are adopted instead of reparented away. It stops every descendant when the
@@ -199,8 +200,8 @@ the server's `CHARLIEBOT_HOME`. The task's file is in the host's `config.d/cron.
 
 | Code | Meaning |
 |---|---|
-| command's own code | The connectivity check passed; the exit code comes back unchanged, 255 included. |
-| 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. |
+| command's own code | The connectivity check passed; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A command that succeeded takes the copy-back's status. |
+| 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
 | 86 | The connectivity check saw a Tailscale login link. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL. |
 | 87 | The connectivity check failed any other way, or ran past its 60-second limit. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL. |
 

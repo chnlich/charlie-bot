@@ -3,7 +3,8 @@
 //! age, and `run.sh --dry-run` lists selections without deleting them. It stops with exit 2 while the host is
 //! unset. It starts every run with a connectivity check; a Tailscale login link exits 86, other failures and the
 //! time limit exit 87. The exit 86 stop text names the `/host-auth` page. After the check, the command's exit code
-//! comes back unchanged, 255 included. Owner records identify the caller host and local root. A tree whose current
+//! comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a non-zero code. Owner
+//! records identify the caller host and local root. A tree whose current
 //! record names a gone root, or a live root of a closed task, takes the gone-root removal unless an untracked or
 //! uncommitted entry has no identical copy in the local root; a kept tree is logged with its reason. The checked entry
 //! listing must still match when the sweep removes the tree. Every other tree, including one with a path-only legacy
@@ -117,6 +118,9 @@ const FAKE_RSYNC: &str = r##"
 printf '%s\n' "rsync $*" >>"${FAKE_SSH_LOG:?}"
 if [[ -n "${FAKE_UPLOAD_STATUS:-}" && "${*: -1}" == *"/trees/"* ]]; then
   exit "$FAKE_UPLOAD_STATUS"
+fi
+if [[ -n "${FAKE_COPY_BACK_STATUS:-}" && "${@: -2:1}" == *:~/*/trees/* ]]; then
+  exit "$FAKE_COPY_BACK_STATUS"
 fi
 if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
   source="${@: -2:1}"
@@ -333,6 +337,78 @@ fn a_passing_check_leaves_a_remote_255_unchanged() {
     "the remote command never ran this checkout's remote-exec copy: {log}"
   );
   assert!(log.lines().any(|line| line.contains(HOST) && line.ends_with(" true")), "the check named no host: {log}");
+}
+
+/// Runs one command through the runner from `project`. The fake ssh returns `remote_status` for the command, and
+/// `copy_back_status` makes the copy-back of its changes fail with that status.
+fn run_command_with_statuses(
+  sandbox: &Sandbox,
+  project: &Path,
+  remote_status: &str,
+  copy_back_status: Option<&str>,
+) -> harness::Run {
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(sandbox);
+  let mut env = run_env(sandbox, CONFIG);
+  env.insert("FAKE_REMOTE_STATUS".to_string(), remote_status.to_string());
+  if let Some(status) = copy_back_status {
+    env.insert("FAKE_COPY_BACK_STATUS".to_string(), status.to_string());
+  }
+  run_runner(&env, project, &["echo", "remote"])
+}
+
+/// Whether the runner copied the project's changes back: an rsync whose destination is the project directory.
+fn copy_back_ran(sandbox: &Sandbox, project: &Path) -> bool {
+  let destination = format!(" {}/", project.display());
+  ssh_log(sandbox).lines().any(|line| line.starts_with("rsync ") && line.ends_with(&destination))
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_remote_exit_0_is_the_run_exit_code() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_command_with_statuses(&sandbox, &project, "0", None);
+  assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_remote_exit_1_is_the_run_exit_code() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_command_with_statuses(&sandbox, &project, "1", None);
+  assert_eq!(run.code, 1, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_remote_exit_3_is_the_run_exit_code() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_command_with_statuses(&sandbox, &project, "3", None);
+  assert_eq!(run.code, 3, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_copy_back_keeps_the_remote_exit_code() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_command_with_statuses(&sandbox, &project, "1", Some("23"));
+  assert!(copy_back_ran(&sandbox, &project), "the copy-back never ran: {}", run.describe());
+  assert_eq!(run.code, 1, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_copy_back_after_a_passing_command_fails_the_run() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_command_with_statuses(&sandbox, &project, "0", Some("23"));
+  assert!(copy_back_ran(&sandbox, &project), "the copy-back never ran: {}", run.describe());
+  assert_eq!(run.code, 23, "{}", run.describe());
 }
 
 #[test]

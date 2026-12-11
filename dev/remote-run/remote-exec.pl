@@ -1061,6 +1061,8 @@ sub run_command_in_tree {
     release_slot($slot_handle, $slot_started_at, $slot_wait_seconds, $slot_acquired_at, $argv);
   }
   rmtree $temp_dir;
+  # A process the command left behind outlived its stop wait: the tree stays held, so the runner reports 2 in place of
+  # the command's own code.
   return 2 if $descendant_stop_failed;
   return 128 + $shutdown_signal if !defined $status;
   return $status & 127 ? 128 + ($status & 127) : $status >> 8;

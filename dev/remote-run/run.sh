@@ -10,8 +10,9 @@
 # in any other directory it covers the current directory. Before each command the build host's trees are swept
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
-# connectivity check has passed, 255 included. Exit 2 is this script's own refusal: an argument, configuration or module
-# check, or a sync check. 86 is the connectivity check's Tailscale login link, and 87 its other failures.
+# connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code.
+# Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the
+# connectivity check's Tailscale login link, and 87 its other failures.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -36,9 +37,9 @@ REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an 
 kept. --dry-run reports the trees the sweep would remove and deletes nothing. --sweep runs the sweep alone and prints
 how many trees it removed and kept.
 
-Exit codes: the command's own code, unchanged once the connectivity check has passed, 255 included; 2 for this
-script's own refusal: an argument, configuration or module check, or a sync check; 86 for the connectivity check's
-Tailscale login link; 87 for its other failures.
+Exit codes: the command's own code, unchanged once the connectivity check has passed, 255 included, and kept when the
+copy-back of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a sync
+check; 86 for the connectivity check's Tailscale login link; 87 for its other failures.
 EOF
 }
 
@@ -305,19 +306,21 @@ if (( command_status == REMOTE_RUN_TAILSCALE_STATUS )); then
   exit "$command_status"
 fi
 
-remote_run_collect_ignored_filters "$sync_root" "$tree_name"
-ignored_filter_args=("${REMOTE_RUN_IGNORED_FILTERS[@]}")
-if remote_run_rsync_capture --archive --update "${exclude_args[@]}" "${ignored_filter_args[@]}" \
-  --rsync-path="$remote_rsync_path" \
-  --rsh "$REMOTE_RUN_RSYNC_RSH" "$remote_tree" "$sync_root/"; then
-  :
-else
-  status=$?
-  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    exit "$status"
-  fi
-  printf 'sync: the build host changes could not be copied back (status %s)\n' "$status" >&2
-  exit "$status"
+# The command's changes come back to the caller's tree. A failed copy-back is printed, then the exit below decides the
+# status: a command that exited non-zero keeps its own code, so a caller gates on the failure the command reported.
+# A login link (86) from the copy-back still wins, and a command that succeeded takes the copy-back's status.
+copy_back_status=0
+remote_run_collect_ignored_filters "$sync_root" "$tree_name" || copy_back_status=$?
+if (( copy_back_status == 0 )); then
+  ignored_filter_args=("${REMOTE_RUN_IGNORED_FILTERS[@]}")
+  remote_run_rsync_capture --archive --update "${exclude_args[@]}" "${ignored_filter_args[@]}" \
+    --rsync-path="$remote_rsync_path" \
+    --rsh "$REMOTE_RUN_RSYNC_RSH" "$remote_tree" "$sync_root/" || copy_back_status=$?
 fi
-
+if (( copy_back_status != 0 )); then
+  printf 'sync: the build host changes could not be copied back (status %s)\n' "$copy_back_status" >&2
+fi
+if (( copy_back_status == REMOTE_RUN_TAILSCALE_STATUS || command_status == 0 )); then
+  exit "$copy_back_status"
+fi
 exit "$command_status"

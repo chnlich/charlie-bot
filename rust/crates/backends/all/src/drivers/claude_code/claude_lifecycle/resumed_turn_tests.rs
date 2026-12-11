@@ -62,9 +62,9 @@ async fn a_resumed_turn_runs_on_its_option_login_and_copies_the_survivor_transcr
   assert_eq!(pooled.account.label, "fresh");
   assert!(lifecycle.watch(&ctx, &launch).is_some(), "the lifecycle watch attaches to the option's login");
   let now = UtcDateTime::now();
-  let reserved = fixture.pool.reservations().reserved_headroom(&account_bucket("survivor", claude_accounts::ALL_MODELS), now);
+  let reserved = fixture.pool.reservations().reserved_headroom(&account_bucket("survivor", ALL_MODELS), now);
   assert!((reserved - charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN).abs() < 1e-12);
-  let on_fresh = fixture.pool.reservations().reserved_headroom(&account_bucket("fresh", claude_accounts::ALL_MODELS), now);
+  let on_fresh = fixture.pool.reservations().reserved_headroom(&account_bucket("fresh", ALL_MODELS), now);
   assert!((on_fresh - charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN).abs() < 1e-12);
 }
 

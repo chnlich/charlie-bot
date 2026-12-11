@@ -369,6 +369,7 @@ mod tests {
   use std::sync::Arc;
 
   use charliebot_core::config::BackendOption;
+  use charliebot_services::account_usage::ALL_MODELS;
 
   use crate::drivers::claude_code::account_provider::account_bucket;
   use crate::drivers::claude_code::login_dirs;
@@ -462,12 +463,7 @@ mod tests {
     assert!(!watch.wants_next(1, ""));
     assert_eq!(decision.lock().unwrap().as_deref(), None);
     assert!(
-      fixture
-        .pool
-        .ledger()
-        .active(&account_bucket("synthetic", claude_accounts::ALL_MODELS), UtcDateTime::now())
-        .unwrap()
-        .is_none(),
+      fixture.pool.ledger().active(&account_bucket("synthetic", ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
       "a refused request holds no login out"
     );
   }

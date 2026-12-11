@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_backends::drivers::claude_code::ClaudeHost;
-use charliebot_backends::drivers::claude_code::claude_accounts::{self, ClaudeAccountState};
+use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_backends::drivers::claude_code::test_support::fake_program_bin;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
 use charliebot_backends::drivers::claude_code::usage_quota::{ClaudeQuotaAccount, QuotaAccounts, QuotaHttp};
@@ -24,6 +24,7 @@ use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::RuntimeHooks;
+use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{QuotaAccount, UsageSourceImpl};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -338,7 +339,7 @@ fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_i
       QuotaBucketKey::Account {
         provider: "claude".to_string(),
         account: "invite-1".to_string(),
-        scope: claude_accounts::ALL_MODELS.to_string(),
+        scope: ALL_MODELS.to_string(),
       },
       CooldownReason::AuthRefused,
       "authentication refused",

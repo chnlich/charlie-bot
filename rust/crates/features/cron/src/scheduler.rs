@@ -18,13 +18,17 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
+use tokio::sync::watch::Receiver;
 
+use crate::boundary::BoundaryNotice;
 use crate::config::ScheduledTaskConfig;
 use crate::firing::{firing_ref, round_request_id};
 use crate::handler_runs::HandlerRuns;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
-use crate::steps::SEQUENCE_KIND;
+use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
 use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
 
@@ -70,10 +74,10 @@ impl CronScheduler {
   }
 
   async fn tick(&self) -> anyhow::Result<()> {
-    self.tick_at(chrono::Utc::now()).await
+    self.tick_at(Utc::now()).await
   }
 
-  pub(crate) async fn tick_at(&self, now: chrono::DateTime<chrono::Utc>) -> anyhow::Result<()> {
+  pub(crate) async fn tick_at(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
     self.handler_runs.reap_finished().await?;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
@@ -300,7 +304,7 @@ impl CronScheduler {
     &self,
     session: &SessionMetadata,
     task: &ScheduledTaskConfig,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
     reason: &str,
   ) -> anyhow::Result<()> {
     self.post_fire_error(session, &format!("scheduled task '{}' did not run: {reason}", task.name), false).await?;
@@ -315,7 +319,7 @@ impl CronScheduler {
     task: ScheduledTaskConfig,
     firing: String,
     cfg: CharlieBotConfig,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
   ) -> bool {
     let name = task.name.clone();
     let scheduler = self.clone();
@@ -330,10 +334,10 @@ impl CronScheduler {
     &self,
     task: &ScheduledTaskConfig,
     cfg: &CharlieBotConfig,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
   ) -> anyhow::Result<()> {
     let session = self.bound_session(task).await?;
-    let timezone = task.timezone.parse::<chrono_tz::Tz>()?;
+    let timezone = task.timezone.parse::<Tz>()?;
     let now = now.with_timezone(&timezone);
     let last_cron = task_slot_string(&session, &task.name, LAST_SCHEDULED_CRON);
     if last_cron.as_deref().is_some_and(|previous| previous != task.cron) {
@@ -348,7 +352,7 @@ impl CronScheduler {
       return Ok(());
     }
     let base = match task_slot_string(&session, &task.name, LAST_SCHEDULED_RUN) {
-      Some(value) => match chrono::DateTime::parse_from_rfc3339(&value) {
+      Some(value) => match DateTime::parse_from_rfc3339(&value) {
         Ok(value) => value.with_timezone(&timezone),
         Err(error) => {
           tracing::warn!(task = %task.name, value, error = %error, "scheduler_bad_last_run");
@@ -362,7 +366,7 @@ impl CronScheduler {
       return Ok(());
     }
     if let Some(reason) = Self::fire_backend_refusal(task, cfg, &session)? {
-      self.refuse_fire(&session, task, now.with_timezone(&chrono::Utc), &reason).await?;
+      self.refuse_fire(&session, task, now.with_timezone(&Utc), &reason).await?;
       return Ok(());
     }
     if let Some(reason) = self.skip_reason(task, cfg, &session).await? {
@@ -370,21 +374,14 @@ impl CronScheduler {
       return Ok(());
     }
     if task.handler.is_some() {
-      if !self.start_scheduled_handler(
-        task.clone(),
-        isoformat_text(&due)?,
-        cfg.clone(),
-        now.with_timezone(&chrono::Utc),
-      ) {
+      if !self.start_scheduled_handler(task.clone(), isoformat_text(&due)?, cfg.clone(), now.with_timezone(&Utc)) {
         self
           .record_skip(&session.id, &task.name, isoformat_text(&now)?, "previous handler still running".to_string())
           .await?;
       }
       return Ok(());
     }
-    self
-      .execute_task(task.clone(), Some(isoformat_text(&due)?), true, cfg.clone(), now.with_timezone(&chrono::Utc))
-      .await?;
+    self.execute_task(task.clone(), Some(isoformat_text(&due)?), true, cfg.clone(), now.with_timezone(&Utc)).await?;
     Ok(())
   }
 
@@ -457,7 +454,7 @@ impl CronScheduler {
     firing: Option<String>,
     scheduled: bool,
     cfg: CharlieBotConfig,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
   ) -> anyhow::Result<TaskRunResult> {
     if task.session_id.is_none() {
       let sessions = self.features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
@@ -526,8 +523,8 @@ impl CronScheduler {
     // that member. A pool with no selectable member ends the fire here, with the error posted to the bound session.
     let session_backend = cfg.backends.pool(&configured_backend).is_some().then_some(configured_backend.as_str());
     let option = match steps::select_step_member(&self.tasks.pool, &cfg, &configured_backend, &[], false)? {
-      steps::StepMember::Selected(option) => option,
-      steps::StepMember::Exhausted(message) => {
+      StepMember::Selected(option) => option,
+      StepMember::Exhausted(message) => {
         self.post_fire_error(&session, &message, true).await?;
         self.record_bound_fire(&session, &task, now, None).await?;
         return Ok(TaskRunResult { session_id: session.id, thread_id: None });
@@ -572,7 +569,7 @@ impl CronScheduler {
     task: &ScheduledTaskConfig,
     session: &SessionMetadata,
     firing: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
   ) -> anyhow::Result<TaskRunResult> {
     let repo_root = Arc::clone(&self.features.services.repo_root);
     match session_input::trigger_text(repo_root.path(), task) {
@@ -598,7 +595,7 @@ impl CronScheduler {
             false,
           )
           .await?;
-        let timezone = task.timezone.parse::<chrono_tz::Tz>()?;
+        let timezone = task.timezone.parse::<Tz>()?;
         let skipped_at = isoformat_text(&now.with_timezone(&timezone))?;
         self.record_skip(&session.id, &task.name, skipped_at, unreadable.reason()).await?;
       }
@@ -763,10 +760,10 @@ impl CronScheduler {
     &self,
     session: &SessionMetadata,
     task: &ScheduledTaskConfig,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
     last_run_status: Option<&str>,
   ) -> anyhow::Result<()> {
-    let timezone = task.timezone.parse::<chrono_tz::Tz>()?;
+    let timezone = task.timezone.parse::<Tz>()?;
     let now = isoformat_text(&now.with_timezone(&timezone))?;
     let values = match last_run_status {
       Some(status) => json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron, LAST_RUN_STATUS: status}),
@@ -794,7 +791,7 @@ impl CronScheduler {
       return Err(RunError::RoundInFlight { task: name.to_string(), round });
     }
     self
-      .execute_task(task, None, false, cfg.as_ref().clone(), chrono::Utc::now())
+      .execute_task(task, None, false, cfg.as_ref().clone(), Utc::now())
       .await
       .map_err(|error| RunError::Failed(format!("{error:#}")))
   }
@@ -829,7 +826,7 @@ fn task_slot_string(session: &SessionMetadata, task_name: &str, key: &str) -> Op
   session.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-async fn wait_for_steps_boundary(mut boundary: tokio::sync::watch::Receiver<crate::boundary::BoundaryNotice>) {
+async fn wait_for_steps_boundary(mut boundary: Receiver<BoundaryNotice>) {
   loop {
     let notice = *boundary.borrow_and_update();
     if notice.state.is_settled() {

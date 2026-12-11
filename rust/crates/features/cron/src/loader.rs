@@ -1,6 +1,8 @@
 //! `cron.d` file loading, prompt pointers and backend startup validation.
 
 use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -108,8 +110,8 @@ impl TaskFileReadError {
   }
 }
 
-impl std::fmt::Display for TaskFileReadError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TaskFileReadError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Read { path, error } => write!(formatter, "{}: {error}", path.display()),
       Self::Decode(error) => error.fmt(formatter),
@@ -150,8 +152,8 @@ pub enum TaskFileWriteError {
   Write(std::io::Error),
 }
 
-impl std::fmt::Display for TaskFileWriteError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TaskFileWriteError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Encode(error) => error.fmt(formatter),
       Self::Write(error) => error.fmt(formatter),
@@ -183,8 +185,8 @@ pub enum TaskFileKeyError {
   Write { path: PathBuf, error: TaskFileWriteError },
 }
 
-impl std::fmt::Display for TaskFileKeyError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TaskFileKeyError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Read { path, error } => write!(formatter, "{}: {}", path.display(), error.message_without_path()),
       Self::Write { path, error } => write!(formatter, "{}: {error}", path.display()),
@@ -263,7 +265,7 @@ fn reload_snapshot(
 ) -> anyhow::Result<(CronSnapshot, Vec<PathBuf>)> {
   let entries = match std::fs::read_dir(directory) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Ok((CronSnapshot::default(), Vec::new()));
     }
     Err(error) => return Err(error.into()),
@@ -372,7 +374,7 @@ fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::R
         cron_files.push((name.to_string(), modified));
       }
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    Err(error) if error.kind() == ErrorKind::NotFound => {}
     Err(error) => return Err(error.into()),
   }
   cron_files.sort_by(|left, right| left.0.cmp(&right.0));
@@ -458,12 +460,7 @@ pub fn validate_body(
   Ok(task)
 }
 
-fn resolve_pointer(
-  entry: &mut serde_json::Map<String, Value>,
-  key: &str,
-  repo: &Path,
-  name: &str,
-) -> Result<(), String> {
+fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &Path, name: &str) -> Result<(), String> {
   let Some(pointer) = entry.get(key) else { return Ok(()) };
   let Some(pointer) = pointer.as_str() else { return Ok(()) };
   if pointer.is_empty() {

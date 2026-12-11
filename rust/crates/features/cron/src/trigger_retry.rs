@@ -17,9 +17,11 @@ use charliebot_store::CompactValue;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{LAST_RUN_STATUS, TASK_SCHEDULE_SLOTS, UtcDateTime};
 use charliebot_tasks::dispatch::Dispatcher;
+use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::{Duration, OffsetDateTime};
 
 use crate::config::ScheduledTaskConfig;
 use crate::firing::parse_firing_ref;
@@ -67,11 +69,11 @@ pub(crate) async fn admit_due(
   features: &FeatureContext,
   dispatcher: &Dispatcher,
   task: &ScheduledTaskConfig,
-  now: chrono::DateTime<chrono::Utc>,
+  now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
   let Some(session_id) = task.session_id.as_deref() else { return Ok(()) };
   let Some(pending) = pending_retry(features, &task.name, session_id)? else { return Ok(()) };
-  let now = UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(now.timestamp())?);
+  let now = UtcDateTime::from(OffsetDateTime::from_unix_timestamp(now.timestamp())?);
   if pending.resume_at > now {
     return Ok(());
   }
@@ -221,5 +223,5 @@ fn fired_at(trigger: &CompactValue) -> anyhow::Result<UtcDateTime> {
 /// The first whole minute after `now`.
 fn next_minute(now: UtcDateTime) -> anyhow::Result<UtcDateTime> {
   let minute = now.into_inner().replace_second(0)?.replace_nanosecond(0)?;
-  Ok(UtcDateTime::from(minute + time::Duration::minutes(1)))
+  Ok(UtcDateTime::from(minute + Duration::minutes(1)))
 }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use charliebot_core::event_types;
 use charliebot_core::home::charliebot_home_dir;
+use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 use serde_json::Value;
 
@@ -15,15 +16,29 @@ use crate::commands::hook_io;
 use crate::commands::shell_lexer::{self, Command};
 
 mod location;
+mod rule;
 mod script;
 
-use location::{Dir, REASON, Roots, is_guarded, resolve};
+use location::{Dir, REASON, is_guarded};
+pub(super) use location::{Roots, normalize, resolve};
+pub(super) use rule::WriteRule;
 
 /// The refusal for a command the guard cannot read.
 const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a metadata.json write";
 
-/// The refusal for a hook event, or `None` when the call writes nothing guarded.
+/// The metadata write guard's rule.
+fn metadata_rule() -> WriteRule<'static> {
+  WriteRule { judge: &guarded, probe: Some(METADATA_FILE_NAME), unreadable: UNREADABLE }
+}
+
+/// The refusal for a hook event under the metadata write rule, or `None` when the call writes nothing guarded.
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
+  refusal_with(event, &metadata_rule())
+}
+
+/// `refusal` with `rule`'s judgment of each write target: the review write boundary reuses this traversal for its
+/// own whitelist.
+pub(super) fn refusal_with(event: &Value, rule: &WriteRule<'_>) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
   let field = match tool {
     event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
@@ -45,42 +60,48 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     store: charliebot_home_dir().map_err(|error| error.to_string())?,
   };
   match tool {
-    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL => bash(input, cwd.as_deref(), &roots),
-    event_types::APPLY_PATCH_TOOL => patch(input, cwd.as_deref(), &roots),
-    _ => file(input, cwd.as_deref(), &roots),
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL => bash(input, cwd.as_deref(), &roots, rule),
+    event_types::APPLY_PATCH_TOOL => patch(input, cwd.as_deref(), &roots, rule),
+    _ => file(input, cwd.as_deref(), &roots, rule),
   }
 }
 
 /// A file tool's `file_path`/`notebook_path`, or each path an `apply_patch` header names.
-fn file(path: &str, cwd: Option<&str>, roots: &Roots) -> Result<Option<String>, String> {
-  Ok(guarded(path, cwd, roots).map(|_| REASON.to_string()))
+fn file(path: &str, cwd: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Result<Option<String>, String> {
+  Ok(rule.judge(path, cwd, roots))
 }
 
 /// Each `*** Add/Update/Delete File:` and `*** Move to:` header path of an `apply_patch` body.
-fn patch(input: &str, cwd: Option<&str>, roots: &Roots) -> Result<Option<String>, String> {
+fn patch(input: &str, cwd: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Result<Option<String>, String> {
   for line in input.lines() {
     if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]
       .into_iter()
       .find_map(|prefix| line.strip_prefix(prefix))
-      && guarded(path, cwd, roots).is_some()
+      && let Some(reason) = rule.judge(path, cwd, roots)
     {
-      return Ok(Some(REASON.to_string()));
+      return Ok(Some(reason));
     }
   }
   Ok(None)
 }
 
-/// The Bash call's commands, each checked for a guarded write.
-fn bash(command: &str, cwd: Option<&str>, roots: &Roots) -> Result<Option<String>, String> {
+/// The Bash call's commands, each checked for a write `rule` refuses.
+fn bash(command: &str, cwd: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Result<Option<String>, String> {
   let dir = cwd.map(str::to_string);
-  match check_text(command, dir, roots, 0) {
+  match check_text(command, dir, roots, 0, rule) {
     Ok(reason) => Ok(reason),
-    Err(_) => Ok(Some(UNREADABLE.to_string())),
+    Err(_) => Ok(Some(rule.unreadable.to_string())),
   }
 }
 
 /// Every simple command of `text`, with `cd` tracked per scope. `Err` when the text does not lex.
-fn check_text(text: &str, dir: Dir, roots: &Roots, depth: usize) -> Result<Option<String>, String> {
+fn check_text(
+  text: &str,
+  dir: Dir,
+  roots: &Roots,
+  depth: usize,
+  rule: &WriteRule<'_>,
+) -> Result<Option<String>, String> {
   let commands = shell_lexer::commands(text)?;
   let mut directories: HashMap<Vec<usize>, Dir> = HashMap::from([(Vec::new(), dir)]);
   for command in &commands {
@@ -92,7 +113,7 @@ fn check_text(text: &str, dir: Dir, roots: &Roots, depth: usize) -> Result<Optio
       }
     }
     let dir = directories.get_mut(&command.scope).expect("the scope directory exists");
-    if let Some(reason) = check_command(command, dir, roots, depth)? {
+    if let Some(reason) = check_command(command, dir, roots, depth, rule)? {
       return Ok(Some(reason));
     }
   }
@@ -101,7 +122,13 @@ fn check_text(text: &str, dir: Dir, roots: &Roots, depth: usize) -> Result<Optio
 
 /// One simple command: its redirects, a `cd` it records, the file-writing commands it runs, the shell text it nests,
 /// and the script an interpreter runs.
-fn check_command(command: &Command, dir: &mut Dir, roots: &Roots, depth: usize) -> Result<Option<String>, String> {
+fn check_command(
+  command: &Command,
+  dir: &mut Dir,
+  roots: &Roots,
+  depth: usize,
+  rule: &WriteRule<'_>,
+) -> Result<Option<String>, String> {
   let invocation = command::unwrap(&command.words)?;
   let mut command_dir = dir.clone();
   for target in &invocation.chdir {
@@ -109,7 +136,8 @@ fn check_command(command: &Command, dir: &mut Dir, roots: &Roots, depth: usize) 
   }
   for redirect in &command.redirects {
     if redirect.operator.contains('>')
-      && let Some(reason) = guarded(&redirect.target, command_dir.as_deref(), roots)
+      && !fd_duplicate(&redirect.operator, &redirect.target)
+      && let Some(reason) = rule.judge(&redirect.target, command_dir.as_deref(), roots)
     {
       return Ok(Some(reason));
     }
@@ -122,31 +150,36 @@ fn check_command(command: &Command, dir: &mut Dir, roots: &Roots, depth: usize) 
     *dir = cd_target(invocation.argv.get(1).map(String::as_str), dir.as_deref(), roots);
     return Ok(None);
   }
-  if let Some(reason) = file_command(&invocation.argv, command_dir.as_deref(), roots) {
+  if let Some(reason) = file_command(&invocation.argv, command_dir.as_deref(), roots, rule) {
     return Ok(Some(reason));
   }
-  if let Some(script_text) = script::script_text(&invocation.argv, command.stdin.as_deref())
-    && let Some(reason) =
-      script::check(&script_text, &invocation.argv, command_dir.clone(), roots, depth, check_text_shell)
-  {
-    return Ok(Some(reason));
+  if let Some(script_text) = script::script_text(&invocation.argv, command.stdin.as_deref()) {
+    let check_shell = |text: &str, dir: Option<&str>, roots: &Roots, depth: usize| {
+      check_text(text, dir.map(str::to_string), roots, depth, rule).ok().flatten()
+    };
+    if let Some(reason) =
+      script::check(&script_text, &invocation.argv, command_dir.clone(), roots, depth, rule, &check_shell)
+    {
+      return Ok(Some(reason));
+    }
   }
   if let Some(text) = nested_text(&invocation.argv) {
-    return check_text(&text, command_dir, roots, depth + 1);
+    return check_text(&text, command_dir, roots, depth + 1, rule);
   }
   if SHELLS.contains(&name)
     && command.stdin.is_some()
     && script::shell_reads_stdin(&invocation.argv)
-    && let Some(reason) = check_text(command.stdin.as_deref().unwrap_or_default(), command_dir, roots, depth + 1)?
+    && let Some(reason) = check_text(command.stdin.as_deref().unwrap_or_default(), command_dir, roots, depth + 1, rule)?
   {
     return Ok(Some(reason));
   }
   Ok(None)
 }
 
-/// The shell-text recursion `script::check` uses for `system(...)` and backticks.
-fn check_text_shell(text: &str, dir: Option<&str>, roots: &Roots, depth: usize) -> Option<String> {
-  check_text(text, dir.map(str::to_string), roots, depth).ok().flatten()
+/// Whether a redirect duplicates a descriptor rather than naming a file: `>&1`, `>&-`, `2>&1`. The `>&` operator with
+/// a digit or `-` target is the duplication form; `> 1` still names a file called `1`.
+fn fd_duplicate(operator: &str, target: &str) -> bool {
+  operator.ends_with('&') && (target == "-" || (!target.is_empty() && target.bytes().all(|byte| byte.is_ascii_digit())))
 }
 
 /// The directory a `cd` target selects: the home for a bare `cd`, the current directory for `cd -`, and the resolved
@@ -186,27 +219,34 @@ fn operands(argv: &[String], arg_options: &[&str]) -> Vec<String> {
   out
 }
 
-/// The reason `argv`'s file-writing form targets a guarded `metadata.json`, or `None`.
-fn file_command(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String> {
+/// The reason `argv`'s file-writing form earns under `rule`, or `None`.
+fn file_command(argv: &[String], dir: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Option<String> {
   let name = base_name(argv.first()?);
   match name {
-    "tee" => operands(argv, &[]).into_iter().find_map(|file| guarded(&file, dir, roots)),
-    "cp" | "mv" | "install" => copy_move(argv, dir, roots),
-    "rm" | "unlink" | "sponge" => operands(argv, &[]).into_iter().find_map(|file| guarded(&file, dir, roots)),
+    "tee" => operands(argv, &[]).into_iter().find_map(|file| rule.judge(&file, dir, roots)),
+    "cp" | "mv" | "install" | "ln" => copy_move(argv, dir, roots, rule),
+    "rm" | "unlink" | "sponge" => operands(argv, &[]).into_iter().find_map(|file| rule.judge(&file, dir, roots)),
+    "touch" => operands(argv, &["-d", "--date", "-r", "--reference", "-t", "--time"])
+      .into_iter()
+      .find_map(|file| rule.judge(&file, dir, roots)),
+    "mkdir" => operands(argv, &["-m", "--mode"]).into_iter().find_map(|target| rule.judge(&target, dir, roots)),
+    "rmdir" => operands(argv, &[]).into_iter().find_map(|target| rule.judge(&target, dir, roots)),
     "truncate" => operands(argv, &["-s", "--size", "-r", "--reference", "-o", "--io-blocks", "--block-size"])
       .into_iter()
-      .find_map(|file| guarded(&file, dir, roots)),
-    "dd" => argv.iter().skip(1).filter_map(|word| word.strip_prefix("of=")).find_map(|file| guarded(file, dir, roots)),
-    "sed" => sed_in_place(argv, dir, roots),
-    "awk" | "gawk" => awk_in_place(argv, dir, roots),
-    "perl" | "ruby" => in_place_edit(argv, dir, roots),
+      .find_map(|file| rule.judge(&file, dir, roots)),
+    "dd" => {
+      argv.iter().skip(1).filter_map(|word| word.strip_prefix("of=")).find_map(|file| rule.judge(file, dir, roots))
+    }
+    "sed" => sed_in_place(argv, dir, roots, rule),
+    "awk" | "gawk" => awk_in_place(argv, dir, roots, rule),
+    "perl" | "ruby" => in_place_edit(argv, dir, roots, rule),
     _ => None,
   }
 }
 
-/// `cp`/`mv`/`install`: the destination operand, or each source under `-t DIR`. A directory destination joins each
-/// source's basename, so `cp x/metadata.json <session-dir>/` is caught as well as a literal file destination.
-fn copy_move(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String> {
+/// `cp`/`mv`/`install`/`ln`: the destination operand, or each source under `-t DIR`. A directory destination joins
+/// each source's basename, so `cp x/metadata.json <session-dir>/` is caught as well as a literal file destination.
+fn copy_move(argv: &[String], dir: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Option<String> {
   let mut target_dir = None;
   let mut rest = Vec::new();
   let mut index = 1;
@@ -225,22 +265,37 @@ fn copy_move(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String
     && argv.iter().skip(1).any(|arg| arg == "-d" || (arg.starts_with("-d") && !arg.starts_with("--")))
   {
     // `install -d` treats every operand as a directory to create.
-    return rest.iter().find_map(|operand| guarded(operand, dir, roots));
+    return rest.iter().find_map(|operand| rule.judge(operand, dir, roots));
+  }
+  if name_is(argv, "ln") && target_dir.is_none() && rest.len() == 1 {
+    // `ln TARGET` alone links TARGET's basename into the current directory.
+    return rule.judge(&format!("{}/{}", dir?, base_name(&rest[0])), dir, roots);
+  }
+  if name_is(argv, "mv") {
+    // `mv` removes each source it moves, so a source is a write target the same as the destination. `cp`, `install`
+    // and `ln` only read theirs.
+    let sources: &[String] = match target_dir {
+      Some(_) => &rest,
+      None => &rest[..rest.len().saturating_sub(1)],
+    };
+    if let Some(reason) = sources.iter().find_map(|source| rule.judge(source, dir, roots)) {
+      return Some(reason);
+    }
   }
   if let Some(target) = target_dir {
     return rest.iter().find_map(|source| {
       let joined = format!("{}/{}", target.trim_end_matches('/'), base_name(source));
-      guarded(&joined, dir, roots)
+      rule.judge(&joined, dir, roots)
     });
   }
   let (destination, sources) = rest.split_last()?;
   if sources.len() > 1 || destination.ends_with('/') {
     sources.iter().find_map(|source| {
       let joined = format!("{}/{}", destination.trim_end_matches('/'), base_name(source));
-      guarded(&joined, dir, roots)
+      rule.judge(&joined, dir, roots)
     })
   } else {
-    guarded(destination, dir, roots)
+    rule.judge(destination, dir, roots)
   }
 }
 
@@ -249,7 +304,7 @@ fn name_is(argv: &[String], name: &str) -> bool {
 }
 
 /// `sed -i`/`--in-place`: the script is the first operand unless `-e`/`-f` gave it, and the rest are files.
-fn sed_in_place(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String> {
+fn sed_in_place(argv: &[String], dir: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Option<String> {
   let in_place = argv
     .iter()
     .skip(1)
@@ -267,11 +322,11 @@ fn sed_in_place(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<Str
   } else {
     args.get(1..).unwrap_or(&[])
   };
-  files.iter().find_map(|file| guarded(file, dir, roots))
+  files.iter().find_map(|file| rule.judge(file, dir, roots))
 }
 
 /// `awk -i inplace` (gawk's in-place extension): the program is the first operand and the rest are files.
-fn awk_in_place(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String> {
+fn awk_in_place(argv: &[String], dir: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Option<String> {
   let in_place = argv.iter().skip(1).any(|arg| {
     arg == "-i" && argv.get(argv.iter().position(|a| a == arg).unwrap_or(1) + 1).is_some_and(|v| v == "inplace")
       || arg.starts_with("-iinplace")
@@ -281,11 +336,11 @@ fn awk_in_place(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<Str
     return None;
   }
   let args = operands(argv, &["-f", "--file", "-v", "--assign", "-d", "--dump-variables"]);
-  args.get(1..).unwrap_or(&[]).iter().find_map(|file| guarded(file, dir, roots))
+  args.get(1..).unwrap_or(&[]).iter().find_map(|file| rule.judge(file, dir, roots))
 }
 
 /// `perl -i`/`ruby -i` in-place editing: every operand is an edited file.
-fn in_place_edit(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<String> {
+fn in_place_edit(argv: &[String], dir: Option<&str>, roots: &Roots, rule: &WriteRule<'_>) -> Option<String> {
   let in_place =
     argv.iter().skip(1).any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('i'));
   if !in_place {
@@ -300,7 +355,7 @@ fn in_place_edit(argv: &[String], dir: Option<&str>, roots: &Roots) -> Option<St
     } else {
       args.get(1..).unwrap_or(&[])
     };
-  files.iter().find_map(|file| guarded(file, dir, roots))
+  files.iter().find_map(|file| rule.judge(file, dir, roots))
 }
 
 #[cfg(test)]
@@ -322,17 +377,17 @@ mod tests {
 
   /// The refusal one Bash command earns, or `None`.
   fn bash(command: &str) -> Option<String> {
-    super::bash(command, Some("/work"), &roots()).ok().flatten()
+    super::bash(command, Some("/work"), &roots(), &metadata_rule()).ok().flatten()
   }
 
   /// The refusal one file-tool `file_path` earns, or `None`.
   fn file(path: &str) -> Option<String> {
-    super::file(path, Some("/work"), &roots()).ok().flatten()
+    super::file(path, Some("/work"), &roots(), &metadata_rule()).ok().flatten()
   }
 
   /// The refusal an `apply_patch` body earns, or `None`.
   fn patch(body: &str) -> Option<String> {
-    super::patch(body, Some("/work"), &roots()).ok().flatten()
+    super::patch(body, Some("/work"), &roots(), &metadata_rule()).ok().flatten()
   }
 
   /// The store `refusal` resolves: the process's real CharlieBot home.

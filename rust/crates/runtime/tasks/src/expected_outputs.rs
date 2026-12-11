@@ -456,9 +456,12 @@ fn declaring_run(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Re
     .with_context(|| format!("review run {} reviews run {work_run_id}, which is not a run of this task", run.id))
 }
 
-async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
-  let declaring = declaring_run(store, &meta.id, run)?;
-  let spec = match &declaring.task_spec_ref {
+/// The `## Expected Outputs` entries of the spec `run` answers to: the text of its pinned `task_spec_ref` file — a
+/// JSON `TaskSpec`'s `goal` when the file is one — or the session task's goal when the run pins none, parsed the way
+/// the close parses it. `None` when that spec has no section. The close and the review-run write boundary read the
+/// same declaration through this.
+pub fn declared_entries(run: &RunRecord, session_task: Option<&TaskSpec>) -> anyhow::Result<Option<Vec<String>>> {
+  let spec = match &run.task_spec_ref {
     Some(path) => {
       let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
       if text.trim_start().starts_with('{') {
@@ -467,9 +470,23 @@ async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &Run
         text
       }
     }
-    None => meta.task.as_ref().map(|task| task.goal.clone()).unwrap_or_default(),
+    None => session_task.map(|task| task.goal.clone()).unwrap_or_default(),
   };
-  let parsed = parse(&spec)?;
+  parse(&spec)
+}
+
+/// Whether normalized absolute `path` is one of `entries`: the whole path equals an entry or matches it as a glob.
+/// `ref:` entries name git references, not paths, and never match. The review-run write boundary reads a declared
+/// output through this, the same entries the close checks.
+pub fn declares_path(entries: &[String], path: &str) -> bool {
+  entries
+    .iter()
+    .any(|entry| !entry.starts_with("ref:") && glob::Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path)))
+}
+
+async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
+  let declaring = declaring_run(store, &meta.id, run)?;
+  let parsed = declared_entries(&declaring, meta.task.as_ref())?;
   let declaration_missing = parsed.is_none();
   let entries = parsed.unwrap_or_default();
   let repo = declaring.repo_path.as_deref().map(Path::new);
@@ -731,5 +748,38 @@ mod tests {
   #[test]
   fn conclusion_paragraph_stops_on_crlf_and_whitespace_only_lines() {
     assert_eq!(first_paragraph("First line\r\ncontinued\r\n  \r\nSecond paragraph."), "First line\ncontinued");
+  }
+
+  #[test]
+  fn declared_entries_reads_the_pinned_spec_file_then_the_session_task() {
+    fn run(task_spec_ref: Option<&str>) -> RunRecord {
+      serde_json::from_value(serde_json::json!({
+        "id": "run", "session_id": "session", "kind": "work", "task_spec_ref": task_spec_ref,
+      }))
+      .unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("spec.md");
+    std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/report.md\n- ref:refs/heads/main\n")
+      .unwrap();
+    assert_eq!(
+      declared_entries(&run(Some(spec.to_str().unwrap())), None).unwrap(),
+      Some(vec!["/synthetic/out/report.md".to_string(), "ref:refs/heads/main".to_string()])
+    );
+
+    let json_spec = dir.path().join("spec.json");
+    std::fs::write(&json_spec, r###"{"goal": "## Expected Outputs\n- /synthetic/out/glob-*.txt"}"###).unwrap();
+    assert_eq!(
+      declared_entries(&run(Some(json_spec.to_str().unwrap())), None).unwrap(),
+      Some(vec!["/synthetic/out/glob-*.txt".to_string()])
+    );
+
+    let session_task =
+      TaskSpec { goal: "## Expected Outputs\n- /synthetic/out/session.md".to_string(), ..Default::default() };
+    assert_eq!(
+      declared_entries(&run(None), Some(&session_task)).unwrap(),
+      Some(vec!["/synthetic/out/session.md".to_string()])
+    );
+    assert_eq!(declared_entries(&run(None), None).unwrap(), None);
   }
 }

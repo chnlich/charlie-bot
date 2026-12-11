@@ -21,14 +21,14 @@ pub(super) const REASON: &str = "scan-guard refuses writes to a session's or run
 
 /// The two roots a guarded path expands through: the process home for `~`/`$HOME`, and the CharlieBot home for
 /// `$CHARLIEBOT_HOME`.
-pub(super) struct Roots {
+pub(in crate::commands::scan_guard) struct Roots {
   pub(super) home: PathBuf,
   pub(super) store: PathBuf,
 }
 
 /// `text` expanded (`~`, `$HOME`, `${HOME}`, `$CHARLIEBOT_HOME`, `${CHARLIEBOT_HOME}`), joined to `dir` when relative,
 /// and normalized. `None` when the text names no known path: it holds another expansion or a substitution.
-pub(super) fn resolve(text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
+pub(in crate::commands::scan_guard) fn resolve(text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
   let expanded = expand(text, roots)?;
   let joined = if expanded.starts_with('/') { expanded } else { format!("{}/{}", dir?, expanded) };
   Some(normalize(&joined))
@@ -77,7 +77,7 @@ pub(super) fn expand(text: &str, roots: &Roots) -> Option<String> {
 }
 
 /// `path` normalized: `.` and empty components dropped, `..` resolved lexically, `/` kept at the root.
-pub(super) fn normalize(path: &str) -> String {
+pub(in crate::commands::scan_guard) fn normalize(path: &str) -> String {
   let absolute = path.starts_with('/');
   let mut parts: Vec<&str> = Vec::new();
   for part in path.split('/') {

@@ -9,11 +9,11 @@
 
 use std::collections::HashMap;
 
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 
 use super::super::command::{self, base_name, is_python};
-use super::location::{Dir, REASON, Roots, is_guarded, normalize, resolve};
+use super::location::{Dir, Roots, normalize};
+use super::rule::{CheckShell, WriteJudge, WriteRule};
 
 mod text;
 
@@ -127,7 +127,7 @@ fn dialect(name: &str) -> Option<Dialect> {
   }
 }
 
-/// The reason `code` writes a guarded `metadata.json`, or `None`. `check_shell` runs the shell-level check on a
+/// The reason `code` writes a path `rule` refuses, or `None`. `check_shell` runs the shell-level check on a
 /// `system(...)` argument or backtick body.
 pub(super) fn check(
   code: &str,
@@ -135,9 +135,10 @@ pub(super) fn check(
   dir: Dir,
   roots: &Roots,
   depth: usize,
-  check_shell: fn(&str, Option<&str>, &Roots, usize) -> Option<String>,
+  rule: &WriteRule<'_>,
+  check_shell: &CheckShell<'_>,
 ) -> Option<String> {
-  if !code.contains(METADATA_FILE_NAME) {
+  if rule.probe.is_some_and(|needle| !code.contains(needle)) {
     return None;
   }
   let dialect = dialect(base_name(argv.first()?))?;
@@ -146,9 +147,19 @@ pub(super) fn check(
   let masked = mask(&code_chars);
   for call in calls(&masked) {
     let args = slice_text(&code_chars, call.args);
-    if let Some(reason) =
-      call_reason(&call, &code_chars, &masked, &args, &vars, dir.as_deref(), roots, dialect, depth, check_shell)
-    {
+    if let Some(reason) = call_reason(
+      &call,
+      &code_chars,
+      &masked,
+      &args,
+      &vars,
+      dir.as_deref(),
+      roots,
+      dialect,
+      depth,
+      rule.judge,
+      check_shell,
+    ) {
       return Some(reason);
     }
   }
@@ -166,8 +177,8 @@ pub(super) fn check(
   None
 }
 
-/// The reason one call site writes guarded, judging its callee name, argument list and any `.method` that follows a
-/// `Path(...)` receiver.
+/// The reason one call site writes a refused path, judging its callee name, argument list and any `.method` that
+/// follows a `Path(...)` receiver.
 #[allow(clippy::too_many_arguments)] // the call carries its site, code view, bindings and the evaluation context
 fn call_reason(
   call: &CallSite,
@@ -179,7 +190,8 @@ fn call_reason(
   roots: &Roots,
   dialect: Dialect,
   depth: usize,
-  check_shell: fn(&str, Option<&str>, &Roots, usize) -> Option<String>,
+  judge: &WriteJudge<'_>,
+  check_shell: &CheckShell<'_>,
 ) -> Option<String> {
   let name = call.name.as_str();
   let last = name.rsplit('.').next().unwrap_or(name);
@@ -187,30 +199,30 @@ fn call_reason(
   if (name == "Path" || name.ends_with(".Path"))
     && let Some(method) = method_after(code, call.end)
   {
-    return path_method_reason(&method, args, code, vars, dir, roots);
+    return path_method_reason(&method, args, code, vars, dir, roots, judge);
   }
   let qualified =
     |prefixes: &[&str]| prefixes.iter().any(|prefix| name == *prefix || name.starts_with(&format!("{prefix}.")));
   if qualified(&["os"]) {
     match last {
-      "replace" | "rename" => return target_arg(args, 1, vars, dir, roots),
-      "remove" | "unlink" => return target_arg(args, 0, vars, dir, roots),
+      "replace" | "rename" => return target_arg(args, 1, vars, dir, roots, judge),
+      "remove" | "unlink" => return target_arg(args, 0, vars, dir, roots, judge),
       "system" | "popen" => return shell_arg(args, vars, dir, roots, depth, check_shell),
       _ => {}
     }
   }
   if qualified(&["shutil"]) && matches!(last, "move" | "copy" | "copyfile" | "copy2") {
-    return copy_dst(args, vars, dir, roots);
+    return copy_dst(args, vars, dir, roots, judge);
   }
   if qualified(&["io", "codecs"])
     && matches!(last, "replace" | "rename" | "remove" | "unlink" | "move" | "copy" | "copyfile" | "copy2")
   {
     let index = if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2") { 1 } else { 0 };
-    return target_arg(args, index, vars, dir, roots);
+    return target_arg(args, index, vars, dir, roots, judge);
   }
   // `open`: python `open(path, mode)`, ruby `File.open`/`IO.open`, perl's three-argument `open($fh, '>', path)`.
   if name == "open" || qualified(&["File", "IO"]) && last == "open" {
-    return open_reason(args, vars, dir, roots, dialect);
+    return open_reason(args, vars, dir, roots, dialect, judge);
   }
   // Node's fs writes: distinctive names match bare or qualified.
   let node_arg = match last {
@@ -220,15 +232,15 @@ fn call_reason(
     _ => None,
   };
   if let Some(index) = node_arg {
-    return target_arg(args, index, vars, dir, roots);
+    return target_arg(args, index, vars, dir, roots, judge);
   }
   // Ruby's File/FileUtils/IO writes.
   if qualified(&["File", "FileUtils", "IO", "Pathname"]) {
     match last {
       "write" | "binwrite" | "delete" | "unlink" | "truncate" | "rm_rf" | "remove_file" | "install" => {
-        return target_arg(args, 0, vars, dir, roots);
+        return target_arg(args, 0, vars, dir, roots, judge);
       }
-      "rename" | "mv" | "cp" | "copy" | "copy_file" => return target_arg(args, 1, vars, dir, roots),
+      "rename" | "mv" | "cp" | "copy" | "copy_file" => return target_arg(args, 1, vars, dir, roots, judge),
       _ => {}
     }
   }
@@ -245,6 +257,7 @@ fn call_reason(
       vars,
       dir,
       roots,
+      judge,
     )
   {
     return Some(reason);
@@ -256,14 +269,14 @@ fn call_reason(
       "os" | "shutil" | "io" | "codecs" | "fs" | "fsp" | "File" | "FileUtils" | "IO" | "Pathname" | "promises"
     )
   {
-    return method_reason(method, receiver, args, code, vars, dir, roots);
+    return method_reason(method, receiver, args, code, vars, dir, roots, judge);
   }
   // `(expr).method(...)`: a parenthesized or indexed receiver leaves the method name bare.
   if !name.contains('.')
     && WRITE_METHODS.contains(&last)
     && let Some(receiver) = receiver_before(code, masked, call.at)
   {
-    return method_reason(last, &receiver, args, code, vars, dir, roots);
+    return method_reason(last, &receiver, args, code, vars, dir, roots, judge);
   }
   None
 }
@@ -300,18 +313,20 @@ fn path_method_reason(
   vars: &HashMap<String, String>,
   dir: Option<&str>,
   roots: &Roots,
+  judge: &WriteJudge<'_>,
 ) -> Option<String> {
   let inner = split_args(args).into_iter().next()?;
   match method {
     // The receiver is the target.
-    "write_text" | "write_bytes" | "unlink" | "touch" | "mkdir" => eval_guarded(&inner, code, vars, dir, roots),
+    "write_text" | "write_bytes" | "unlink" | "touch" | "mkdir" => eval_judged(&inner, code, vars, dir, roots, judge),
     // The argument is the target.
-    "rename" | "replace" => split_args(args).get(1).and_then(|arg| eval_guarded(arg, code, vars, dir, roots)),
+    "rename" | "replace" => split_args(args).get(1).and_then(|arg| eval_judged(arg, code, vars, dir, roots, judge)),
     _ => None,
   }
 }
 
 /// A `.method(args)` call whose receiver precedes the dot: `p.write_text`, `self.path.unlink`, `Path(p).rename`.
+#[allow(clippy::too_many_arguments)] // the call carries its method, receiver, bindings and the evaluation context
 fn method_reason(
   method: &str,
   receiver: &str,
@@ -320,13 +335,14 @@ fn method_reason(
   vars: &HashMap<String, String>,
   dir: Option<&str>,
   roots: &Roots,
+  judge: &WriteJudge<'_>,
 ) -> Option<String> {
   match method {
     "write_text" | "write_bytes" | "unlink" | "touch" | "mkdir" | "write" | "binwrite" => {
-      eval_guarded(receiver, code, vars, dir, roots)
+      eval_judged(receiver, code, vars, dir, roots, judge)
     }
     "rename" | "replace" | "renameSync" => {
-      split_args(args).first().and_then(|arg| eval_guarded(arg, code, vars, dir, roots))
+      split_args(args).first().and_then(|arg| eval_judged(arg, code, vars, dir, roots, judge))
     }
     _ => None,
   }
@@ -363,46 +379,53 @@ fn open_reason(
   dir: Option<&str>,
   roots: &Roots,
   dialect: Dialect,
+  judge: &WriteJudge<'_>,
 ) -> Option<String> {
   let parts = split_args(args);
   if dialect == Dialect::Perl {
     // `open($fh, '>', $path)`: the mode is arg 1, the target arg 2.
     let writes =
       parts.get(1).and_then(|arg| literal(arg)).is_some_and(|mode| mode.starts_with('>') || mode.starts_with('+'));
-    return writes.then(|| parts.get(2)).flatten().and_then(|arg| eval_guarded(arg, &[], vars, dir, roots));
+    return writes.then(|| parts.get(2)).flatten().and_then(|arg| eval_judged(arg, &[], vars, dir, roots, judge));
   }
   let target = parts.first()?;
   let writes = parts.iter().skip(1).any(|arg| {
     let mode_text = arg.strip_prefix("mode=").unwrap_or(arg);
     literal(mode_text).is_some_and(|mode| mode.chars().any(|c| matches!(c, 'w' | 'a' | 'x' | '+')))
   });
-  writes.then(|| eval_guarded(target, &[], vars, dir, roots)).flatten()
+  writes.then(|| eval_judged(target, &[], vars, dir, roots, judge)).flatten()
 }
 
 /// `os.replace`/`shutil.move`-style two-path calls: also judge `dst/basename(src)` for a directory destination.
-fn copy_dst(args: &str, vars: &HashMap<String, String>, dir: Option<&str>, roots: &Roots) -> Option<String> {
+fn copy_dst(
+  args: &str,
+  vars: &HashMap<String, String>,
+  dir: Option<&str>,
+  roots: &Roots,
+  judge: &WriteJudge<'_>,
+) -> Option<String> {
   let parts = split_args(args);
   let (src, dst) = (parts.first()?, parts.get(1)?);
-  if let Some(reason) = eval_guarded(dst, &[], vars, dir, roots) {
+  if let Some(reason) = eval_judged(dst, &[], vars, dir, roots, judge) {
     return Some(reason);
   }
   let src_text = eval_text(src, &[], vars, dir, roots)?;
   let dst_text = eval_text(dst, &[], vars, dir, roots)?;
   let base = src_text.rsplit('/').next()?;
   let joined = format!("{}/{}", dst_text.trim_end_matches('/'), base);
-  let resolved = resolve(&joined, dir, roots)?;
-  is_guarded(&resolved, roots).then(|| format!("{REASON}: {resolved}"))
+  judge(&joined, dir, roots)
 }
 
-/// The `index`th argument evaluated as a guarded path.
+/// The `index`th argument evaluated as a refused write path.
 fn target_arg(
   args: &str,
   index: usize,
   vars: &HashMap<String, String>,
   dir: Option<&str>,
   roots: &Roots,
+  judge: &WriteJudge<'_>,
 ) -> Option<String> {
-  split_args(args).get(index).and_then(|arg| eval_guarded(arg, &[], vars, dir, roots))
+  split_args(args).get(index).and_then(|arg| eval_judged(arg, &[], vars, dir, roots, judge))
 }
 
 /// A shell command string argument (`system('...')`, `os.system('...')`) run through the shell-level check.
@@ -412,24 +435,24 @@ fn shell_arg(
   dir: Option<&str>,
   roots: &Roots,
   depth: usize,
-  check_shell: fn(&str, Option<&str>, &Roots, usize) -> Option<String>,
+  check_shell: &CheckShell<'_>,
 ) -> Option<String> {
   let arg = split_args(args).into_iter().next()?;
   let text = literal(&arg).or_else(|| eval_text(&arg, &[], vars, dir, roots))?;
   check_shell(&text, dir, roots, depth + 1)
 }
 
-/// `expr` evaluated to an absolute path that `is_guarded` accepts, or `None`.
-fn eval_guarded(
+/// `expr` evaluated to path text, then judged by `judge`: `Some(reason)` when the write target is refused.
+fn eval_judged(
   expr: &str,
   code: &[char],
   vars: &HashMap<String, String>,
   dir: Option<&str>,
   roots: &Roots,
+  judge: &WriteJudge<'_>,
 ) -> Option<String> {
   let text = eval_text(expr, code, vars, dir, roots)?;
-  let resolved = resolve(&text, dir, roots)?;
-  is_guarded(&resolved, roots).then(|| format!("{REASON}: {resolved}"))
+  judge(&text, dir, roots)
 }
 
 /// `expr` evaluated to path text: literals keep their content, variables read their binding, `Path(...)`,

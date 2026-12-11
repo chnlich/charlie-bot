@@ -15,6 +15,7 @@
 mod command;
 mod home_output;
 mod metadata_write;
+mod review_write;
 mod shell;
 mod ssh_gpu;
 mod tmp_env;
@@ -159,6 +160,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = metadata_write::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = review_write::refusal(event)? {
       return Ok(Some(reason));
     }
     let Some(command) = hook_io::bash_command(event)? else {

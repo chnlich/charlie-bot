@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use charliebot_core::run_token::RUN_TOKEN_ENV;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -57,6 +58,7 @@ fn hook_reason(home: &Path, command: &str) -> Option<String> {
   let mut child = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["scan-guard"])
     .env("CHARLIEBOT_HOME", home)
+    .env_remove(RUN_TOKEN_ENV)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())

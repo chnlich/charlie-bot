@@ -1,3 +1,4 @@
+use std::env::VarError;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ fn cli_clock() -> Result<OffsetDateTime, CliExit> {
     Ok(value) => {
       OffsetDateTime::parse(&value, &Rfc3339).map_err(|error| CliExit::error(format!("{TEST_NOW_ENV}: {error}")))
     }
-    Err(std::env::VarError::NotPresent) => Ok(OffsetDateTime::now_utc()),
+    Err(VarError::NotPresent) => Ok(OffsetDateTime::now_utc()),
     Err(error) => Err(CliExit::error(format!("{TEST_NOW_ENV}: {error}"))),
   }
 }

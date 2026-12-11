@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use charliebot_store::{Store, StoreError, StoreResult};
+use glob::Pattern;
 
 pub fn task_goal(store: &Store, session_id: &str, loop_id: i64, goal: &str, repo: Option<&str>) -> StoreResult<String> {
   let loop_dir = crate::command::loops_dir_of(&store.session_dir(session_id)).join(loop_id.to_string());
@@ -13,7 +14,7 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
   let parsed =
     charliebot_tasks::expected_outputs::parse(goal).map_err(|error| StoreError::invalid(error.to_string()))?;
   let dir = loop_dir.to_str().ok_or_else(|| StoreError::invalid("improve loop path is not UTF-8"))?;
-  let report_glob = format!("{}/iter_*.md", glob::Pattern::escape(dir));
+  let report_glob = format!("{}/iter_*.md", Pattern::escape(dir));
   let spec = match parsed {
     None => format!("{goal}\n\n## Expected Outputs\n- {report_glob}\n"),
     Some(outputs) if outputs.iter().any(|output| output == &report_glob) => goal.to_string(),

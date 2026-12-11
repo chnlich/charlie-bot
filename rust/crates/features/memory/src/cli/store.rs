@@ -5,7 +5,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::str_methods;
 use unicode_width::UnicodeWidthChar;
 
-use crate::memory::{STAGING_DIRNAME, TOPICS_FILENAME, Topic, parse_topics_text, validate_entry};
+use crate::memory::{MemoryFormatError, STAGING_DIRNAME, TOPICS_FILENAME, Topic, parse_topics_text, validate_entry};
 
 pub(super) const BODY_LINE_COLUMN_LIMIT: usize = 120;
 
@@ -28,7 +28,7 @@ pub(super) fn lint_store(root: &Path) -> Result<(Vec<String>, Vec<String>), CliE
   for path in &entry_files {
     match crate::memory::parse_entry(path) {
       Ok(entry) => violations.extend(validate_entry(&entry, &topics)),
-      Err(error) if error.downcast_ref::<crate::memory::MemoryFormatError>().is_some() => {
+      Err(error) if error.downcast_ref::<MemoryFormatError>().is_some() => {
         violations.push(error.to_string());
       }
       Err(error) => return Err(CliExit::error(error.to_string())),

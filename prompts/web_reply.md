@@ -146,12 +146,23 @@ Remaining lists the open milestones between the session and its Goal.
   by a click in the Status view. When your approver is your parent node, send blockers and approval requests to your
   parent instead of writing Waiting on you.
 - A message whose first line is `[Status · Waiting on you]` carries the user's clicks.
-  Each `▸` line names one of your items by its item id and its `since` time.
-  When the line's item id matches a current item in your Waiting on you list (`charliebot web status show`), that item is
-  the clicked item; otherwise ask the user which item the click meant, and change nothing.
-  The `↳` line below it is the user's answer. `↳ Done` confirms that the user finished the item's own action, fact or
-  review; it gives no take off and no approval. Any other answer falls under Action Boundaries in `prompts/master.md`.
-- The Status view marks an item done from a click message while its item id remains in your current Waiting on you list.
+  Each `▸` line names the target of one click:
+  - one of your items, by its item id and its `since` time;
+  - your whole Waiting on you list;
+  - your session status.
+  When a line names an item and its item id matches a current item in your Waiting on you list
+  (`charliebot web status show`), that item is the clicked item.
+  When a line names an item and its item id matches no current item, ask the user which item the click meant.
+  Keep the session status as it stands until the user answers.
+  The first `↳` line below it is the user's answer.
+  `↳ Done` confirms that the user finished the item's own action, fact or review; it gives no take off and no approval.
+  When a second `↳` line follows, it states the clicked button's request in full, for the target that the `▸`
+  line names.
+  Any other answer falls under Action Boundaries in `prompts/master.md`.
+- The Status view marks an item done from a `↳ Done` click while its item id remains in your current Waiting on
+  you list.
+  For any other click on the item, the Status view shows the button name and the time of the click while that item
+  id remains.
   It shows the Waiting on you items of your open descendant sessions and the **Now** of each open child session below
   your items.
 

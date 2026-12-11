@@ -1208,13 +1208,20 @@ impl ServeWorld {
   }
 
   /// A task-tree synthetic home of `sessions` sessions: the shape that plants run records, live runs included, so the
-  /// trial's run wait has a session to read. The generated home holds one unsettled run record at 30 sessions.
+  /// trial's run wait has a session to read. The generated home holds one unsettled run record at 30 sessions. That run
+  /// carries the pid of a process that is gone, so the server's boot pass drains it and closes it, and the run wait
+  /// then reads no run. The seed drops that process identity: a run with no pid was never launched, and the boot pass
+  /// leaves it open for the run wait to read.
   fn seed_task_tree_home(&self, name: &str, sessions: &str) -> PathBuf {
     let seed = self.sandbox.dir(name);
     let mut command = harness::command(mock_home(), &self.env);
     command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--shape", "task-tree"]);
     let run = harness::run(&mut command);
     assert_eq!(run.code, 0, "{}", run.describe());
+    edit_unsettled_run(&seed, |object| {
+      assert!(object.remove("pid").is_some(), "the unsettled run record names a pid");
+      object.remove("pid_start");
+    });
     seed
   }
 
@@ -1327,6 +1334,29 @@ impl ServeWorld {
       .args(command);
     harness::run(&mut trial)
   }
+}
+
+/// Applies `edit` to the object of the one run record of the seed that has no `ended_at`, then writes the record back.
+fn edit_unsettled_run(seed: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+  let mut unsettled = Vec::new();
+  for session in fs::read_dir(seed).expect("the seed's session directories") {
+    let runs = session.expect("a session directory entry").path().join("data").join("runs");
+    if !runs.is_dir() {
+      continue;
+    }
+    for run in fs::read_dir(&runs).expect("a session's run directory") {
+      let metadata = run.expect("a run directory entry").path().join("metadata.json");
+      let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&metadata).expect("a run record")).expect("a run record JSON");
+      if record["ended_at"].is_null() {
+        unsettled.push((metadata, record));
+      }
+    }
+  }
+  assert_eq!(unsettled.len(), 1, "the seed's unsettled run records");
+  let (metadata, mut record) = unsettled.remove(0);
+  edit(record.as_object_mut().expect("a run record object"));
+  fs::write(&metadata, serde_json::to_vec_pretty(&record).expect("the run record JSON")).expect("the run record");
 }
 
 /// The default tree of a trial of `commit` by this user under `tmp`: the user's id and the commit's first 12 hex.

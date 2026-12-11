@@ -4,7 +4,7 @@
 # A landing writes main first and reads these checks on the written commit afterwards (land/post_merge.rs). The release
 # gate (scripts/release/required-checks.sh) refuses a commit unless each of these has a successful run on it. The
 # rust/crates/runtime/tasks tests keep this list equal to the job names of the pull_request workflows, except the
-# pull-request-only jobs that land/tests.rs names (PULL_REQUEST_ONLY_JOBS). A new job must be added here, and a job
+# status jobs that land/tests.rs names (STATUS_JOBS). A new job must be added here, and a job
 # removed from the workflows must be removed here.
 frontend-test
 key-file-growth

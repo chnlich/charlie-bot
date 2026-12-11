@@ -1,14 +1,20 @@
-# The charliebot/screenshots status for a pull request that changes no web page and no protected file. It runs on
-# pull_request, because GitHub blocks pull_request_target on public repositories, so that trigger never starts this job.
-# GitHub runs the pull request's own copy of this file, so a pull request that edits it can post its own status and
-# request other token scopes. The changed paths are classified by the CLI built from the base commit: the job checks out
-# the base commit, builds the CLI there, and classifies the pull request's changed paths with that build. A fork pull
-# request gets a read-only token and no status. A pull request that changes a web page or a protected file gets no
-# status here; `charliebot land` or pr-merge writes the status once their screenshot check passes.
+# The screenshots-status check. On a pull request it classifies the changed paths. A change to no web page and no
+# protected file gets the charliebot/screenshots success status here. A change to a web page or a protected file gets
+# no status, and the run passes: its route is `charliebot land` or pr-merge, which write the status once their
+# screenshot check passes. On a push to main it requires that status for such a change, so main shows each landing's
+# true state: `charliebot land` writes main as the pull request's head commit, which carries the pull request run too.
+#
+# GitHub blocks pull_request_target on public repositories, so that trigger never starts this job. GitHub runs the
+# pull request's own copy of this file, so a pull request that edits it can post its own status and request other token
+# scopes. The changed paths are classified by the CLI built from the base commit: the job checks out the base commit
+# (the pull request's base, or main before the push), builds the CLI there, and classifies the changed paths with that
+# build. A fork pull request gets a read-only token and no status.
 name: screenshots-status
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -23,7 +29,9 @@ jobs:
       - name: Checkout the base commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # A push diffs main before and after it, so it fetches both commits.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -33,36 +41,72 @@ jobs:
         working-directory: rust
         run: cargo build --locked -p charliebot-cli
 
-      - name: Classify the changed paths and write the status
+      - name: Classify the changed paths and write or require the status
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
           set -euo pipefail
-          # The file list is paginated; GitHub returns at most 3000 files, so a list at that size is incomplete.
-          gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" | jq -s 'add' > files.json
-          count=$(jq 'length' files.json)
-          if (( count >= 3000 )); then
-            echo "The pull request lists $count files, the API's limit; the status is not written." >&2
-            exit 1
-          fi
           # Both names of a rename: a file moved out of a protected directory is listed by its old path too.
-          jq -r '.[] | .filename, (.previous_filename // empty)' files.json > changed.txt
+          if [[ "$EVENT" == pull_request ]]; then
+            # The file list is paginated; GitHub returns at most 3000 files, so a list at that size is incomplete.
+            gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" | jq -s 'add' > files.json
+            count=$(jq 'length' files.json)
+            if (( count >= 3000 )); then
+              echo "The pull request lists $count files, the API's limit; the status is not written." >&2
+              exit 1
+            fi
+            jq -r '.[] | .filename, (.previous_filename // empty)' files.json > changed.txt
+          else
+            # `-z` keeps each name as git has it. Without it, git quotes a name that holds a quote, a backslash or a
+            # non-ASCII byte, and the classifier would not match that name.
+            git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" | xargs -0 -r printf '%s\n' > changed.txt
+          fi
           set +e
           rust/target/debug/charliebot screenshots check --base "$BASE_SHA" --head "$HEAD_SHA" < changed.txt > classify.out
           status=$?
           set -e
           cat classify.out
-          if (( status == 3 )); then
-            echo "The change touches a protected file; the status is not written. Its route is charliebot land or pr-merge." >&2
+          # A protected file exits 3; a web page change exits 1 and names itself, since this call passes no --dir.
+          routed=0
+          if (( status == 3 )) || grep -q '^web page change: ' classify.out; then
+            routed=1
+          elif (( status != 0 )); then
+            echo "The classification did not pass (exit $status)." >&2
             exit 1
           fi
-          if (( status != 0 )) || grep -q '^web page change: ' classify.out; then
-            echo "The change alters a web page, or the classification did not pass (exit $status); the status is not written." >&2
-            exit 1
+          if [[ "$EVENT" == pull_request ]]; then
+            if (( routed )); then
+              echo "The change alters a web page or a protected file; the status is not written here. Its route is" \
+                "charliebot land or pr-merge, which write it once their screenshot check passes."
+              exit 0
+            fi
+            gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
+              -f description="no web page or protected file changed"
+            exit 0
           fi
-          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=charliebot/screenshots \
-            -f description="no web page or protected file changed"
+          if (( ! routed )); then
+            echo "No web page or protected file changed; the push needs no charliebot/screenshots status."
+            exit 0
+          fi
+          # `charliebot land` writes the status on the commit it pushes; pr-merge writes it on the head of the pull
+          # request that GitHub squashes into this commit.
+          gh api "repos/$REPO/commits/$HEAD_SHA/pulls" > pulls.json
+          heads=("$HEAD_SHA")
+          mapfile -t -O 1 heads < <(jq -r --arg sha "$HEAD_SHA" '.[] | select(.merge_commit_sha == $sha) | .head.sha' pulls.json)
+          for sha in "${heads[@]}"; do
+            state=$(gh api "repos/$REPO/commits/$sha/status" \
+              | jq -r '[.statuses[] | select(.context == "charliebot/screenshots") | .state] | first // "none"')
+            echo "charliebot/screenshots on $sha: $state"
+            if [[ "$state" == success ]]; then
+              exit 0
+            fi
+          done
+          echo "The push to main alters a web page or a protected file, and neither $HEAD_SHA nor the head of a pull" \
+            "request merged as it has a charliebot/screenshots success status: the change skipped the screenshot" \
+            "check of charliebot land and pr-merge." >&2
+          exit 1

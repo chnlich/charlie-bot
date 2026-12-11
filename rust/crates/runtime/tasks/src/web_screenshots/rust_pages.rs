@@ -13,9 +13,8 @@
 //!
 //! The markers are in the harness below: an HTML content type or the HTML response helper, a render through the
 //! templating engine, markup written in a string literal, the engine's autoescape setting (`AutoEscape`), and the
-//! served-form strip of a page's markup, script or style (`without_comments(`). A helper that builds no markup of its
-//! own is not a page source: the HTML escape table, the HTML parser and the quoted-string scan that the inline strips
-//! share (`services/src/inlined_literal.rs`) are such helpers.
+//! served-form strip of a page's markup (`without_comments(`). A helper that builds no markup of its own is not a page
+//! source.
 
 use charliebot_backend_check::test_lines::test_gated_lines;
 
@@ -56,8 +55,6 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
   "rust/crates/runtime/services/src/icons.rs", // icon markup of pages and the directory listing
   "rust/crates/runtime/services/src/inlined_markup.rs", // the served form of every page's markup
-  "rust/crates/runtime/services/src/inlined_script.rs", // the served form of inline scripts
-  "rust/crates/runtime/services/src/inlined_style.rs", // the served form of inline stylesheets
   "rust/crates/runtime/services/src/render.rs", // every page render: render_page, render_globals
   "rust/crates/runtime/services/src/templating.rs", // the template engine: sources, watch, asset digests
   "rust/crates/runtime/services/src/templating/minified_inline_script.rs", // every page's served inline scripts

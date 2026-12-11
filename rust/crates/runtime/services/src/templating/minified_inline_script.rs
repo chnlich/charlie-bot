@@ -1,20 +1,19 @@
-//! The minified form of a page's inline script, from the build-time table that the server passes to the engine.
+//! The served form of a page's `.js` template, from the build-time table that the server passes to the engine.
 //!
 //! The table lives in `app/server` and its build script reads `web/`, so this crate never links it: `Templating::new`
 //! takes the lookup as an argument. `USE_MINIFIED_INLINE_JS` turns the form on when a lookup is given. Unset or `1`
-//! serves each compressed name's minified text, and a pass-through name's source with its comments removed. `0` or
-//! `false` (any case) serves every name's source with its comments removed. A name the table lacks, or a source whose
-//! sha256 differs from its row, fails the render and names the template.
+//! serves each compressed name's minified text, and a pass-through name's source as it stands. `0` or `false` (any
+//! case) serves every name's source as it stands. A name the table lacks, or a source whose sha256 differs from its
+//! row, fails the render and names the template.
 
 use charliebot_core::text_repr::sha256_bytes_hex;
 use minijinja::{Error, ErrorKind};
 
-use crate::inlined_script;
-
 /// The environment variable that turns the minified form on or off.
 pub const USE_MINIFIED_INLINE_JS: &str = "USE_MINIFIED_INLINE_JS";
 
-/// One name's row of the build-time table. `minified` is the minified text, or `None` for a pass-through name.
+/// One name's row of the build-time table. `minified` is the minified text, or `None` for a pass-through name, whose
+/// source the loader serves as it stands.
 pub struct InlineJsRow {
   pub name: &'static str,
   pub sha256: &'static str,
@@ -56,7 +55,7 @@ pub fn served(lookup: InlineJsLookup, name: &str, source: &str) -> Result<String
   }
   Ok(match row.minified {
     Some(minified) => minified.to_string(),
-    None => inlined_script::without_comments(source),
+    None => source.to_string(),
   })
 }
 
@@ -65,7 +64,6 @@ mod tests {
   use std::env::VarError;
 
   use super::{InlineJsRow, enabled_from_value, served};
-  use crate::inlined_script;
 
   /// The source `let x = 1;` and its sha256, and its minified text.
   static COMPRESSED: InlineJsRow = InlineJsRow {
@@ -97,12 +95,9 @@ mod tests {
   }
 
   #[test]
-  fn a_compressed_name_serves_its_table_text_and_a_pass_through_name_its_stripped_source() {
+  fn a_compressed_name_serves_its_table_text_and_a_pass_through_name_its_source() {
     assert_eq!(served(lookup, "js/tiny.js", "let x = 1;\n").unwrap(), "let x=1;");
-    assert_eq!(
-      served(lookup, "js/pass.js", "var pass = 2; // note\n").unwrap(),
-      inlined_script::without_comments("var pass = 2; // note\n")
-    );
+    assert_eq!(served(lookup, "js/pass.js", "var pass = 2; // note\n").unwrap(), "var pass = 2; // note\n");
   }
 
   #[test]

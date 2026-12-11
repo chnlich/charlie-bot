@@ -128,7 +128,7 @@ async fn render_page_puts_a_static_tail_where_the_page_names_it() {
   let (parts, _) = Request::builder().method("GET").uri("/page").body(()).unwrap().into_parts();
 
   let html = templating.render_page_template(&features, "page.html", &json!({}), &parts).unwrap();
-  assert_eq!(html.as_str(), "<p>head</p>\n\n<script>const tail=1;</script>\n<p>foot</p>");
+  assert_eq!(html.as_str(), "<p>head</p>\n\n<script>const tail = 1;</script>\n<p>foot</p>");
   assert!(!html.contains(STATIC_TAIL_CLOSE), "the page carries no sentinel");
 
   let plain = templating.render_page_template(&features, "plain.html", &json!({}), &parts).unwrap();
@@ -154,7 +154,7 @@ async fn render_page_leaves_text_that_spells_a_marker_alone() {
   let forged = format!("{STATIC_TAIL_PREFIX}partials/tail.html{STATIC_TAIL_CLOSE}");
 
   let html = templating.render_page_template(&features, "page.html", &json!({"name": forged}), &parts).unwrap();
-  assert_eq!(html.as_str(), format!("{forged}\n<script>const tail=1;</script>"));
+  assert_eq!(html.as_str(), format!("{forged}\n<script>const tail = 1;</script>"));
 }
 
 /// One pass writes every occurrence of every pair's text, and an absent placeholder still fails the render.
@@ -207,11 +207,10 @@ async fn a_local_stylesheet_link_renders_inline() {
   );
 }
 
-/// A page that inlines a script or a stylesheet carries it without the comments that document the source file.
-/// A script also loses the code indentation that shows its nesting. The string literals either source holds keep
-/// their bytes.
+/// A page that inlines a script or a stylesheet carries the file's bytes as they stand. Without the build's table, the
+/// engine serves each `.js` include unchanged, and a stylesheet is never rewritten.
 #[tokio::test]
-async fn an_inlined_script_or_stylesheet_travels_without_its_comments_and_folded_whitespace() {
+async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
   let root = template_root();
   let templates = root.path().join("web").join("templates");
   let scripts = root.path().join("web").join("static").join("js");
@@ -228,14 +227,20 @@ async fn an_inlined_script_or_stylesheet_travels_without_its_comments_and_folded
   .unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(RuntimeHooks::new()));
-  // The page's `page.js` is not a table name, so this test serves the comment-stripped form the table does not hold.
+  // The page's `page.js` is not a table name, so this test serves the engine without a table, the source as it stands.
   let mut templating = Templating::new(root.path(), &[], None);
   templating.minify_inline_js = None;
   let (parts, _) = Request::builder().method("GET").uri("/scripted").body(()).unwrap().into_parts();
 
   let response = templating.render_page(&features, "scripted.html", &json!({}), &parts).unwrap();
   let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-  assert_eq!(body, "<script>let url='https://example.com';</script><style>.chat{display:flex}</style>");
+  assert_eq!(
+    body,
+    concat!(
+      "<script>// a note\n  let url = 'https://example.com'; // gone</script>",
+      "<style>/* a note */\n.chat{display:flex}</style>",
+    )
+  );
 }
 
 /// A repeat render answers from the compiled environment, and a template edited on disk moves the source list so

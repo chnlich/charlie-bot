@@ -1,7 +1,8 @@
 //! The `.js` names the page loader serves, split by how the table holds them.
 //!
-//! The compressed names carry their minified text, which the build makes. The pass-through names carry their source
-//! hash, and the loader serves their source with its comments removed. The server's table test checks that these two lists
+//! Every compressed name carries its minified text, which the build makes with oxc. The one pass-through name is a
+//! Jinja template whose text is not JavaScript, so the build cannot minify it: the loader serves its source as it
+//! stands, and the script it includes carries the minified form. The server's table test checks that these two lists
 //! hold exactly the names the page templates include.
 
 /// The names the page templates include, served minified. The table holds each one's minified text.
@@ -77,16 +78,14 @@ pub const COMPRESSED: &[&str] = &[
   "diff_view/delivery-diff-link.js",
   "drafts/draft-cards.js",
   "voice/voice-events.js",
-];
-
-/// The names the page templates include or the server renders. The table holds each one's source hash, and the loader
-/// serves the source with its comments removed. The diff page inlines two of them, `js/comment_post.js` and
-/// `open-in-code-server.js`.
-pub const PASS_THROUGH: &[&str] = &[
   "js/comment_post.js",
   "js/concurrency-badge.js",
   "js/offline-shell-worker.js",
-  "offline-shell-worker.js",
   "open-in-code-server.js",
   "partials/json-highlight.js",
 ];
+
+/// The Jinja template the server renders by name. Its text is `{{ }}` and `{% %}` around its include, so the table
+/// holds its source hash, and the loader serves the source as it stands; the included `js/offline-shell-worker.js` is
+/// minified.
+pub const PASS_THROUGH: &[&str] = &["offline-shell-worker.js"];

@@ -40,7 +40,6 @@ use sha1::{Digest, Sha1};
 use crate::icons::{IconError, Icons};
 use crate::pages::{self, STATIC_URL_PREFIX, package_static_directory, package_templates_directory};
 use crate::watch::TreeWatch;
-use crate::{inlined_script, inlined_style};
 
 use page_compression::{PageCompressed, page_compressed};
 
@@ -198,7 +197,7 @@ pub(crate) struct StableGlobalsMemo {
 
 impl Templating {
   /// The engine of `repo_root` for the page packages `packages`, in registration order. `inline_js` is the build-time
-  /// minified table; `None` serves every `.js` template with its comments removed.
+  /// minified table; `None` serves every `.js` template as its source stands.
   pub fn new(repo_root: &Path, packages: &[&'static str], inline_js: Option<InlineJsLookup>) -> Templating {
     let mut directories = vec![pages::web_templates_directory(repo_root)];
     directories.extend(packages.iter().map(|package| package_templates_directory(repo_root, package)));
@@ -471,23 +470,15 @@ impl Templating {
     icons: Arc<Icons>,
   ) -> Result<Environment<'static>, RenderError> {
     let loader = jinja::file_system_loader(self.loader.clone());
-    // A page carries its scripts and its stylesheets inline, and a comment in either explains it to an editor rather
-    // than to the browser. The inline copy leaves the comments out, and a script's code indentation with them. A
-    // template keeps every byte.
+    // A page's `.js` includes take the build's minified text when the switch is on; every other template, and every
+    // `.js` include with the switch off, keeps its bytes as the file has them.
     let minify_inline_js = self.minify_inline_js;
     let loader = move |name: &str| {
       let source = loader(name)?;
       let Some(text) = source else { return Ok(None) };
-      let text = if name.ends_with(".js") {
-        if let Some(lookup) = minify_inline_js {
-          minified_inline_script::served(lookup, name, &text)?
-        } else {
-          inlined_script::without_comments(&text)
-        }
-      } else if name.ends_with(".css") {
-        inlined_style::without_comments(&text)
-      } else {
-        text
+      let text = match minify_inline_js {
+        Some(lookup) if name.ends_with(".js") => minified_inline_script::served(lookup, name, &text)?,
+        _ => text,
       };
       Ok(Some(text))
     };

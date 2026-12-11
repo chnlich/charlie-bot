@@ -103,6 +103,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
         "ledger": path.display().to_string(),
         "updated": report.updated,
         "missing_transcripts": report.missing_transcripts,
+        "marked_unknown": report.marked_unknown,
         "unknown_by_model": unknown,
       })
     }

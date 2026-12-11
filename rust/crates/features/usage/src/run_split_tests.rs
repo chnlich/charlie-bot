@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
-use super::{KeepWhole, mark_keep_whole, record_run_file, restore_runs, retire_whole_run};
+use super::{
+  CLAUDE_CODE_SOURCE, KeepWhole, mark_gone_transcript_splits, mark_keep_whole, record_run_file, restore_runs,
+  retire_whole_run,
+};
 use crate::ledger::UsageLedger;
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
@@ -74,6 +77,46 @@ fn dump(conn: &Connection) -> (Vec<Vec<SqlValue>>, Vec<Vec<SqlValue>>) {
 
 fn backups(conn: &Connection) -> i64 {
   conn.query_row("SELECT COUNT(*) FROM run_row_backup", [], |row| row.get(0)).unwrap()
+}
+
+/// A Claude Code transcript row with 20 cache-write tokens and the given 1-hour part.
+fn claude_write(record_id: &str, cache_write_1h: Option<i64>) -> UsageRecord {
+  UsageRecord {
+    record_id: record_id.to_string(),
+    kind: RecordKind::Native,
+    source: CLAUDE_CODE_SOURCE.to_string(),
+    model: "claude-opus-5-5".to_string(),
+    account: "acct-a".to_string(),
+    ts: TS.to_string(),
+    in_fresh: 10,
+    cache_write: 20,
+    cache_write_1h,
+    cache_read: 0,
+    output: 5,
+    in_unsplit: 0,
+    sessions: Vec::new(),
+  }
+}
+
+#[test]
+fn a_gone_transcripts_zero_one_hour_part_becomes_unknown_and_a_present_or_nonzero_one_is_kept() {
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  let gone = [claude_write("gone-zero", Some(0)), claude_write("gone-split", Some(7))];
+  ledger.record_file(HOST, "/gone.jsonl", "sig-gone", &gone).unwrap();
+  ledger.record_file(HOST, "/present.jsonl", "sig-present", &[claude_write("present-zero", Some(0))]).unwrap();
+  let split = |ledger: &UsageLedger, record_id: &str| -> Option<i64> {
+    ledger
+      .connection()
+      .query_row("SELECT cache_write_1h FROM usage WHERE record_id = ?1", [record_id], |row| row.get(0))
+      .unwrap()
+  };
+
+  let marked = mark_gone_transcript_splits(ledger.connection(), |origin| origin == "/present.jsonl").unwrap();
+
+  assert_eq!(marked, 1);
+  assert_eq!(split(&ledger, "gone-zero"), None, "a gone transcript cannot say whether its 0 is a split");
+  assert_eq!(split(&ledger, "gone-split"), Some(7), "a split already stored is kept");
+  assert_eq!(split(&ledger, "present-zero"), Some(0), "a present transcript's 0 is its split");
 }
 
 #[test]

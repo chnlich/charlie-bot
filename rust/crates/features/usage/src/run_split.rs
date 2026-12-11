@@ -393,12 +393,14 @@ fn json_to_sql(value: &Value) -> anyhow::Result<SqlValue> {
 pub struct BackfillReport {
   pub updated: usize,
   pub missing_transcripts: usize,
+  pub marked_unknown: usize,
   pub unknown_by_model: Vec<(String, i64)>,
 }
 
 /// Fills `cache_write_1h` of the Claude Code transcript rows whose 1-hour split is unknown. Each transcript is read by
 /// the Claude Code usage source, the same reader that captures it, so the split matches the capture's. A transcript
-/// that is gone leaves its rows unknown, and the report counts them by model.
+/// that is gone leaves its rows unknown, and the report counts them by model. A row already stored as 0 whose transcript
+/// is gone is marked unknown as well: see `mark_gone_transcript_splits`.
 pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &Registry) -> anyhow::Result<BackfillReport> {
   let conn = ledger.connection();
   let targets = {
@@ -425,6 +427,7 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &Registry) -> any
   }
   let mut updated = 0;
   let mut missing_transcripts = 0;
+  let mut marked_unknown = 0;
   conn.execute_batch("BEGIN IMMEDIATE")?;
   let filled = (|| -> anyhow::Result<()> {
     for ((origin, account), ids) in &by_transcript {
@@ -447,6 +450,7 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &Registry) -> any
         }
       }
     }
+    marked_unknown = mark_gone_transcript_splits(conn, |origin| Path::new(origin).exists())?;
     Ok(())
   })();
   if let Err(error) = filled {
@@ -463,7 +467,32 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &Registry) -> any
       .query_map([CLAUDE_CODE_SOURCE], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
       .collect::<rusqlite::Result<Vec<_>>>()?
   };
-  Ok(BackfillReport { updated, missing_transcripts, unknown_by_model })
+  Ok(BackfillReport { updated, missing_transcripts, marked_unknown, unknown_by_model })
+}
+
+/// Marks as unknown (NULL) each Claude Code cache write whose transcript is gone and whose stored 1-hour part is 0.
+/// The migration that added the column stored 0 on every row it already held, so when no transcript remains, a 0 is
+/// not a split any transcript gave. Rows whose transcript is present keep the split the backfill read from it. Returns
+/// the number of rows marked.
+fn mark_gone_transcript_splits(conn: &Connection, present: impl Fn(&str) -> bool) -> anyhow::Result<usize> {
+  let origins = {
+    let mut statement = conn.prepare(
+      "SELECT DISTINCT origin FROM usage WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
+       AND cache_write_1h = 0",
+    )?;
+    statement
+      .query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?
+  };
+  let mut marked = 0;
+  for origin in origins.iter().filter(|origin| !present(origin.as_str())) {
+    marked += conn.execute(
+      "UPDATE usage SET cache_write_1h = NULL WHERE kind = 'native' AND source = ?1 AND origin = ?2 \
+       AND cache_write > 0 AND cache_write_1h = 0",
+      params![CLAUDE_CODE_SOURCE, origin],
+    )?;
+  }
+  Ok(marked)
 }
 
 #[cfg(test)]

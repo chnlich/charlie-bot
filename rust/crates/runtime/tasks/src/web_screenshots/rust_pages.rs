@@ -1,11 +1,15 @@
-//! The Rust sources and HTML assets that build a page or a page fragment a browser receives.
+//! The Rust sources and HTML assets that build a page or a page fragment a browser receives, and the Rust sources
+//! whose output a page renders: the usage panel's server code, which builds the entries that the panel's script draws,
+//! and the rows, USD figures and dates that the /token-usage page renders.
 //!
 //! `PAGE_SOURCES` is the classifier's list. Its HTML assets count as web page changes by their path
 //! (`web_screenshots::is_web_page_path`). A listed Rust file counts by its served code (`alters_served_code`, decided
-//! in `change_gate`), so an edit confined to its test code needs no screenshots. The harness check, in the test module
-//! at the end of this file, keeps the list complete. It scans the Rust tree, and each `.html` file under `rust/`,
-//! outside test code, for the page markers it names, and it fails on each marked file that neither list names. A new
-//! Rust page therefore fails the check until it is listed.
+//! in `change_gate`), so an edit confined to its test code needs no screenshots. A listed Rust file counts for each
+//! change to its non-test code, refactors included: the text cannot tell a refactor from a change of served output.
+//! The harness check, in the test module at the end of this file, keeps the markup sources complete. It scans the Rust
+//! tree, and each `.html` file under `rust/`, outside test code, for the page markers it names, and it fails on each
+//! marked file that neither list names. A new Rust page therefore fails the check until it is listed. A data source
+//! carries no marker, so the harness cannot find it: its entry is kept by hand.
 //!
 //! The markers are in the harness below: an HTML content type or the HTML response helper, a render through the
 //! templating engine, markup written in a string literal, the engine's autoescape setting (`AutoEscape`), and the
@@ -15,12 +19,18 @@
 
 use charliebot_backend_check::test_lines::test_gated_lines;
 
-/// The Rust sources and HTML assets that build a page or a page fragment a browser receives, by path from the
-/// repository root.
+/// The Rust sources and HTML assets that build a page or a page fragment a browser receives, and the Rust sources whose
+/// output a page renders, by path from the repository root.
 pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/app/server/src/auth.rs", // the login page of a refused browser GET
   "rust/crates/app/server/src/login_page.html", // the login page that auth.rs sends
   "rust/crates/app/server/src/routes/pages.rs", // /, /home, /sessions/{session_id}/events
+  "rust/crates/backends/all/src/drivers/antigravity/usage_quota.rs", // the Antigravity round of the usage panel
+  "rust/crates/backends/all/src/drivers/claude_code/usage_quota.rs", // the Claude round of the usage panel
+  "rust/crates/backends/all/src/drivers/codex/usage_quota.rs", // the Codex round of the usage panel
+  "rust/crates/backends/all/src/drivers/devin/usage_quota.rs", // the Devin round of the usage panel
+  "rust/crates/backends/all/src/drivers/opencode/usage_quota.rs", // the OpenCode round of the usage panel
+  "rust/crates/backends/all/src/shared/quota.rs", // the usage panel's account adapter and its round trait
   "rust/crates/features/artifacts/src/artifact_view.rs", // artifact pages under /absolute_filepath/
   "rust/crates/features/artifacts/src/cli/wrap.rs", // the page the artifact wrap verb writes
   "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
@@ -30,20 +40,27 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
   "rust/crates/features/files/src/listing.rs", // the listing rows under /absolute_filepath/
   "rust/crates/features/host_auth/src/api.rs", // the routes of /host-auth and its rows, and of their Start
-  "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of POST /api/host-auth/logins/{name}/start
-  "rust/crates/features/host_auth/src/page.rs",            // /host-auth
-  "rust/crates/features/trace/src/api.rs",                 // /perfetto and /perfetto/merged
-  "rust/crates/features/usage/src/page.rs",                // /token-usage
-  "rust/crates/features/voice/src/api.rs",                 // /voice-recordings
-  "rust/crates/infra/compat/src/jinja.rs",                 // the template environment every page renders through
-  "rust/crates/infra/compat/src/responses.rs",             // the HTML response helper
-  "rust/crates/infra/html/src/page_assembly.rs",           // the page assembly of the artifact wrap verb
-  "rust/crates/runtime/registry/src/icons.rs",             // icon markup of pages and the directory listing
-  "rust/crates/runtime/registry/src/inlined_markup.rs",    // the served form of every page's markup
-  "rust/crates/runtime/registry/src/inlined_script.rs",    // the served form of inline scripts
-  "rust/crates/runtime/registry/src/inlined_style.rs",     // the served form of inline stylesheets
-  "rust/crates/runtime/registry/src/templating.rs",        // every page render: render_page, page_response
-  "rust/crates/runtime/registry/src/templating/minified_inline_script.rs", // the served form of every page's inline scripts
+  "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of a login's start
+  "rust/crates/features/host_auth/src/page.rs", // /host-auth
+  "rust/crates/features/trace/src/api.rs", // /perfetto and /perfetto/merged
+  "rust/crates/features/usage/src/api.rs", // GET /api/ext-usage, the body of the usage panel
+  "rust/crates/features/usage/src/ext_usage.rs", // the usage panel's cache, its annotated entries and its poll loop
+  "rust/crates/features/usage/src/pacific.rs", // the /token-usage calendar: the Pacific weeks and stamps it prints
+  "rust/crates/features/usage/src/page.rs", // /token-usage
+  "rust/crates/features/usage/src/page_rows.rs", // the /token-usage rows: the ledger's rows folded into one per model
+  "rust/crates/features/usage/src/poller.rs", // the usage panel's service: the accounts each round reads, its frames
+  "rust/crates/features/usage/src/usd.rs", // the /token-usage list-price equivalent of each week's rows
+  "rust/crates/features/voice/src/api.rs", // /voice-recordings
+  "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
+  "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
+  "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
+  "rust/crates/runtime/registry/src/icons.rs", // icon markup of pages and the directory listing
+  "rust/crates/runtime/registry/src/inlined_markup.rs", // the served form of every page's markup
+  "rust/crates/runtime/registry/src/inlined_script.rs", // the served form of inline scripts
+  "rust/crates/runtime/registry/src/inlined_style.rs", // the served form of inline stylesheets
+  "rust/crates/runtime/registry/src/templating.rs", // every page render: render_page, page_response
+  "rust/crates/runtime/registry/src/templating/minified_inline_script.rs", // every page's served inline scripts
+  "rust/crates/runtime/registry/src/usage.rs", // the usage panel's keys and the QuotaAccount boundary
 ];
 
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.

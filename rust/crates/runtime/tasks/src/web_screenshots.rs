@@ -14,9 +14,11 @@
 //! - `prompts/*_template.html`, such as `prompts/plan_template.html`;
 //! - the Rust sources and HTML assets that build a page or a page fragment a browser receives, such as
 //!   `rust/crates/features/files/src/error_page.rs` (the file server's 403 page) and
-//!   `rust/crates/app/server/src/login_page.html`. `rust_pages::PAGE_SOURCES` lists them, and the harness check in
-//!   `rust_pages.rs` fails a new one until it is listed. A listed Rust source counts only when its served code changes
-//!   between the base and the head (`change_gate`), and an undecided one counts as a change.
+//!   `rust/crates/app/server/src/login_page.html`, and the Rust sources whose output a page renders, such as
+//!   `rust/crates/features/usage/src/ext_usage.rs` (the usage panel's entries). `rust_pages::PAGE_SOURCES` lists them.
+//!   The harness check in `rust_pages.rs` fails a new markup source until it is listed; a data source is listed by
+//!   hand. A listed Rust source counts only when its served code changes between the base and the head
+//!   (`change_gate`), and an undecided one counts as a change.
 //!
 //! The exempt set passes the gate: every other path under `web/`, such as `web/tests/**`, `web/package.json`,
 //! `web/package-lock.json`, `web/tailwind*.config.js` and a package's own file outside its `templates/` and
@@ -102,6 +104,14 @@ pub fn window_sizes() -> &'static [WindowSize] {
   });
   &SIZES
 }
+
+/// What a web page change is, as `charliebot land --help` states it: a served web asset or page template, an HTML page
+/// source, or the non-test code of a listed Rust source, which is server code that builds a page or the data a page
+/// renders (`rust_pages::PAGE_SOURCES`).
+pub const WEB_PAGE_CHANGE: &str = concat!(
+  "A web page change is a change to a served web asset or page template, to an HTML page source, ",
+  "or to the non-test code of a listed Rust source: server code that builds a page or the data a page renders."
+);
 
 /// The screenshots each window size needs from a landing: one, the changed state.
 pub const LANDING_SHOTS_PER_SIZE: usize = 1;

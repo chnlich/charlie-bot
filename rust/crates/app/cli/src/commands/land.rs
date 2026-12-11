@@ -40,6 +40,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {
     return super::land_queue::main(&args[1..]);
   }
+  let about = format!("{ABOUT}. {}", charliebot_tasks::web_screenshots::WEB_PAGE_CHANGE);
   let body_requirement = format!(
     "A diff that changes a web page needs the PR body to {}",
     charliebot_tasks::web_screenshots::body_requirement()
@@ -53,7 +54,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   );
   let command = with_infer_long_args(
     Command::new("land")
-      .about(ABOUT)
+      .about(about)
       .arg(Arg::new("task").long("task").value_name("SESSION_ID").help(
         "Task session id (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the run environment)",
       ))

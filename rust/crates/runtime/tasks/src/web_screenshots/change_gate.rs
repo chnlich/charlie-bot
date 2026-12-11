@@ -1,8 +1,8 @@
 //! The one web page decision of `charliebot land`, `charliebot screenshots check` and an improve round's merge. A
 //! changed path counts when `is_web_page_path` counts it by its path, or when the protected list marks it as a web
-//! change (the classifier files, `protected::counts_as_web`). A listed Rust page source counts when its served code
-//! changes between the merge base of the base revision and the head (`rust_pages::alters_served_code`), so a change
-//! confined to its test code needs no screenshots.
+//! change (the classifier files, `protected::counts_as_web`). A listed Rust source (`rust_pages::PAGE_SOURCES`, markup
+//! or the data a page renders) counts when its served code changes between the merge base of the base revision and the
+//! head (`rust_pages::alters_served_code`), so a change confined to its test code needs no screenshots.
 //!
 //! The decision fails safe. A Rust page source that cannot be compared counts as a web page change, and its
 //! `WebPagePath::undecided` names why: no base revision was given, git cannot read a revision or a text, or the source
@@ -110,6 +110,14 @@ mod tests {
   const PAGE: &str = "pub fn served() -> u8 {\n  1\n}\n\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn checks() {\n    \
                       assert_eq!(super::served(), 1);\n  }\n}\n";
   const PAGE_PATH: &str = "rust/crates/app/server/src/routes/pages.rs";
+  /// The usage panel's server code: a listed Rust source whose served function the panel draws.
+  const PANEL_PATH: &str = "rust/crates/backends/all/src/drivers/claude_code/usage_quota.rs";
+  /// The /token-usage row builder: a listed Rust source whose rows the usage page renders.
+  const ROWS_PATH: &str = "rust/crates/features/usage/src/page_rows.rs";
+  /// The /token-usage list-price figures: a listed Rust source whose USD amounts the usage page renders.
+  const USD_PATH: &str = "rust/crates/features/usage/src/usd.rs";
+  /// The /token-usage calendar: a listed Rust source whose Pacific weeks and stamps the usage page prints.
+  const PACIFIC_PATH: &str = "rust/crates/features/usage/src/pacific.rs";
 
   /// Runs `git` in `repo` under a fixed identity and returns its trimmed output. A failed command fails the test.
   fn git(repo: &Path, args: &[&str]) -> String {
@@ -132,9 +140,14 @@ mod tests {
 
   /// A repository whose base commit holds the page source `PAGE`, and the base commit's id.
   fn repository() -> (tempfile::TempDir, String) {
+    repository_with(PAGE_PATH)
+  }
+
+  /// A repository whose base commit holds `PAGE` at `path`, and the base commit's id.
+  fn repository_with(path: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("temporary directory");
     git(dir.path(), &["init", "-q"]);
-    write(dir.path(), PAGE_PATH, PAGE);
+    write(dir.path(), path, PAGE);
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "base"]);
     let base = git(dir.path(), &["rev-parse", "HEAD"]);
@@ -161,6 +174,27 @@ mod tests {
     commit_page(dir.path(), &PAGE.replace("  1\n}", "  2\n}"));
 
     assert!(!range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_change_to_a_usage_page_source_needs_page_evidence() {
+    for path in [PANEL_PATH, ROWS_PATH, USD_PATH, PACIFIC_PATH] {
+      let (dir, base) = repository_with(path);
+      write(dir.path(), path, &PAGE.replace("  1\n}", "  2\n}"));
+      git(dir.path(), &["commit", "-q", "-am", "edit"]);
+
+      assert!(!range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty(), "{path}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_change_to_an_unlisted_rust_module_needs_no_page_evidence() {
+    let (dir, base) = repository();
+    write(dir.path(), "rust/crates/runtime/tasks/src/git.rs", &PAGE.replace("  1\n}", "  2\n}"));
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "helper"]);
+
+    assert!(range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty());
   }
 
   #[tokio::test]

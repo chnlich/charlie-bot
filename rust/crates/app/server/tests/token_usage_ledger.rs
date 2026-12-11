@@ -1,7 +1,7 @@
 //! The server's `/token-usage` page reads the seeded ledger of the current data version. The page computes its weeks
 //! from the server's clock, and the seeded calls are dated in November 2026, so the check moves them by whole weeks into
-//! the Pacific week before the one the clock is in. In that week the page's payload holds a USD value for the priced
-//! model and the reason code, and no value, for the model with no list price.
+//! the Pacific week before the one the clock is in. In that week the seeded calls hold a model with no list price, so
+//! the page refuses the request: it fails rather than sum that model to zero.
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -14,13 +14,9 @@ use std::time::Duration;
 
 use charliebot_mock_home::usage_ledger::{weeks_to_last_pacific_week, write_shifted_to};
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, Shape, generate::generate};
-use serde_json::{Deserializer, Value};
 use support::Server;
 
 const SESSIONS: usize = 3;
-const PRICED_MODEL: &str = "claude-sonnet-5-5";
-const UNPRICED_MODEL: &str = "synthetic-model-unpriced";
-const NO_PRICE_REASON: &str = "no_published_price";
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A GET of `path` on the server, as HTTP/1.0 so the answer carries no chunked framing. Returns the status and body.
@@ -35,30 +31,10 @@ fn get(server: &Server, path: &str) -> (u16, String) {
   (status.parse().expect("the status code is a number"), body.to_owned())
 }
 
-/// The `DATA` object that the page embeds for its script: the payload the page renders its tables from. The
-/// minified inline scripts drop the spaces around the `=`, so the declaration is matched without them.
-fn embedded_payload(body: &str) -> Value {
-  let declared = body.find("const DATA").unwrap_or_else(|| {
-    panic!("the page embeds no DATA declaration; its body starts: {}", &body[..body.len().min(400)])
-  });
-  let rest = &body[declared + "const DATA".len()..];
-  let object = rest.trim_start().strip_prefix('=').expect("the DATA declaration has an assignment").trim_start();
-  Deserializer::from_str(object)
-    .into_iter::<Value>()
-    .next()
-    .expect("the embedded data is present")
-    .expect("the embedded data is JSON")
-}
-
-/// The row of the week payload for `model`.
-fn row<'a>(week: &'a [Value], model: &str) -> &'a Value {
-  week.iter().find(|row| row["model"] == model).unwrap_or_else(|| panic!("the week has no row for {model}"))
-}
-
 // The check starts a server and waits for its readiness, so it runs in the integration tier with the minified check.
 #[test]
 #[ignore = "integration"]
-fn the_token_usage_page_prices_the_seeded_ledger_through_the_server() {
+fn the_token_usage_page_refuses_a_last_week_with_a_model_that_has_no_list_price() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
@@ -83,15 +59,6 @@ fn the_token_usage_page_prices_the_seeded_ledger_through_the_server() {
 
   let log = root.path().join("server.log");
   let server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);
-  let (status, body) = get(&server, "/token-usage");
-  assert_eq!(status, 200, "the token usage page is served");
-
-  let payload = embedded_payload(&body);
-  let week = payload["week"].as_array().expect("the page's last-week rows are an array");
-  let priced = row(week, PRICED_MODEL);
-  let unpriced = row(week, UNPRICED_MODEL);
-  assert!(priced["usd"].as_f64().is_some_and(|usd| usd > 0.0), "the priced row carries a USD value: {priced}");
-  assert!(priced["usd_reason"].is_null(), "the priced row carries no reason: {priced}");
-  assert!(unpriced["usd"].is_null(), "the unpriced row carries no USD value: {unpriced}");
-  assert_eq!(unpriced["usd_reason"], NO_PRICE_REASON, "the unpriced row carries the no-price reason");
+  let (status, _body) = get(&server, "/token-usage");
+  assert_eq!(status, 500, "the page refuses a last week that holds a model with no list price");
 }

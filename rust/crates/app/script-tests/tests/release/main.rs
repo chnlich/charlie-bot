@@ -1863,28 +1863,12 @@ fn test_trial_serve_answers_the_chat_page_with_200() {
 const FETCH_USAGE_PAGE: &str =
   r#"curl -s -f -H "$CHARLIEBOT_SERVE_AUTH_HEADER" "$CHARLIEBOT_SERVE_URL/token-usage" -o "$1""#;
 
-/// The `DATA` object that the usage page embeds for its script, as the server's own check reads it.
-fn usage_page_payload(body: &str) -> serde_json::Value {
-  let declared = body.find("const DATA").expect("the usage page embeds its DATA declaration");
-  let rest = &body[declared + "const DATA".len()..];
-  let object = rest.trim_start().strip_prefix('=').expect("the DATA declaration assigns").trim_start();
-  serde_json::Deserializer::from_str(object)
-    .into_iter::<serde_json::Value>()
-    .next()
-    .expect("the embedded data is present")
-    .expect("the embedded data is JSON")
-}
-
-/// The row of the usage page's last-week payload for `model`.
-fn usage_week_row<'a>(week: &'a [serde_json::Value], model: &str) -> &'a serde_json::Value {
-  week.iter().find(|row| row["model"] == model).unwrap_or_else(|| panic!("the week has no row for {model}"))
-}
-
-/// A version 16 seed's usage ledger reaches the trial's usage page: the page's last Pacific week holds the priced model
-/// with a USD value and the unpriced model with its reason. The evidence names the week shift the copy moved by.
+/// A version 16 seed's usage ledger reaches the trial's usage page, and the page refuses it: the page's last Pacific
+/// week holds the unpriced model, which has no list price, so the page fails rather than sum that model to zero. The
+/// evidence names the week shift the copy moved by.
 #[test]
 #[ignore = "integration"]
-fn test_trial_serve_v16_seed_serves_the_usage_page_with_a_usd_value_and_an_unpriced_reason() {
+fn test_trial_serve_v16_seed_refuses_the_usage_page_for_its_unpriced_model() {
   let world = ServeWorld::new();
   let seed = world.seed_home_of_version("seed", "2", "16");
   let tree_root = world.tree_root();
@@ -1893,16 +1877,7 @@ fn test_trial_serve_v16_seed_serves_the_usage_page_with_a_usd_value_and_an_unpri
 
   let run = world.serve(tree_root, &seed, &["sh", "-c", FETCH_USAGE_PAGE, "sh", &page_text]);
 
-  assert_eq!(run.code, 0, "{}", run.describe());
-  let body = fs::read_to_string(&page).expect("the saved usage page");
-  let payload = usage_page_payload(&body);
-  let week = payload["week"].as_array().expect("the page's last-week rows are an array");
-  let priced = usage_week_row(week, "claude-sonnet-5-5");
-  let unpriced = usage_week_row(week, "synthetic-model-unpriced");
-  assert!(priced["usd"].as_f64().is_some_and(|usd| usd > 0.0), "the priced row carries a USD value: {priced}");
-  assert!(priced["usd_reason"].is_null(), "the priced row carries no reason: {priced}");
-  assert!(unpriced["usd"].is_null(), "the unpriced row carries no USD value: {unpriced}");
-  assert_eq!(unpriced["usd_reason"], "no_published_price", "the unpriced row carries the no-price reason");
+  assert_eq!(run.code, 22, "curl -f fails on the page's server error: {}", run.describe());
   let weeks = fs::read_to_string(world.sandbox.dir("evidence").join("usage-ledger-weeks")).expect("the week shift");
   assert!(weeks.trim().parse::<i64>().is_ok(), "the evidence names a whole week shift: {weeks:?}");
 }

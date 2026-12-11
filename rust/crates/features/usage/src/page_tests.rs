@@ -761,7 +761,7 @@ fn the_to_date_window_names_no_end_before_its_start() {
     home.path(),
     "/logs/cc.jsonl",
     "sig-cc",
-    &[record("sunday", CC, "claude-sonnet-4", "2026-03-08T20:00:00Z", 10, "acct-a")],
+    &[record("sunday", CC, "claude-haiku-5-5", "2026-03-08T20:00:00Z", 10, "acct-a")],
   );
   stamp_capture(home.path(), "2026-03-08T20:00:00Z");
   let read = read_ledger_at(&features, at("2026-03-10T20:00:00Z")).expect("the ledger reads");

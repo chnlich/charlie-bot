@@ -117,6 +117,8 @@ fn sql_value(value: ValueRef<'_>) -> Value {
 
 fn normalize_snapshot_paths(home: &Path, tables: &mut Map<String, Value>) {
   for row in tables["usage"].as_array_mut().unwrap() {
+    // The Python reference predates the one-hour cache-write column, which sits after cache_write (index 9).
+    row.as_array_mut().unwrap().remove(9);
     let path = PathBuf::from(row[12].as_str().unwrap());
     row[12] = Value::String(path.strip_prefix(home).unwrap().to_string_lossy().replace('\\', "/"));
     row.as_array_mut().unwrap().truncate(13);

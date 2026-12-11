@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use charliebot_mock_home::generate::generate;
-use charliebot_mock_home::usage_ledger::copy_seed_ledger;
+use charliebot_mock_home::usage_ledger::{copy_seed_ledger, remove_unpriced_calls};
 use charliebot_mock_home::{DATA_VERSION, Language, Shape};
 use serde_json::Value;
 
@@ -133,6 +133,9 @@ fn the_usage_and_recordings_tables_stack_within_the_window_at_the_fold_inner_scr
   let ledger = home.join("usage").join("ledger.sqlite3");
   fs::create_dir_all(ledger.parent().expect("the ledger has a directory")).expect("the usage directory is created");
   copy_seed_ledger(&home.join("sessions"), &ledger).expect("the usage ledger is copied");
+  // The usage page refuses a last week that holds a model with no list price, and the seed's calls hold one. This
+  // check reads the page's tables, so it removes those calls.
+  remove_unpriced_calls(&ledger).expect("the unpriced calls are removed");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
   let server = Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo_root, &[]);

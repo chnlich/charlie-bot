@@ -6,9 +6,9 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
 use super::{KeepWhole, mark_keep_whole, record_run_file, restore_runs, retire_whole_run};
-use crate::capture::CHARLIE_BOT_SOURCE;
 use crate::ledger::UsageLedger;
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
+use crate::run_fields::CHARLIE_BOT_SOURCE;
 
 const HOST: &str = "host-a";
 const PATH: &str = "/logs/run.ndjson";

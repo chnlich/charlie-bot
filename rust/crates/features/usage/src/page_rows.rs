@@ -9,10 +9,10 @@ use charliebot_registry::Registry;
 use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
 use serde_json::{Value, json};
 
-use crate::capture::{CHARLIE_BOT_SOURCE, backend_source};
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow};
 use crate::list_usd::{UsdFigure, UsdMap};
+use crate::run_fields::{CHARLIE_BOT_SOURCE, backend_source};
 
 /// One model's usage over every ledger part that names it. `accounts` ranks the (card · account) sub-rows by total,
 /// and `segments` holds one entry per card the model ran on, in card order.

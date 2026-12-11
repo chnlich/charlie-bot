@@ -19,6 +19,7 @@ mod page_rows;
 mod poller;
 mod rebuild;
 mod run_calls;
+mod run_fields;
 mod run_parts;
 pub mod run_split;
 mod sql;

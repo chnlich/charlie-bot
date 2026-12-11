@@ -15,8 +15,7 @@ use charliebot_core::list_price::{self, PriceError, TokenCounts};
 use rusqlite::Connection;
 
 use crate::pacific::Week;
-use crate::run_split::KEEP_WHOLE_PREFIX;
-use crate::sql;
+use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
 /// One account's list-price figure in one window: the sum over its requests, or the first request's error.
 pub(crate) type UsdFigure = Result<f64, PriceError>;
@@ -59,7 +58,7 @@ pub(crate) struct Unlisted {
 }
 
 impl Unlisted {
-  /// The rows of every kind, for the page's 未计入 line.
+  /// The rows of every kind, for the page's not-counted line.
   pub(crate) fn total(&self) -> Listed {
     let mut total = Listed::default();
     total.absorb(self.unknown_split);

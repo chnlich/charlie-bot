@@ -10,9 +10,9 @@ use charliebot_registry::usage::{RecordKind, cache_write_1h_split};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
-use crate::capture::CHARLIE_BOT_SOURCE;
 use crate::count::Count;
 use crate::ledger::StoredRecord;
+use crate::run_fields::CHARLIE_BOT_SOURCE;
 
 /// The `record_id` prefix of a per-call record: `call:<run id>/<message id>`.
 pub(crate) const CALL_PREFIX: &str = "call:";

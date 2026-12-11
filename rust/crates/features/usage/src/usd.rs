@@ -45,7 +45,7 @@ impl UsdWeeks {
   }
 
   /// The change from the week before in USD, or `None` when the week before has no priced total to measure against.
-  /// A week whose calls are all listed under 未计入 has tokens but no total.
+  /// A week whose calls are all listed under not-counted has tokens but no total.
   pub fn change(&self) -> Option<f64> {
     (self.previous.usd != 0.0).then_some(self.last.usd - self.previous.usd)
   }

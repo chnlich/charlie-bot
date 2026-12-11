@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, bail};
 
-use super::{backend_verdict, capture_charliebot, capture_runs, capture_usage, thread_row_model};
+use super::{capture_charliebot, capture_runs, capture_usage};
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger};
 use crate::rebuild::rebuild_run_records;
+use crate::run_fields::{backend_verdict, thread_row_model};
 use crate::run_split::mark_keep_whole;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
 use charliebot_registry::usage::{

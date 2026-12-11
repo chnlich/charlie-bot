@@ -218,7 +218,7 @@
         rates cannot price, so they are left out.</p>
       {{ unlisted_line(ctx.week.usd_unlisted, "unlisted", "last week") }}
       <p class="foot">Week before {{ ctx.week.usd_previous }}; change
-        {% if ctx.week.usd_change is none %}N/A, the week before has no priced tokens
+        {% if ctx.week.usd_change is none %}N/A, the week before has no priced total
         {% else %}{{ ctx.week.usd_change }}
           ({{ "+" if ctx.week.usd_change_pct >= 0 }}{{ "%.1f"|format(ctx.week.usd_change_pct) }}%)
         {% endif %}</p>

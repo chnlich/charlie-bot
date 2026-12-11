@@ -12,20 +12,17 @@ use crate::page_rows::{PageRow, group_thousands};
 pub(crate) struct WeekUsd {
   /// The list-price equivalent of the priced models, in USD.
   pub usd: f64,
-  /// The tokens of the priced models.
-  pub priced_tokens: Count,
   /// The tokens of the rows whose input is unsplit.
   pub left_out_tokens: Count,
 }
 
 impl WeekUsd {
   fn of(rows: &[PageRow]) -> anyhow::Result<WeekUsd> {
-    let mut week = WeekUsd { usd: 0.0, priced_tokens: Count::Int(0), left_out_tokens: Count::Int(0) };
+    let mut week = WeekUsd { usd: 0.0, left_out_tokens: Count::Int(0) };
     for row in rows {
       match price_row(row) {
         RowUsd::Priced(usd) => {
           week.usd += usd;
-          week.priced_tokens = week.priced_tokens.add(row.total, "page priced tokens")?;
         }
         RowUsd::UnsplitInput => week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?,
         RowUsd::Unpriced(error) => return Err(error.into()),
@@ -47,12 +44,13 @@ impl UsdWeeks {
     Ok(UsdWeeks { last: WeekUsd::of(last_rows)?, previous: WeekUsd::of(previous_rows)? })
   }
 
-  /// The change from the week before in USD, or `None` when the week before has no priced tokens to measure against.
+  /// The change from the week before in USD, or `None` when the week before has no priced total to measure against.
+  /// A week whose calls are all listed under 未计入 has tokens but no total.
   pub fn change(&self) -> Option<f64> {
-    (self.previous.priced_tokens.as_f64() != 0.0).then_some(self.last.usd - self.previous.usd)
+    (self.previous.usd != 0.0).then_some(self.last.usd - self.previous.usd)
   }
 
-  /// The change from the week before as a percent of it, or `None` when the week before has no priced tokens.
+  /// The change from the week before as a percent of it, or `None` when the week before has no priced total.
   pub fn change_percent(&self) -> Option<f64> {
     self.change().map(|change| change / self.previous.usd * 100.0)
   }

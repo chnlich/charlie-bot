@@ -9,6 +9,8 @@ mod checking;
 pub mod cli;
 mod concurrent_wait;
 mod config;
+mod debug_backends;
+mod debug_message;
 mod entry;
 mod host_auth;
 mod link_probe;

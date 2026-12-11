@@ -18,6 +18,7 @@ use crate::attention::{Finding, RowState, classify_row_attention};
 use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
 use crate::config::{BrowserLoginConfig, login_bound_to};
+use crate::debug_message;
 use crate::host_auth::{self, State};
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
 use crate::probe::ProbeStatus;
@@ -44,19 +45,19 @@ fn parse_id(id: &str) -> Option<RowId<'_>> {
   }
 }
 
-/// One row before it is rendered.
-struct Row<'a> {
+/// One row before it is rendered. The debug message reads the facts a row shows.
+pub(crate) struct Row<'a> {
   id: String,
-  name: String,
+  pub(crate) name: String,
   alias: Option<String>,
   hostname: Option<String>,
-  login: Option<&'a BrowserLoginConfig>,
-  state: RowState,
-  detail: String,
-  checked_at: Option<String>,
+  pub(crate) login: Option<&'a BrowserLoginConfig>,
+  pub(crate) state: RowState,
+  pub(crate) detail: String,
+  pub(crate) checked_at: Option<String>,
   approved_at: Option<String>,
   expires_at: Option<OffsetDateTime>,
-  record: LoginState,
+  pub(crate) record: LoginState,
   live: Option<LiveAttempt>,
 }
 
@@ -384,6 +385,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
   let approved = approved_text(row, now)?;
   let (expires, expiry_soon) = expires_text(row, now)?;
   let checking = checking::is_checking(&row.id);
+  let debug_message = debug_message::message(row)?;
   let busy = match (&row.live, checking) {
     (Some(_), _) => RowBusy::Login,
     (None, true) => RowBusy::Check,
@@ -434,6 +436,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "expiry_soon": expiry_soon,
     "position": position,
     "next": next_step(row),
+    "debug_message": debug_message,
     "live": live.is_some(),
     "live_text": live_text,
     "live_link": live.and_then(|attempt| attempt.approval_url.clone()).unwrap_or_default(),
@@ -458,7 +461,7 @@ fn code_or_none(code: &str) -> &str {
 }
 
 /// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
-fn next_step(row: &Row) -> String {
+pub(crate) fn next_step(row: &Row) -> String {
   match (row.state, row.login) {
     (RowState::Ok, _) => String::new(),
     (RowState::NeedsUser, Some(_)) => "Start login, approve it in the new tab, and this row follows.".to_string(),

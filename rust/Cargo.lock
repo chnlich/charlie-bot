@@ -982,6 +982,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
+ "charliebot-failure-triage",
  "charliebot-html",
  "charliebot-registry",
  "charliebot-shell-harness",

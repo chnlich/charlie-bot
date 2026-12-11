@@ -331,6 +331,9 @@ const EXCEPTIONS = [
     ['<line class="cb-cursor" x1="0" y1="${plotTop}" x2="0" y2="${plotBo', CHART_REASON],
     ['<circle class="cb-dot-mark" cx="0" cy="0" r="3" visibility="hidden', CHART_REASON],
   ]),
+  ...byFile('web/static/js/host-auth-debug.js', [
+    ['line.append(\'Debug session opened → \', link);', PROSE_REASON],
+  ]),
   ...byFile('web/static/js/icons.js', [
     ['return `<svg class="${className}" width="${size}" height="${size}"', MODULE_REASON],
   ]),

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::config::BrowserLoginConfig;
+use crate::debug_backends::{self, DebugBackends};
 use crate::host_auth::{self, BLOCKED_BACKOFF_SEC, PROBE_INTERVAL_SEC, State};
 use crate::rows;
 use crate::timestamps::{self, LocalFormat};
@@ -24,7 +25,9 @@ pub fn render(
 ) -> Result<Response, Failure> {
   let cfg = features.config.get().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
   let logins: Vec<BrowserLoginConfig> = crate::config::browser_logins(&cfg);
-  let mut context = context(state, now, &logins).map_err(|error| Failure::new("Exception", error.to_string()))?;
+  let debug = debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
+  let mut context =
+    context(state, now, &logins, &debug).map_err(|error| Failure::new("Exception", error.to_string()))?;
   let templating =
     features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
@@ -37,9 +40,14 @@ pub fn render(
     .map_err(|error| Failure::new(error.kind(), error.to_string()))
 }
 
-/// The template context: the table's rows and the facts line. The header names its rows in the page script, from the
-/// state each row carries.
-fn context(state: &State, now: OffsetDateTime, logins: &[BrowserLoginConfig]) -> anyhow::Result<Value> {
+/// The template context: the table's rows, the facts line and the Debug dropdown. The header names its rows in the page
+/// script, from the state each row carries.
+fn context(
+  state: &State,
+  now: OffsetDateTime,
+  logins: &[BrowserLoginConfig],
+  debug: &DebugBackends,
+) -> anyhow::Result<Value> {
   let rows = rows::rows(state, logins, now)?;
   let last_probe = timestamps::local_timestamp(host_auth::opt_str(state, "probed_at")?, LocalFormat::DateZone)?;
   Ok(json!({
@@ -47,6 +55,8 @@ fn context(state: &State, now: OffsetDateTime, logins: &[BrowserLoginConfig]) ->
     "last_probe": last_probe,
     "interval_label": format!("{} min", PROBE_INTERVAL_SEC / 60),
     "backoff_label": format!("{} h", BLOCKED_BACKOFF_SEC / 3600),
+    "debug_backends": debug.entries,
+    "debug_default_backend": debug.default,
   }))
 }
 
@@ -86,7 +96,7 @@ mod tests {
       json!({"gh": {"status": "broken", "detail": "missing file: /x"}, "aws": {"status": "ok"}}),
     );
     let logins = [login("gh", None), login("aws", None), login("router", Some("host1"))];
-    let page = context(&state, now, &logins).expect("the context builds");
+    let page = context(&state, now, &logins, &DebugBackends::default()).expect("the context builds");
     let states: Vec<&Value> = page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
     assert_eq!(
       states,
@@ -100,7 +110,7 @@ mod tests {
     let now = timestamps::parse("2026-11-18T00:30:00+00:00").expect("the stamp parses");
     let mut state = empty_state();
     state.insert("probed_at".to_string(), json!("2026-11-18T08:19:00.676000+00:00"));
-    let page = context(&state, now, &[]).expect("the context builds");
+    let page = context(&state, now, &[], &DebugBackends::default()).expect("the context builds");
     assert!(page["last_probe"].as_str().is_some_and(|text| !text.is_empty()));
     assert_eq!(page["interval_label"], json!("27 min"));
     assert_eq!(page["backoff_label"], json!("6 h"));

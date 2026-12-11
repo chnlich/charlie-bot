@@ -64,6 +64,15 @@
     color:var(--tx); border:1px solid var(--bd); border-radius:6px }
   form.input .ferr { flex-basis:100%; color:var(--bad); font-size:12px }
   .cap { color:var(--mut); font-size:12.5px; max-width:86ch; margin:12px 0 0 }
+  .bar-actions { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center }
+  .pick { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:13px; color:var(--mut) }
+  .pick select { font:inherit; font-size:13px; padding:6px 8px; max-width:100%; background:var(--panel2); color:var(--tx);
+    border:1px solid var(--bd); border-radius:6px }
+  /* A row's debug lines sit under its controls: one line per session the page opened, and any failure. */
+  .debug { margin:8px 0 0 }
+  .debug-lines { font-size:12.5px; margin:4px 0 0 }
+  .debug-line, .debug-error { margin:4px 0 0; overflow-wrap:anywhere }
+  .debug-error { color:var(--bad) }
   /* At 390 px each row takes a card, its cells stacked under their column label, so the detail prose gets the
      full width of the screen. */
   @media (max-width: 820px) {
@@ -128,7 +137,14 @@
   <span>probe every &middot; {{ interval_label }} ({{ backoff_label }} once blocked)</span></p>
   <div class="bar">
     <div class="line" id="header-line"></div>
-    <form method="post" action="/api/host-auth/probe" data-probe><button class="btn" type="submit">Probe now</button></form>
+    <div class="bar-actions">
+      <label class="pick">Debug sessions use
+        <select id="debug-backend">
+          {% for entry in debug_backends %}<option value="{{ entry.id }}"{% if entry.id == debug_default_backend %} selected{% endif %}>{{ entry.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <form method="post" action="/api/host-auth/probe" data-probe><button class="btn" type="submit">Probe now</button></form>
+    </div>
   </div>
   <p class="err" id="page-error" hidden></p>
 
@@ -205,6 +221,10 @@
           <form method="post" action="{{ row.check_url }}" data-check data-when-idle>
             <button class="btn secondary" type="submit">Check now</button>
           </form>
+          <div class="debug">
+            <button class="btn secondary" type="button" data-debug-button>Debug in new session</button>
+            <div class="debug-lines" data-debug-lines></div>
+          </div>
         </td>
       </tr>
       {% else %}
@@ -609,6 +629,10 @@
   refreshHeader();
   refreshRows(refresh).catch(fail);
   loadSudo().catch(fail);
+</script>
+<script>
+  {% include 'js/host-auth-debug.js' %}
+  initDebugSessions(request);
 </script>
 </body>
 </html>

@@ -46,6 +46,7 @@ const INCLUDE = /{%-?\s*include\s+'([^']+)'\s*-?%}/g;
 const COMMENT = /{#-?[\s\S]*?-?#}/g;
 const SET_TAG = /{%-?\s*set\b[^%]*%}/g;
 const ROW_LOOP = /{%-?\s*for row in rows\s*-?%}([\s\S]*?){%-?\s*else\s*-?%}([\s\S]*?){%-?\s*endfor\s*-?%}/;
+const BACKEND_LOOP = /{%-?\s*for entry in debug_backends\s*-?%}([\s\S]*?){%-?\s*endfor\s*-?%}/g;
 const IF_BLOCK = /{%-?\s*if\s+([^%]*?)\s*-?%}((?:(?!{%-?\s*if\s)[\s\S])*?){%-?\s*endif\s*-?%}/g;
 const VARIABLE = /{{-?\s*([\s\S]*?)\s*-?}}/g;
 const ICON_CALL = /^icon\('([^']+)',\s*(\d+),\s*'([^']*)'\)$/;
@@ -58,6 +59,7 @@ function inlineInclude(name) {
   if (name === 'partials/prologue.html' || name === 'partials/standalone_base_styles.html') {
     return fs.readFileSync(path.join(TEMPLATES_DIR, name), 'utf8');
   }
+  if (name === 'js/host-auth-debug.js') return fs.readFileSync(path.join(WEB_DIR, 'static', name), 'utf8');
   throw new Error(`host_auth.html includes ${name}, which the fixture does not render`);
 }
 
@@ -110,10 +112,13 @@ function renderPage(context) {
     context.rows.length
       ? context.rows.map((row) => renderBlock(rowBody, {...context, row})).join('')
       : renderBlock(emptyBody, context);
+  const backends = (_, body) =>
+    context.debug_backends.map((entry) => renderBlock(body, {...context, entry})).join('');
   const markup = TEMPLATE.replace(INCLUDE, (_, name) => inlineInclude(name))
     .replace(COMMENT, '')
     .replace(SET_TAG, '')
-    .replace(ROW_LOOP, loop);
+    .replace(ROW_LOOP, loop)
+    .replace(BACKEND_LOOP, backends);
   return renderBlock(markup, context);
 }
 
@@ -191,7 +196,15 @@ const IDLE_LOGIN = loginRow('aws', {
 function startServer(rows, checkMs) {
   const state = {rows: new Map(rows.map((row) => [row.id, row])), checking: new Set(), checks: 0, polls: 0, checkMs};
   const timers = new Set();
-  const pageHtml = renderPage({rows, last_probe: 'Nov 21, 2026 09:30', interval_label: '27 min', backoff_label: '6 h', static_asset_version: 'test-asset-version'});
+  const pageHtml = renderPage({
+    rows,
+    last_probe: 'Nov 21, 2026 09:30',
+    interval_label: '27 min',
+    backoff_label: '6 h',
+    static_asset_version: 'test-asset-version',
+    debug_backends: [{id: 'synthetic-a', label: 'Synthetic A'}, {id: 'synthetic-b', label: 'Synthetic B'}],
+    debug_default_backend: 'synthetic-a',
+  });
   const reply = (res, status, type, body) => {
     res.writeHead(status, {'Content-Type': type});
     res.end(body);

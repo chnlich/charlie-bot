@@ -23,7 +23,7 @@ use ignore::WalkBuilder;
 mod landed;
 pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
 mod worktree_add;
-pub use worktree_add::git_add_worktree;
+pub use worktree_add::{git_add_worktree, git_create_worktree};
 
 /// Timeout for each read-class git subprocess (`SUBPROCESS_GIT_READ_TIMEOUT_ASYNC`).
 pub(crate) const SUBPROCESS_GIT_READ_TIMEOUT_ASYNC: Duration = Duration::from_secs(30);
@@ -697,23 +697,6 @@ fn worktree_retry_backoff(attempt: usize) -> Duration {
 #[cfg(feature = "test-hooks")]
 pub fn test_worktree_retry_backoff(attempt: usize) -> Duration {
   worktree_retry_backoff(attempt)
-}
-
-/// Create a git worktree and fail loudly if git reports an error.
-///
-/// Resolves the start-point via [`resolve_base_branch`] so that a stale local copy of
-/// `<base_branch>` can never silently become a worker's base; ambiguous input raises
-/// [`BaseBranchResolutionError`] before any worktree is created. *remote_tip* forwards there.
-pub async fn git_create_worktree(
-  repo_path: &Path,
-  base_branch: &str,
-  branch_name: &str,
-  wt_path: &Path,
-  remote_tip: Option<&str>,
-) -> anyhow::Result<BaseResolution> {
-  let resolution = resolve_base_branch(repo_path, base_branch, remote_tip).await?;
-  git_add_worktree(repo_path, &resolution, branch_name, wt_path).await?;
-  Ok(resolution)
 }
 
 /// Whether the path exists, counting a broken symlink.

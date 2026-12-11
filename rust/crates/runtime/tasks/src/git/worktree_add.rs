@@ -1,10 +1,28 @@
-//! Adding a worktree at a resolved start point. `git_create_worktree` resolves and adds in one call; a caller that
-//! must judge the resolution before the worktree exists resolves it with `resolve_base_branch`, then calls
-//! `git_add_worktree`. `git.rs` re-exports both. The retry and lock helpers stay in `git.rs`.
+//! Adding a worktree at a resolved start point. Both entry points live here, so `git.rs` only re-exports them: it
+//! never calls either by name, and the module-cycle rule holds. `git_create_worktree` resolves and adds in one call; a
+//! caller that must judge the resolution before the worktree exists resolves it with `resolve_base_branch`, then calls
+//! `git_add_worktree`. The retry and lock helpers stay in `git.rs`.
 
 use std::path::Path;
 
 use super::*;
+
+/// Create a git worktree and fail loudly if git reports an error.
+///
+/// Resolves the start-point via [`resolve_base_branch`] so that a stale local copy of
+/// `<base_branch>` can never silently become a worker's base; ambiguous input raises
+/// [`BaseBranchResolutionError`] before any worktree is created. *remote_tip* forwards there.
+pub async fn git_create_worktree(
+  repo_path: &Path,
+  base_branch: &str,
+  branch_name: &str,
+  wt_path: &Path,
+  remote_tip: Option<&str>,
+) -> anyhow::Result<BaseResolution> {
+  let resolution = resolve_base_branch(repo_path, base_branch, remote_tip).await?;
+  git_add_worktree(repo_path, &resolution, branch_name, wt_path).await?;
+  Ok(resolution)
+}
 
 /// Create the worktree of `branch_name` at the start point that `resolution` names. A caller that must judge the
 /// resolution before the worktree exists resolves the base first, then calls this.

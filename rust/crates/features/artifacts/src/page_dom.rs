@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::anyhow;
 use charliebot_core::str_methods;
-use charliebot_html::{EventKind, parse_with};
+use charliebot_html::{EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -107,6 +107,23 @@ pub(crate) fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
   let mut result = Vec::new();
   walk(nodes, element, &mut result);
   result
+}
+
+/// Whether a `details` that folds at open lies between `element` and its ancestor `up_to`, or among all of its
+/// ancestors when `up_to` is `None`.
+pub(crate) fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
+  let mut ancestor = nodes[element].parent;
+  while let Some(index) = ancestor {
+    if Some(index) == up_to {
+      return false;
+    }
+    let node = &nodes[index];
+    if folds_at_open(&node.tag, node.attrs.keys().map(String::as_str)) {
+      return true;
+    }
+    ancestor = node.parent;
+  }
+  false
 }
 
 pub(crate) fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {

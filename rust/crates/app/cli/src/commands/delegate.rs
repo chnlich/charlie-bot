@@ -11,10 +11,9 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
-use charliebot_core::config;
 use charliebot_core::event_types;
-use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::metadata::{REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line};
+use charliebot_store::requester_quotes::{RequesterKind, quote_in_events, session_chat_events};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
@@ -31,7 +30,7 @@ mod delegate_sources;
 mod task_spec_headings;
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
-use delegate_requester_quotes::{RequesterKind, parse_requester_line};
+use delegate_requester_quotes::parse_requester_line;
 use task_spec_headings::{is_heading, is_next_heading};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
@@ -479,14 +478,15 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
   let mut logs: BTreeMap<&str, Option<Vec<Value>>> = BTreeMap::new();
   for quote in &quotes {
     if !logs.contains_key(quote.session_id) {
-      logs.insert(quote.session_id, session_events(home, quote.session_id)?);
+      let events = session_chat_events(home, quote.session_id).map_err(|error| CliExit::error(format!("{error:#}")))?;
+      logs.insert(quote.session_id, events);
     }
   }
   let mut failures = Vec::new();
   for quote in &quotes {
     let reason = match &logs[quote.session_id] {
       None => "the session has no chat log".to_string(),
-      Some(events) if events.iter().any(|event| quote.kind.matches(event) && event_contains(event, quote.quote)) => {
+      Some(events) if quote_in_events(events, quote.kind, quote.quote) => {
         continue;
       }
       Some(_) => format!("no {} event of the session contains it", quote.kind.name()),
@@ -502,39 +502,9 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
   )))
 }
 
-fn event_contains(event: &Value, quote: &str) -> bool {
-  event.get("content").and_then(Value::as_str).is_some_and(|content| content.contains(quote))
-}
-
-/// The events of a session's chat log, its archives and its live log in reading order, or `None` when the session has
-/// no chat log under the home.
-fn session_events(home: &Path, session_id: &str) -> Result<Option<Vec<Value>>, CliExit> {
-  let session_dir = config::sessions_dir_in(home).join(session_id);
-  let paths = chat_events::session_log_paths(&session_dir)
-    .map_err(|error| CliExit::error(format!("reading the chat log of session {session_id}: {error}")))?;
-  if paths.is_empty() {
-    return Ok(None);
-  }
-  let mut events = Vec::new();
-  for path in paths {
-    let lines = chat_events::read_chat_lines(&path, LineRule::PerLine)
-      .map_err(|error| CliExit::error(format!("reading {}: {error}", path.display())))?;
-    for line in lines {
-      let line = line.map_err(|error| CliExit::error(error.to_string()))?;
-      let event = line.decode().map_err(|error| {
-        CliExit::error(format!("{}: line {}: not a JSON event: {error}", path.display(), line.number))
-      })?;
-      if !event.is_object() {
-        return Err(CliExit::error(format!("{}: line {}: not a JSON object", path.display(), line.number)));
-      }
-      events.push(event);
-    }
-  }
-  Ok(Some(events))
-}
-
 #[cfg(test)]
 mod tests {
+  use charliebot_core::config;
   use charliebot_store::layout;
 
   use super::*;

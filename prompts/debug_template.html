@@ -79,6 +79,7 @@
   .demo .st.grn{background:var(--grn)}
   .demo .st.amb{background:var(--amb)}
   .demo .st.red{background:var(--red)}
+  blockquote.asked{margin:6px 0;padding:6px 10px;border-left:3px solid var(--acc);background:rgba(17,99,192,.07)}
 </style>
 </head>
 <body>
@@ -100,6 +101,7 @@
       grammar below.
 
       Page height and folding follow prompts/master.md under "Explaining to the user" → "Length".
+      Opening: main starts with the requester's words and their restatement, as the same Length rule states.
 
       Shared blocks: reuse plan_template.html's block kit where useful.
 
@@ -127,6 +129,12 @@
       Readability rules: referenced from prompts/sitrep_template.html (single canonical home).
 
 -->
+
+    <blockquote class="asked" data-kind="user">「I re-exported frame 041 at 09:41, and the review wall still
+      shows Sunday night's copy. Why?」<span class="src"> <a
+      href="https://charliebot.example/?session=00000000-0000-4000-8000-000000000001">review wall example ·
+      00000000</a></span></blockquote>
+    <p>Restated: the frame re-exported at 09:41 stays hidden behind Sunday night's copy on the review wall.</p>
 
     <section class="plan-section">
       <h2><span class="n">1</span> What did they hit?</h2>

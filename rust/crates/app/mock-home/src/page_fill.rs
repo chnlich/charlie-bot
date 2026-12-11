@@ -12,8 +12,10 @@ use crate::text;
 
 /// The elements whose text keeps its bytes: a figure, its code, a section heading and a table's header.
 const KEPT_ELEMENTS: [&str; 7] = ["svg", "code", "pre", "h2", "th", "script", "style"];
-/// The classes whose text keeps its bytes: the numbers, labels and anchors that the checks read.
-const KEPT_CLASSES: [&str; 13] = ["f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "req", "src", "b", "ar"];
+/// The classes whose text keeps its bytes: the numbers, labels and anchors that the checks read, and the requester's
+/// words that the requester check matches against their session.
+const KEPT_CLASSES: [&str; 14] =
+  ["f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "req", "src", "b", "ar", "asked"];
 /// The elements that have no closing tag.
 const VOID_ELEMENTS: [&str; 14] =
   ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];

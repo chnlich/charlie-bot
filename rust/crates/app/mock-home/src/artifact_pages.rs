@@ -28,8 +28,18 @@ fn template_of(genre: &str) -> &'static str {
   }
 }
 
+/// The opening of an understanding page: the requester's words and their restatement. The plan template's body is a
+/// plan, so the understanding page adds this opening as it adds the tracking paragraph. Its session is a placeholder
+/// that the artifact-check test writes into the test home.
+const REQUESTER_OPENING_BLOCK: &str = concat!(
+  r#"<blockquote class="asked" data-kind="user">「Keep the routing simple, and say which sessions it touches.」"#,
+  r#"<span class="src"> <a href="https://charliebot.example/?session=00000000-0000-4000-8000-000000000003">"#,
+  r#"understanding example · 00000000</a></span></blockquote>"#,
+  r#"<p>Restated: the routing change keeps its scope small and names the sessions it touches.</p>"#,
+);
+
 /// The paragraph that answers the tracking question on an understanding page: `artifact check` requires one
-/// `p.tracking-issue` outside every fold. It leads the body, and its prose fills with the rest of the body.
+/// `p.tracking-issue` outside every fold. It follows the opening, and its prose fills with the rest of the body.
 const TRACKING_ISSUE_PARAGRAPH: &str =
   r#"<p class="tracking-issue">The work line uses the tracking issue that host rules name.</p>"#;
 
@@ -38,7 +48,13 @@ pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -
   let template = template_of(genre);
   let mut rng = Rng::new(replies::fnv1a(format!("{session}/{name}").as_bytes()));
   let raw = template_body(template).map_err(anyhow::Error::msg).with_context(|| format!("the {genre} template"))?;
-  let body = if genre == "understanding" { format!("{TRACKING_ISSUE_PARAGRAPH}{raw}") } else { raw.to_owned() };
+  let body = if genre == "understanding" {
+    // The opening and the tracking paragraph are the first blocks of `main`, ahead of the template's own blocks.
+    let main_end = raw.find("<main>").map(|index| index + "<main>".len()).context("the plan template opens main")?;
+    format!("{}{REQUESTER_OPENING_BLOCK}{TRACKING_ISSUE_PARAGRAPH}{}", &raw[..main_end], &raw[main_end..])
+  } else {
+    raw.to_owned()
+  };
   let filled = fill_body(&body, &mut rng, language, 1)?;
   assemble_page(genre, template, &filled).map_err(anyhow::Error::msg)
 }
@@ -51,9 +67,11 @@ mod tests {
   use anyhow::Result;
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_core::config;
   use charliebot_registry::Registry;
+  use charliebot_store::layout;
   use charliebot_user_text_checks::UserTextChecksConfig;
-  use serde_json::Value;
+  use serde_json::{Value, json};
 
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
@@ -89,6 +107,26 @@ mod tests {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root")
   }
 
+  /// The genres whose pages open with the requester's words (`artifact check` reads the opening of each).
+  const OPENING_GENRES: [&str; 3] = ["explain", "debug", "understanding"];
+
+  /// Writes the words that open `html` as a user message of the session its source link names, so the requester check
+  /// reads them from `home`.
+  fn write_opening_source(home: &Path, html: &str) {
+    let start = html.find(r#"<blockquote class="asked""#).expect("the page opens with the requester's words");
+    let opening = &html[start..start + html[start..].find("</blockquote>").expect("the blockquote closes")];
+    let session = &opening.split("?session=").nth(1).expect("the link names a session")[..36];
+    let words = opening
+      .split_once('「')
+      .and_then(|(_, rest)| rest.split_once('」'))
+      .map(|(words, _)| words)
+      .expect("the words are quoted");
+    let session_dir = config::sessions_dir_in(home).join(session);
+    fs::create_dir_all(layout::data_dir(&session_dir)).unwrap();
+    let event = json!({"type": "user", "content": words});
+    fs::write(layout::chat_events_path(&session_dir), format!("{event}\n")).unwrap();
+  }
+
   #[test]
   fn each_genre_page_carries_its_template_marker_and_passes_the_artifact_checks() {
     let dir = tempfile::tempdir().unwrap();
@@ -98,6 +136,9 @@ mod tests {
       let name = longest_name(genre);
       let html = page(genre, &name, "session-check", Language::Mixed).unwrap();
       assert!(html.contains(marker), "{genre}: the page carries its template's marker");
+      if OPENING_GENRES.contains(&genre) {
+        write_opening_source(dir.path(), &html);
+      }
 
       let artifact = dir.path().join(&name);
       fs::write(&artifact, &html).unwrap();

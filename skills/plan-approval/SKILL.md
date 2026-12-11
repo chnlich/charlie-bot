@@ -42,7 +42,8 @@ An understanding page lists the divergences of a request that admits several rea
 Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, reusing the head and style of
-  `prompts/plan_template.html`. Five blocks: goal in one sentence carrying the why one level up; the
+  `prompts/plan_template.html`. Its `main` opens with the requester's words and their restatement, as the Length rule of
+  `prompts/master.md` states. Five blocks follow: goal in one sentence carrying the why one level up; the
   deliverable through one concrete worked example and one figure, which for a request that changes what a CharlieBot
   web page shows is a demo of the changed page beside today's page, as a static picture or a clickable HTML page, with
   real content at each window size that `charliebot land --help` lists; acceptance criteria, each a trigger condition

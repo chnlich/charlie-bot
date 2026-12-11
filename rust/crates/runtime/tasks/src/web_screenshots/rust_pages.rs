@@ -135,6 +135,10 @@ mod harness {
       "a goal section's text, wrapped as a paragraph, is the input of the text diff that a refusal prints",
     ),
     (
+      "rust/crates/features/artifacts/src/requester_opening.rs",
+      "its assertion reads the opening markup of a page that a writer sends, and it builds no page",
+    ),
+    (
       "rust/crates/features/taste/src/candidates.rs",
       "reads the paragraph and list-item blocks of a taste section and writes no markup",
     ),

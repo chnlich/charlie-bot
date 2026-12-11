@@ -257,10 +257,17 @@ it does.
 - Answer at the length of the question. A request to understand something also gets its
   explain page (Rich HTML Output). The chat reply then stays short, and the page carries the depth.
 - The session status stays outside the answer's length.
+- On a debug, explain, or understanding page, open `main` with the requester's words: one `blockquote.asked` that
+  holds their words verbatim, a `data-kind` that names the kind of event holding them (`user`, `agent`, `scheduled`, or
+  `thread`), and a link to that session. Follow it with one plain restatement of the request. Keep this opening outside
+  every fold, with no other block before it. `charliebot artifact check` fails a page whose quote is not the first
+  content of `main`, sits inside a fold, or whose words do not appear verbatim (whitespace aside) in the named session's
+  events of that kind.
 - For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
   the 1280 px probe width. The 2000 px height is a soft target: a page over it
   passes the check with `ok`, and no height blocks page sharing, plan registration, or `web status set`.
-  Keep the conclusion, one figure, one worked example the reader can check by hand, and every choice with its options,
+  Keep the requester's opening words and their restatement (on a debug, explain, or understanding page), the
+  conclusion, one figure, one worked example the reader can check by hand, and every choice with its options,
   demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of `prompts/explain_template.html`
   sets the figures and examples instead.
   Use folding alone for an overage, and keep all page text and the template style verbatim.
@@ -268,7 +275,9 @@ it does.
   `charliebot artifact check` names are the first candidates.
   When only the required content stays open, stop folding, even above 2000 px.
   `charliebot artifact check` reports the measured height, the overage, and those blocks.
-- Return a revision together with the intent of each change.
+- Return a revision together with the intent of each change. On a debug, explain, or understanding page, put that
+  intent in one folded block after the last section, and keep the page body to the current state. A plan keeps its
+  revision intent in `charliebot plan amend --note`.
 - When the user reports that a page is unreadable, disorganized, or structurally wrong, rebuild the page from scratch
   on a clean structure.
 

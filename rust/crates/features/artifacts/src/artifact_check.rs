@@ -8,7 +8,7 @@ use anyhow::{Context as AnyhowContext, anyhow, bail};
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
-use charliebot_html::{folds_at_open, unescape};
+use charliebot_html::unescape;
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
@@ -20,7 +20,8 @@ pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::fork_question;
 use crate::fork_resolved;
 use crate::height_report;
-use crate::page_dom::{Child, Element, descendants, element_text, find, parse_dom};
+use crate::page_dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
+use crate::requester_opening::{self, REQUESTER_OPENING};
 use crate::tracking_issue::{self, TRACKING_ISSUE};
 
 const STYLE_VERBATIM: &str = "style-verbatim";
@@ -193,6 +194,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      REQUESTER_OPENING,
       SECTIONS_NUMBERED,
       FOOT_PRESENT,
       FORK_COUNTS,
@@ -233,6 +235,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      REQUESTER_OPENING,
       SECTIONS_NUMBERED,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
@@ -251,6 +254,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      REQUESTER_OPENING,
       RENDER_PATH,
       SECTIONS_NUMBERED,
       EXPLAIN_TRIAD,
@@ -349,6 +353,7 @@ struct Context<'a> {
   artifact: &'a Path,
   chrome_bin: &'a str,
   repo_root: &'a Path,
+  home: &'a Path,
   nodes: Vec<Element>,
 }
 
@@ -384,7 +389,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
     Vec::new()
   };
   let nodes = parse_dom(&source)?;
-  let context = Context { genre, artifact, chrome_bin, repo_root, nodes };
+  let context = Context { genre, artifact, chrome_bin, repo_root, home, nodes };
   let mut outcomes = Vec::new();
   for name in names {
     // taste-cited and fork-resolved-shape run in the assertion run, which holds the taste hooks.
@@ -409,6 +414,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       BYTE_INTEGRITY => check_byte_integrity,
       STYLE_VERBATIM => check_style_verbatim,
       HEAD_TEXT => check_head_text,
+      REQUESTER_OPENING => check_requester_opening,
       SECTIONS_NUMBERED => check_sections_numbered,
       SCHEMA_DROPPED => check_schema_dropped,
       NON_GOALS_LINE => check_non_goals_line,
@@ -509,6 +515,10 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
   } else {
     Ok(vec![outcome(STYLE_VERBATIM, false, format!("<style> block differs from the genre template {template_rel}"))])
   }
+}
+
+fn check_requester_opening(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
+  requester_opening::check(&context.nodes, context.home)
 }
 
 /// `head-text`: non-whitespace text directly under the document root, `html` or `head` renders as page text, because
@@ -895,23 +905,6 @@ fn check_fork_open_shape(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
     failures.push(outcome(FORK_OPEN_SHAPE, true, ""));
   }
   Ok(failures)
-}
-
-/// Whether a `details` that folds at open lies between `element` and its ancestor `up_to`, or among all of its
-/// ancestors when `up_to` is `None`.
-fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
-  let mut ancestor = nodes[element].parent;
-  while let Some(index) = ancestor {
-    if Some(index) == up_to {
-      return false;
-    }
-    let node = &nodes[index];
-    if folds_at_open(&node.tag, node.attrs.keys().map(String::as_str)) {
-      return true;
-    }
-    ancestor = node.parent;
-  }
-  false
 }
 
 /// Whether an element carrying `class` lies between `element` and its ancestor `up_to`, or among all of its
@@ -1760,6 +1753,7 @@ mod tests {
 
   use super::*;
   use crate::headless_render;
+  use crate::requester_opening::fixtures;
   use crate::test_support::{chrome_program, plan_page, repo_root};
 
   fn write_page(directory: &Path, name: &str, source: &str) -> PathBuf {
@@ -1787,6 +1781,14 @@ mod tests {
     )
   }
 
+  fn bare_context(genre: Genre, nodes: Vec<Element>) -> Context<'static> {
+    Context { genre, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), home: Path::new(""), nodes }
+  }
+
+  fn run_assertions_in_home(genre: Genre, artifact: &Path, home: &Path) -> anyhow::Result<Vec<AssertionOutcome>> {
+    run_assertions_sync_with_user_text(genre, artifact, "", &repo_root(), &UserTextChecksConfig::default(), home, None)
+  }
+
   fn run_plan(path: &Path, chrome: &str) -> Vec<AssertionOutcome> {
     run_plan_with_height(path, chrome, "800")
   }
@@ -1801,9 +1803,7 @@ mod tests {
   }
 
   fn schema_dropped_outcome(source: &str) -> AssertionOutcome {
-    let nodes = parse_dom(source).unwrap();
-    let context =
-      Context { genre: Genre::Plan, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), nodes };
+    let context = bare_context(Genre::Plan, parse_dom(source).unwrap());
     check_schema_dropped(&context).unwrap().into_iter().next().unwrap()
   }
 
@@ -1824,9 +1824,7 @@ mod tests {
   const STRAY_HEAD_CSS_PAGE: &str = include_str!("../tests/data/understanding_stray_head_css.html");
 
   fn head_text_outcomes(source: &str) -> Vec<AssertionOutcome> {
-    let nodes = parse_dom(source).unwrap();
-    let context =
-      Context { genre: Genre::Understanding, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), nodes };
+    let context = bare_context(Genre::Understanding, parse_dom(source).unwrap());
     check_head_text(&context).unwrap()
   }
 
@@ -1909,9 +1907,7 @@ mod tests {
   }
 
   fn non_goals_line(source: &str) -> AssertionOutcome {
-    let nodes = parse_dom(source).unwrap();
-    let context =
-      Context { genre: Genre::Plan, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), nodes };
+    let context = bare_context(Genre::Plan, parse_dom(source).unwrap());
     check_non_goals_line(&context).unwrap().into_iter().next().unwrap()
   }
 
@@ -2004,9 +2000,7 @@ mod tests {
   }
 
   fn added_state_outcome(source: &str) -> AssertionOutcome {
-    let nodes = parse_dom(source).unwrap();
-    let context =
-      Context { genre: Genre::Plan, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), nodes };
+    let context = bare_context(Genre::Plan, parse_dom(source).unwrap());
     check_added_state(&context).unwrap().into_iter().next().unwrap()
   }
 
@@ -2960,7 +2954,7 @@ mod tests {
       run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_root()).unwrap();
     let failures =
       outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect::<HashSet<_>>();
-    assert_eq!(failures, [SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect());
+    assert_eq!(failures, [REQUESTER_OPENING, SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect());
   }
 
   /// A page in the genre's template: the `<style>` block verbatim plus `body`.
@@ -3155,8 +3149,10 @@ mod tests {
 
   fn run_explain(body: &str) -> Vec<AssertionOutcome> {
     let directory = tempfile::tempdir().unwrap();
-    let page = write_page(directory.path(), "explain.html", &explain_doc(body));
-    run_assertions_sync(Genre::Explain, &page, "", &repo_root()).unwrap()
+    let body = format!("{}{body}", fixtures::opening_block(fixtures::SESSION, "user", fixtures::WORDS));
+    let page = write_page(directory.path(), "explain.html", &explain_doc(&body));
+    let home = fixtures::home_with_event(fixtures::SESSION, "user", fixtures::WORDS);
+    run_assertions_in_home(Genre::Explain, &page, home.path()).unwrap()
   }
 
   /// The failed outcomes of one assertion.
@@ -3168,8 +3164,9 @@ mod tests {
   #[ignore = "integration"]
   fn test_shipped_explain_template_passes_its_explain_set() {
     let template = repo_root().join("prompts/explain_template.html");
-    let outcomes = run_assertions_sync(Genre::Explain, &template, "", &repo_root()).unwrap();
-    assert_eq!(outcomes.len(), 17, "{outcomes:#?}");
+    let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
+    let outcomes = run_assertions_in_home(Genre::Explain, &template, home.path()).unwrap();
+    assert_eq!(outcomes.len(), 18, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

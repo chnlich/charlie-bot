@@ -22,6 +22,7 @@ mod plan_paths;
 mod plan_verbs;
 pub mod plans;
 mod renderer_owner;
+mod requester_opening;
 mod sequence_diff;
 mod sidebar;
 mod taste_gate;

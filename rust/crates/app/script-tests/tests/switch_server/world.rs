@@ -35,6 +35,10 @@ use super::shared_world::{git, git_identity, sha256_hex};
 #[allow(dead_code)]
 #[path = "../../src/fd_handoff.rs"]
 mod fd_handoff;
+// The test side reserves the port; the fake server binary binds it with `listen_on`.
+#[allow(dead_code)]
+#[path = "../../src/port_reservation.rs"]
+mod port_reservation;
 
 pub const ACCESS_KEY: &str = "switch-test-key";
 pub const SESSION: &str = "11111111-2222-3333-4444-555555555555";
@@ -125,6 +129,8 @@ pub struct World {
   pub no_owner_sha: String,
   pub port: u16,
   port_listener: Mutex<Option<TcpListener>>,
+  /// Holds the port while no server listens on it, so no other process can take it between two servers.
+  _port_reservation: OwnedFd,
   /// The files the disk preflight reads instead of the live disk and cgroup tree.
   pub cgroups: PathBuf,
   pub proc: PathBuf,
@@ -300,7 +306,8 @@ impl World {
     let agents_slice = world_agents_slice(&cgroups);
     fs::create_dir_all(&agents_slice).expect("the fake agents slice cgroup");
     fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n").expect("the fake controllers");
-    let port_listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port for the fake release server");
+    let (reservation, port_listener) =
+      port_reservation::reserve_port().expect("a reserved port for the fake release server");
     let port = port_listener.local_addr().expect("the fake release server's address").port();
     let config = format!("server:\n  host: 127.0.0.1\n  port: {port}\n{BACKEND_OPTIONS}");
     fs::write(home.join("config.yaml"), config).expect("the config");
@@ -357,6 +364,7 @@ impl World {
       no_owner_sha,
       port,
       port_listener: Mutex::new(Some(port_listener)),
+      _port_reservation: reservation,
       cgroups,
       proc,
       live: Vec::new(),

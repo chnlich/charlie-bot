@@ -53,6 +53,10 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 #[path = "../fd_handoff.rs"]
 mod fd_handoff;
+// This process binds the switch's port only; the test side reserves it.
+#[allow(dead_code)]
+#[path = "../port_reservation.rs"]
+mod port_reservation;
 
 const PROBE_SESSION: &str = "probe-session";
 const LISTENER_HANDOFF_SOCKET_ENV: &str = "CHARLIEBOT_TEST_LISTENER_HANDOFF_SOCKET";
@@ -230,7 +234,7 @@ fn serve() -> io::Result<()> {
     let stream = connect_handoff(&name)?;
     TcpListener::from(fd_handoff::receive(&stream)?)
   } else {
-    TcpListener::bind(("127.0.0.1", port))?
+    port_reservation::listen_on(port)?
   };
   let address = listener.local_addr()?;
   if address.ip().to_string() != "127.0.0.1" || address.port() != port {

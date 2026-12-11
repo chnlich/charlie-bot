@@ -18,6 +18,7 @@ mod world;
 
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -1282,6 +1283,22 @@ fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_re
   assert!(report.contains("switch back: the new server did not reach server_ready"), "{report}");
   assert!(report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)), "{report}");
   world.assert_untouched();
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_switch_port_refuses_another_process_once_the_old_server_stops() {
+  // The gap a switch leaves between the old server's stop and the new server's bind. Another test of a concurrent run
+  // that binds the freed port would take it there, and the switch would then fail on a listener it does not know.
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let old_pid = *world.listener_pids().iter().next().expect("the old server listens");
+  kill(Pid::from_raw(old_pid as i32), Signal::SIGTERM).expect("SIGTERM the old server");
+  wait_until(|| world.listener_pids().is_empty(), Duration::from_secs(10));
+
+  let foreign = TcpListener::bind(("127.0.0.1", world.port));
+  assert!(foreign.is_err(), "another process bound port {} once the old server stopped", world.port);
 }
 
 // ---- preflight: the session-weight controllers ------------------------------------------------------

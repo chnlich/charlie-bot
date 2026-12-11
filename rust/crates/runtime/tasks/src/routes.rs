@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::completion::{self, CompletionEvidence};
+use crate::delegate_replay;
 use crate::dispatch;
 use crate::execution::TaskExecutionAdapter;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
@@ -682,9 +683,13 @@ async fn delegate_task_tree(
   features.store.runtime_gate(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
   let child = features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
+  let state = features.store.task_state(&child.id)?;
+  // A reused request id replays its child only with the spec the child was created with. Any other spec starts nothing.
+  if let Some(detail) = delegate_replay::spec_mismatch_detail(&child, &request_id, task_spec, &state)? {
+    return Err(DelegateError::Refused(StatusCode::CONFLICT, detail));
+  }
   // A finished child takes no launch, whether or not this request's work run exists: the launcher would withhold its
   // run and report the withheld run to the parent as blocked. The repeat is refused here instead.
-  let state = features.store.task_state(&child.id)?;
   if state != "open" {
     tracing::info!(
       target: "charliebot_tasks",

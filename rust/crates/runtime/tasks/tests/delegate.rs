@@ -1135,7 +1135,7 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
         task_parent_id: Some(manager.id.clone()),
         profile: TaskProfile::Worker,
         task: Some(TaskSpec {
-          goal: "## Goal\n\nfix the thing\n".to_string(),
+          goal: task_spec_markdown("## Goal\n\nfix the thing"),
           repo_path: Some(repo.display().to_string()),
           base_branch: Some("main".to_string()),
           task_type: Some(TaskType::Implement),
@@ -1228,6 +1228,71 @@ async fn delegate_repeat_of_finished_child_returns_409_and_starts_no_run() -> an
   let (fresh_status, fresh_response) = post_delegate(&router, fresh).await?;
   assert_eq!(fresh_status, StatusCode::OK, "{fresh_response}");
   assert_launched_in_pool(&stack, &guard, &fresh_response, BACKEND_ID).await?;
+  Ok(())
+}
+
+/// A request id that names an open child, sent again with the same spec, returns that child and its run and launches
+/// no second process.
+#[tokio::test]
+#[ignore = "integration"]
+async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_child() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![HANG.to_string()]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.features);
+
+  let mut body = delegate_body(&manager.id, &repo, "implement");
+  body["request_id"] = json!("replay-req");
+  let (status, first) = post_delegate(&router, body.clone()).await?;
+  assert_eq!(status, StatusCode::OK, "{first}");
+  assert_launched_in_pool(&stack, &guard, &first, BACKEND_ID).await?;
+
+  let (replay_status, replay) = post_delegate(&router, body).await?;
+  assert_eq!(replay_status, StatusCode::OK, "{replay}");
+  assert_eq!(replay["session_id"], first["session_id"]);
+  assert_eq!(replay["run_id"], first["run_id"]);
+  assert_eq!(scripts.builds().len(), 1, "one process for the request and its replay");
+  Ok(())
+}
+
+/// A request id that names an open child, sent with a different spec, answers 409 naming the child and starts nothing:
+/// the child keeps its first spec, and no second process or run is recorded.
+#[tokio::test]
+#[ignore = "integration"]
+async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_child_runs() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string()]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.features);
+
+  let original = task_spec_markdown("## Goal\n\nfix the thing");
+  let mut body = delegate_body(&manager.id, &repo, "implement");
+  body["description"] = json!(original);
+  body["request_id"] = json!("reused-req");
+  let (status, first) = post_delegate(&router, body).await?;
+  assert_eq!(status, StatusCode::OK, "{first}");
+  assert_launched_in_pool(&stack, &guard, &first, BACKEND_ID).await?;
+  let child = text(&first, "session_id")?;
+  let runs = stack.run_records(&child)?.len();
+
+  let mut other = delegate_body(&manager.id, &repo, "implement");
+  other["description"] = json!(task_spec_markdown("## Goal\n\nfix a different thing"));
+  other["request_id"] = json!("reused-req");
+  let (other_status, refused) = post_delegate(&router, other).await?;
+  assert_eq!(other_status, StatusCode::CONFLICT, "{refused}");
+  let detail = text(&refused, "detail")?;
+  assert!(detail.contains(&child) && detail.contains("--request-id"), "{detail}");
+  assert_eq!(scripts.builds().len(), 1, "the refused spec launches no process");
+  assert_eq!(stack.run_records(&child)?.len(), runs, "the refused spec records no run");
+  assert_eq!(session_of(&stack, &child).await?.task.expect("the child keeps its spec").goal, original);
   Ok(())
 }
 

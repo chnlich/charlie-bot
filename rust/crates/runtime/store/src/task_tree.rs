@@ -3449,7 +3449,9 @@ fn admits_input(event: &ChatEvent) -> bool {
   }
 }
 
-fn task_spec_hash(task: &TaskSpec) -> StoreResult<String> {
+/// The hash of a task spec's serialized form. A delegation whose request id names an existing child compares it with
+/// the child's stored spec.
+pub fn task_spec_hash(task: &TaskSpec) -> StoreResult<String> {
   let serialized = serde_json::to_string(task).map_err(|error| StoreError::new(error.to_string()))?;
   Ok(sha256_hex(&serialized))
 }

@@ -10,6 +10,7 @@
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_tasks::cold_read::LightProbe;
 use charliebot_tasks::{cold_read, cold_read_answer, cold_read_reread, cold_read_shorthand};
 
 /// The test that a quoted part of the Now fails, named in the words of its question.
@@ -63,7 +64,7 @@ pub enum NowRead {
 pub fn read(
   host: &CliHost,
   now: &str,
-  run: impl FnMut(&str, &str) -> Result<cold_read::LightProbe, CliExit>,
+  run: impl FnMut(&str, &str) -> Result<LightProbe, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let (system_prompt, questions) = cold_read::row(cold_read::NOW)
     .expect("the Now row is registered")
@@ -79,7 +80,7 @@ pub fn read(
 fn read_probe(
   probe_prompt: &str,
   system_prompt: &str,
-  mut run: impl FnMut(&str, &str) -> Result<cold_read::LightProbe, CliExit>,
+  mut run: impl FnMut(&str, &str) -> Result<LightProbe, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let probe = cold_read_reread::read_until_readable(
     || run(probe_prompt, system_prompt),

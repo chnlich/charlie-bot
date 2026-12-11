@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use charliebot_core::config::sessions_dir_in;
 
+use super::references::NamingRecord;
 use super::types::Inputs;
 use super::{references, resume_guard};
 
@@ -16,7 +17,7 @@ pub(super) struct GuardRecords {
   pub(super) resume_ids: HashMap<String, PathBuf>,
   /// The records that name paths: each pending trigger, the host config, each cron file, each systemd unit and each
   /// crontab, with its file.
-  pub(super) references: Vec<references::NamingRecord>,
+  pub(super) references: Vec<NamingRecord>,
 }
 
 impl GuardRecords {

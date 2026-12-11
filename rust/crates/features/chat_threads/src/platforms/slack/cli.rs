@@ -25,6 +25,7 @@ use charliebot_cli_common::resolve;
 use charliebot_cli_common::{draft as draft_register, files};
 use charliebot_core::{config, home, paths};
 use clap::{Args, Parser, Subcommand};
+use reqwest::Url;
 use serde_json::{Map, Value, json};
 
 use crate::platforms::slack::api::{ACK_PATH, REPLY_PATH, THREAD};
@@ -181,7 +182,7 @@ fn run_request_at(home_dir: &Path, args: &RequestCommand) -> Result<(), CliExit>
 /// The `conversations.replies` body with each message's `role` added from the profile's `slack:` section: `operator`,
 /// `colleague` or `other`. Every other response passes unchanged.
 fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec<u8>, CliExit> {
-  let parsed = reqwest::Url::parse(url).map_err(|error| CliExit::usage(format!("invalid URL: {error}")))?;
+  let parsed = Url::parse(url).map_err(|error| CliExit::usage(format!("invalid URL: {error}")))?;
   if !parsed.path().ends_with("/conversations.replies") {
     return Ok(body);
   }

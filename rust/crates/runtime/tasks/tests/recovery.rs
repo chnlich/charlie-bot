@@ -41,6 +41,7 @@ use charliebot_store::run_records::{
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{CreateTask, PatchTask, TaskCaller, control_events};
+use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::execution::{TaskExecutionAdapter, is_out_of_space_error};
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
@@ -2399,6 +2400,40 @@ async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries
   );
   assert_eq!(stack.store().task_state(&worker.id)?, "completed");
   assert_eq!(run_ids_of_kind(&stack, &worker.id, RunKind::Work)?, ["run-cold-1", "run-cold-2"]);
+  Ok(())
+}
+
+/// A reader fault on a cold-read child that was archived before the boot pass. The replay settles the attempt with no
+/// retry: the pool has backends the attempt did not try, so a retry would register on the archived child and be
+/// withheld.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_cold_read_reader_fault_on_an_archived_child_registers_no_retry() -> anyhow::Result<()> {
+  let fault = "(1) answered.\n(2) none\n(3) none\n(4) none\n(5) The page used two terms I had to look up.\n(6) none\n(7) none\n(8) none";
+  let stack = Stack::start_with(
+    vec![
+      script_option(BACKEND_ID, "exit 0"),
+      script_option("fake2", &result_script(COLD_ANSWER)),
+      script_option("fake3", &result_script(COLD_ANSWER)),
+    ],
+    vec!["fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let dir = tempfile::tempdir()?;
+  let (worker, _page, _digest) = cold_read_child(&stack, &manager, dir.path()).await?;
+  stack.queue_run(&worker.id, "run-cold-1", RunKind::Work).await?;
+  write_run_events(&stack, &worker.id, "run-cold-1", &[json!({"type": "result", "result": fault})])?;
+  stack.finish(&worker.id, "run-cold-1", RunOutcomeKind::Success).await?;
+  stack
+    .completion
+    .archive_subtree(&worker.id, Some("archive-cold"), "archived", &[], &[], &ArchiveAuthority::Operator)
+    .await?;
+
+  stack.boot().await?;
+  assert_eq!(run_ids_of_kind(&stack, &worker.id, RunKind::Work)?, ["run-cold-1"], "no retry follows an archived child");
+  assert_eq!(stack.store().task_state(&worker.id)?, "archived");
   Ok(())
 }
 

@@ -1026,7 +1026,8 @@ async fn reconcile_node_inner(
 }
 
 /// Re-drive every terminal run's follow-up that its crash window lost (`task_execution._replay_followups`). Each
-/// follow-up is idempotent by stable ids, so a repeated pass lands nothing twice.
+/// follow-up is idempotent, so a repeated pass lands nothing twice: its effects carry stable ids, and a cold-read retry
+/// registers only for the newest failed attempt of an open task (`after_cold_read_run`).
 pub async fn replay_followups(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
@@ -1094,8 +1095,7 @@ async fn replay_followups_with_records(
   else {
     return Ok(());
   };
-  let indexed_runs = run_records.iter().enumerate();
-  for (run_index, run) in indexed_runs {
+  for run in run_records {
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(());
     }
@@ -1179,19 +1179,16 @@ async fn replay_followups_with_records(
     if run.kind == RunKind::Work {
       counters.followups += 1;
       if task_type == Some(TaskType::ColdRead) {
-        // The execution layer owns a cold-read run's delivery; the generic completion skips its task type. A failed run
-        // re-drives only when no retry run follows it, since a registered retry's own finish drives the rest. An
-        // interrupted run reports through the generic failure entry, never the next-backend retry.
+        // The execution layer owns a cold-read run's delivery, and `after_cold_read_run` decides whether the attempt
+        // still takes a retry; the generic completion skips this task type. An interrupted run reports through the
+        // generic failure entry, never the next-backend retry.
         match outcome {
           RunOutcomeKind::Success => {
             completion.after_run_finished(session_id, &run.id).await?;
             adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
           }
           RunOutcomeKind::Failed => {
-            let later_work = run_records[run_index + 1..].iter().any(|later| later.kind == RunKind::Work);
-            if !later_work {
-              adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
-            }
+            adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
           }
           RunOutcomeKind::Interrupted => {
             adapter.report_failure_to_parent(session_id, run, outcome.as_str(), None).await?;

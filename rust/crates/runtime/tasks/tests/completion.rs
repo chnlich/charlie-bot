@@ -1955,7 +1955,7 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
     .archive_subtree(&root.id, Some("archive-test"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
     .await
     .unwrap();
-  let nodes = [&root.id, &middle.id, &leaf.id];
+  let nodes = [&root.id, &middle.id];
   let mut subscriptions = nodes.map(|node| h.base.store.subscribe(&charliebot_store::session_channel(node)));
 
   let refused = h
@@ -1970,9 +1970,18 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
     .await;
   assert!(matches!(refused, Err(StoreError::Archived(_))));
 
+  // A user message to the archived worker is refused at admission, so it reopens nothing.
+  let refused_user = h
+    .dispatcher
+    .admit_input(&leaf.id, event_types::USER, "continue from here", ACTOR_USER, json!({"input_id":"refused-input"}))
+    .await;
+  assert!(matches!(refused_user, Err(StoreError::Forbidden(_))));
+  assert_eq!(h.base.store.task_state(&leaf.id).unwrap(), "archived");
+
+  // A user message to the archived manager restores its chain: the root and the manager reopen, the worker does not.
   let input = h
     .dispatcher
-    .admit_input(&leaf.id, event_types::USER, "continue from here", ACTOR_USER, json!({"input_id":"new-input"}))
+    .admit_input(&middle.id, event_types::USER, "continue from here", ACTOR_USER, json!({"input_id":"new-input"}))
     .await
     .unwrap();
   assert_eq!(input["id"], "new-input");
@@ -1991,8 +2000,12 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
     assert_eq!(frame["type"], "message");
     assert_eq!(frame["message"]["id"], reopens[0]["id"].to_value());
   }
-  let pending = h.dispatcher.pending_inputs(&leaf.id).unwrap();
+  assert_eq!(h.base.store.task_state(&leaf.id).unwrap(), "archived");
+  let leaf_reopens = h.base.store.load_all_facts(&leaf.id).unwrap();
+  assert!(leaf_reopens.iter().all(|event| event["type"] != event_types::TASK_REOPENED));
+  let pending = h.dispatcher.pending_inputs(&middle.id).unwrap();
   assert_eq!(pending.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-input"]);
+  assert!(h.dispatcher.pending_inputs(&leaf.id).unwrap().is_empty());
   assert_ne!(old_input["id"], input["id"]);
 }
 
@@ -2040,9 +2053,26 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
   );
   assert!(h.dispatcher.pending_inputs(&leaf.id).unwrap().is_empty());
 
-  let user_request = Request::builder()
+  // A user message to the archived worker is refused over the route with the reason, and nothing reopens.
+  let worker_request = Request::builder()
     .method(Method::POST)
     .uri(format!("/api/chat/{}/message", leaf.id))
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(json!({"content":"continue from here","request_id":"archived-worker-send"}).to_string()))
+    .unwrap();
+  let response = app.clone().oneshot(worker_request).await.unwrap();
+  let status = response.status();
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  assert_eq!(status, StatusCode::FORBIDDEN);
+  let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
+  assert!(detail.contains(&leaf.id) && detail.contains("archived"), "{detail}");
+  assert_eq!(h.base.store.task_state(&leaf.id).unwrap(), "archived");
+  assert!(h.dispatcher.pending_inputs(&leaf.id).unwrap().is_empty());
+
+  // A user message to the archived manager restores its chain over the route; the worker stays archived.
+  let user_request = Request::builder()
+    .method(Method::POST)
+    .uri(format!("/api/chat/{}/message", middle.id))
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(json!({"content":"continue from here","request_id":"archived-user-send"}).to_string()))
     .unwrap();
@@ -2052,7 +2082,7 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
   let body: Value = serde_json::from_slice(&body).unwrap();
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(body["status"], "accepted");
-  for node in [&root.id, &middle.id, &leaf.id] {
+  for node in [&root.id, &middle.id] {
     assert_eq!(h.base.store.task_state(node).unwrap(), "open");
     let reopens = h
       .base
@@ -2065,7 +2095,8 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
     assert_eq!(reopens.len(), 1);
     assert_eq!(reopens[0]["reason"], "user message");
   }
-  let pending = h.dispatcher.pending_inputs(&leaf.id).unwrap();
+  assert_eq!(h.base.store.task_state(&leaf.id).unwrap(), "archived");
+  let pending = h.dispatcher.pending_inputs(&middle.id).unwrap();
   assert_eq!(pending.len(), 1);
   assert_eq!(pending[0]["id"].to_value(), body["input_event_id"]);
 }

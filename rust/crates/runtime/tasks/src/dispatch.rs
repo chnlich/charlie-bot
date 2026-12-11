@@ -167,10 +167,11 @@ impl Dispatcher {
           return Ok(existing.clone());
         }
       }
-      // A user message reopens an archived chain (`restore_chain_locked`). A worker that finished on its own (completed
-      // or cancelled) is not reopened: it is refused after the replay lookups, so a retry of an admitted message still
+      // A user message to a worker that is not open is refused: a finished worker (completed or cancelled) and an
+      // archived one stay closed, and new work goes through the parent. A manager reopens instead
+      // (`restore_chain_locked`). The refusal sits after the replay lookups, so a retry of an admitted message still
       // returns its event, and before the restore, so no input is queued.
-      if task_state != "open" && meta.profile == TaskProfile::Worker && task_state != "archived" {
+      if task_state != "open" && meta.profile == TaskProfile::Worker {
         return Err(StoreError::forbidden(finished_worker_refusal(session_id, task_state)));
       }
       let mut payload = vec![("content".to_string(), Value::String(content.to_string()))];
@@ -972,8 +973,8 @@ pub fn inputs_not_pending_conflict(session_id: &str, unknown: &[String]) -> Stri
   format!("input(s) not pending for {session_id}: {}", unknown.join(", "))
 }
 
-/// The refusal sentence for a user message to a worker that finished (`task_state` names how it closed). The sender
-/// sees it in the web UI, so it names the state and where new work goes.
+/// The refusal sentence for a user message to a worker that is not open (`task_state` names how it closed: completed,
+/// cancelled or archived). The sender sees it in the web UI, so it names the state and where new work goes.
 fn finished_worker_refusal(session_id: &str, task_state: &str) -> String {
   format!(
     "worker task {session_id} has finished ({task_state}) and takes no new messages; new work goes through its parent \

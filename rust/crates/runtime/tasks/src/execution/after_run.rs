@@ -27,6 +27,15 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
 
+/// Whether a work run of the node other than `run` follows it: a retry registers after its attempt ends and starts
+/// after it, and a retry that a crash left registered has not started. The run listing sorts unstarted runs first, so
+/// the listing's order cannot name the successor.
+fn work_run_follows(run: &RunRecord, work_runs: &[RunRecord]) -> bool {
+  work_runs.iter().any(|other| {
+    other.id != run.id && other.started_at.is_none_or(|started| run.started_at.is_some_and(|own| started > own))
+  })
+}
+
 impl TaskExecutionAdapter {
   pub(crate) async fn after_worker_run(
     &self,
@@ -181,7 +190,8 @@ impl TaskExecutionAdapter {
   }
 
   /// The cold-read delivery chain: report the answer, retry the next backend, or report that every model failed
-  /// (`_after_cold_read_run`). An empty answer is a failed attempt. A retry takes a new work run in the same child.
+  /// (`_after_cold_read_run`). An empty answer is a failed attempt. A retry takes a new work run in the same child, and
+  /// only an open task's newest failed attempt takes one: a boot replay of a settled attempt takes none.
   pub(crate) async fn after_cold_read_run(
     &self,
     meta: &SessionMetadata,
@@ -203,12 +213,18 @@ impl TaskExecutionAdapter {
     } else {
       self.cold_read_attempt_error(session_id, run).await?
     };
-    self.record_cold_read_attempt(meta, run, &error)?;
     let work_runs = store
       .list_run_records_sync(session_id)?
       .into_iter()
       .filter(|record| record.kind == RunKind::Work)
       .collect::<Vec<_>>();
+    // A boot replay re-drives an attempt that already settled. A retry registers only for an open task's newest failed
+    // attempt: a later work run is this attempt's retry, and a closed task takes no further backend.
+    if store.node_facts(session_id)?.task()?.task_state != "open" || work_run_follows(run, &work_runs) {
+      tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "cold_read_retry_settled");
+      return Ok(());
+    }
+    self.record_cold_read_attempt(meta, run, &error)?;
     let tried = work_runs.iter().filter_map(|record| record.backend.clone()).collect::<Vec<_>>();
     let cfg = self.features.config.get()?;
     let pool = backend_pool::backend_pool(&self.features)?;

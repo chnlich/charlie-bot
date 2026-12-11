@@ -1051,6 +1051,9 @@ async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow
     50,
     libc::EIO,
   );
+  // The failed landing archived the worker, and a user message no longer reopens it: the operator restore does.
+  let operator = CallerIdentity::Operator { session_id: None };
+  stack.completion.restore_task(&worker.id, &format!("more-work-{}", worker.id), "more work", &operator).await?;
   stack.dispatch.admit_input(&worker.id, event_types::USER, "More work.", "user", json!({})).await?;
   let second = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   let second_outcome = stack.wait_terminal(&worker.id, &second).await?;
@@ -3792,6 +3795,33 @@ async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers
   assert!(lines.contains(&"re-read points: 0"), "{summary}");
   assert!(!summary.contains("FAIL"), "{summary}");
   assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);
+  Ok(())
+}
+
+/// INC-641 and INC-651: a reader fault, a retry that answered, and then a boot pass over the closed child. The replay
+/// of the faulted attempt must not register a further retry. The pool has a third member, so a retry would be selected
+/// and its launch on the completed child would be withheld.
+#[tokio::test]
+#[ignore = "integration"]
+async fn cold_read_boot_replay_after_the_retry_answered_registers_no_further_retry() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let page = write_sitrep(dir.path())?;
+  let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
+  let scripts = Scripts::new(vec![answer_script(fault), answer_script(READABLE_COLD_READ)]);
+  let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta", "gamma"], &["alpha", "beta", "gamma"]).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+  assert_eq!(stack.store().task_state(&child_id)?, "completed");
+  assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);
+
+  stack.boot().await?;
+  assert_eq!(
+    work_backends(&stack, &child_id)?,
+    ["alpha", "beta"],
+    "the replay registers no retry for a completed child"
+  );
+  assert_eq!(stack.child_reports(&manager.id)?.len(), 1);
   Ok(())
 }
 

@@ -633,6 +633,32 @@ async fn user_message_to_a_finished_worker_is_refused_at_admission() {
   assert_eq!(harness.dispatcher.pending_inputs(&open.id).unwrap().len(), 1);
 }
 
+/// A user message to an archived worker is refused at admission as to a finished one: nothing is queued and the worker
+/// stays archived. The manager reopen is pinned by `user_admission_lifts_only_the_target_node`.
+#[tokio::test]
+async fn user_message_to_an_archived_worker_is_refused_at_admission() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  let archived = TaskCompletion::new(Arc::clone(&harness.features))
+    .archive_subtree(&worker.id, Some("archive-worker"), "archived", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .unwrap();
+  assert_eq!(archived, std::slice::from_ref(&worker.id));
+  assert_eq!(harness.store.task_state(&worker.id).unwrap(), "archived");
+
+  let refused = harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "after the archive", "user", json!({"input_id": "after-archive"}))
+    .await;
+  assert!(matches!(
+    refused,
+    Err(StoreError::Forbidden(message)) if message.contains(&worker.id) && message.contains("archived")
+  ));
+  assert_eq!(harness.store.task_state(&worker.id).unwrap(), "archived", "the refusal does not reopen the worker");
+  assert!(harness.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
+}
+
 /// A retry of a user message admitted before its worker finished returns the admitted event and reopens nothing.
 #[tokio::test]
 async fn retried_user_message_to_a_worker_that_then_finished_returns_its_event() {

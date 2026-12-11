@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{CharlieBotConfig, ConfigError};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::thread_origin::platform_of;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
@@ -31,16 +31,13 @@ pub fn creation_slot_values(
   Ok(values)
 }
 
-fn config_error(error: charliebot_core::config::ConfigError) -> StoreError {
+fn config_error(error: ConfigError) -> StoreError {
   StoreError::new(error.to_string())
 }
 
 /// Write the configured archive policy onto one existing thread session under the archive commit lock. This binding
 /// observation becomes its latest inbound time.
-pub async fn write_binding_policy(
-  features: &FeatureContext,
-  session_id: &str,
-) -> StoreResult<Option<charliebot_store::metadata::SessionMetadata>> {
+pub async fn write_binding_policy(features: &FeatureContext, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
   let config = features.config.get().map_err(config_error)?;
   let guard = features.store.control_lock().await;
   session_archive::write_fields_locked(

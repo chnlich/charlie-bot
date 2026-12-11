@@ -5,7 +5,7 @@
 //! appends the message as an `agent_message` input, and moves the read point to it (`land`). A thread's read point
 //! lives in its file, so the lookup and the store never interleave with a move or a removal of the listener.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charliebot_core::event_types;
@@ -142,11 +142,7 @@ pub fn read_point_of(
 
 /// The origin of the thread `session_id` listens to on the platform, read from its listener file: the thread a session
 /// attached without an origin answers in. None when the session listens to no thread of the platform.
-pub fn listened_origin(
-  platform: &ThreadPlatform,
-  home: &std::path::Path,
-  session_id: &str,
-) -> anyhow::Result<Option<Value>> {
+pub fn listened_origin(platform: &ThreadPlatform, home: &Path, session_id: &str) -> anyhow::Result<Option<Value>> {
   let Some((key, _)) = listener_files::listener_of_session(home, platform.name, session_id)? else {
     return Ok(None);
   };
@@ -275,7 +271,7 @@ async fn sender_name(
 /// It is read without the control lock, as `resolve` reads the file; the store checks again under the lock.
 fn sorts_above_read_point(
   platform: &ThreadPlatform,
-  home: &std::path::Path,
+  home: &Path,
   target: &Target,
   message: &ThreadMessage,
 ) -> Result<bool, ThreadReplyError> {

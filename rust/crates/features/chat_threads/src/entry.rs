@@ -6,7 +6,9 @@ use charliebot_services::Late;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_session_api::Handles;
 
-use crate::{api, archive_policy, listener, sidebar};
+use crate::listener::turn::ListenerTurnGate;
+use crate::sidebar::ChatThreadsSidebar;
+use crate::{api, archive_policy, listener};
 
 /// `register`: the routers over the handle bundle, the archive policy, the listener's colleague gate and the sidebar.
 pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
@@ -14,6 +16,6 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
   let listener_handles = handles.clone();
   registry.router(move |_| listener::api::routes(&listener_handles.get()), listener::api::matches)?;
   archive_policy::register(registry)?;
-  registry.set_colleague_gate(Arc::new(listener::turn::ListenerTurnGate))?;
-  registry.sidebar_contribution("chat_threads", Arc::new(sidebar::ChatThreadsSidebar))
+  registry.set_colleague_gate(Arc::new(ListenerTurnGate))?;
+  registry.sidebar_contribution("chat_threads", Arc::new(ChatThreadsSidebar))
 }

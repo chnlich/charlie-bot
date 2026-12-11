@@ -11,14 +11,18 @@ use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_object};
 use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord, read_run_record_file};
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use tokio::runtime::Handle;
 
 use crate::config::{self, ClassName, DiskSweepConfig};
 use crate::freed::{Ledger, TreeInodes};
+use crate::git::WorktreeInspection;
+use crate::process::{Unreadable, UnreadableProcesses};
 use crate::realpath_memo::RealpathMemo;
 use crate::standing::deadline::Deadline;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
+use crate::standing::{ApplyContext, ClassSelection, HostServices, Inputs, TreeScan};
 use crate::{archive, git, process, references, standing};
 
 const CLOSED_WORKTREE_DAYS: i64 = 3;
@@ -34,7 +38,7 @@ pub struct SweepRoots {
   /// The profile home. The standing classes' guards read its sessions, pending triggers, host config and cron files.
   pub charliebot_home: PathBuf,
   /// The host's services the guards read: its systemd units and crontabs.
-  pub host_services: standing::HostServices,
+  pub host_services: HostServices,
   /// The `disk_sweep:` section: its standing classes, `task_worktrees`, and its `reference_command`, which runs once
   /// per scan.
   pub disk_sweep: DiskSweepConfig,
@@ -129,7 +133,7 @@ impl SweepRow {
 
   /// Records what one worktree inspection says to do with the row: skip it with the inspection's reason, remove it
   /// outright, or archive its changes and then remove it.
-  fn record_worktree_inspection(&mut self, inspection: &git::WorktreeInspection) {
+  fn record_worktree_inspection(&mut self, inspection: &WorktreeInspection) {
     if let Some(reason) = inspection.skip_reason {
       self.mark_skipped(reason);
     } else if inspection.status.is_empty() {
@@ -150,8 +154,8 @@ impl SweepRow {
   /// The row prepared for the apply pass: its verdict, the archive of a dirty worktree's changes, and the processes
   /// that hold its path. `Skip` leaves the row unchanged. `RemoveWorktree` names a row to remove, with the tree the
   /// removal takes, read before the removal.
-  fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, process::UnreadableProcesses) {
-    let mut unreadable = process::UnreadableProcesses::new();
+  fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, UnreadableProcesses) {
+    let mut unreadable = UnreadableProcesses::new();
     let result = (|| -> Result<PreparedApply> {
       let inspection = git::inspect_worktree(&self.path)?;
       self.record_worktree_inspection(&inspection);
@@ -170,7 +174,7 @@ impl SweepRow {
         }
       }
       // A worktree that vanished holds no inode, so its tree frees nothing.
-      let tree = standing::TreeScan::of(&self.path)?.map(|scan| scan.tree).unwrap_or_default();
+      let tree = TreeScan::of(&self.path)?.map(|scan| scan.tree).unwrap_or_default();
       Ok(PreparedApply::RemoveWorktree(self, tree))
     })();
     (result, unreadable)
@@ -183,12 +187,12 @@ impl SweepRow {
 pub struct SweepReport {
   pub rows: Vec<SweepRow>,
   /// The standing classes' selection, in class order.
-  pub standing: Vec<standing::ClassSelection>,
+  pub standing: Vec<ClassSelection>,
   /// One outcome per path an apply run considered; empty for a list run.
   pub outcomes: Vec<PathOutcome>,
   /// The processes the guard could not read, by pid: other users' processes, and same-uid processes whose links the
   /// kernel withholds, which name their command and errno.
-  pub unreadable: process::UnreadableProcesses,
+  pub unreadable: UnreadableProcesses,
   /// Why the run stopped before its last path, or `None` when it finished.
   pub stopped: Option<String>,
   /// The record file an apply run wrote, when it considered any path.
@@ -230,11 +234,11 @@ impl SweepReport {
       .unreadable
       .iter()
       .filter_map(|(pid, reason)| match reason {
-        process::Unreadable::Withheld { comm, errno } => {
+        Unreadable::Withheld { comm, errno } => {
           let comm = comm.replace(['\t', '\r', '\n'], " ");
           Some(format!("withheld\t{pid}\t{comm}\t{errno}"))
         }
-        process::Unreadable::OtherUser => None,
+        Unreadable::OtherUser => None,
       })
       .collect()
   }
@@ -341,7 +345,7 @@ pub async fn run_sweep(
       let (applied, returned) = on_blocking(move || {
         let applied = standing::apply_with_ledger(
           &selections,
-          &standing::ApplyContext { now, protected: &protected, proc_root: &proc_root, deadline: &apply_deadline },
+          &ApplyContext { now, protected: &protected, proc_root: &proc_root, deadline: &apply_deadline },
           &mut ledger,
         );
         Ok((applied, ledger))
@@ -377,18 +381,18 @@ pub async fn run_sweep(
 /// scan first.
 struct WorktreeScan {
   rows: Vec<SweepRow>,
-  unreadable: process::UnreadableProcesses,
+  unreadable: UnreadableProcesses,
   expired: bool,
 }
 
 struct ScanResult {
   report: SweepReport,
-  unreadable: process::UnreadableProcesses,
+  unreadable: UnreadableProcesses,
 }
 
 fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<ScanResult> {
   // First, so a standing class that fails its guards stops the whole run before any worktree is looked at.
-  let inputs = standing::Inputs {
+  let inputs = Inputs {
     now,
     uid: standing::current_uid(),
     home: roots.charliebot_home.clone(),
@@ -396,7 +400,7 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<Sc
   };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
   let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
-  let mut unreadable = process::UnreadableProcesses::new();
+  let mut unreadable = UnreadableProcesses::new();
   if selection.expired {
     report.stopped = Some(deadline.stop_reason());
     return Ok(ScanResult { report, unreadable });
@@ -418,7 +422,7 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
   let groups = load_run_groups(&roots.sessions_root)?;
   let (mut rows, expired) = worktree_rows(&roots.sessions_root, &groups, &worktree_root, now, deadline)?;
   if expired {
-    return Ok(WorktreeScan { rows, unreadable: process::UnreadableProcesses::new(), expired: true });
+    return Ok(WorktreeScan { rows, unreadable: UnreadableProcesses::new(), expired: true });
   }
   for row in &mut rows {
     if row.action != SweepAction::Skip && row.path == worktree_root {
@@ -457,7 +461,7 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
   let mut ledger = Ledger::default();
   let eligible_rows = rows.iter_mut().filter(|row| row.action != SweepAction::Skip);
   for row in eligible_rows {
-    let scan = standing::TreeScan::of(&row.path)?;
+    let scan = TreeScan::of(&row.path)?;
     row.listed_bytes = scan.as_ref().map_or(0, |scan| scan.bytes);
     row.freed_bytes = scan.map_or(0, |scan| ledger.remove(&scan.tree));
   }
@@ -689,9 +693,9 @@ async fn apply_rows(
   remove_worktree: WorktreeRemovalFn,
   mut stopped: Option<String>,
   ledger: &mut Ledger,
-) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, process::UnreadableProcesses, Option<String>)> {
+) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, UnreadableProcesses, Option<String>)> {
   let mut outcomes = Vec::new();
-  let mut unreadable = process::UnreadableProcesses::new();
+  let mut unreadable = UnreadableProcesses::new();
   for index in 0..rows.len() {
     if rows[index].action == SweepAction::Skip {
       let reason = rows[index].reason.clone();
@@ -779,7 +783,7 @@ fn row_outcome(row: &SweepRow, result: PathResult) -> PathOutcome {
 }
 
 /// The outcomes of standing candidates a stopped run never removed.
-fn not_run_standing(selections: &[standing::ClassSelection]) -> Vec<PathOutcome> {
+fn not_run_standing(selections: &[ClassSelection]) -> Vec<PathOutcome> {
   selections
     .iter()
     .flat_map(|selection| {
@@ -808,8 +812,8 @@ async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_workt
   let owner_session_id = run.session_id.clone();
   let worktree_root = roots.worktree_root.clone();
   let branch_name = branch_name.to_string();
-  let handle = tokio::runtime::Handle::current();
-  let log_fields = serde_json::Map::from_iter([
+  let handle = Handle::current();
+  let log_fields = Map::from_iter([
     (event_types::RUN_ID.to_string(), Value::String(run_id.clone())),
     ("session".to_string(), Value::String(owner_session_id)),
   ]);

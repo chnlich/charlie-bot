@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -28,8 +29,11 @@ use charliebot_registry::host_row::READBACK_TIMEOUT_SEC;
 use regex::Regex;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest, ReadBuf};
+use tokio::process::Command;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
+use tokio::sync::watch::{Receiver, Sender};
+use tokio::task::JoinHandle;
 
 use crate::config::BrowserLoginConfig;
 use crate::host_auth;
@@ -159,13 +163,13 @@ struct AttemptCore {
   /// that replaces the attempt, or the server stop — signals it.
   child_pid: Option<u32>,
   /// The link watch of this start: the approval link, or the 502 body. Every click of this start awaits it.
-  link: watch::Sender<LinkState>,
+  link: Sender<LinkState>,
   approval_url_matcher: Regex,
   user_code_matcher: Option<Regex>,
 }
 
 impl AttemptCore {
-  fn new(login: &BrowserLoginConfig, link: watch::Sender<LinkState>, paths: AttemptPaths) -> Self {
+  fn new(login: &BrowserLoginConfig, link: Sender<LinkState>, paths: AttemptPaths) -> Self {
     AttemptCore {
       login: login.clone(),
       paths,
@@ -251,8 +255,8 @@ impl LiveAttempt {
 /// One entry of the live-attempt map: the record, a receiver of its link watch, and the driver that runs it.
 struct LiveEntry {
   core: Arc<Mutex<AttemptCore>>,
-  link: watch::Receiver<LinkState>,
-  driver: tokio::task::JoinHandle<()>,
+  link: Receiver<LinkState>,
+  driver: JoinHandle<()>,
 }
 
 /// The live attempt of each login name. A newer attempt is always the live one.
@@ -313,8 +317,8 @@ async fn start_login_with_paths(login: &BrowserLoginConfig, paths: AttemptPaths)
 /// What a click gets from the live-attempt map: a start in progress to join, or its own new attempt and the one it
 /// replaces.
 enum Slot {
-  Join(watch::Receiver<LinkState>),
-  Started { link: watch::Receiver<LinkState>, replaced: Option<Arc<Mutex<AttemptCore>>> },
+  Join(Receiver<LinkState>),
+  Started { link: Receiver<LinkState>, replaced: Option<Arc<Mutex<AttemptCore>>> },
 }
 
 /// The click's slot: the login's start in progress to join, or a new attempt registered in its slot. The check and the
@@ -336,7 +340,7 @@ fn claim_slot(login: &BrowserLoginConfig, paths: AttemptPaths) -> Result<Slot, S
 }
 
 /// The link watch's answer to a waiting click: the link, or the 502 body of a start that gave none.
-async fn await_link(link: &mut watch::Receiver<LinkState>) -> Result<String, StartFailed> {
+async fn await_link(link: &mut Receiver<LinkState>) -> Result<String, StartFailed> {
   loop {
     match link.borrow_and_update().clone() {
       LinkState::Link(url) => return Ok(url),
@@ -463,7 +467,7 @@ async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io:
 fn claim_link_probe(name: &str) -> io::Result<ProbeSlot> {
   let live = LIVE.lock().expect("the live-attempt map lock is never poisoned");
   if live.contains_key(name) {
-    return Err(io::Error::new(io::ErrorKind::WouldBlock, "a login attempt is in progress"));
+    return Err(io::Error::new(ErrorKind::WouldBlock, "a login attempt is in progress"));
   }
   link_probe::claim(name)
 }
@@ -765,7 +769,7 @@ async fn read_line(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReader) -> 
 /// A child running *argv* without a shell, in the server's environment, with stdout and stderr merged and the given stdin.
 fn spawn(argv: &[String], stdin: Stdio) -> io::Result<Child> {
   let (program, arguments) = argv.split_first().expect("the config requires a non-empty command");
-  let mut command = tokio::process::Command::new(program);
+  let mut command = Command::new(program);
   command.args(arguments);
   spawn_command(command, stdin)
 }
@@ -773,11 +777,11 @@ fn spawn(argv: &[String], stdin: Stdio) -> io::Result<Child> {
 /// A readback under the sandbox supervisor, which runs it as a subreaper with its execs and binds judged by the rules.
 fn spawn_readback(argv: &[String], rules: &RuleFacts) -> io::Result<Child> {
   let command = readback_sandbox::supervisor_command(rules, argv)?;
-  spawn_command(tokio::process::Command::from(command), Stdio::null())
+  spawn_command(Command::from(command), Stdio::null())
 }
 
 /// A spawned command in its own process group, with its output merged and the given stdin.
-fn spawn_command(mut command: tokio::process::Command, stdin: Stdio) -> io::Result<Child> {
+fn spawn_command(mut command: Command, stdin: Stdio) -> io::Result<Child> {
   // The child leads its own process group, so a readback's timeout can end every process it started.
   command.stdin(stdin).stdout(Stdio::piped()).process_group(0);
   // The child's own stderr writes into the same pipe as its stdout (`2>&1`).
@@ -995,7 +999,7 @@ fn spawn_pty(argv: &[String], echo: bool) -> io::Result<(Child, Arc<PtyMaster>)>
     disable_echo(slave.as_raw_fd())?;
   }
   let master = PtyMaster::new(master)?;
-  let mut command = tokio::process::Command::new(program);
+  let mut command = Command::new(program);
   command
     .args(arguments)
     .stdin(Stdio::from(slave.try_clone()?))

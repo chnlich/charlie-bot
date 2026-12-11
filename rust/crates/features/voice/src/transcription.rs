@@ -1,9 +1,12 @@
 use std::fmt;
+use std::fmt::{Display, Formatter};
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
 use charliebot_compat::ws_client::{self, Message, Options, Sender, WEBSOCKETS_16_DEFAULTS};
+use charliebot_compat::ws_client::{CloseFrame, Settings};
 use charliebot_core::credentials::{Credentials, REDACTED};
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::str_methods;
@@ -11,7 +14,9 @@ use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_registry::wiring::cancel_and_wait;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
+use serde::Serializer;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -28,8 +33,8 @@ pub(crate) enum TranscriptionError {
   Failure(String),
 }
 
-impl fmt::Display for TranscriptionError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for TranscriptionError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       TranscriptionError::Rejected(message) | TranscriptionError::Failure(message) => formatter.write_str(message),
     }
@@ -100,7 +105,7 @@ impl CredentialRef {
 }
 
 impl Serialize for CredentialRef {
-  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(&format_args!("{}.{}", self.section, self.field))
   }
 }
@@ -255,7 +260,7 @@ impl Backend {
     &self,
     audio: Arc<AudioQueue>,
     mut cancelled: watch::Receiver<bool>,
-    events: mpsc::UnboundedSender<TranscriptEvent>,
+    events: UnboundedSender<TranscriptEvent>,
     vocabulary: Vec<String>,
     languages: Vec<String>,
   ) -> Result<(), TranscriptionError> {
@@ -271,7 +276,7 @@ impl Backend {
           ping_interval: WEBSOCKETS_16_DEFAULTS.ping_interval,
           ping_timeout: WEBSOCKETS_16_DEFAULTS.ping_timeout,
         };
-        let settings = ws_client::Settings::from_env();
+        let settings = Settings::from_env();
         let connected = tokio::select! {
           result = ws_client::connect(&url, &options, &settings) => result,
           _ = wait_cancelled(&mut cancelled) => return Ok(()),
@@ -303,7 +308,7 @@ impl Backend {
           ping_interval: WEBSOCKETS_16_DEFAULTS.ping_interval,
           ping_timeout: WEBSOCKETS_16_DEFAULTS.ping_timeout,
         };
-        let settings = ws_client::Settings::from_env();
+        let settings = Settings::from_env();
         let connected = tokio::select! {
           result = ws_client::connect(&self.endpoint, &options, &settings) => result,
           _ = wait_cancelled(&mut cancelled) => return Ok(()),
@@ -339,7 +344,7 @@ struct EventLoopClock;
 
 impl Clock for EventLoopClock {
   fn monotonic(&self) -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
   }
 
@@ -353,7 +358,7 @@ async fn run_gemini(
   receiver: ws_client::Receiver,
   audio: Arc<AudioQueue>,
   cancelled: &mut watch::Receiver<bool>,
-  events: mpsc::UnboundedSender<TranscriptEvent>,
+  events: UnboundedSender<TranscriptEvent>,
   config: GeminiSessionConfig,
 ) -> Result<(), TranscriptionError> {
   let sender = Arc::new(sender);
@@ -366,7 +371,7 @@ async fn run_gemini_session<S: VoiceSocket + 'static>(
   socket: Arc<S>,
   audio: Arc<AudioQueue>,
   cancelled: &mut watch::Receiver<bool>,
-  events: mpsc::UnboundedSender<TranscriptEvent>,
+  events: UnboundedSender<TranscriptEvent>,
   config: GeminiSessionConfig,
 ) -> Result<(), TranscriptionError> {
   let setup_send = tokio::select! {
@@ -503,7 +508,7 @@ struct MuseSession {
   token: String,
   model: String,
   audio: Arc<AudioQueue>,
-  events: mpsc::UnboundedSender<TranscriptEvent>,
+  events: UnboundedSender<TranscriptEvent>,
   vocabulary: Vec<String>,
   languages: Vec<String>,
   clock: Arc<dyn Clock>,
@@ -655,7 +660,7 @@ async fn run_muse_session<S: VoiceSocket + 'static>(
 
 async fn muse_read_events<S: VoiceSocket + 'static>(
   socket: Arc<S>,
-  events: mpsc::UnboundedSender<Result<Value, TranscriptionError>>,
+  events: UnboundedSender<Result<Value, TranscriptionError>>,
 ) {
   while let Some(message) = socket.recv().await {
     match message {
@@ -772,7 +777,7 @@ fn receive_result(incoming: Option<Result<Message, ws_client::Error>>) -> Result
   }
 }
 
-fn close_error(frame: Option<&ws_client::CloseFrame>) -> Option<TranscriptionError> {
+fn close_error(frame: Option<&CloseFrame>) -> Option<TranscriptionError> {
   match frame {
     Some(frame) if matches!(frame.code, 1000 | 1001 | 1005) => None,
     Some(frame) => {
@@ -783,7 +788,7 @@ fn close_error(frame: Option<&ws_client::CloseFrame>) -> Option<TranscriptionErr
 }
 
 async fn emit(
-  events: &mpsc::UnboundedSender<TranscriptEvent>,
+  events: &UnboundedSender<TranscriptEvent>,
   kind: TranscriptKind,
   text: String,
   samples: Option<usize>,

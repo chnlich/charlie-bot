@@ -5,51 +5,40 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{FromRef, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::colleague_gate::guard_agent_work;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::guard_agent_work;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
-use charliebot_tasks::completion::PendingTriggerCancel;
 use serde_json::{Map, Value, json};
 
 use super::model::*;
 use super::wait_limits;
 
+/// The state of the trigger routes: the trigger manager, which names the feature context its handlers read.
+#[derive(Clone)]
+pub struct TriggerRouteState(pub Arc<TriggerManager>);
+
+impl FromRef<TriggerRouteState> for Arc<FeatureContext> {
+  fn from_ref(state: &TriggerRouteState) -> Self {
+    Arc::clone(state.0.features())
+  }
+}
+
 /// The delayed trigger routes under the internal API paths.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
+pub fn routes(manager: &Arc<TriggerManager>) -> Router {
   Router::new()
     .route(SCHEDULE_TRIGGER_PATH, post_only(schedule_trigger))
     .route(CANCEL_TRIGGER_PATH, post_only(cancel_trigger_route))
-    .with_state(Arc::clone(features))
-}
-
-/// The manager's pre-recovery step (`trigger_manager`). The manager enters startup state here, so each pre-recovery step
-/// registered after it reaches the manager. The thread-listener conversion cancels its old follow triggers through it,
-/// before `trigger_step` starts any pending trigger. Building the manager starts no trigger.
-pub fn manager_step(features: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features))))?;
-    Ok(())
-  })
-}
-
-/// The post-recovery trigger step: the durable pending triggers start here. The manager from `manager_step` also enters
-/// startup state as the pending-trigger owner that a worker's cancel reaches.
-pub fn trigger_step(features: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    let manager: Arc<TriggerManager> = (*features.startup.require::<Arc<TriggerManager>>()?).clone();
-    let pending_cancel: Arc<dyn PendingTriggerCancel> = manager.clone();
-    features.startup.insert(pending_cancel)?;
-    manager.recover_pending().await
-  })
+    .with_state(TriggerRouteState(Arc::clone(manager)))
 }
 
 /// A trigger failure as the store error a task close answers with, carrying the whole cause chain.
@@ -58,9 +47,10 @@ pub(super) fn trigger_store_error(error: anyhow::Error) -> StoreError {
 }
 
 pub(super) async fn schedule_trigger(
-  State(features): State<Arc<FeatureContext>>,
+  State(state): State<TriggerRouteState>,
   request: axum::http::Request<Body>,
 ) -> Response {
+  let features = Arc::clone(state.0.features());
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -108,10 +98,7 @@ pub(super) async fn schedule_trigger(
     }
   }
 
-  let manager = match features.startup.require::<Arc<TriggerManager>>() {
-    Ok(manager) => manager,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let manager = Arc::clone(&state.0);
   let mut watch_probe = Map::new();
   let trigger = match manager
     .create_trigger(
@@ -158,10 +145,11 @@ pub(super) async fn schedule_trigger(
 /// session. An agent cancels only the triggers of the session its run token names, and another session's trigger
 /// answers 403. A trigger that is no longer pending answers 409 with its status, and an unknown trigger answers 404.
 pub(super) async fn cancel_trigger_route(
-  State(features): State<Arc<FeatureContext>>,
+  State(state): State<TriggerRouteState>,
   AxumPath((session_id, trigger_id)): AxumPath<(String, String)>,
   headers: HeaderMap,
 ) -> Response {
+  let features = Arc::clone(state.0.features());
   let caller = match caller::resolve_caller(&headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
@@ -174,10 +162,7 @@ pub(super) async fn cancel_trigger_route(
       &json!({ "detail": "an agent may only cancel its own session's triggers" }),
     );
   }
-  let manager = match features.startup.require::<Arc<TriggerManager>>() {
-    Ok(manager) => manager,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let manager = Arc::clone(&state.0);
   match manager.cancel_trigger(&session_id, &trigger_id).await {
     Ok(true) => responses::json(StatusCode::OK, &json!({ "ok": true })),
     Ok(false) => match manager.load_trigger(&session_id, &trigger_id).await {

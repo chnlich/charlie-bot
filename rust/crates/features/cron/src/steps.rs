@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::model_pool::FIRST_ASSIGNMENT_REASON;
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector, SwitchMode, log_switch};
+use charliebot_agents::slot_selector::{SelectionContext, SwitchMode, log_switch};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::context::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunFacts, RunOutcomeKind, RunRecord};
 
@@ -37,13 +37,13 @@ pub(crate) fn step_backend_id(step_backend: Option<&str>, session_backend: &str)
 /// steps leaf names no improve host, so its launch is unkeyed and so is its selection. A pool's choice logs its skipped
 /// members, as every pool member's first assignment does.
 pub(crate) fn select_step_member(
-  features: &FeatureContext,
+  pool: &BackendPool,
   cfg: &CharlieBotConfig,
   backend: &str,
   exclude: &[String],
   keyed: bool,
 ) -> anyhow::Result<StepMember> {
-  let selector = SlotSelector::from_features(features, cfg)?;
+  let selector = pool.selector(cfg);
   let now = UtcDateTime::now();
   let selection = selector.select(backend, &SelectionContext::new(now).excluding(exclude).with_keyed(keyed))?;
   match selection.choice {
@@ -152,9 +152,11 @@ pub(crate) fn steps_chain_awaits_next_step(
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use super::*;
   use crate::test_support::feature_context;
-  use charliebot_agents::backend_pool;
+
   use charliebot_agents::quota_ledger::CooldownReason;
 
   #[test]
@@ -166,18 +168,19 @@ mod tests {
 
   #[test]
   fn a_model_and_its_singleton_pool_share_step_selection_and_cooling() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
-    let model = select_step_member(&features, &cfg, "synthetic", &[], false).unwrap();
-    let pool = select_step_member(&features, &cfg, "pool", &[], false).unwrap();
+    let model = select_step_member(&tasks.pool, &cfg, "synthetic", &[], false).unwrap();
+    let pool = select_step_member(&tasks.pool, &cfg, "pool", &[], false).unwrap();
     let selected_id = |member| match member {
       StepMember::Selected(option) => option.id,
       StepMember::Exhausted(message) => panic!("expected a selectable member, got {message}"),
     };
     assert_eq!(selected_id(model), selected_id(pool));
 
-    backend_pool::backend_pool(&features)
-      .unwrap()
+    tasks
+      .pool
       .record_member_failure(
         &cfg,
         "synthetic",
@@ -186,8 +189,8 @@ mod tests {
         None,
       )
       .unwrap();
-    let model = select_step_member(&features, &cfg, "synthetic", &[], false).unwrap();
-    let pool = select_step_member(&features, &cfg, "pool", &[], false).unwrap();
+    let model = select_step_member(&tasks.pool, &cfg, "synthetic", &[], false).unwrap();
+    let pool = select_step_member(&tasks.pool, &cfg, "pool", &[], false).unwrap();
     let exhaustion = |member| match member {
       StepMember::Exhausted(message) => message,
       StepMember::Selected(option) => panic!("expected an exhausted selection, got {}", option.id),

@@ -2,7 +2,7 @@
 
 use charliebot_core::backend_types;
 use charliebot_core::config::{OptionField, OptionFieldDefault};
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
 use serde_yaml::Mapping;
 
 use crate::shared::options::flag;

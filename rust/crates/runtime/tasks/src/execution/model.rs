@@ -4,8 +4,8 @@ use super::launch_types::LaunchSettlement;
 
 use crate::dispatch::Dispatcher;
 use crate::master_queue::MasterQueue;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::QuotaFailure;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::run_records::RunRecord;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
@@ -13,6 +13,9 @@ use std::error::Error;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use crate::completion::TaskCompletion;
+use charliebot_agents::backend_pool::BackendPool;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -93,6 +96,10 @@ pub fn closed_task_stop_request_id(run_id: &str) -> String {
 #[derive(Clone)]
 pub struct TaskExecutionAdapter {
   pub(crate) features: Arc<FeatureContext>,
+  /// The process-wide backend pool that picks each unpinned run's member.
+  pub(crate) pool: Arc<BackendPool>,
+  /// The completion owner that closes, cancels and reopens the tasks the adapter runs.
+  pub(crate) completion: Arc<TaskCompletion>,
   pub(crate) queue: Arc<MasterQueue>,
   pub(crate) dispatch: Arc<Dispatcher>,
   pub(crate) launches: Arc<Mutex<LaunchState>>,

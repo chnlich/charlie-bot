@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use charliebot_core::paths::{self, DEFAULT_PATH};
 use charliebot_core::proxy_env::{HTTP_PROXY, HTTPS_PROXY, NO_PROXY};
-use charliebot_registry::backend::{Env, FinalStdoutOutcome, Translate};
+use charliebot_services::backend::{Env, FinalStdoutOutcome, Translate};
 use serde_json::{Map, Value};
 
 use crate::one_shot::frame_system_prompt;

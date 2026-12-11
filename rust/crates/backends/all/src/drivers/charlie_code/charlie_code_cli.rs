@@ -9,7 +9,7 @@ use anyhow::{Context, bail};
 use charliebot_core::paths;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
 use charliebot_core::text_repr::float_repr;
-use charliebot_registry::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind};
+use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind};
 use serde_json::Value;
 
 use super::flags;
@@ -220,7 +220,7 @@ fn is_image_ref(reference: &Value) -> anyhow::Result<bool> {
 mod tests {
   use std::os::unix::fs::symlink;
 
-  use charliebot_registry::backend::AgentBackend;
+  use charliebot_services::backend::AgentBackend;
   use serde_json::json;
 
   use super::*;

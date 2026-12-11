@@ -5,7 +5,7 @@
 //!
 //! Sections: the argv/env/stdin/instructions matrix, built through each type's factory (14 cases). The translator
 //! streams of gemini and charlie-code come next (2). The antigravity backend is not in this golden: its turn runs
-//! `agy acp` over ACP (`charliebot-acp`), which the recorded `agy --print` reference predates.
+//! `agy acp` over ACP (`charliebot_agents::acp`), which the recorded `agy --print` reference predates.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -19,9 +19,9 @@ use charliebot_backends::drivers::gemini::factory::GeminiFactory;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
-use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSource};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
+use charliebot_services::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSource};
 use serde_json::{Value, json};
 use serde_yaml::Mapping;
 
@@ -168,17 +168,17 @@ fn request(fx: &Fixture) -> Value {
   })
 }
 
-fn register_anthropic_compatible(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_anthropic_compatible(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   anthropic_compatible::register(registry)
 }
 
-fn register_claude_usage_source(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_claude_usage_source(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &[],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })
@@ -492,8 +492,8 @@ fn anthropic_compatible_options_require_a_positive_window_and_endpoint_root() {
       "backends:\n  options:\n    - id: anthropic\n      label: Anthropic compatible\n      type: cc-anthropic-compatible\n      model: synthetic-model\n      api_base: {api_base}\n      context_window: {window}\n"
     )
   };
-  let mut registry = Registry::new();
-  registry.register_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
   let home = root.path().join("home");
   fs::create_dir_all(&home).unwrap();
 
@@ -512,12 +512,12 @@ fn anthropic_compatible_options_require_a_positive_window_and_endpoint_root() {
 
 #[test]
 fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
-  use charliebot_registry::backend::{BackendTraits, ResumeStyle};
+  use charliebot_services::backend::{BackendTraits, ResumeStyle};
   use charliebot_store::run_records::RunKind;
 
-  let mut registry = Registry::new();
-  registry.register_package("test.claude_usage_source", register_claude_usage_source).unwrap();
-  registry.register_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.claude_usage_source", register_claude_usage_source).unwrap();
+  registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
 
   let registration = registry.backend_type_of("cc-anthropic-compatible").unwrap();
   assert_eq!(
@@ -550,8 +550,8 @@ fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
 
 #[test]
 fn anthropic_compatible_round_reports_a_reply_from_outside_the_pinned_family() {
-  let mut registry = Registry::new();
-  registry.register_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
   let lifecycle = registry.backend_type_of("cc-anthropic-compatible").unwrap().lifecycle.clone().unwrap();
   let option = option_of(&argv_case(
     "variant",

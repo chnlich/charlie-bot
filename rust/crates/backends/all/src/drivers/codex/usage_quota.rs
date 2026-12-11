@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use anyhow::{Context, bail};
 use charliebot_core::str_methods;
 use charliebot_core::timefmt::{self, utc_now_iso};
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
   PANEL_WINDOW_MINUTES, PANEL_WINDOWS, UNKNOWN_LIMIT_SHAPE_EVENT, as_utilization, mark_expired_windows, utc_isoformat,
 };

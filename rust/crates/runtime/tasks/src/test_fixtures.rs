@@ -3,32 +3,28 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
+use charliebot_agents::gh_wrapper::stub_environment;
 use charliebot_backends::drivers::claude_code::login_dirs;
-use charliebot_core::RepoRoot;
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::{RegisterFn, Registry, store_hooks};
+use charliebot_services::test_home::features_at;
+use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::run_records::{RunKind, RunRecord};
-use charliebot_store::{CreateTask, Store, TaskCaller};
-use charliebot_usage::SessionUsage;
+use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
+use crate::completion::TaskCompletion;
 use crate::master_queue::MasterQueue;
 use crate::master_state::{TaskRunBinding, WorkItem};
+use crate::task_runtime::TaskRuntime;
+use crate::test_support::task_runtime_over;
 
-/// Inserts `checkout` as the served repo, with an empty turn-end hook list at `hooks/turn_end.json`: every turn's
-/// checkpoint reads that list, so a fixture that runs a turn needs it.
-pub fn insert_checkout(startup: &StartupState, checkout: &Path) {
+/// Writes the empty turn-end hook list at `checkout/hooks/turn_end.json`: every turn's checkpoint reads that list, so
+/// a fixture that runs a turn over `checkout` needs it.
+pub fn write_checkout(checkout: &Path) {
   std::fs::create_dir_all(checkout.join("hooks")).expect("the hooks directory is created");
   std::fs::write(checkout.join("hooks/turn_end.json"), "[]").expect("the empty hook list is written");
-  startup
-    .insert(RepoRoot::new(Some(checkout.as_os_str().to_os_string())).expect("the checkout path is valid"))
-    .expect("the checkout inserts once");
 }
 
 /// The config.yaml of one cc-claude option `fable` on model `claude-fable-5-1`. With `account_dir`, the option draws
@@ -44,51 +40,37 @@ pub fn claude_config(account_dir: Option<&Path>) -> String {
   }
 }
 
-/// The feature context over `home`, whose config.yaml is `config_body`, with the cc-claude backend registered.
-pub fn claude_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
-  features_with_packages(
-    home,
-    config_body,
-    &[("backends.claude_code", charliebot_backends::drivers::claude_code::register)],
-  )
-}
-
-/// The feature context over `home`, whose config.yaml is `config_body`, with each of `packages` registered in order.
-pub fn features_with_packages(
+/// The feature context over `home`, whose config.yaml is `config_body` and whose checkout is `checkout`, with the
+/// packages that `register` adds to the hooks. The agent base environment is the stub gh environment.
+pub fn features_with(
   home: &Path,
+  checkout: &Path,
   config_body: &str,
-  packages: &[(&'static str, RegisterFn)],
+  register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
 ) -> Arc<FeatureContext> {
   std::fs::create_dir_all(home).unwrap();
   std::fs::write(home.join("config.yaml"), config_body).unwrap();
-  let mut registry = Registry::new();
-  for (package, register) in packages {
-    registry.register_package(package, *register).unwrap();
-  }
-  let registry = Arc::new(registry);
-  let config = registry.load_config(home).unwrap();
-  let store_config = config.clone();
-  let reload_config = config.clone();
-  let config = Arc::new(HotReload::new(
-    config.config_file(),
-    "claude_fixture_config_reload_failed",
-    Box::new(move || Ok(reload_config.clone())),
-  ));
-  let store = Arc::new(
-    Store::new(store_config, registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry))).unwrap(),
-  );
-  let credential_home = home.to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.join("credentials.yaml"),
-    "claude_fixture_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  startup.insert(SessionUsage::new(Arc::clone(&config), Arc::clone(&store), Arc::clone(&registry))).unwrap();
-  startup
-    .insert(AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(home, "/usr/bin") })
-    .unwrap();
-  Arc::new(FeatureContext { config, credentials, store, registry, startup })
+  let mut hooks = RuntimeHooks::new();
+  register(&mut hooks).expect("the fixture packages register");
+  features_at(home, checkout, stub_environment(home, "/usr/bin"), Arc::new(hooks))
+}
+
+/// The task objects over `home` with the cc-claude backend registered and its lifecycle bound to the task pool, as the
+/// server's wiring binds it.
+pub fn claude_tasks(home: &Path, config_body: &str) -> Arc<TaskRuntime> {
+  let claude = Late::default();
+  let features = features_with(home, home, config_body, |hooks| {
+    claude.set(charliebot_backends::drivers::claude_code::register(hooks)?);
+    Ok(())
+  });
+  let tasks = task_runtime_over(features);
+  claude.get().bind_pool(Arc::clone(&tasks.pool)).expect("the Claude pool binds once");
+  tasks
+}
+
+/// The feature context over `home` (whose checkout is `home`), with the cc-claude backend registered.
+pub fn claude_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
+  features_with(home, home, config_body, |hooks| charliebot_backends::drivers::claude_code::register(hooks).map(|_| ()))
 }
 
 /// A manager session on `backend` in the store, holding `account` and the Claude session `cc_session_id`.
@@ -214,7 +196,11 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
 /// A queued work item of `session_meta`: the turn a session holds while it waits for its consumer.
 pub fn work_item(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, session_meta: SessionMetadata) -> WorkItem {
   let session_id = session_meta.id.clone();
-  let callbacks = queue.session_callbacks(Arc::clone(features), Arc::new(|_| Ok((false, String::new()))));
+  let callbacks = queue.session_callbacks(
+    Arc::clone(features),
+    TaskCompletion::with_dispatcher(Arc::clone(features)).0,
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   let (_cancel_sender, cancel) = watch::channel(false);
   WorkItem {
     cfg: features.config.get().unwrap(),

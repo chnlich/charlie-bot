@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use charliebot_registry::turn::{EventRenderer, TurnContribution};
+use charliebot_services::turn::{EventRenderer, TurnContribution};
 
 use super::event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED;
 

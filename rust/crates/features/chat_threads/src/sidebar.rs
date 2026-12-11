@@ -1,7 +1,7 @@
 //! The chat_threads package's sidebar contribution: a top-level chat thread session roots the Threads overlay.
 
-use charliebot_registry::sidebar::SidebarContribution;
-use charliebot_registry::thread_origin::is_thread_session;
+use charliebot_services::sidebar::SidebarContribution;
+use charliebot_services::thread_origin::is_thread_session;
 use charliebot_store::metadata::SessionMetadata;
 
 /// The sidebar view that a top-level thread session roots. A thread session with a task parent is not a root: it

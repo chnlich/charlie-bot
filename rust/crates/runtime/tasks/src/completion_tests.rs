@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::{CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -47,7 +48,7 @@ fn run_record(session_id: &str, run_id: String) -> RunRecord {
   }
 }
 
-async fn add_runs(features: &charliebot_registry::context::FeatureContext, meta: &SessionMetadata, count: usize) {
+async fn add_runs(features: &charliebot_services::hooks::FeatureContext, meta: &SessionMetadata, count: usize) {
   let guard = features.store.control_lock().await;
   for index in 0..count {
     let run = run_record(&meta.id, format!("{}-synthetic-run-{index:03}", meta.id));
@@ -60,8 +61,12 @@ async fn add_runs(features: &charliebot_registry::context::FeatureContext, meta:
 #[tokio::test]
 async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let node = test_fixtures::manager_session(&features, "replay-node", "fable", None, "claude-replay").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let node = test_fixtures::manager_session(features, "replay-node", "fable", None, "claude-replay").await;
   let closed = |id: &str, request_id: &str| json!({"id": id, "type": "task_closed", "request_id": request_id});
   let requested =
     |id: &str, request_id: &str| json!({"id": id, "type": "task_close_requested", "request_id": request_id});
@@ -77,7 +82,7 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
   ] {
     features.store.append_chat_event(&node.id, event).await.unwrap();
   }
-  let completion = TaskCompletion::new(std::sync::Arc::clone(&features));
+  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
   let request_ids = ["before-clone", "behind-a-repeated-id", "pending", "closed", "without-id", "absent"];
   let scanned: Vec<_> = request_ids
     .iter()
@@ -100,8 +105,12 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
 #[tokio::test]
 async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let parent = test_fixtures::manager_session(&features, "delivery-parent", "fable", None, "claude-parent").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let parent = test_fixtures::manager_session(features, "delivery-parent", "fable", None, "claude-parent").await;
   let child = features
     .store
     .create_task(
@@ -120,8 +129,8 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
     )
     .await
     .unwrap();
-  add_runs(&features, &parent, 10).await;
-  add_runs(&features, &child, 5).await;
+  add_runs(features, &parent, 10).await;
+  add_runs(features, &child, 5).await;
   for index in 0..4 {
     features
       .store
@@ -145,7 +154,7 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
   features.store.evict_recovery_history(&child.id);
   let before: HistoryWork = features.store.history_work();
 
-  let outcomes = TaskCompletion::new(std::sync::Arc::clone(&features)).delivery_run_outcomes(&parent).unwrap();
+  let outcomes = TaskCompletion::new(std::sync::Arc::clone(features)).delivery_run_outcomes(&parent).unwrap();
 
   let after = features.store.history_work();
   assert_eq!(outcomes.0.len(), 15);
@@ -161,8 +170,12 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
 #[tokio::test]
 async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let parent = test_fixtures::manager_session(&features, "restore-parent", "fable", None, "claude-parent").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let parent = test_fixtures::manager_session(features, "restore-parent", "fable", None, "claude-parent").await;
   let child = features
     .store
     .create_task(
@@ -195,7 +208,7 @@ async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies(
   }
   let before: HistoryWork = features.store.history_work();
 
-  let completion = TaskCompletion::new(std::sync::Arc::clone(&features));
+  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
   let guard = features.store.control_lock().await;
   let (restored, _announcements) =
     completion.restore_chain_locked(&guard, &child.id, "restore-count", "synthetic restore").await.unwrap();
@@ -211,8 +224,12 @@ async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies(
 #[tokio::test]
 async fn completion_blockers_check_stop_during_tree_index_build() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let root = test_fixtures::manager_session(&features, "stop-root", "fable", None, "claude-parent").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let root = test_fixtures::manager_session(features, "stop-root", "fable", None, "claude-parent").await;
   let child = features
     .store
     .create_task(
@@ -251,7 +268,7 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
     .unwrap();
   features.store.invalidate_tree_index();
   let builds_before = features.store.task_tree_index_build_count();
-  let completion = TaskCompletion::new(std::sync::Arc::clone(&features));
+  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
   let mut checks = 0;
 
   let blockers = completion
@@ -268,7 +285,7 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
 
 /// A live manager turn of `session_id`: a registered run record with the test process as its launched child.
 async fn live_manager_turn(
-  features: &charliebot_registry::context::FeatureContext,
+  features: &charliebot_services::hooks::FeatureContext,
   session_id: &str,
   run_id: &str,
 ) -> RunRecord {
@@ -282,11 +299,7 @@ async fn live_manager_turn(
   features.store.read_run_sync(session_id, run_id).unwrap().unwrap()
 }
 
-async fn append_pending_input(
-  features: &charliebot_registry::context::FeatureContext,
-  session_id: &str,
-  input_id: &str,
-) {
+async fn append_pending_input(features: &charliebot_services::hooks::FeatureContext, session_id: &str, input_id: &str) {
   features
     .store
     .append_chat_event(session_id, json!({"id": input_id, "type": "user", "content": "synthetic mid-turn input"}))
@@ -296,7 +309,7 @@ async fn append_pending_input(
 
 /// The persisted `input_delivered` event that mid-turn delivery records for one input the live Run took.
 async fn write_delivered_echo(
-  features: &charliebot_registry::context::FeatureContext,
+  features: &charliebot_services::hooks::FeatureContext,
   session_id: &str,
   run_id: &str,
   input_id: &str,
@@ -315,25 +328,6 @@ async fn write_delivered_echo(
     .unwrap();
 }
 
-/// The completion owner with its dispatcher in the fixture's startup state, as the server holds both.
-fn dispatching_completion(
-  features: &std::sync::Arc<charliebot_registry::context::FeatureContext>,
-) -> std::sync::Arc<TaskCompletion> {
-  let completion = std::sync::Arc::new(TaskCompletion::new(std::sync::Arc::clone(features)));
-  let sequence: std::sync::Arc<dyn super::SequenceCompletion> = completion.clone();
-  let run_completion: std::sync::Arc<dyn super::RunFinishedCompletion> = completion.clone();
-  features
-    .startup
-    .insert(crate::dispatch::Dispatcher::new(
-      std::sync::Arc::clone(&features.store),
-      std::sync::Arc::clone(features),
-      sequence,
-      run_completion,
-    ))
-    .unwrap();
-  completion
-}
-
 fn self_archive_evidence(run_id: &str) -> super::CompletionEvidence {
   super::CompletionEvidence {
     summary: "synthetic self-archive".to_string(),
@@ -348,13 +342,17 @@ fn self_archive_evidence(run_id: &str) -> super::CompletionEvidence {
 #[ignore = "integration"]
 async fn self_archive_excludes_the_midturn_input_the_live_run_delivered() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let meta = test_fixtures::manager_session(&features, "self-archive-live", "fable", None, "claude-self-archive").await;
-  let run = live_manager_turn(&features, &meta.id, "self-archive-run").await;
-  append_pending_input(&features, &meta.id, "in-midturn").await;
-  write_delivered_echo(&features, &meta.id, &run.id, "in-midturn").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let meta = test_fixtures::manager_session(features, "self-archive-live", "fable", None, "claude-self-archive").await;
+  let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
+  append_pending_input(features, &meta.id, "in-midturn").await;
+  write_delivered_echo(features, &meta.id, &run.id, "in-midturn").await;
 
-  let completion = dispatching_completion(&features);
+  let completion = Arc::clone(&tasks.completion);
   let (status, answer) =
     completion.archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id).await.unwrap();
   assert_eq!(status, 202, "the delivered mid-turn input does not block the self-archive");
@@ -377,14 +375,18 @@ async fn self_archive_excludes_the_midturn_input_the_live_run_delivered() {
 #[ignore = "integration"]
 async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
   let meta =
-    test_fixtures::manager_session(&features, "self-archive-failed", "fable", None, "claude-self-archive").await;
-  let run = live_manager_turn(&features, &meta.id, "self-archive-run").await;
-  append_pending_input(&features, &meta.id, "in-midturn").await;
-  write_delivered_echo(&features, &meta.id, &run.id, "in-midturn").await;
+    test_fixtures::manager_session(features, "self-archive-failed", "fable", None, "claude-self-archive").await;
+  let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
+  append_pending_input(features, &meta.id, "in-midturn").await;
+  write_delivered_echo(features, &meta.id, &run.id, "in-midturn").await;
 
-  let completion = dispatching_completion(&features);
+  let completion = Arc::clone(&tasks.completion);
   let (status, _) =
     completion.archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id).await.unwrap();
   assert_eq!(status, 202);
@@ -398,8 +400,8 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
   drop(guard);
   completion.recheck_close_requests(&meta.id, &run.id).await.unwrap();
   assert_eq!(features.store.task_state(&meta.id).unwrap(), "open");
-  let pending = crate::dispatch::dispatcher(&features)
-    .unwrap()
+  let pending = tasks
+    .dispatch
     .pending_inputs(&meta.id)
     .unwrap()
     .iter()
@@ -412,15 +414,19 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
 #[ignore = "integration"]
 async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
   let meta =
-    test_fixtures::manager_session(&features, "self-archive-queued", "fable", None, "claude-self-archive").await;
-  let run = live_manager_turn(&features, &meta.id, "self-archive-run").await;
-  append_pending_input(&features, &meta.id, "in-midturn").await;
-  append_pending_input(&features, &meta.id, "in-queued").await;
-  write_delivered_echo(&features, &meta.id, &run.id, "in-midturn").await;
+    test_fixtures::manager_session(features, "self-archive-queued", "fable", None, "claude-self-archive").await;
+  let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
+  append_pending_input(features, &meta.id, "in-midturn").await;
+  append_pending_input(features, &meta.id, "in-queued").await;
+  write_delivered_echo(features, &meta.id, &run.id, "in-midturn").await;
 
-  let completion = dispatching_completion(&features);
+  let completion = Arc::clone(&tasks.completion);
   let error = completion
     .archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id)
     .await

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, PoolBilling};
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
   PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
 };
@@ -185,7 +185,7 @@ fn parse_usage(data: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<Stri
 mod tests {
   use serde_json::json;
 
-  use charliebot_registry::usage::QuotaAccount;
+  use charliebot_services::usage::QuotaAccount;
 
   use super::*;
   use crate::shared::quota::PanelAccount;

@@ -265,13 +265,10 @@ mod tests {
 
   use axum::body::Body;
   use axum::http::{Request, StatusCode};
-  use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry, StartupState};
-  use charliebot_store::Store;
+
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::test_home;
+
   use chrono::NaiveDate;
   use http_body_util::BodyExt;
   use tower::ServiceExt;
@@ -293,30 +290,10 @@ mod tests {
 
   /// The recording rows that the voice feature's own list route answers for a home at `home`.
   async fn listed_rows(home: &Path) -> Vec<Value> {
-    let mut registry = Registry::new();
-    registry.register_package("features.voice", charliebot_voice::register).unwrap();
-    let registry = Arc::new(registry);
-    let cfg = registry.load_config(home).unwrap();
-    let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.to_path_buf();
-    let credentials_home = home.to_path_buf();
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(HotReload::new(
-        home.join(CONFIG_FILENAME),
-        CONFIG_RELOAD_FAILED_EVENT,
-        Box::new(move || config_registry.load_config(&config_home)),
-      )),
-      credentials: Arc::new(HotReload::new(
-        home.join(CREDENTIALS_FILENAME),
-        CREDENTIALS_RELOAD_FAILED_EVENT,
-        Box::new(move || load_credentials(&credentials_home)),
-      )),
-      store: Arc::new(store),
-      registry: Arc::clone(&registry),
-      startup: Arc::new(StartupState::default()),
-    });
-    let route = registry.routers().iter().find(|route| route.claims("/api/voice/recordings")).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.voice", charliebot_voice::register).unwrap();
+    let features = test_home::features_over(home, Arc::new(registry));
+    let route = features.hooks.routers().iter().find(|route| route.claims("/api/voice/recordings")).unwrap();
     let router = (route.build)(&features);
     let request = Request::get("/api/voice/recordings?limit=50").body(Body::empty()).unwrap();
     let response = router.oneshot(request).await.unwrap();

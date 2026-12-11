@@ -1,6 +1,6 @@
 //! The Claude Code side of live user-message delivery for manager turns.
 //!
-//! The runtime owns the delivery state (`charliebot_registry::midturn_delivery`): the serialized stdin writes, the
+//! The runtime owns the delivery state (`charliebot_services::midturn_delivery`): the serialized stdin writes, the
 //! input log and the turn end. This module holds Claude's wire format as that state's codec, `ClaudeMidturnCodec`.
 //! Each input is one stream-json user line. The CLI echoes every line it accepts as a replayed user line, and that echo is the
 //! delivery signal. The first line of each relayed process carries a uuid the transcript it resumes does not hold.
@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
-use charliebot_registry::backend::{LaunchContext, LaunchKind};
-use charliebot_registry::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed, bound_processes};
+use charliebot_services::backend::{LaunchContext, LaunchKind};
+use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed, bound_processes};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::{RAW_LOG_NAME, RunKind};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
@@ -232,12 +232,12 @@ pub fn launch_kwargs(
   run_kind: RunKind,
   run_id: Option<&str>,
 ) -> anyhow::Result<Map<String, Value>> {
-  let Some(run_id) = charliebot_registry::midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)? else {
+  let Some(run_id) = charliebot_services::midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)? else {
     return Ok(Map::new());
   };
   Ok(Map::from_iter([
-    (charliebot_registry::midturn_delivery::BACKEND_KWARG.to_string(), Value::Bool(true)),
-    (charliebot_registry::midturn_delivery::RUN_ID_KWARG.to_string(), Value::String(run_id)),
+    (charliebot_services::midturn_delivery::BACKEND_KWARG.to_string(), Value::Bool(true)),
+    (charliebot_services::midturn_delivery::RUN_ID_KWARG.to_string(), Value::String(run_id)),
   ]))
 }
 
@@ -255,16 +255,16 @@ mod tests {
   use std::sync::{Arc, Mutex};
   use std::time::Duration;
 
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::{AgentBackend, Env, LaunchArgs};
-  use charliebot_registry::midturn_delivery::{DeliveryState, bind_process, offer, release_run};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::{AgentBackend, Env, LaunchArgs};
+  use charliebot_services::midturn_delivery::{DeliveryState, bind_process, offer, release_run};
   use serde_json::{Value, json};
 
   use super::{ClaudeMidturnCodec, initial_line_uuid};
 
-  use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::runner::{AgentRunner, RunRequest};
   use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+  use charliebot_services::child_env::AgentBaseEnvironment;
 
   /// The PATH of a run whose `claude` is the stub at `stub`: the stub's directory, then the system directories.
   fn stub_path(stub: &std::path::Path) -> String {
@@ -356,7 +356,7 @@ mod tests {
       root.path().join("cwd"),
       AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)) },
       SessionCgroupConfig::disabled(),
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
     );
     request.post_result_timeout = Duration::from_millis(100);
     request.cleanup_timeout = Duration::from_secs(2);
@@ -443,7 +443,7 @@ mod tests {
       root.join("cwd"),
       AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root, &stub_path(stub)) },
       SessionCgroupConfig::disabled(),
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
     );
     request.cleanup_timeout = Duration::from_secs(2);
     request.environment_overlay = overlay;

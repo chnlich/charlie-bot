@@ -19,10 +19,9 @@ use charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::Registry;
-use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
-use charliebot_registry::backend::IMPROVE_TOKEN_MIN_SECONDS;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
+use charliebot_services::backend::IMPROVE_TOKEN_MIN_SECONDS;
 use serde_json::{Value, json};
 
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
@@ -172,7 +171,7 @@ impl RotationPositions {
 /// ledger, the reservation table and the rotation positions.
 pub struct SlotSelector<'a> {
   cfg: &'a CharlieBotConfig,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
   positions: Arc<RotationPositions>,
@@ -204,23 +203,12 @@ impl<'a> SlotSelector<'a> {
   /// A selector over the given owners.
   pub fn new(
     cfg: &'a CharlieBotConfig,
-    registry: Arc<Registry>,
+    registry: Arc<RuntimeHooks>,
     ledger: Arc<QuotaLedger>,
     reservations: Arc<ReservationTable>,
     positions: Arc<RotationPositions>,
   ) -> Self {
     Self { cfg, registry, ledger, reservations, positions }
-  }
-
-  /// The selector over the owners a server process holds in its startup state.
-  pub fn from_features(features: &FeatureContext, cfg: &'a CharlieBotConfig) -> anyhow::Result<Self> {
-    Ok(Self {
-      cfg,
-      registry: Arc::clone(&features.registry),
-      ledger: features.startup.require::<QuotaLedger>()?,
-      reservations: features.startup.require::<ReservationTable>()?,
-      positions: features.startup.require::<RotationPositions>()?,
-    })
   }
 
   /// The quota ledger this selector reads and writes.

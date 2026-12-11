@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use charliebot_core::event_types::{RUN_ID, WEB_REPLY};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck};
 use charliebot_store::reply_order::{self, RunningReceiptHistory};

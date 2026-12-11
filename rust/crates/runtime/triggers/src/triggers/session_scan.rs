@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::parallel_walk;
-use charliebot_registry::context::StartupStop;
+use charliebot_services::StartupStop;
 use charliebot_store::layout;
 use charliebot_store::trigger_files::{self, TriggerStatus};
 

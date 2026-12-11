@@ -5,7 +5,7 @@ use std::time::Duration;
 use charliebot_core::config::{CharlieBotConfig, ConfigSection, SectionModel};
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{ControlGuard, Store, StoreError, StoreResult};
@@ -335,7 +335,7 @@ pub fn ttl_minutes(config: &CharlieBotConfig) -> u64 {
 }
 
 /// Register the slot, config section, and scanner service with the runtime tasks package.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.metadata_slot_with_validator(metadata_slot(), validate_slot_values)?;
   registry.config_section(section())?;
   Ok(())

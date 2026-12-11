@@ -12,10 +12,10 @@ use super::{backend_verdict, capture_charliebot, capture_runs, capture_usage, re
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger};
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   NativeCacheRead, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl, file_signature,
 };
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
@@ -182,13 +182,13 @@ fn stub_record(item: &Value, source: &str, account: &str) -> anyhow::Result<Usag
   })
 }
 
-fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "CLC",
     id_prefixes: &["charlie-code-", "clc-"],
     run_logs_only: true,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -197,8 +197,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "Devin",
     id_prefixes: &["devin-"],
     run_logs_only: true,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
     implementation: None,
   })?;
@@ -208,8 +208,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     id_prefixes: &["agy-"],
     run_logs_only: true,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
-    native_input: charliebot_registry::usage::NativeInput::Exclusive,
-    native_scope: charliebot_registry::usage::NativeScope::Conversation,
+    native_input: charliebot_services::usage::NativeInput::Exclusive,
+    native_scope: charliebot_services::usage::NativeScope::Conversation,
     implementation: None,
   })?;
   registry.attribute_backend_type("antigravity", "Antigravity")?;
@@ -217,8 +217,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "External",
     id_prefixes: &["external-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(External)),
   })?;
@@ -226,8 +226,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "Codex",
     id_prefixes: &["codex-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub { name: "Codex", dir: "codex", account: "codex-main", codex: true })),
   })?;
@@ -236,8 +236,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "Claude Code",
     id_prefixes: &["claude-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "Claude Code",
@@ -251,8 +251,8 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "opencode",
     id_prefixes: &["opencode-", "oc-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "opencode",
@@ -265,13 +265,13 @@ fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
   Ok(())
 }
 
-fn register_claude_source(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_claude_source(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &["claude-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "Claude Code",
@@ -300,12 +300,12 @@ const BASE_OPTIONS: &str = r#"backends:
       model: vendor/claude-model
 "#;
 
-fn fixture(home: &Path) -> (CharlieBotConfig, Registry) {
+fn fixture(home: &Path) -> (CharlieBotConfig, RuntimeHooks) {
   fixture_with(home, "")
 }
 
 /// The fixture config with `options` appended to its `backends.options` list, each in the file's own shape.
-fn fixture_with(home: &Path, options: &str) -> (CharlieBotConfig, Registry) {
+fn fixture_with(home: &Path, options: &str) -> (CharlieBotConfig, RuntimeHooks) {
   fs::create_dir_all(home).unwrap();
   fs::write(home.join("config.yaml"), format!("{BASE_OPTIONS}{options}")).unwrap();
   let schema = ConfigSchema {
@@ -318,12 +318,12 @@ fn fixture_with(home: &Path, options: &str) -> (CharlieBotConfig, Registry) {
   READS.with(|reads| reads.borrow_mut().clear());
   PROBE.with(|probe| *probe.borrow_mut() = None);
   PROBED.with(|probed| probed.borrow_mut().clear());
-  let mut registry = Registry::new();
-  registry.register_package("usage-fixture", register_sources).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("usage-fixture", register_sources).unwrap();
   (config, registry)
 }
 
-fn claude_fixture(home: &Path) -> (CharlieBotConfig, Registry) {
+fn claude_fixture(home: &Path) -> (CharlieBotConfig, RuntimeHooks) {
   fs::create_dir_all(home).unwrap();
   fs::write(
     home.join("config.yaml"),
@@ -336,8 +336,8 @@ fn claude_fixture(home: &Path) -> (CharlieBotConfig, Registry) {
   READS.with(|reads| reads.borrow_mut().clear());
   PROBE.with(|probe| *probe.borrow_mut() = None);
   PROBED.with(|probed| probed.borrow_mut().clear());
-  let mut registry = Registry::new();
-  registry.register_package("usage-claude-fixture", register_claude_source).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("usage-claude-fixture", register_claude_source).unwrap();
   (config, registry)
 }
 
@@ -465,7 +465,7 @@ fn claude_codex_corpus(home: &Path) {
   );
 }
 
-fn capture_round(ledger: &mut UsageLedger, config: &CharlieBotConfig, registry: &Registry) -> Vec<(String, usize)> {
+fn capture_round(ledger: &mut UsageLedger, config: &CharlieBotConfig, registry: &RuntimeHooks) -> Vec<(String, usize)> {
   capture_usage(ledger, HOST, &config.sessions_dir(), config, registry).unwrap()
 }
 
@@ -600,7 +600,7 @@ fn capture_without_a_registered_source_raises() {
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  let empty = Registry::new();
+  let empty = RuntimeHooks::new();
   let error = capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &empty).unwrap_err();
   assert_eq!(
     error.to_string(),
@@ -1455,8 +1455,8 @@ fn capture_runs_attributes_a_pool_sessions_runs_to_the_members_they_ran_on() {
   .unwrap();
   let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["charlie-code"] };
   let config = config::load_config(&home, &schema).unwrap();
-  let mut registry = Registry::new();
-  registry.register_package("usage-fixture", register_sources).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("usage-fixture", register_sources).unwrap();
   let result =
     b"{\"type\": \"result\", \"usage\": {\"input_tokens\": 100, \"cached_tokens\": 40, \"output_tokens\": 5}}\n";
   write_run(&home, "s1", "r1", "member-a", Some("openai/zai-org/GLM-5.3-Flash"), None, result);

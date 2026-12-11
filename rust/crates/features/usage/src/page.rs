@@ -14,10 +14,10 @@ use charliebot_compat::responses::Failure;
 use charliebot_compat::{responses, routing};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::{self, JsonStyle};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::Registry;
-use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
-use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
+use charliebot_services::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
+use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
 use http::request::Parts;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -71,8 +71,7 @@ async fn token_usage_viewer(State(features): State<Arc<FeatureContext>>, request
 fn view(features: &FeatureContext, request: &Parts) -> Result<Response, Failure> {
   let now = Timestamp::now();
   let this_week = Week::containing(now).map_err(exception)?;
-  let templating =
-    features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
   let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
   let config = features.config.get().map_err(|error| exception(anyhow::Error::new(error)))?;
@@ -162,8 +161,7 @@ fn read_in_ledger(
 /// The page from one ledger read, rendered through the shared template engine.
 #[cfg(test)]
 fn render(features: &FeatureContext, read: &LedgerRead, request: &Parts) -> Result<Response, Failure> {
-  let templating =
-    features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
   let html = render_html(features, read, request, &asset_version)?;
   Ok(templating.page_response(TEMPLATE, html, request))
@@ -176,12 +174,11 @@ fn render_html(
   request: &Parts,
   asset_version: &str,
 ) -> Result<String, Failure> {
-  let mut context = token_usage_context(read, &features.registry).map_err(exception)?;
+  let mut context = token_usage_context(read, &features.hooks).map_err(exception)?;
   if let Some(object) = context.as_object_mut() {
     object.insert(STATIC_ASSET_VERSION_KEY.to_string(), Value::String(asset_version.to_string()));
   }
-  let templating =
-    features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   templating
     .render_page_html(features, TEMPLATE, &context, request, &[])
     .map_err(|error| Failure::new(error.kind(), error.to_string()))
@@ -189,7 +186,7 @@ fn render_html(
 
 /// The registered sources in registration order, then the sources whose usage lives only in CharlieBot's run
 /// logs.
-pub(crate) fn cards(registry: &Registry) -> Vec<&UsageSource> {
+pub(crate) fn cards(registry: &RuntimeHooks) -> Vec<&UsageSource> {
   let (mut cards, run_logs_only): (Vec<&UsageSource>, Vec<&UsageSource>) =
     registry.usage_sources().partition(|source| !source.run_logs_only);
   cards.extend(run_logs_only);
@@ -198,7 +195,7 @@ pub(crate) fn cards(registry: &Registry) -> Vec<&UsageSource> {
 
 /// The template context of one ledger read. `payload` is the JSON the page's script reads its
 /// rows from, and the other keys are the figures and stamps the template prints.
-pub(crate) fn token_usage_context(read: &LedgerRead, registry: &Registry) -> anyhow::Result<Value> {
+pub(crate) fn token_usage_context(read: &LedgerRead, registry: &RuntimeHooks) -> anyhow::Result<Value> {
   let cards = cards(registry);
   ensure!(cards.len() <= SERIES_COUNT, "the usage page has {SERIES_COUNT} series colours for {} sources", cards.len());
   let tot = Totals::of(&read.rows)?;
@@ -321,7 +318,7 @@ fn change(current: Count, previous: Count) -> Value {
 /// its source's native start. An account attributes to the card that ran its call, so every token lands in one tile.
 fn per_source(
   read: &LedgerRead,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   cards: &[&UsageSource],
   tot: &Totals,
 ) -> anyhow::Result<Map<String, Value>> {

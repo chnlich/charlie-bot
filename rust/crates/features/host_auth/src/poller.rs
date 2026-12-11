@@ -8,10 +8,14 @@ use std::time::Duration;
 use anyhow::Context;
 use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_core::config::HOST_AUTH_SECTION_KEY;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::context::StartupStop;
-use charliebot_registry::service_names;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
+use charliebot_services::FeatureContext;
+use charliebot_services::Late;
+use charliebot_services::StartupStop;
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
+use charliebot_services::service_names;
+use charliebot_services::service_task::cancel_and_wait;
+use charliebot_tasks::dispatch::Dispatcher;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -27,9 +31,15 @@ use crate::timestamps;
 pub const POLL_WAKE_INTERVAL_SEC: u64 = 60;
 
 /// The service's one loop task. Starting creates it, and stopping cancels and drains it.
-#[derive(Default)]
 pub struct HostAuthPoller {
+  tasks: Late<TaskRuntime>,
   task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HostAuthPoller {
+  pub fn new(tasks: Late<TaskRuntime>) -> Self {
+    Self { tasks, task: Mutex::new(None) }
+  }
 }
 
 impl Service for HostAuthPoller {
@@ -43,10 +53,11 @@ impl Service for HostAuthPoller {
 
   fn start<'a>(&'a self, context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let stop = context.features.startup.stop();
+      let stop = context.features.services.startup_stop.clone();
       let features = Arc::clone(&context.features);
+      let dispatch = Arc::clone(&self.tasks.get().dispatch);
       *self.task.lock().expect("the poller task lock is never poisoned") =
-        Some(tokio::spawn(poll_loop(stop, features)));
+        Some(tokio::spawn(poll_loop(stop, features, dispatch)));
       tracing::info!("host_auth_poller_started");
       Ok(())
     })
@@ -68,13 +79,14 @@ impl Service for HostAuthPoller {
 }
 
 /// One round at once, then one per 60 s wake period. A failed tick is logged and the loop continues.
-async fn poll_loop(stop: StartupStop, features: Arc<FeatureContext>) {
-  if let Err(error) = crate::sudo_api::recover_interrupted(&features).await {
+async fn poll_loop(stop: StartupStop, features: Arc<FeatureContext>, dispatch: Arc<Dispatcher>) {
+  if let Err(error) = crate::sudo_api::recover_interrupted(&features, &dispatch).await {
     tracing::error!(error = format!("{error:#}"), "sudo_request_recovery_failed");
   }
   poll_loop_with(stop, move || {
     let features = Arc::clone(&features);
-    async move { poller_round(&features).await }
+    let dispatch = Arc::clone(&dispatch);
+    async move { poller_round(&features, &dispatch).await }
   })
   .await;
 }
@@ -128,8 +140,8 @@ async fn first_round_gate(stop: &StartupStop) -> bool {
 }
 
 /// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, then saves.
-pub async fn poller_round(features: &FeatureContext) -> anyhow::Result<()> {
-  crate::sudo_api::expire_due(features).await?;
+pub async fn poller_round(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
+  crate::sudo_api::expire_due(features, dispatch).await?;
   let (state_path, config_path) = host_auth::default_paths()?;
   poller_round_paths(features, &state_path, &config_path).await
 }
@@ -214,7 +226,7 @@ pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path
   let text = format!("<@{user}> SSH login approval needed: {hosts_text}.\nApprove on {public_url}{PAGE_PATH}");
 
   let host_aliases: Vec<String> = awaiting.iter().map(|(alias, _)| alias.clone()).collect();
-  let send_result = match features.registry.user_dm_sender() {
+  let send_result = match features.hooks.user_dm_sender() {
     Ok(user_dm) => user_dm(features, user, &text).await,
     Err(error) => Err(error),
   };
@@ -249,13 +261,7 @@ pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path
 mod tests {
   use std::path::PathBuf;
 
-  use charliebot_core::config::CharlieBotConfig;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{Registry, StartupState};
-  use charliebot_store::Store;
+  use charliebot_services::{Late, RuntimeHooks, test_home};
 
   use std::collections::HashMap;
   use std::sync::OnceLock;
@@ -330,34 +336,13 @@ mod tests {
       .expect("test state lock")
       .insert(dir.path().to_path_buf(), (Arc::clone(&sent_dms), Arc::clone(&dm_fail)));
 
-    let mut registry = Registry::new();
-    registry.register_package("features.host_auth", crate::register).expect("host_auth registers");
-    registry.register_package("features.slack", |reg| reg.user_dm(test_user_dm)).expect("features.slack registers");
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("features.host_auth", |hooks| crate::register(hooks, &Late::default()))
+      .expect("host_auth registers");
+    registry.install_package("features.slack", |reg| reg.user_dm(test_user_dm)).expect("features.slack registers");
 
-    let registry = Arc::new(registry);
-    let config_registry = Arc::clone(&registry);
-    let config_home = dir.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      dir.path().join("config.yaml"),
-      CONFIG_RELOAD_FAILED_EVENT,
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credentials_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join("credentials.yaml"),
-      CREDENTIALS_RELOAD_FAILED_EVENT,
-      Box::new(move || load_credentials(&credentials_home)),
-    ));
-    let cfg: CharlieBotConfig = registry.load_config(dir.path()).expect("the config loads");
-    let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("store opens");
-
-    let features = Arc::new(FeatureContext {
-      config,
-      credentials,
-      store: Arc::new(store),
-      registry,
-      startup: Arc::new(StartupState::default()),
-    });
+    let features = test_home::features_over(dir.path(), Arc::new(registry));
 
     TestEnv { _dir: dir, features, state_path, config_path, sent_dms, dm_fail }
   }

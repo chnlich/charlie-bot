@@ -1,21 +1,20 @@
 //! The composed host of the CLI processes that run a backend (`charliebot_agents::cli_host`): the packages the server
 //! registers. The config loads with every section a real `config.yaml` carries, and every backend type exists.
 //!
-//! The lists come from `charliebot_packages`, the composition root the server binary shares, so the two binaries
+//! The lists come from `charliebot_wiring`, the composition root the server binary shares, so the two binaries
 //! cannot drift.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_agents::agent_environment;
-use charliebot_agents::backend_pool::{BackendPool, insert_owners};
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::ssh_guard;
 use charliebot_core::home;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
-use charliebot_registry::StartupState;
 
 /// The `CliHostFactory` of this binary: every package registered in server order, the config loaded against that
 /// registry, and the agent environment the server's own builders produce. An agent spawned from an operator shell
@@ -32,19 +31,17 @@ pub fn compose() -> anyhow::Result<CliHost> {
 /// Compose the host from explicit paths. The agent base environment comes from [`agent_environment`], the same
 /// builder the server uses, and the token command from the loaded config, the same source the server reads.
 fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow::Result<CliHost> {
-  let registry = charliebot_packages::registry()?;
-  let cfg = registry.load_config(home)?;
+  let hooks = charliebot_wiring::hooks()?;
+  let cfg = hooks.load_config(home)?;
   let mut base_env = agent_environment::agent_base_environment(
     server_bin_dir,
     &gh_wrapper::dir_under(repo_root),
     &ssh_guard::dir_under(repo_root),
   )?;
   gh_wrapper::apply_token_command(&mut base_env.values, cfg.github.app_token_command.as_deref());
-  // The pool and its owners come from the same startup step the server runs, so the registry's lifecycles bind to it.
-  let registry = Arc::new(registry);
-  let startup = StartupState::default();
-  insert_owners(&startup, home, Arc::clone(&registry), herd_reservation_enabled()?)?;
-  Ok(CliHost { cfg, registry, repo_root: repo_root.to_path_buf(), base_env, pool: startup.require::<BackendPool>()? })
+  // The pool is the one the server builds over the same hooks and reservation switch.
+  let pool = build_pool(home, Arc::clone(&hooks), herd_reservation_enabled()?);
+  Ok(CliHost { cfg, registry: hooks, repo_root: repo_root.to_path_buf(), base_env, pool })
 }
 
 #[cfg(test)]

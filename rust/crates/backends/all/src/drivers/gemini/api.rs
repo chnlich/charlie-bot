@@ -1,12 +1,12 @@
-//! The public entry of the `gemini` package: its package label and the two registrations that `app/packages` and the
+//! The public entry of the `gemini` package: its package label and the two registrations that `app/wiring` and the
 //! tests call.
 
 use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_registry::backend::{BackendTraits, ResumeStyle};
-use charliebot_registry::option_model::no_fields;
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::option_model::no_fields;
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use serde_yaml::Mapping;
 
 use crate::drivers::gemini::factory::GeminiFactory;
@@ -21,12 +21,12 @@ fn option_model(fields: &Mapping) -> Result<(), String> {
 pub const PACKAGE: &str = "backends.gemini";
 
 /// The registration of the `gemini` type and the two legacy credential keys. It names no usage source.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_host(registry, registration_step(PACKAGE, CliHost::from_process())?)
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register_with_host(registry, registration_step(CliHost::from_process())?)
 }
 
 /// [`register`] over an explicit host.
-pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
+pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
   register_type(
     registry,
     TypeRegistration {

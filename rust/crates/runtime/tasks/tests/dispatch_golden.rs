@@ -159,12 +159,12 @@ async fn write_the_same_dispatch_facts() {
   harness.set_successor(&root.id, &successor.id).await;
   let mut successor_request = TriggerMasterRequest::new(&root.id, "wake successor");
   successor_request.input_id = Some("successor-input");
-  trigger_master(&harness.features, successor_request).await.unwrap();
+  trigger_master(&harness.features, &harness.dispatcher, successor_request).await.unwrap();
   let archived = harness.create_task("archived", None, TaskProfile::Manager, "Archived").await;
   harness.archive_task(&archived.id).await;
   let mut archived_request = TriggerMasterRequest::new(&archived.id, "pull back");
   archived_request.input_id = Some("archived-input");
-  trigger_master(&harness.features, archived_request).await.unwrap();
+  trigger_master(&harness.features, &harness.dispatcher, archived_request).await.unwrap();
 
   let mut rust_value = json!({
     "nodes": harness.output_for(&[

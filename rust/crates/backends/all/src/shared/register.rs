@@ -6,13 +6,13 @@
 use std::sync::Arc;
 
 use charliebot_core::config::OptionField;
-use charliebot_registry::account_usage::AccountProvider;
-use charliebot_registry::backend::{
+use charliebot_services::account_usage::AccountProvider;
+use charliebot_services::backend::{
   BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle,
 };
-use charliebot_registry::registry::{OptionModel, UsageResolverConstructor};
-use charliebot_registry::usage::UsageSource;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::hooks::{OptionModel, UsageResolverConstructor};
+use charliebot_services::usage::UsageSource;
+use charliebot_services::{HookError, RuntimeHooks};
 
 /// The traits of a backend type that keeps the common defaults: one process per run, restart re-attach, no family id,
 /// no manual compaction, and a resumed conversation that reloads its instructions. A type that differs sets its fields
@@ -58,7 +58,7 @@ pub struct TypeRegistration {
 
 /// Registers one backend type in the registry's fixed order. The call fails with the registry's error on the first
 /// refused entry, as the registry's own calls do.
-pub fn register_type(registry: &mut Registry, registration: TypeRegistration) -> Result<(), RegistryError> {
+pub fn register_type(registry: &mut RuntimeHooks, registration: TypeRegistration) -> Result<(), HookError> {
   let type_name = registration.type_name;
   registry.backend_type(BackendTypeRegistration {
     type_name,

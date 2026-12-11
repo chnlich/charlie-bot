@@ -1,0 +1,18 @@
+//! The page loader's `.js` table: one row per loader-served name, built by `build.rs` into OUT_DIR.
+//!
+//! A row carries the sha256 of the source the table was built from, so the loader can refuse a source that changed
+//! after the build. The compressed names carry their minified text; the pass-through names carry none. The templating
+//! engine reads the rows through [`row`], which `main.rs` passes to `Templating::new`.
+
+use charliebot_services::templating::InlineJsRow;
+
+/// The pass-through table entry that the server renders by name. The name is written out, so the order of the lists
+/// does not move it.
+pub const OFFLINE_SHELL_WORKER_TEMPLATE_NAME: &str = "offline-shell-worker.js";
+
+include!(concat!(env!("OUT_DIR"), "/inline_js_rows.rs"));
+
+/// The row for `name`, if the table holds one.
+pub fn row(name: &str) -> Option<&'static InlineJsRow> {
+  ROWS.iter().find(|row| row.name == name)
+}

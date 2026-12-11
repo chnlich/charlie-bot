@@ -7,11 +7,11 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::backend_types;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   NativeCacheRead, NativeInput, NativeScope, RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS,
   UsageOps, UsageRecord, UsageSource, UsageSourceImpl,
 };
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_usage_page::{LedgerRow, UsageLedger, capture_usage};
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ impl UsageSourceImpl for FixtureSource {
   }
 }
 
-fn register_fixture_sources(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "CLC",
     id_prefixes: &["charlie-code-", "clc-"],
@@ -155,8 +155,9 @@ fn capture(home: &Path, ledger_path: &Path) -> anyhow::Result<Value> {
     backend_types: vec![backend_types::CHARLIE_CODE, backend_types::CODEX, backend_types::CC_CLAUDE],
   };
   let config = config::load_config(home, &schema)?;
-  let mut registry = Registry::new();
-  registry.register_package("usage-fixture", register_fixture_sources)?;
+  let mut registry = RuntimeHooks::new();
+  register_fixture_sources(&mut registry)?;
+  registry.add_page_package("usage-fixture")?;
   let mut ledger = UsageLedger::open(ledger_path)?;
   let sources = capture_usage(&mut ledger, "fixture-host", &config.sessions_dir(), &config, &registry)?;
   let (rows, starts) = ledger.model_rows_with_native_starts()?;

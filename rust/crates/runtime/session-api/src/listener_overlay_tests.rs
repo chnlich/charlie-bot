@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::extract::{Path as AxumPath, State};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
@@ -117,7 +117,8 @@ async fn create_session(features: &FeatureContext, request: &str) -> SessionMeta
 #[tokio::test]
 async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_session() {
   register_fake_platform();
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let listening = create_session(&features, "listening").await;
   let idle = create_session(&features, "idle").await;
   let home = features.store.config().charliebot_home.clone();

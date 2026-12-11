@@ -10,7 +10,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
 use charliebot_core::web_search::TOOL_NAME;
-use charliebot_registry::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED};
+use charliebot_services::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 

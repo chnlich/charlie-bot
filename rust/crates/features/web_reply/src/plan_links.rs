@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use anyhow::anyhow;
 use charliebot_compat::file_urls::{self, ScanContext};
 use charliebot_core::paths;
-use charliebot_registry::registry::PlanRegistryFn;
+use charliebot_services::hooks::PlanRegistryFn;
 use regex::Regex;
 use serde_json::Value;
 

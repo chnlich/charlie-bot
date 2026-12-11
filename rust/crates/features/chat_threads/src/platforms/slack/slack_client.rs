@@ -9,16 +9,13 @@ use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::BOT_TOKEN_FIELD;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use http::Method;
 use reqwest::{RequestBuilder, Response};
 use serde_json::{Value, json};
 
 pub(crate) const API_BASE: &str = "https://slack.com/api/";
 
-/// The Web API endpoint a client built from the features calls. A test home inserts its fake endpoint here, because the
-/// listener's reopen catch-up builds its client from the features; without one the client calls `API_BASE`.
-pub(crate) struct ApiEndpoint(pub(crate) String);
 // The shared HTTP client's timeout. Every Web API call takes it.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -70,7 +67,7 @@ impl SlackClient {
         .map(charliebot_core::credentials::CredentialValue::value_str)
         .unwrap_or_default();
     let api_base =
-      features.startup.get::<ApiEndpoint>().map_or_else(|| API_BASE.to_string(), |endpoint| endpoint.0.clone());
+      features.hooks.api_base_override(crate::platforms::slack::config::NAME).unwrap_or(API_BASE).to_string();
     Ok(Self::with_client(
       http_client::client(&Settings::from_env())?,
       crate::platforms::slack::config::require_credential(&credentials, BOT_TOKEN_FIELD)?,

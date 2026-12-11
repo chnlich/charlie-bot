@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata, SessionStatus,
@@ -98,7 +98,7 @@ pub(crate) struct SidebarFields {
 /// The sidebar fields selected by one listing or status route, resolved.
 pub(crate) fn resolve_sidebar_state(
   store: &Arc<Store>,
-  registry: &Arc<Registry>,
+  registry: &Arc<RuntimeHooks>,
   sessions: &[Arc<SessionMetadata>],
   fields: SidebarFields,
   force: bool,
@@ -264,7 +264,7 @@ fn should_probe_synchronously(force_full: bool, force: bool, dirty: bool, has_sn
 /// answered from a memo without counting its read would stop the sweeps for a client that only reads that route.
 pub(crate) fn count_memoized_read(
   store: &Arc<Store>,
-  registry: &Arc<Registry>,
+  registry: &Arc<RuntimeHooks>,
   sessions: &[Arc<SessionMetadata>],
 ) -> StoreResult<()> {
   if charliebot_store::sidebar_state::register_poll(false) {
@@ -285,7 +285,7 @@ fn should_start_sweep(running: bool, last_started: Option<Instant>, now: Instant
 /// Dirty rows stay with the synchronous poll that consumes their mark.
 fn schedule_sidebar_sweep(
   store: Arc<Store>,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   sessions: &[Arc<SessionMetadata>],
 ) -> StoreResult<()> {
   // In the test build the sweep never runs. Its thread would move the shared sidebar generation long after the
@@ -409,7 +409,7 @@ where
   })
 }
 
-fn probe_session(store: &Store, registry: &Registry, session_id: &str) -> StoreResult<Map<String, Value>> {
+fn probe_session(store: &Store, registry: &RuntimeHooks, session_id: &str) -> StoreResult<Map<String, Value>> {
   let session_dir = store.session_dir(session_id);
   let triggers_dir = layout::triggers_dir(&session_dir);
   let (pending_count, next_trigger) = charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
@@ -435,7 +435,7 @@ fn probe_session(store: &Store, registry: &Registry, session_id: &str) -> StoreR
   Ok(snapshot)
 }
 
-fn probe_signature(store: &Store, registry: &Registry, session_id: &str) -> Vec<Value> {
+fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> Vec<Value> {
   let session_dir = store.session_dir(session_id);
   let trigger_files =
     charliebot_store::trigger_files::iter_trigger_file_stats(layout::triggers_dir(&session_dir)).unwrap_or_default();

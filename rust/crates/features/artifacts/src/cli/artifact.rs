@@ -431,10 +431,10 @@ mod tests {
 
   use super::*;
   use crate::test_support::{StubTasteHooks, plan_page, repo_root};
-  use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::backend_pool::BackendPool;
-  use charliebot_registry::Registry;
-  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::child_env::AgentBaseEnvironment;
+  use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_store::Store;
   use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
 
@@ -519,7 +519,7 @@ mod tests {
     }
   }
 
-  fn register_recording_taste(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+  fn register_recording_taste(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
     registry.register_taste_hooks(Arc::new(RecordingTasteHooks))
   }
 
@@ -528,10 +528,10 @@ mod tests {
   }
 
   fn test_host(home: &Path, repo_root: &Path) -> CliHost {
-    let mut registry = Registry::new();
-    registry.register_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
-    registry.register_package("tests.taste", register_recording_taste).unwrap();
-    registry.register_package(crate::PACKAGE, crate::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
+    registry.install_package("tests.taste", register_recording_taste).unwrap();
+    registry.install_package(crate::PACKAGE, crate::register).unwrap();
     let cfg = registry.load_config(home).unwrap();
     let registry = Arc::new(registry);
     CliHost {

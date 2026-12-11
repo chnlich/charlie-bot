@@ -4,7 +4,7 @@ use anyhow::bail;
 use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials;
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::options::{CcAnthropicCompatibleOption, TYPE_NAME};
 use crate::drivers::claude_code::AnthropicEndpointBackend;
@@ -59,8 +59,8 @@ impl BackendFactory for AnthropicCompatibleFactory {
 #[cfg(test)]
 mod tests {
   use charliebot_core::config::BackendOption;
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::Env;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::Env;
 
   use super::*;
   use crate::drivers::claude_code::{GATEWAY_CUSTOM_HEADERS_ENV, GATEWAY_EXTRA_BODY_ENV};
@@ -88,7 +88,7 @@ mod tests {
   /// [`build`] with the launch's backend kwargs as given, so a review run names its run kind there.
   fn build_with_kwargs(type_fields: &str, kwargs: serde_json::Value) -> Result<Box<dyn AgentBackend>, String> {
     let home = tempfile::tempdir().unwrap();
-    let cfg = Registry::new().load_config(home.path()).unwrap();
+    let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let launch = LaunchArgs {
       cgroup_session_id: Some("worker-session".to_string()),
       backend_kwargs: kwargs.as_object().unwrap().clone(),
@@ -184,7 +184,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(charliebot_core::config::CREDENTIALS_FILENAME), "endpoint:\n  api_key: \"\"\n")
       .unwrap();
-    let cfg = Registry::new().load_config(home.path()).unwrap();
+    let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let option =
       option("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\ncredential: endpoint\n");
     let launch = LaunchArgs::default();

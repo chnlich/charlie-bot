@@ -15,7 +15,7 @@ use tokio::process::Command;
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DETAIL_MAX_CHARS: usize = 200;
 
-pub use charliebot_registry::host_row::ProbeStatus;
+pub use charliebot_services::host_row::ProbeStatus;
 
 /// Output markers that name a hold. They are matched before any return code: a held host's prompt waits until the
 /// probe timeout kills it, so the return code of a held probe says nothing.

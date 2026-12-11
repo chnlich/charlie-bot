@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::{ChatEvent, CompactValue, control_events};

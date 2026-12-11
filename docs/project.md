@@ -97,9 +97,9 @@ charlie-bot/
 | **Worker Agent** | Claude Code CLI (`rust/crates/runtime/tasks/src/worker.rs`) | Code analysis, implementation, file editing, git operations, testing. Runs in an isolated git worktree on a dedicated branch. Told NOT to rebase/merge/remove the worktree — a reviewer handles that. |
 | **Review Agent** | Claude Code CLI (same run loop as the Worker, `rust/crates/runtime/tasks/src/review.rs`) | Automatically spawned after a Worker succeeds. Reviews the diff, fixes issues, rebases onto the remote base, and pushes the branch to the base (git rejects a non-fast-forward push). Prefers a selectable backend outside the work and earlier work-run backends, then tries the writer first when no such backend is available. |
 
-**Backend Abstraction**: Workers and Master use a pluggable `AgentBackend` trait (`rust/crates/runtime/registry/src/registry.rs`). Each backend package's `register()` hands the registry a `BackendTypeRegistration` (`registry.backend_type` in `rust/crates/runtime/registry/src/registry.rs`) that carries its type string, option model and factory, and the registry builds each `BackendOption.type` through that factory; config loading parses each `backends.options[]` entry through the option models each backend's `options.rs` holds. Backend selection is configured via `backends.options`, `backends.pools` and `backends.calls` in `config.yaml`.
+**Backend Abstraction**: Workers and Master use a pluggable `AgentBackend` trait (`rust/crates/runtime/services/src/hooks.rs`). Each backend package's `register()` hands the registry a `BackendTypeRegistration` (`registry.backend_type` in `rust/crates/runtime/services/src/hooks.rs`) that carries its type string, option model and factory, and the registry builds each `BackendOption.type` through that factory; config loading parses each `backends.options[]` entry through the option models each backend's `options.rs` holds. Backend selection is configured via `backends.options`, `backends.pools` and `backends.calls` in `config.yaml`.
 
-**Turn Contributions**: Feature packages add to a master turn through the registry's `TurnContribution` trait (`rust/crates/runtime/registry/src/registry.rs`): a package registers a `TurnContribution` from its `register()`, and the turn path (instruction build, queue, run, session funnel, chat aggregator) asks every registered contribution at its own step and names no feature. The chat-threads, cron, Discord, memory, Slack and voice packages register one each.
+**Turn Contributions**: Feature packages add to a master turn through the registry's `TurnContribution` trait (`rust/crates/runtime/services/src/hooks.rs`): a package registers a `TurnContribution` from its `register()`, and the turn path (instruction build, queue, run, session funnel, chat aggregator) asks every registered contribution at its own step and names no feature. The chat-threads, cron, Discord, memory, Slack and voice packages register one each.
 
 ### 4.2 Session & Thread Model
 - **Session**: Represents a project/workspace. Each Session has:
@@ -215,7 +215,7 @@ A local git repo at `$CHARLIEBOT_HOME/memory/` holds one durable fact or rule se
 Workers run with `--output-format stream-json --verbose`, so the raw NDJSON log (`agent.raw.ndjson`)
 holds the CLI's stream. The lines are `assistant` events carrying `message.content` blocks
 (`text`, `thinking`, `tool_use`), `user` tool-result wrappers, and a final `result`.
-`AgentBackend.translate_event` (the `translate` method on `AgentBackend` in `rust/crates/runtime/registry/src/registry.rs`, driven by the runner in `rust/crates/runtime/agents/src/runner.rs`) turns each line into the events that
+`AgentBackend.translate_event` (the `translate` method on `AgentBackend` in `rust/crates/runtime/services/src/hooks.rs`, driven by the runner in `rust/crates/runtime/agents/src/runner.rs`) turns each line into the events that
 land in `events.jsonl` and the WebSocket stream: the Anthropic-endpoint backends (cc-claude,
 cc-anthropic-compatible, cc-openai-compatible) pass lines through unchanged; the other backends translate their
 native streams into CC-compatible events with per-backend vocabularies (codex, for one, emits
@@ -276,7 +276,7 @@ for the other backends) and passes no flag.
 **Backend**
 - Rust server (`rust/crates/app/server/src/main.rs`)
 - All API routes: `/api/sessions`, `/api/chat`, `/api/internal/delegate` (full list: the route tables in `rust/crates/app/server/src/routes` and the packages in `rust/crates/app/server/src/packages/mod.rs`)
-- Master Agent as Claude Code session (`rust/crates/runtime/tasks/src/master_run.rs`) with `--resume` support for persistent conversations. Supports any configured backend via the pluggable `AgentBackend` trait (`rust/crates/runtime/registry/src/registry.rs`)
+- Master Agent as Claude Code session (`rust/crates/runtime/tasks/src/master_run.rs`) with `--resume` support for persistent conversations. Supports any configured backend via the pluggable `AgentBackend` trait (`rust/crates/runtime/services/src/hooks.rs`)
 - Delegation CLI (`rust/crates/app/cli/src/commands/delegate.rs`) — called by the master to spawn workers via `POST /api/internal/delegate`
 - Worker spawner (`rust/crates/runtime/tasks/src/execution.rs`, `rust/crates/runtime/tasks/src/spawner_prompt.rs`, `rust/crates/runtime/tasks/src/spawner_backends.rs`) — creates isolated git worktrees, builds enriched prompts, spawns workers, and orchestrates the two-phase worker+reviewer pipeline
 - Automatic review: on worker success, a Review Agent prefers a selectable backend outside the work and earlier work-run backends (configurable via `backends.calls.review`). It falls back to the writer and then another previously used backend when needed; failed reviewers stay excluded.

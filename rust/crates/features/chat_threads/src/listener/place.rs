@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-pub use charliebot_registry::listener::ListenerPlace;
+pub use charliebot_services::listener::ListenerPlace;
 
 /// The string field `name` of a JSON object, or None when it is absent or not a string.
 pub fn str_field(origin: &Value, name: &str) -> Option<String> {

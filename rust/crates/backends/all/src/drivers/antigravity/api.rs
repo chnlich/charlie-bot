@@ -1,12 +1,12 @@
 //! The public entry of the `antigravity` package: its package label, its usage source and the two registrations that
-//! `app/packages` and the tests call.
+//! `app/wiring` and the tests call.
 
 use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_registry::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
+use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::antigravity::account_provider::AntigravityLogin;
 use crate::drivers::antigravity::factory::AntigravityFactory;
@@ -26,12 +26,12 @@ pub const USAGE_SOURCE: &str = "Antigravity";
 pub const PACKAGE: &str = "backends.antigravity";
 
 /// The `antigravity` package registration: its backend type and the usage source that attributes the type's usage.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_host(registry, registration_step(PACKAGE, CliHost::from_process())?)
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register_with_host(registry, registration_step(CliHost::from_process())?)
 }
 
 /// [`register`] over an explicit host.
-pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
+pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
   let state = Arc::new(AntigravityQuotaState::default());
   let account = Arc::new(PanelAccount(AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state))));
   register_type(

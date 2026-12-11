@@ -14,11 +14,11 @@ use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, Launch, LaunchArgs, LaunchContext, LaunchKind,
   LaunchWatch, MemberFailure,
 };
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{CURSOR_NAME, MIDTURN_INPUT_FIFO_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME};
@@ -26,7 +26,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::backend_retry;
-use crate::completion::{RUN_NOT_RERUN_CLOSING, TaskCompletion};
+use crate::completion::RUN_NOT_RERUN_CLOSING;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::refused_turn;
 use crate::run_support::{
@@ -342,7 +342,7 @@ async fn notify_parent_of_run_error(item: &WorkItem, message: &str) -> anyhow::R
   if metadata.task_parent_id.is_none() {
     return Ok(());
   }
-  let completion = item.callbacks.features.startup.require::<TaskCompletion>()?;
+  let completion = Arc::clone(&item.callbacks.completion);
   completion
     .notify_initiator_of_run_error(&metadata.id, &item.task_run.run_id, message, &[], RUN_NOT_RERUN_CLOSING)
     .await?;
@@ -383,7 +383,7 @@ async fn mark_turn_end_unread(
     && exit_code == 0
     && !finish_extras.get("zero_output").and_then(Value::as_bool).unwrap_or(false);
   let metadata = item.session_metadata();
-  if clean && item.callbacks.features.registry.turn_end_unread_claimed(&metadata) {
+  if clean && item.callbacks.features.hooks.turn_end_unread_claimed(&metadata) {
     return Ok(());
   }
   (item.callbacks.mark_unread)(metadata.id).await
@@ -583,12 +583,12 @@ impl RunProcess for TurnProcess<'_> {
           .map(|(key, value)| (key.clone(), value.clone()))
           .collect();
         let built =
-          backend_types::build_backend(Arc::clone(&self.features.registry), &self.option, &self.item.cfg, launch_args)?;
+          backend_types::build_backend(Arc::clone(&self.features.hooks), &self.option, &self.item.cfg, launch_args)?;
         // Only a run with a Run id takes mid-turn offers, so only its process is bound under that id.
         if built.backend.midturn_run_id().is_some()
           && let Some(state) = built.backend.midturn_state()
         {
-          charliebot_registry::midturn_delivery::bind_process(state);
+          charliebot_services::midturn_delivery::bind_process(state);
         }
         let runner = Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch.clone()));
         self.was_built = true;
@@ -607,7 +607,7 @@ impl RunProcess for TurnProcess<'_> {
           self.cwd.clone(),
           agent_environment::spawn_base_environment(&self.features)?,
           charliebot_agents::transport::cgroup::SessionCgroupConfig::from_config(&self.item.cfg),
-          Arc::clone(&self.features.registry),
+          Arc::clone(&self.features.hooks),
         );
         request.environment_overlay = self.env.clone();
         request.uploaded_files = self.item.uploaded_files.clone().unwrap_or_default();
@@ -701,7 +701,7 @@ impl RunProcess for TurnProcess<'_> {
               if changed.is_err() || *self.item.cancel.borrow() {
                 let covered = self
                   .features
-                  .registry
+                  .hooks
                   .backend_type_of(&self.option.backend_type)
                   .context("manager backend type is not registered")?
                   .traits
@@ -763,7 +763,7 @@ impl RunProcess for TurnProcess<'_> {
         if !outcome.stderr_text.is_empty() {
           tracing::warn!(target: "charliebot_tasks", session = %session_id, stderr = %outcome.stderr_text, "master_cc_stderr");
         }
-        let lifecycle = self.features.registry.lifecycle_for(&self.option.backend_type)?;
+        let lifecycle = self.features.hooks.lifecycle_for(&self.option.backend_type)?;
         if launch_loop::has_round_notices(lifecycle.as_ref()) {
           let raw_path = self.log_dir.join(RAW_LOG_NAME);
           if !raw_path.is_file() {
@@ -870,7 +870,7 @@ async fn emit_round_notices(
   features: &FeatureContext,
   events: &[Value],
 ) -> anyhow::Result<()> {
-  let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;
+  let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
   let session_id = item.session_metadata().id;
   for notice in lifecycle.round_notices(option, events) {
     (item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
@@ -890,7 +890,7 @@ pub(crate) async fn run_cc(
   let option = match resolve_run_option(item) {
     Ok(option) => option,
     Err(error) => {
-      let message = unresolved::turn_message(&item.callbacks.features, &item.cfg, &metadata.backend, &error)?;
+      let message = unresolved::turn_message(&item.callbacks.pool, &item.cfg, &metadata.backend, &error)?;
       tracing::error!(
         target: "charliebot_tasks",
         session = %metadata.id,
@@ -903,10 +903,10 @@ pub(crate) async fn run_cc(
   };
   let features = Arc::clone(&item.callbacks.features);
   features
-    .registry
+    .hooks
     .backend_type_of(&option.backend_type)
     .with_context(|| format!("unknown backend type {}", option.backend_type))?;
-  let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;
+  let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
   let fresh_native = item.task_run.fresh_native_context;
   if fresh_native {
     item.session_meta.lock().expect("work item metadata mutex is not poisoned").cc_session_id = None;
@@ -964,10 +964,10 @@ pub(crate) async fn run_cc(
   let mut refusal_resets_at = None;
   if let Err(error) = launches {
     if error.downcast_ref::<TurnCancelled>().is_some() {
-      charliebot_registry::midturn_delivery::release_run(&process.item.task_run.run_id);
+      charliebot_services::midturn_delivery::release_run(&process.item.task_run.run_id);
       let covered = cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
       tracing::warn!(target: "charliebot_tasks", session = %session_id, action = if covered { "let_go" } else { "terminate" }, "master_cc_cancelled");
-    } else if let Some(refusal) = error.downcast_ref::<charliebot_registry::backend::LaunchRefused>() {
+    } else if let Some(refusal) = error.downcast_ref::<charliebot_services::backend::LaunchRefused>() {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %refusal, failure = ?refusal.failure, "master_cc_launch_refused");
       error_msg = Some(refusal.to_string());
       failure = Some(refusal.failure);
@@ -1132,11 +1132,11 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let resume_meta = metadata.clone();
   let resume_run_id = item.task_run.run_id.clone();
   let resume_silence =
-    watchdog::resumed_turn_watch_for_manager(&features.registry, &option, &cfg, &log_dir, &cwd, &record)?;
+    watchdog::resumed_turn_watch_for_manager(&features.hooks, &option, &cfg, &log_dir, &cwd, &record)?;
   let mut silence_error = watchdog::recover_final_stdout_for_manager(
     &resume_silence,
     &record,
-    Arc::clone(&features.registry),
+    Arc::clone(&features.hooks),
     &option,
     &cfg,
     &log_dir,
@@ -1178,7 +1178,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         Ok(writer) => {
           let alive_probe = Arc::clone(&is_alive);
           state.reattach_stdin(Box::new(writer), Arc::new(move || !alive_probe())).await?;
-          charliebot_registry::midturn_delivery::bind_process(Arc::clone(state));
+          charliebot_services::midturn_delivery::bind_process(Arc::clone(state));
         }
         Err(error) if !is_alive() => {
           tracing::debug!(target: "charliebot_tasks", run_id = %resume_run_id, error = %error, "master_cc_resume_fifo_exited");
@@ -1203,7 +1203,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let stream_events = Arc::new(Mutex::new(Vec::<Value>::new()));
   let persisted_events = Arc::clone(&stream_events);
   let stream_ack_ids = Arc::clone(&ack_ids);
-  let serve_transport = features.registry.serve_transport(&option.backend_type);
+  let serve_transport = features.hooks.serve_transport(&option.backend_type);
   let handler_state = midturn_state.clone();
   let handler_stopped_after_turn = Arc::clone(&stopped_after_turn);
   let follow_stopped_after_turn = Arc::clone(&stopped_after_turn);
@@ -1289,7 +1289,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   }
   let mut cancelled = *item.cancel.borrow();
   let restart_reattach = features
-    .registry
+    .hooks
     .backend_type_of(&option.backend_type)
     .is_some_and(|registration| registration.traits.restart_reattach);
   let has_process_identity = record.pid.is_some() && record.pid_start.is_some();
@@ -1304,7 +1304,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   // The follow's acknowledgements join the item before any relayed turn records its own.
   item.user_event_ids = std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
   if cancelled {
-    charliebot_registry::midturn_delivery::release_run(&resume_run_id);
+    charliebot_services::midturn_delivery::release_run(&resume_run_id);
     // A resume follow owns no process handle. A covered run only drops this follower; an uncovered process is
     // terminated using the persisted identity, as the fresh-turn cancellation path does.
     error_msg = None;
@@ -1382,7 +1382,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         resumed: true,
         ..turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?
       };
-      let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;
+      let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
       let env = build_master_env(item);
       let mut survivor = SurvivorProcess {
         observed: stream_events.lock().expect("resume event mutex is not poisoned").clone(),
@@ -1447,7 +1447,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
             let_go = covered;
             error_msg = None;
             exit_code = 1;
-          } else if let Some(refusal) = error.downcast_ref::<charliebot_registry::backend::LaunchRefused>() {
+          } else if let Some(refusal) = error.downcast_ref::<charliebot_services::backend::LaunchRefused>() {
             tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %refusal, failure = ?refusal.failure, "master_cc_resume_launch_refused");
             error_msg = Some(refusal.to_string());
             failure = Some(refusal.failure);
@@ -1495,7 +1495,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     && let Some(message) = error_msg.as_deref()
   {
     let handed_off = finish_extras.contains_key(FINISH_ERROR_MESSAGE);
-    refused_turn::notify_resumed_turn(&features, &session_id, &resume_run_id, message, handed_off).await?;
+    let dispatcher = item.callbacks.completion.dispatcher()?;
+    refused_turn::notify_resumed_turn(&features, &dispatcher, &session_id, &resume_run_id, message, handed_off).await?;
   }
   tracing::info!(target: "charliebot_tasks", session = %metadata.id, exit_code, finish_extras = ?finish_extras, "master_cc_resume_finished");
   Ok(MasterRunOutcome {
@@ -1518,7 +1519,7 @@ mod tests {
   use charliebot_backends::drivers::claude_code::claude_accounts;
   use charliebot_backends::drivers::claude_code::claude_idle_compaction::{self, IdleProcessIdentity};
   use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
-  use charliebot_registry::backend::BackendLifecycle;
+  use charliebot_services::backend::BackendLifecycle;
   use charliebot_store::metadata::TaskProfile;
 
   use super::*;
@@ -1560,22 +1561,14 @@ mod tests {
     let account_dir = root.path().join("account-a");
     test_fixtures::write_login(&account_dir);
     test_fixtures::write_transcript(&account_dir, CC_SESSION_ID);
-    let features = test_fixtures::claude_features(
+    let tasks = test_fixtures::claude_tasks(
       &root.path().join("home"),
       &test_fixtures::claude_config(Some(account_dir.as_path())),
     );
-    charliebot_agents::backend_pool::insert_owners(
-      &features.startup,
-      &root.path().join("home"),
-      Arc::clone(&features.registry),
-      true,
-    )
-    .unwrap();
-    let queue = Arc::new(crate::master_queue::MasterQueue::new(
-      charliebot_agents::backend_pool::backend_pool(&features).unwrap(),
-    ));
+    let features = &tasks.features;
+    let queue = Arc::clone(&tasks.queue);
     let meta = test_fixtures::manager_session(
-      &features,
+      features,
       "idle_argv_matches_the_master_turn_except_for_wait_guard_and_json_mode",
       "fable",
       Some("acct-a"),
@@ -1584,7 +1577,7 @@ mod tests {
     .await;
     let cfg = features.config.get().unwrap();
     let option = cfg.get_backend_option("fable").unwrap().clone();
-    let item = test_fixtures::work_item(&queue, &features, meta.clone());
+    let item = test_fixtures::work_item(&queue, features, meta.clone());
     let ctx = turn_launch_context(
       Arc::clone(&queue) as Arc<dyn RunTracking>,
       &item,
@@ -1596,9 +1589,9 @@ mod tests {
 
     // The master turn path, as TurnProcess::run builds one process of a turn.
     let lifecycle = ClaudeCodeLifecycle::new();
-    lifecycle.bind_startup(&features.startup).unwrap();
+    lifecycle.bind_pool(Arc::clone(&tasks.pool)).unwrap();
     let launch = lifecycle.place(&ctx).await.unwrap();
-    let (extra_flags, resume_session_id) = build_extra_flags(&features, &option, &launch, &item).unwrap();
+    let (extra_flags, resume_session_id) = build_extra_flags(features, &option, &launch, &item).unwrap();
     let launch_args = LaunchArgs {
       extra_flags,
       buffer_limit: Some(subprocess_buffer_bytes(&cfg).unwrap()),
@@ -1616,7 +1609,7 @@ mod tests {
         .collect(),
       manager_turn: false,
     };
-    let turn = backend_types::build_backend(Arc::clone(&features.registry), &option, &cfg, launch_args).unwrap();
+    let turn = backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args).unwrap();
     let expected = turn.backend.build_command(&item.user_content).unwrap();
 
     // The idle path, as the trigger path builds its process for the same account.
@@ -1627,7 +1620,7 @@ mod tests {
       run_kind: RunKind::ManagerTurn,
     };
     let (argv, _env) = claude_idle_compaction::build_idle_process(
-      Arc::clone(&features.registry),
+      Arc::clone(&features.hooks),
       &cfg,
       &option,
       &account,

@@ -13,15 +13,16 @@ use charliebot_compat::choices;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::metadata::{HAS_UNREAD, RoundRating, THUMBS_DOWN, THUMBS_UP};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, Store};
-use charliebot_tasks::completion::TaskCompletion;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::SessionRouteState;
 use crate::api;
 use crate::route_support::Query;
 
@@ -54,7 +55,7 @@ struct RateRoundBody {
 }
 
 /// The fixed group routes, registered before the routes whose first segment is a session id.
-pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
+pub(crate) fn routes() -> Router<SessionRouteState> {
   Router::new()
     .route(api::SESSIONS_GROUPS_RENAME_PATH, post_only(rename_group))
     .route(api::SESSIONS_GROUPS_DELETE_PATH, post_only(delete_group))
@@ -104,6 +105,7 @@ const PAGE_DOT: &str = "page_dot";
 
 async fn mark_session_read(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   request: Request<Body>,
 ) -> Response {
@@ -128,10 +130,7 @@ async fn mark_session_read(
       tracing::warn!(session = %session_id, page_dot, server_unread = before.has_unread, "unread_dot_diverged");
     }
   }
-  let completion = match features.startup.require::<TaskCompletion>() {
-    Ok(completion) => completion,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let completion = Arc::clone(&handles.0.tasks.completion);
   match features.store.mark_read(&session_id).await {
     Ok(Some(_)) => match completion.recheck_after_user_view(&session_id).await {
       Ok(()) => responses::fast_json(StatusCode::OK, &json!({"session_id": session_id, (HAS_UNREAD): false})),
@@ -259,6 +258,8 @@ fn session_not_found() -> Response {
 
 #[cfg(test)]
 mod tests {
+  use crate::Handles;
+  use charliebot_services::RuntimeHooks;
   use std::fmt::Debug;
   use std::fs;
   use std::sync::Mutex as StdMutex;
@@ -267,12 +268,9 @@ mod tests {
   use axum::body::{Body, to_bytes};
   use axum::http::{Method, Request, StatusCode, header};
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
+
   use charliebot_core::run_token::{self, RunTokenClaims};
   use charliebot_core::test_support::EventSink;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::{Registry, store_hooks};
   use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::{Value, json};
@@ -311,38 +309,12 @@ mod tests {
     }
   }
 
-  fn feature_context() -> (crate::test_support::GatedHome, Arc<FeatureContext>) {
+  fn feature_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
-    let registry = Arc::new(Registry::new());
-    let config_value = registry.load_config(home.path()).unwrap();
-    let store = Arc::new(
-      charliebot_store::Store::new(
-        config_value.clone(),
-        registry.metadata_slots(),
-        store_hooks::store_hooks(Arc::clone(&registry)),
-      )
-      .unwrap(),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      config_value.config_file(),
-      "session_write_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "session_write_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let startup = Arc::new(StartupState::default());
-    (
-      crate::test_support::GatedHome::hold(home, permit),
-      Arc::new(FeatureContext { config, credentials, store, registry, startup }),
-    )
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    (crate::test_support::GatedHome::hold(home, permit), crate::test_support::handles_over(features))
   }
 
   fn add_session(features: &FeatureContext, session_id: &str, group: Option<&str>, has_unread: bool) {
@@ -352,7 +324,7 @@ mod tests {
     meta.updated_at = UtcDateTime::parse("2026-10-18T10:00:00Z").unwrap();
     let path = features.store.metadata_path(session_id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, meta.to_json_string(&features.registry.metadata_slots(), true)).unwrap();
+    fs::write(&path, meta.to_json_string(&features.hooks.metadata_slots(), true)).unwrap();
   }
 
   async fn add_task(features: &FeatureContext, session_id: &str) {
@@ -412,11 +384,11 @@ mod tests {
   #[tokio::test(flavor = "current_thread")]
   #[ignore = "integration"]
   async fn metadata_write_routes_match_success_errors_broadcasts_and_logs() {
-    let (_home, features) = feature_context();
-    crate::test_support::install_dispatcher(&features);
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     add_session(&features, SESSION_ID, Some("Old group"), true);
     add_session(&features, "group-session", Some("Old group"), false);
-    let router = crate::routes::routes(&features);
+    let router = crate::routes::routes(&handles);
     let messages = Arc::new(StdMutex::new(Vec::new()));
     let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(Arc::clone(&messages))));
 
@@ -574,9 +546,10 @@ mod tests {
 
   #[tokio::test]
   async fn a_group_write_reads_back_at_once_through_the_session_detail_route() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     add_session(&features, "group-read-back", Some("Old group"), false);
-    let router = crate::routes::routes(&features);
+    let router = crate::routes::routes(&handles);
     let (status, before) = send(&router, Method::GET, "/api/sessions/group-read-back", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(before["group"], "Old group");
@@ -593,7 +566,8 @@ mod tests {
   #[tokio::test(flavor = "current_thread")]
   #[ignore = "integration"]
   async fn permanent_delete_routes_match_scope_errors_and_guards() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     for session_id in ["permanent-session", "permanent-conflict", "agent-session"] {
       add_task(&features, session_id).await;
     }
@@ -608,7 +582,7 @@ mod tests {
     )
     .unwrap();
     let agent_auth = format!("Bearer {token}");
-    let router = crate::routes::routes(&features);
+    let router = crate::routes::routes(&handles);
     let messages = Arc::new(StdMutex::new(Vec::new()));
     let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(Arc::clone(&messages))));
 
@@ -640,9 +614,10 @@ mod tests {
   #[tokio::test(flavor = "current_thread")]
   #[ignore = "integration"]
   async fn the_removed_archive_delete_route_answers_405() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     add_task(&features, "removed-delete").await;
-    let router = crate::routes::routes(&features);
+    let router = crate::routes::routes(&handles);
     let (status, _) = send(&router, Method::DELETE, "/api/sessions/removed-delete", None, None).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
   }

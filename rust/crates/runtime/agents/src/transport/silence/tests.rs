@@ -10,7 +10,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 struct TestServeTransport(Arc<std::sync::atomic::AtomicUsize>);
 
 impl ServeTransport for TestServeTransport {
-  fn take_turn(&self, _command: &[String]) -> anyhow::Result<Box<dyn charliebot_registry::backend::ServeTurn>> {
+  fn take_turn(&self, _command: &[String]) -> anyhow::Result<Box<dyn charliebot_services::backend::ServeTurn>> {
     anyhow::bail!("the silence supervisor test does not take a backend turn")
   }
 

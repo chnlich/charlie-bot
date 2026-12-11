@@ -3,7 +3,7 @@
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials;
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::charlie_code_cli::CharlieCodeBackend;
 use super::options::CharlieCodeOption;
@@ -44,7 +44,7 @@ impl BackendFactory for CharlieCodeFactory {
 #[cfg(test)]
 mod tests {
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
   use crate::shared::test_support::backend_option;
@@ -61,7 +61,7 @@ mod tests {
   fn an_empty_credential_key_is_refused() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "endpoint:\n  api_key: \"\"\n").unwrap();
-    let cfg = Registry::new().load_config(home.path()).unwrap();
+    let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let host = CliHost { path: String::new(), home: home.path().to_path_buf() };
     let error = CharlieCodeFactory::new(host)
       .build(Some(&option("api_base: http://test.invalid/v1\ncredential: endpoint\n")), &cfg, LaunchArgs::default())

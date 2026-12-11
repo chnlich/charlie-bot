@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
-use charliebot_registry::taste_hooks::PageForksReader;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::taste_hooks::PageForksReader;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::layout;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -141,14 +141,14 @@ impl PageForksReader for SidecarForks {
   }
 }
 
-fn register_forks(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_forks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_page_forks(Arc::new(SidecarForks))
 }
 
 /// A registry that reads the open decisions of the test pages.
-pub fn registry() -> Registry {
-  let mut registry = Registry::new();
-  registry.register_package("tests.page_forks", register_forks).expect("the page forks reader registers");
+pub fn registry() -> RuntimeHooks {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("tests.page_forks", register_forks).expect("the page forks reader registers");
   registry
 }
 

@@ -9,12 +9,13 @@
 //! uses.
 
 use anyhow::anyhow;
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::model_pool::{self, MemberChange};
 use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label};
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector, SwitchMode, format_minutes, log_switch};
+use charliebot_agents::slot_selector::{SelectionContext, SwitchMode, format_minutes, log_switch};
 use charliebot_core::slot::Slot;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::QuotaFailure;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::handoff::{self, HandoffSource};
@@ -35,8 +36,10 @@ pub enum MemberSwitch {
 /// leaves the initiating session's current member out, as its first selection does. `source` is the failed run: the
 /// handoff note reads its history. `left` are the members the failover chain already left, `from` among them; a
 /// token shortage records none of them out, so the chain is what keeps them out of this selection.
+#[allow(clippy::too_many_arguments)]
 pub async fn switch_member(
   features: &FeatureContext,
+  pool: &BackendPool,
   pool_id: &str,
   session: &SessionMetadata,
   source: HandoffSource<'_>,
@@ -45,7 +48,7 @@ pub async fn switch_member(
   left: &[String],
 ) -> anyhow::Result<MemberSwitch> {
   let cfg = features.config.get()?;
-  let selector = SlotSelector::from_features(features, &cfg)?;
+  let selector = pool.selector(&cfg);
   let now = UtcDateTime::now();
   let member_slot = Slot { option_id: from.to_string(), account_label: None };
   let failed = model_pool::slot_for_session_member(&selector, &cfg, session, from)?;

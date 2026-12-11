@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
-use charliebot_registry::backend::{ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn};
+use charliebot_services::backend::{ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use serde_json::json;
@@ -36,7 +36,7 @@ fn owners(home: &Path, accounts: &[(&str, &Path)]) -> PoolFixture {
 /// The lifecycle over the fixture's observation state, bound to its pool the way the startup step binds it.
 fn bound(fixture: &PoolFixture) -> ClaudeCodeLifecycle {
   let lifecycle = ClaudeCodeLifecycle::with_state(Arc::clone(&fixture.state));
-  lifecycle.bind_startup(&fixture.startup).unwrap();
+  lifecycle.bind_pool(Arc::clone(&fixture.pool)).unwrap();
   lifecycle
 }
 
@@ -119,7 +119,7 @@ fn context(
       LaunchKind::Task => RunKind::Work,
     },
     cwd: PathBuf::from("/synthetic/cwd"),
-    base_env: Arc::new(charliebot_registry::backend::Env::new()),
+    base_env: Arc::new(charliebot_services::backend::Env::new()),
     held_native_id: held_native_id.map(str::to_string),
     preassigned_native_id: Some("task-session".to_string()),
     emit,
@@ -792,9 +792,9 @@ fn pooled_relay_turn_uses_the_same_midturn_launch_arguments() {
 /// A thread turn takes the stream-json input path a web turn takes, so a message sent during the turn reaches it.
 #[tokio::test]
 async fn thread_turn_takes_the_stream_json_input_path_like_a_web_turn() {
-  charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
-  charliebot_registry::thread_origin::register_origin_field("discord", "discord_origin");
-  charliebot_registry::thread_origin::register_origin_field("feishu", "feishu_origin");
+  charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
+  charliebot_services::thread_origin::register_origin_field("discord", "discord_origin");
+  charliebot_services::thread_origin::register_origin_field("feishu", "feishu_origin");
   for (field, origin) in [
     ("slack_origin", json!({"team_id": "T", "channel_id": "C", "thread_ts": "1.0"})),
     ("discord_origin", json!({"guild_id": "G", "parent_channel_id": "C", "thread_id": "1"})),

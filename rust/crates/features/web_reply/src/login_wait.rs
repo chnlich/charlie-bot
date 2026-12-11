@@ -13,9 +13,9 @@ use std::time::Duration;
 use anyhow::anyhow;
 use axum::http::StatusCode;
 use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
-use charliebot_registry::registry::{HostRowCheckFn, SudoIsPendingFn};
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::{HostRowCheckFn, SudoIsPendingFn};
+use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
 use charliebot_store::ClickRecord;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::join_all;
@@ -67,7 +67,7 @@ fn refuse(status: StatusCode, reason: String) -> WebReplyError {
 
 /// The configured login rows with their cached state, read through the registry. A read probes no host.
 pub(crate) fn catalog(features: &FeatureContext) -> Result<Vec<HostLoginRow>, WebReplyError> {
-  let read = features.registry.host_row_readers().map_err(WebReplyError::Failed)?.rows;
+  let read = features.hooks.host_row_readers().map_err(WebReplyError::Failed)?.rows;
   read(features).map_err(WebReplyError::Failed)
 }
 
@@ -125,7 +125,7 @@ pub(crate) async fn gate_written_items(
   // A sudo item waits only while its request holds the operator's decision; a settled request refuses the write.
   let sudo_ids: Vec<String> = items.iter().filter_map(|item| sudo_target_id(item.link.as_deref())).collect();
   if !sudo_ids.is_empty() {
-    let is_pending = features.registry.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
+    let is_pending = features.hooks.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
     for id in &sudo_ids {
       if !is_pending(id).map_err(WebReplyError::Failed)? {
         return Err(refuse(StatusCode::BAD_REQUEST, format!("sudo request {id:?} is not pending, so it cannot wait")));
@@ -146,7 +146,7 @@ pub(crate) async fn gate_written_items(
       checked.push(name);
     }
   }
-  let check = features.registry.host_row_readers().map_err(WebReplyError::Failed)?.check;
+  let check = features.hooks.host_row_readers().map_err(WebReplyError::Failed)?.check;
   let verdicts = join_all(checked.iter().map(|name| check_login(features, check, name))).await;
   verdicts.into_iter().collect()
 }
@@ -271,7 +271,7 @@ pub(crate) fn merge(
   derived: &mut [Value],
 ) -> Result<Vec<Value>, WebReplyError> {
   let rows = catalog(features)?;
-  let is_pending = features.registry.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
+  let is_pending = features.hooks.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
   merge_rows(&rows, is_pending, own, own_id, own_name, descendants, derived)
 }
 

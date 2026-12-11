@@ -19,8 +19,8 @@ use charliebot_core::event_types::{
   self, INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED, TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS,
   WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
-use charliebot_registry::FeatureContext;
-use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_services::FeatureContext;
+use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::reply_order;

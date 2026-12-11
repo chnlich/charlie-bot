@@ -8,8 +8,10 @@ use std::sync::Arc;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::run_kind::RunKind;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::turn::{CheckResult, EventRenderer, RuleSegment, TurnContribution, TurnInput};
+use charliebot_services::FeatureContext;
+use charliebot_services::Late;
+use charliebot_services::turn::{CheckResult, EventRenderer, RuleSegment, TurnContribution, TurnInput};
+use charliebot_session_api::Handles;
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -19,12 +21,16 @@ use crate::listener::sender_role;
 use crate::reply_event::reply_line;
 use crate::thread_entry::{self, THREAD_REPLY_ENTRY, thread_reply_contract, thread_reply_segment};
 
-/// The turn contribution of the chat platform `D`.
-pub struct ChannelTurn<D: ChannelDriver>(PhantomData<fn() -> D>);
+/// The turn contribution of the chat platform `D`. It holds the handles the driver's adapter and the failed-turn audit
+/// need, because the turn trait takes only the features.
+pub struct ChannelTurn<D: ChannelDriver> {
+  handles: Late<Handles>,
+  driver: PhantomData<fn() -> D>,
+}
 
-impl<D: ChannelDriver> Default for ChannelTurn<D> {
-  fn default() -> Self {
-    Self(PhantomData)
+impl<D: ChannelDriver> ChannelTurn<D> {
+  pub fn new(handles: Late<Handles>) -> Self {
+    Self { handles, driver: PhantomData }
   }
 }
 
@@ -67,7 +73,8 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     message: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
-      let adapter = D::adapter(features);
+      let handles = self.handles.get();
+      let adapter = D::adapter(&handles);
       Ok(thread_entry::show_turn_notice(&adapter, features, session_id, turn, message).await?)
     })
   }
@@ -78,20 +85,22 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let adapter = D::adapter(features);
+      let handles = self.handles.get();
+      let adapter = D::adapter(&handles);
       thread_entry::clear_turn_acks(&adapter, features, session_id)
     })
   }
 
   fn after_failed_turn<'a>(
     &'a self,
-    features: &'a Arc<FeatureContext>,
+    _features: &'a Arc<FeatureContext>,
     session_id: &'a str,
     done_event: &'a Value,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let adapter = D::adapter(features);
-      thread_entry::audit_failed_turn(&adapter, features, session_id, done_event).await?;
+      let handles = self.handles.get();
+      let adapter = D::adapter(&handles);
+      thread_entry::audit_failed_turn(&adapter, &handles, session_id, done_event).await?;
       Ok(())
     })
   }
@@ -168,7 +177,12 @@ mod tests {
     kind: &str,
     repo: &RepoRoot,
   ) -> anyhow::Result<Vec<RuleSegment>> {
-    ChannelTurn::<D>::default().instruction_segments(meta, kind, &synthetic_config("/synthetic/home"), repo)
+    ChannelTurn::<D>::new(charliebot_services::Late::default()).instruction_segments(
+      meta,
+      kind,
+      &synthetic_config("/synthetic/home"),
+      repo,
+    )
   }
 
   fn a_manager_run_gets_the_contract_as_one_full_segment<D: OriginFixture>() {

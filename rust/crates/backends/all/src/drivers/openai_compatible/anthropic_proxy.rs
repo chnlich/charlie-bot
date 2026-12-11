@@ -22,7 +22,7 @@ use charliebot_core::credentials::API_KEY_FIELD;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::headers::bearer_value;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use futures_util::stream::{self, Stream};
 use serde_json::{Value, json};
 
@@ -331,13 +331,7 @@ mod tests {
   use axum::body::{Body, to_bytes};
   use axum::http::{Method, Request, StatusCode, header};
   use axum::response::Response;
-  use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry};
-  use charliebot_store::Store;
+  use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
   use serde_json::{Value, json};
   use tower::ServiceExt;
 
@@ -345,27 +339,7 @@ mod tests {
 
   fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
-    let registry = Arc::new(Registry::new());
-    let config_value = registry.load_config(home.path()).unwrap();
-    let store = Arc::new(
-      Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-        .unwrap(),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      config_value.config_file(),
-      "proxy_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "proxy_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let features =
-      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
+    let features = test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     (home, features)
   }
 

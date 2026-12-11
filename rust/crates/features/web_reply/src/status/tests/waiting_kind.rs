@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::test_support::{StubCheck, set_login_rows, set_stub_check};
-use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 
 const RANCHER_LINK: &str = "/host-auth#login:rancher";
 

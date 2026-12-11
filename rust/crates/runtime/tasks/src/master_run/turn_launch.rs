@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use charliebot_core::config::BackendOption;
-use charliebot_registry::backend::Launch;
+use charliebot_services::backend::Launch;
 
 /// Logs `master_cc_starting` for a lead turn's first process. `utilization` is the login's latest reading, `None` when no
 /// reading is held. `holders` lists the other sessions whose running turns run on the login, empty when none.

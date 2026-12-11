@@ -9,10 +9,9 @@ use charliebot_compat::responses;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::paths;
 use charliebot_core::text_repr;
-use charliebot_registry::pages::STATIC_URL_PREFIX;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::wiring::FileView;
-use charliebot_registry::{FeatureContext, StateError};
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::FileView;
+use charliebot_services::pages::STATIC_URL_PREFIX;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use http::{HeaderValue, StatusCode, header};
 
@@ -169,10 +168,7 @@ async fn read_target_text(path: PathBuf) -> ViewResult<String> {
 }
 
 fn asset_versions(features: &FeatureContext) -> ViewResult<(String, String)> {
-  let templating = features
-    .startup
-    .require::<Templating>()
-    .map_err(|error: StateError| internal_error("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   let comment_version =
     templating.static_asset_version().map_err(|error| internal_error("OSError", error.to_string()))?;
   let artifact_version =
@@ -184,10 +180,7 @@ fn asset_versions(features: &FeatureContext) -> ViewResult<(String, String)> {
 /// Picks use `done` and `send`, and the compact tray's Show list / Hide list control uses `expand-down` and
 /// `expand-up`.
 fn artifact_icon_script(features: &FeatureContext) -> ViewResult<String> {
-  let templating = features
-    .startup
-    .require::<Templating>()
-    .map_err(|error: StateError| internal_error("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   let icons = templating.icons().map_err(|error| internal_error("ValueError", error.to_string()))?;
   icons
     .script(Some(&["comment", "close", "done", "send", "expand-down", "expand-up"]))

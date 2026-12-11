@@ -2,7 +2,7 @@
 //! with a line that opens "Failed to authenticate", so the text reads as a login failure. This module names the
 //! refusal by its own text: a turn reports it as its own error, and a run sorts it apart from an authentication failure.
 
-use charliebot_registry::backend::MemberFailure;
+use charliebot_services::backend::MemberFailure;
 
 /// The phrase that a model route's policy refusal carries. Matching ignores case.
 const POLICY_REFUSAL_PHRASE: &str = "terms of use and policies";

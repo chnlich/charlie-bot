@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 use serde_json::{Value, json};
 
@@ -59,11 +60,12 @@ fn ack_origin(
 /// the readback reports that session's read point and the ack acks nothing.
 pub async fn ack_messages(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   thread: Option<&str>,
   message_ids: &[String],
 ) -> Result<Value, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let session = thread_read_session(platform, features, session_id).await?;
   let origin = ack_origin(platform, features, &session, session_id, thread)?;
@@ -85,7 +87,7 @@ pub async fn ack_messages(
   };
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_thread(&origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let judgment = reply_list::judge(adapter, features, &session.meta, &origin, listener.as_ref(), &messages).await?;
+  let judgment = reply_list::judge(adapter, handles, &session.meta, &origin, listener.as_ref(), &messages).await?;
   if let Some(unknown) = ids.iter().find(|id| !judgment.known.contains(*id)) {
     return Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,

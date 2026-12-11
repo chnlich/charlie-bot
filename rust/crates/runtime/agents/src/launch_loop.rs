@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 pub use charliebot_core::run_token::SESSION_ID_ENV;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{BackendLifecycle, Env, Launch, LaunchContext, LaunchWatch};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{BackendLifecycle, Env, Launch, LaunchContext, LaunchWatch};
 use futures_util::future::BoxFuture;
 
 /// Whether launch-loop child edits apply to a process.
@@ -75,12 +75,12 @@ where
 }
 
 /// Copy the agent base environment, remove its inherited session identity and apply registered edits.
-pub fn child_env(inherited: &Env, registry: &Registry) -> Env {
+pub fn child_env(inherited: &Env, registry: &RuntimeHooks) -> Env {
   child_env_with_policy(inherited, registry, ChildEnvPolicy::RegisteredEdits)
 }
 
 /// Copy the startup environment and apply the selected launch-loop child edits.
-pub fn child_env_with_policy(inherited: &Env, registry: &Registry, policy: ChildEnvPolicy) -> Env {
+pub fn child_env_with_policy(inherited: &Env, registry: &RuntimeHooks, policy: ChildEnvPolicy) -> Env {
   let mut values = inherited.clone();
   match policy {
     ChildEnvPolicy::RegisteredEdits => {
@@ -95,7 +95,7 @@ pub fn child_env_with_policy(inherited: &Env, registry: &Registry, policy: Child
 /// Build one child environment in launch order: package edits, session id, then per-run additions.
 pub fn build_child_env(
   inherited: &Env,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   policy: ChildEnvPolicy,
   session_id: Option<&str>,
   overlay: &Env,
@@ -147,8 +147,8 @@ mod tests {
       ("CLAUDECODE".to_string(), "1".to_string()),
       ("KEPT".to_string(), "yes".to_string()),
     ]);
-    let mut registry = Registry::new();
-    registry.register_package("test.runtime", |registry| registry.child_env("claude", edit_child_env)).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.runtime", |registry| registry.child_env("claude", edit_child_env)).unwrap();
 
     let result = child_env(&inherited, &registry);
 

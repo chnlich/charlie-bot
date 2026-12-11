@@ -1,13 +1,13 @@
 //! Resolve a task's successor chain and dispatch a wake to its active tail.
 
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::control_events::ACTOR_AGENT;
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value};
 
-use crate::dispatch::{self, Dispatcher};
+use crate::dispatch::Dispatcher;
 
 /// The input to a master trigger. `new` sets the defaults for the optional fields.
 pub struct TriggerMasterRequest<'a> {
@@ -38,7 +38,11 @@ impl<'a> TriggerMasterRequest<'a> {
 }
 
 /// The admission and dispatch of one wake at a task's resolved successor tail.
-pub async fn trigger_master(features: &FeatureContext, request: TriggerMasterRequest<'_>) -> StoreResult<()> {
+pub async fn trigger_master(
+  features: &FeatureContext,
+  dispatcher: &Dispatcher,
+  request: TriggerMasterRequest<'_>,
+) -> StoreResult<()> {
   let Some(resolved) = features.store.resolve_successor_chain(request.session_id)?.last().cloned() else {
     tracing::error!(target: "charliebot_tasks", session = request.session_id, "trigger_master_session_not_found");
     return Ok(());
@@ -73,8 +77,7 @@ pub async fn trigger_master(features: &FeatureContext, request: TriggerMasterReq
     tracing::error!(target: "charliebot_tasks", session = %resolved.id, "trigger_master_session_not_found");
     return Ok(());
   };
-  let dispatcher = dispatch::dispatcher(features).map_err(|error| StoreError::new(error.to_string()))?;
-  wake_task_node(&features.store, dispatcher.as_ref(), &node.id, request).await
+  wake_task_node(&features.store, dispatcher, &node.id, request).await
 }
 
 async fn wake_task_node(

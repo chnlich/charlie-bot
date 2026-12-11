@@ -11,13 +11,12 @@ use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
 use crate::listener::reply::stored_message_id;
-use crate::listener::turn;
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::colleague_gate::refuse_colleague_work;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
 use serde_json::{Value, json};
 
@@ -100,7 +99,7 @@ fn mention(id: &str, channel: &str, content: &str) -> Value {
 
 /// Handles one gateway payload as the listener does, with the bot as the mention's target.
 async fn handle(home: &Home, payload: &Value) -> Option<String> {
-  handle_message_create(payload, &home.features, discord_client(home), BOT_USER).await.expect("the payload is handled")
+  handle_message_create(payload, &home.handles, discord_client(home), BOT_USER).await.expect("the payload is handled")
 }
 
 #[tokio::test]
@@ -183,8 +182,8 @@ async fn a_thread_listener_backfills_at_connect_only_when_its_newest_message_is_
     .insert(THREAD_OLD.to_string(), vec![message("900000000000000100", THREAD_OLD, OTHER_USER, false, "old reply")]);
 
   let client = discord_client(&home);
-  let adapter = listener_adapter(&home.features, client.as_ref().clone());
-  let landed = backfill_on_connect(&adapter, &home.features, &client).await.unwrap();
+  let adapter = listener_adapter(&home.handles, client.as_ref().clone());
+  let landed = backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
 
   assert_eq!(landed, 1, "only the thread whose newest message is in the window lands");
   assert!(home.stored("s-recent").contains("recent reply"), "the recent thread is backfilled");
@@ -217,7 +216,6 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
   describe_places(&home);
   listen_thread(&home, "s-alert", THREAD, Some("999")).await;
   let session = "s-alert".to_string();
-  turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let post = message(&recent_snowflake(1), THREAD, ALERT_BOT, true, "alert fired");
 
   assert_eq!(handle(&home, &post).await.as_deref(), Some(session.as_str()));
@@ -242,7 +240,6 @@ async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
   describe_places(&home);
   listen_thread(&home, "s-colleague", THREAD, Some("999")).await;
   let session = "s-colleague".to_string();
-  turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let colleague = message(&recent_snowflake(1), THREAD, OTHER_USER, false, "a colleague's note");
   assert_eq!(handle(&home, &colleague).await.as_deref(), Some(session.as_str()));
   let post = message(&recent_snowflake(2), THREAD, ALERT_BOT, true, "alert fired");
@@ -270,7 +267,7 @@ async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_n
   describe_places(&home);
   home.plain_session("s-attach").await;
 
-  attach(&home.features, "s-attach", &format!("https://discord.com/channels/{GUILD}/{THREAD}"), None, false)
+  attach(&home.handles, "s-attach", &format!("https://discord.com/channels/{GUILD}/{THREAD}"), None, false)
     .await
     .expect("the thread link attaches");
   let root = home_of(&home.features).expect("the home resolves");
@@ -278,7 +275,7 @@ async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_n
   let file = listener_files::read_listener(&root, DISCORD.name, &key).expect("the listener file reads");
   assert_eq!(file.expect("the thread's listener file exists").session_id, "s-attach");
 
-  let refused = attach(&home.features, "s-attach", "https://discord.com/channels/not-a-place", None, false)
+  let refused = attach(&home.handles, "s-attach", "https://discord.com/channels/not-a-place", None, false)
     .await
     .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -293,7 +290,7 @@ async fn a_stored_thread_message_is_found_under_the_discord_thread_key() {
   let id = recent_snowflake(10);
   let payload = message(&id, THREAD, ALLOWED_USER, false, "a stored thread reply");
   assert_eq!(
-    handle_message_create(&payload, &home.features, discord_client(&home), BOT_USER).await.unwrap(),
+    handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap(),
     Some("s-key".to_string())
   );
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use charliebot_compat::file_urls;
 use charliebot_core::config::sessions_dir_in;
-use charliebot_registry::taste_hooks::PageForksSource;
+use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::Store;
 use charliebot_tasks::review::read_run_conclusion;
 

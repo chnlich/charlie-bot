@@ -110,7 +110,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task = matches.get_one::<String>("task").map(String::as_str);
   let session_id = resolve::resolve_from_env(task)?;
   let home = charliebot_home_or_exit()?;
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let runtime = Builder::new_current_thread()
     .enable_all()
     .build()

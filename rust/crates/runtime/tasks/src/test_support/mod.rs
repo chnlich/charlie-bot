@@ -5,11 +5,16 @@
 //! module.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use charliebot_agents::backend_pool::build_pool;
+use charliebot_agents::usage::SessionUsage;
+use charliebot_services::FeatureContext;
 use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 
 use crate::completion::PendingTriggerCancel;
+use crate::task_runtime::TaskRuntime;
 
 mod passing_taste;
 pub mod process_guard;
@@ -24,6 +29,26 @@ impl PendingTriggerCancel for NoPendingTriggers {
   fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
     Box::pin(async { Ok(Vec::new()) })
   }
+}
+
+/// The task objects over `features`, with the completion cancelling through `NoPendingTriggers`.
+pub fn task_runtime_over(features: Arc<FeatureContext>) -> Arc<TaskRuntime> {
+  task_runtime_with_triggers(features, Arc::new(NoPendingTriggers))
+}
+
+/// The task objects over `features`, built as the server's wiring builds them: the pool over the hooks, the session
+/// usage owner, and `TaskRuntime::build`. The completion cancels through `triggers`.
+pub fn task_runtime_with_triggers(
+  features: Arc<FeatureContext>,
+  triggers: Arc<dyn PendingTriggerCancel>,
+) -> Arc<TaskRuntime> {
+  let home = features.config.get().expect("the fixture config loads").charliebot_home.clone();
+  let pool = build_pool(&home, Arc::clone(&features.hooks), false);
+  let usage =
+    Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)));
+  let tasks = Arc::new(TaskRuntime::build(features, pool, usage));
+  tasks.completion.set_trigger_owner(triggers);
+  tasks
 }
 
 /// A pending-trigger owner whose cancel fails, as a trigger store that cannot save a record does.

@@ -415,7 +415,7 @@ fn stand_in_options(args: &[String]) -> Result<i32, String> {
 /// file of the home, and prints the disabled names. The trial runs it before its server starts.
 fn disable_cron_tasks(args: &[String]) -> Result<i32, String> {
   let [home, repo_root] = arguments::<2>(args, "disable-cron-tasks")?;
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
+  let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(Path::new(home)).map_err(|error| error.to_string())?;
   for name in charliebot_cron::seed::disable_cron_tasks(&cfg, Path::new(repo_root))? {
     println!("{name}");
@@ -432,7 +432,7 @@ fn endpoint_option(args: &[String]) -> Result<i32, String> {
     let keys = CallClass::ALL.map(CallClass::key).join(", ");
     format!("unknown call class '{class}'; the keys are {keys}")
   })?;
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
+  let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(Path::new(home)).map_err(|error| error.to_string())?;
   let (target, members) = call_resolve::call_target_members(&cfg, class).map_err(|error| error.to_string())?;
   let subject = format!("backends.calls.{} target '{target}'", class.key());

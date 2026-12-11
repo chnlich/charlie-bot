@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::Context;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types::COLD_READ_CHECK;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use serde_json::json;
 
 use crate::cold_read;

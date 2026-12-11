@@ -8,7 +8,7 @@ use charliebot_backends::drivers::claude_code::{
   CLAUDE_MODEL_ENV_NAMES, GATEWAY_AUTH_TOKEN_ENV, GATEWAY_BASE_URL_ENV, GATEWAY_CUSTOM_HEADERS_ENV,
   GATEWAY_EXTRA_BODY_ENV,
 };
-use charliebot_registry::backend::{AgentBackend, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use serde_json::Value;
 
 #[ignore = "integration"]
@@ -64,8 +64,8 @@ fn endpoint_backend(type_fields: &str) -> Box<dyn AgentBackend> {
   use charliebot_backends::drivers::anthropic_compatible::TYPE_NAME;
   use charliebot_backends::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
   use charliebot_core::config::BackendOption;
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::BackendFactory;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::BackendFactory;
 
   let option = BackendOption {
     id: "anthropic".to_string(),
@@ -78,7 +78,7 @@ fn endpoint_backend(type_fields: &str) -> Box<dyn AgentBackend> {
     visible: true,
   };
   let home = tempfile::tempdir().unwrap();
-  let cfg = Registry::new().load_config(home.path()).unwrap();
+  let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
   let launch = LaunchArgs::default();
   AnthropicCompatibleFactory.build(Some(&option), &cfg, launch).unwrap()
 }

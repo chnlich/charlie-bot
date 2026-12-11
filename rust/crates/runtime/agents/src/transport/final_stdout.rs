@@ -12,8 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::proc_status;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, FinalStdoutOutcome, LaunchArgs};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, FinalStdoutOutcome, LaunchArgs};
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME, STDOUT_LOG_NAME};
 
 use super::spawn;
@@ -146,7 +146,7 @@ pub fn materialize(
 
 /// The wait for a captured process and the preparation of the raw log, before recovery follows its persisted cursor.
 pub async fn recover(
-  registry: std::sync::Arc<Registry>,
+  registry: std::sync::Arc<RuntimeHooks>,
   option: Option<&BackendOption>,
   cfg: &CharlieBotConfig,
   directory: &Path,

@@ -14,7 +14,7 @@ use charliebot_agents::slot_selector::{SwitchMode, log_switch};
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   LaunchContext, LaunchKind, LaunchRefused, LoginRecord, MemberFailure, RunningTurnsFn,
 };
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -410,7 +410,7 @@ pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 mod tests {
 
   use charliebot_agents::quota_ledger::CooldownReason;
-  use charliebot_registry::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
+  use charliebot_services::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
   use serde_json::json;
@@ -456,7 +456,7 @@ mod tests {
       kind: LaunchKind::Turn,
       run_kind: RunKind::ManagerTurn,
       cwd: std::path::PathBuf::from("/synthetic/cwd"),
-      base_env: Arc::new(charliebot_registry::backend::Env::new()),
+      base_env: Arc::new(charliebot_services::backend::Env::new()),
       held_native_id: held_native_id.map(str::to_string),
       preassigned_native_id: None,
       emit,

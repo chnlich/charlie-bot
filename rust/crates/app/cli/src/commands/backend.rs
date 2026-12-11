@@ -23,8 +23,8 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_core::config::{self, BackendOption};
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_FIELD, Env};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{CLAUDE_CONFIG_DIR_FIELD, Env};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
@@ -126,7 +126,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 /// `backend check`: print each site that no exemption keeps, one per line, and exit 1 when one is printed. The sites
 /// come from the same scan the gates run (`charliebot_backend_check::gate`).
 fn check_command(args: CheckArgs) -> Result<(), CliExit> {
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let home = charliebot_home_or_exit()?;
   let (repo, hits) =
     if args.staged { staged_sites(&registry, &home)? } else { scanned_sites(&registry, &home, args.paths)? };
@@ -141,7 +141,7 @@ fn check_command(args: CheckArgs) -> Result<(), CliExit> {
 
 /// The open sites of the default scan, or of the named paths, with the canonical repository they are read under.
 fn scanned_sites(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   named: Vec<PathBuf>,
 ) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
@@ -166,7 +166,7 @@ fn scanned_sites(
 
 /// The open sites of the lines the index adds under the memory store's entries, in the work tree the working directory
 /// is in, with that repository's canonical path: the store's commit gate.
-fn staged_sites(registry: &Registry, home: &Path) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
+fn staged_sites(registry: &RuntimeHooks, home: &Path) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
   let repo = working_tree()?.ok_or_else(|| CliExit::usage("--staged runs inside the memory store's git work tree"))?;
   let roots = gate::roots(Some(repo.as_path()), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let vocab =

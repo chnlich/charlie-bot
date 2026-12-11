@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::proc_identity;
-use charliebot_registry::usage::{FreelistResult, SourceSweep, SweepScope};
+use charliebot_services::usage::{FreelistResult, SourceSweep, SweepScope};
 use memchr::memmem;
 use rusqlite::Connection;
 
@@ -161,7 +161,7 @@ mod tests {
   use std::sync::Arc;
 
   use charliebot_core::config::CharlieBotConfig;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::UtcDateTime;
   use tempfile::TempDir;
 
@@ -220,7 +220,7 @@ mod tests {
   }
 
   fn synthetic_config(root: &Path) -> Arc<CharlieBotConfig> {
-    Arc::new(Registry::new().load_config(root).unwrap())
+    Arc::new(RuntimeHooks::new().load_config(root).unwrap())
   }
 
   #[test]

@@ -19,9 +19,10 @@ use charliebot_agents::runs::run_alive_probe;
 use charliebot_agents::transport::{identity, recovery as transport_recovery};
 use charliebot_core::config::BackendOption;
 use charliebot_core::parallel_walk;
-use charliebot_registry::context::{FeatureContext, StartupStop};
-use charliebot_registry::registry::ReattachHold;
-use charliebot_registry::sequence::{
+use charliebot_services::StartupStop;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::hooks::ReattachHold;
+use charliebot_services::sequence::{
   SequenceCompletion, SequenceController, SequenceDispatch, SequenceExecutor, SequenceSessionEvents,
   SequenceTreeRuntime, StoreSequenceTree,
 };
@@ -38,10 +39,9 @@ use time::format_description::well_known::Rfc3339;
 use tokio::sync::oneshot;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
-use crate::completion::TaskCompletion;
 use crate::dispatch::{self, Dispatcher};
 use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
-use crate::master_queue::{MasterQueue, SessionCallbacks};
+use crate::master_queue::SessionCallbacks;
 use crate::master_run;
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
 use crate::spawner_prompt;
@@ -216,14 +216,14 @@ impl TaskExecutionAdapter {
 
 /// The startup recovery step: a pass error is logged and the server starts anyway. The adapter is a wiring fact, so its
 /// absence fails startup.
-pub fn recovery_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
-    let adapter = features.startup.require::<TaskExecutionAdapter>()?;
+    let features = Arc::clone(&adapter.features);
     #[cfg(debug_assertions)]
     wait_test_recovery_gate(&features).await?;
     let started = Instant::now();
     match reconcile_task_tree(&features, &adapter).await {
-      Ok(counters) if !features.startup.stop().is_cancelled() => {
+      Ok(counters) if !features.services.startup_stop.is_cancelled() => {
         tracing::info!(
           target: "charliebot_tasks",
           elapsed_ms = started.elapsed().as_millis() as u64,
@@ -256,7 +256,7 @@ async fn wait_test_recovery_gate(features: &FeatureContext) -> anyhow::Result<()
   let value = value.into_string().map_err(|_| anyhow!("{DELAY_ENV} is not Unicode"))?;
   let delay_ms = value.parse::<u64>().with_context(|| format!("parsing {DELAY_ENV}"))?;
   tracing::info!(target: "charliebot_tasks", delay_ms, "task_tree_recovery_test_gate");
-  let stop = features.startup.stop();
+  let stop = features.services.startup_stop.clone();
   tokio::select! {
     _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
     _ = stop.cancelled() => {}
@@ -269,12 +269,10 @@ async fn wait_test_recovery_gate(features: &FeatureContext) -> anyhow::Result<()
 /// and terminates otherwise. The launches go first so that a manager launch never reaches the stopped queue. SIGTERM
 /// skips this step: the server restores the default disposition and raises SIGTERM again. A failure of the first half
 /// still runs the second.
-pub fn let_go_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+pub fn let_go_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
-    let adapter = features.startup.require::<TaskExecutionAdapter>()?;
-    let queue = features.startup.require::<MasterQueue>()?;
     let launches = adapter.let_go_launches().await;
-    let consumers = queue.shutdown().await;
+    let consumers = adapter.queue.shutdown().await;
     match (launches, consumers) {
       (Ok(()), result) | (result, Ok(())) => result,
       (Err(launch_error), Err(consumer_error)) => {
@@ -327,7 +325,7 @@ pub async fn reconcile_task_tree(
     phase_started = Instant::now();
     elapsed_ms
   };
-  let stop = features.startup.stop();
+  let stop = features.services.startup_stop.clone();
   let cfg = features.config.get().context("reading the configuration for task recovery")?;
   let mut counters = PassCounters::default();
   if stop.is_cancelled() {
@@ -347,7 +345,7 @@ pub async fn reconcile_task_tree(
   let mut proven_skips: Vec<SkipProofRow> = Vec::new();
 
   let tree = sequence_tree(features, adapter)?;
-  for controller in features.registry.sequence_controllers() {
+  for controller in features.hooks.sequence_controllers() {
     if stop.is_cancelled() {
       return Ok(counters);
     }
@@ -1088,7 +1086,7 @@ async fn replay_followups_with_records(
     return Ok(());
   };
   let task_facts = node_facts.task()?;
-  let completion = features.startup.require::<TaskCompletion>()?;
+  let completion = Arc::clone(&adapter.completion);
   // The snapshot is in the listing's `(started_at, id)` order, so its last run is the session's newest run.
   let newest_run_id = run_records.last().map(|run| run.id.as_str());
   let Some(review_facts) = replay_review_facts_until(run_records, &mut || stop.is_some_and(StartupStop::is_cancelled))
@@ -1363,7 +1361,7 @@ fn reattach_hold(features: &Arc<FeatureContext>, adapter: &TaskExecutionAdapter,
   let hold = || -> anyhow::Result<ReattachHold> {
     let cfg = features.config.get().context("reading the configuration for a re-attach hold")?;
     let option = adapter.resolve_run_backend(&cfg, run)?;
-    let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;
+    let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
     Ok(lifecycle.reattach_hold(&cfg, pid, &run.id))
   }();
   match hold {
@@ -1681,7 +1679,7 @@ where
 }
 
 fn controller_for_sequence(features: &FeatureContext, kind: &str) -> Option<Arc<dyn SequenceController>> {
-  features.registry.sequence_controllers().find(|controller| controller.sequence_kind() == kind).cloned()
+  features.hooks.sequence_controllers().find(|controller| controller.sequence_kind() == kind).cloned()
 }
 
 /// The task-tree handle the sequence controllers use: the dispatcher, the completion owner, the store's session events,
@@ -1691,7 +1689,7 @@ pub fn sequence_tree(
   adapter: &TaskExecutionAdapter,
 ) -> anyhow::Result<StoreSequenceTree> {
   let dispatch: Arc<dyn SequenceDispatch> = Arc::<Dispatcher>::clone(&adapter.dispatch);
-  let completion: Arc<dyn SequenceCompletion> = features.startup.require::<TaskCompletion>()?;
+  let completion: Arc<dyn SequenceCompletion> = adapter.completion.clone();
   let session_events: Arc<dyn SequenceSessionEvents> = Arc::new(StoreSessionEvents(Arc::clone(&features.store)));
   let executor: Arc<dyn SequenceExecutor> = Arc::new(adapter.clone());
   Ok(StoreSequenceTree::new(
@@ -1701,7 +1699,7 @@ pub fn sequence_tree(
       completion,
       session_events,
       executor: Some(executor),
-      startup_stop: features.startup.stop(),
+      startup_stop: features.services.startup_stop.clone(),
     },
   ))
 }

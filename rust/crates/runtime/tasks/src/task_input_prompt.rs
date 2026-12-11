@@ -5,7 +5,7 @@
 
 use charliebot_core::event_types;
 use charliebot_core::text_repr::{field_text, truthy_field_text};
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
@@ -56,7 +56,7 @@ pub fn compose_input_prompt(
     let value = event.to_value();
     let body = input_text(&value, report_provenance_of(&value, report_provenance));
     let text = match event_type {
-      event_types::USER => match features.registry.input_preamble(meta, &value) {
+      event_types::USER => match features.hooks.input_preamble(meta, &value) {
         Some(preamble) => format!("{preamble}\n{body}"),
         None => body,
       },
@@ -67,7 +67,7 @@ pub fn compose_input_prompt(
           .filter(|name| !name.is_empty())
           .or_else(|| event.get(event_types::FROM_SESSION).and_then(CompactValue::as_str).filter(|id| !id.is_empty()))
           .unwrap_or("unknown");
-        let body = match features.registry.input_preamble(meta, &value) {
+        let body = match features.hooks.input_preamble(meta, &value) {
           Some(preamble) => format!("{preamble}\n{body}"),
           None => body,
         };
@@ -103,11 +103,11 @@ mod tests {
 
   /// The features of a server that registers the web reply and voice packages, in the server's order.
   fn features(home: &tempfile::TempDir) -> Arc<FeatureContext> {
-    test_fixtures::features_with_packages(
-      &home.path().join("home"),
-      "",
-      &[("features.web_reply", charliebot_web_reply::register), ("features.voice", charliebot_voice::register)],
-    )
+    let checkout = home.path().join("home");
+    test_fixtures::features_with(&checkout, &checkout, "", |hooks| {
+      charliebot_web_reply::register(hooks)?;
+      charliebot_voice::register(hooks)
+    })
   }
 
   fn user_message(id: &str, content: &str) -> ChatEvent {
@@ -179,7 +179,7 @@ mod tests {
   fn a_thread_message_keeps_its_text_without_a_tag_line() {
     // A Slack session is a thread only while some package has registered `slack_origin` as a
     // thread-origin field; the chat packages do that at server start.
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
     let home = tempfile::tempdir().unwrap();
     let mut thread = SessionMetadata::new("thread", "Slack", TaskProfile::Manager);
     thread.extra.insert("slack_origin".to_string(), json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1.0"}));

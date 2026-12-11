@@ -8,7 +8,7 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
   PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES,
   mark_expired_windows,
@@ -285,7 +285,7 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::usage::{PANEL_SCOPE_LABEL, PANEL_WINDOW_NAME};
+  use charliebot_services::usage::{PANEL_SCOPE_LABEL, PANEL_WINDOW_NAME};
   use serde_json::json;
 
   use super::*;

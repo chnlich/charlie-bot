@@ -1,7 +1,7 @@
 //! Sequence wake duties, and the native-continuation match that decides whether a run may resume its conversation.
 
 use charliebot_core::config::BackendOption;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::SessionMetadata;
 
@@ -12,7 +12,7 @@ pub async fn apply_sequence_wake_duties(
   input_events: &[ChatEvent],
 ) -> anyhow::Result<Option<String>> {
   let owned = input_events.iter().map(ChatEvent::to_value).collect::<Vec<_>>();
-  match features.registry.binding_for(&meta.id)? {
+  match features.hooks.binding_for(&meta.id)? {
     Some(binding) => binding.on_wake(meta, &owned).await,
     None => Ok(None),
   }

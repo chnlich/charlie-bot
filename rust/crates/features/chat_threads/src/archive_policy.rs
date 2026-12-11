@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::thread_origin::platform_of;
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::thread_origin::platform_of;
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus};
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::session_archive::{self, ArchiveMode};
@@ -120,7 +120,7 @@ pub fn reconcile_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyho
 }
 
 /// Register the feature's archive-mode config and reconcile step.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(section())?;
-  registry.pre_recovery_step("thread_archive_policy", reconcile_step)
+  registry.pre_recovery_step("thread_archive_policy", Arc::new(reconcile_step))
 }

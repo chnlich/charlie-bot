@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 charliebot-compat.workspace = true
-charliebot-registry.workspace = true
+charliebot-services.workspace = true
 http.workspace = true
 serde.workspace = true
 serde_json.workspace = true

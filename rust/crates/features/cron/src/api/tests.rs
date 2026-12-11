@@ -1,0 +1,710 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::event_types;
+use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::route_claims::RouteClaims;
+use charliebot_store::metadata::{
+  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
+};
+use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
+use serde_json::{Map, Value, json};
+use tower::ServiceExt;
+
+use super::{ROUTE_PATTERNS, routes};
+use crate::agent_binding::{BINDING_SCOPE_REFUSAL, MANAGER_REFUSAL};
+
+#[test]
+fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
+  let claimed = ["/api/cron/tasks", "/api/cron/tasks/n", "/api/cron/tasks/n/run"];
+  let refused = [
+    "/api/cron/tasks/",
+    "/api/cron/tasks//run",
+    "/api/cron/tasks/n/",
+    "/api/cron/tasks/n/run/",
+    "/api/cron/tasks/n/other",
+    "/api/cron/tasks/n/run/x",
+  ];
+  let route_claims = RouteClaims::new(ROUTE_PATTERNS).expect("the route patterns are distinct");
+  for path in claimed {
+    assert!(route_claims.claims(path), "{path} should be claimed");
+  }
+  for path in refused {
+    assert!(!route_claims.claims(path), "{path} should not be claimed");
+  }
+}
+use crate::handler_runs::HandlerRuns;
+use crate::scheduler::CronScheduler;
+use crate::test_support::feature_context_with_colleague_gate;
+use crate::test_support::{
+  child_manager, feature_context, feature_context_with_login_hosts, manager, write_prompted_task,
+};
+use charliebot_tasks::task_runtime::TaskRuntime;
+
+async fn send(router: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+  send_as(router, method, path, body, None).await
+}
+
+/// One request whose bearer token, when given, is the caller's credential.
+async fn send_as(
+  router: &axum::Router,
+  method: &str,
+  path: &str,
+  body: Value,
+  bearer: Option<&str>,
+) -> (StatusCode, Value) {
+  let mut request = Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/json");
+  if let Some(bearer) = bearer {
+    request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+  }
+  let response =
+    router.clone().oneshot(request.body(Body::from(serde_json::to_vec(&body).unwrap())).unwrap()).await.unwrap();
+  let status = response.status();
+  let failure = response
+    .extensions()
+    .get::<charliebot_compat::responses::Failure>()
+    .map(|failure| format!("{}: {}", failure.kind, failure.detail));
+  let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  let body = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+    panic!("{method} {path} returned non-JSON body for HTTP {status}: {error}; failure={failure:?}; body={bytes:?}")
+  });
+  (status, body)
+}
+
+#[tokio::test]
+async fn create_update_list_and_delete_use_cron_yaml_files() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+  let router = routes(&scheduler_over(&tasks));
+  let (status, created) = send(
+    &router,
+    "POST",
+    "/api/cron/tasks",
+    json!({
+      "name": "synthetic-task",
+      "cron": "0 8 * * *",
+      "prompt_file": prompt,
+      "backend": "synthetic",
+      "project": "synthetic-project",
+      "improve_host": "remote-test-host",
+      "ignored": "discarded",
+    }),
+  )
+  .await;
+  assert_eq!(status, StatusCode::OK);
+  assert!(created.get("backend").is_none(), "the create API takes no backend");
+  assert!(created.get("project").is_none(), "the create API takes no project");
+  assert!(created.get("improve_host").is_none());
+
+  let (status, listed) = send(&router, "GET", "/api/cron/tasks", json!(null)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(listed[0]["name"], "synthetic-task");
+  assert_eq!(listed[0]["prompt"].as_str().map(str::trim), Some("Synthetic scheduled prompt"));
+  assert!(listed[0].get("improve_host").is_none());
+
+  let (status, updated) = send(
+    &router,
+    "PUT",
+    "/api/cron/tasks/synthetic-task",
+    json!({"backend": "synthetic", "enabled": false, "project": "x"}),
+  )
+  .await;
+  assert_eq!(status, StatusCode::OK);
+  assert!(updated.get("backend").is_none());
+  assert!(updated.get("project").is_none());
+  assert_eq!(updated["enabled"], false);
+  let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
+  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  assert!(persisted.get("backend").is_none());
+  assert!(persisted.get("project").is_none());
+  assert_eq!(persisted.get("enabled").and_then(serde_yaml::Value::as_bool), Some(false));
+
+  let (status, deleted) = send(&router, "DELETE", "/api/cron/tasks/synthetic-task", json!(null)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(deleted["ok"], true);
+  assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn list_shows_the_file_host_and_update_preserves_it() {
+  let (home, tasks) = feature_context_with_login_hosts(&["remote-test-host"]);
+  let _features = Arc::clone(&tasks.features);
+  let path =
+    write_prompted_task(home.path(), "hosted-task", &json!({"cron":"0 8 * * *", "improve_host":"remote-test-host"}));
+  let router = routes(&scheduler_over(&tasks));
+
+  let (status, listed) = send(&router, "GET", "/api/cron/tasks", json!(null)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(listed[0]["name"], "hosted-task");
+  assert_eq!(listed[0]["improve_host"], "remote-test-host");
+
+  let (status, updated) =
+    send(&router, "PUT", "/api/cron/tasks/hosted-task", json!({"enabled": false, "improve_host": "host9"})).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(updated["enabled"], false);
+  assert_eq!(updated["improve_host"], "remote-test-host");
+  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+  assert_eq!(persisted["improve_host"].as_str(), Some("remote-test-host"));
+}
+
+#[tokio::test]
+async fn delete_unlinks_the_yaml_and_keeps_the_bound_node_history() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let node = manager(&features, "synthetic-cron-node").await.unwrap();
+  features.store.persist_and_broadcast(&node.id, json!({"type": "synthetic_history", "text": "kept"})).await.unwrap();
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic prompt\n").unwrap();
+  let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(
+    &path,
+    crate::yaml::dump(&json!({
+      "cron": "0 8 * * *",
+      "prompt_file": prompt,
+      "session_id": node.id,
+    }))
+    .unwrap(),
+  )
+  .unwrap();
+
+  let (status, _) =
+    send(&routes(&scheduler_over(&tasks)), "DELETE", "/api/cron/tasks/synthetic-task", json!(null)).await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert!(features.store.get_session(&node.id).await.unwrap().is_some());
+  assert_eq!(features.store.task_state(&node.id).unwrap(), "open");
+  assert_eq!(
+    features.store.get_session(&node.id).await.unwrap().unwrap().status,
+    charliebot_store::metadata::SessionStatus::Active
+  );
+  let events = features.store.load_chat_events_sync(&node.id).unwrap();
+  assert!(events.iter().any(|event| event["type"].as_str() == Some("synthetic_history")));
+  assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn manual_handler_run_auto_binds_once_and_records_the_result() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let path = home.path().join("config.d/cron.d/synthetic-handler.yaml");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(&path, crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "synthetic_handler"})).unwrap())
+    .unwrap();
+
+  let (status, result) =
+    send(&routes(&scheduler_over(&tasks)), "POST", "/api/cron/tasks/synthetic-handler/run", json!(null)).await;
+
+  assert_eq!(status, StatusCode::ACCEPTED);
+  assert_eq!(result["type"], event_types::TASK_TRIGGERED);
+  assert_eq!(result["thread_id"], Value::Null);
+  let bound = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let session_id = bound.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(meta.profile, charliebot_store::metadata::TaskProfile::Manager);
+  assert_eq!(meta.extra.get(SCHEDULED_TASK), Some(&Value::Null));
+  let entry = &meta.extra[TASK_SCHEDULE_SLOTS]["synthetic-handler"];
+  assert!(entry[LAST_SCHEDULED_RUN].as_str().is_some());
+  assert_eq!(entry[LAST_RUN_STATUS].as_str(), Some("success"));
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  assert!(events.iter().any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT)));
+  let projection = features.store.get_message_projection(session_id).unwrap();
+  assert!(projection.is_some());
+}
+
+#[tokio::test]
+async fn enabling_a_bound_archived_node_restores_it_with_the_cron_enable_reason() {
+  use charliebot_services::caller_identity::CallerIdentity;
+
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let node = manager(&features, "synthetic-restore-bound-node").await.unwrap();
+  let completion = Arc::clone(&tasks.completion);
+  completion
+    .cancel_task(&node.id, "synthetic-archive", "synthetic archive", &CallerIdentity::Operator { session_id: None })
+    .await
+    .unwrap();
+  features.store.archive_session(&node.id).await.unwrap();
+  let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
+  std::fs::write(
+    &path,
+    crate::yaml::dump(&json!({
+      "cron": "0 8 * * *",
+      "handler": "synthetic_handler",
+      "session_id": node.id,
+      "enabled": false,
+    }))
+    .unwrap(),
+  )
+  .unwrap();
+
+  let (status, enabled) =
+    send(&routes(&scheduler_over(&tasks)), "PUT", "/api/cron/tasks/synthetic-task", json!({"enabled": true})).await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(enabled["enabled"], true);
+  assert_eq!(features.store.task_state(&node.id).unwrap(), "open");
+  let reopened = features.store.load_all_facts(&node.id).unwrap();
+  let reasons = reopened
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(event_types::TASK_REOPENED))
+    .map(|event| event["reason"].as_str().unwrap())
+    .collect::<Vec<_>>();
+  assert_eq!(reasons, ["cron enable"]);
+}
+
+#[tokio::test]
+async fn task_listing_keeps_the_binding_and_mode_fields_used_by_clients() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
+  std::fs::write(
+    &path,
+    crate::yaml::dump(&json!({
+      "cron": "0 8 * * *",
+      "handler": "synthetic_handler",
+      "session_id": "synthetic-bound-node",
+      "mode": "worker",
+      "allow_failure": true,
+      "enabled": false,
+    }))
+    .unwrap(),
+  )
+  .unwrap();
+
+  let (status, listed) = send(&routes(&scheduler_over(&tasks)), "GET", "/api/cron/tasks", json!(null)).await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(listed[0]["session_id"], "synthetic-bound-node");
+  assert_eq!(listed[0]["mode"], "worker");
+  assert_eq!(listed[0]["allow_failure"], true);
+  assert_eq!(listed[0]["enabled"], false);
+}
+
+const ACCESS_KEY: &str = "synthetic-access-key";
+
+/// The task objects over a home whose credentials hold `ACCESS_KEY`, the key that signs the run tokens the tests send.
+fn keyed(home: tempfile::TempDir, tasks: Arc<TaskRuntime>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
+  (home, tasks)
+}
+
+fn keyed_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  let (home, tasks) = feature_context();
+  keyed(home, tasks)
+}
+
+fn keyed_with_gate() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  let (home, tasks) = feature_context_with_colleague_gate(Arc::new(RefuseAgentWork));
+  keyed(home, tasks)
+}
+
+/// The scheduler over the task objects, built as the registration builds it once the task objects exist.
+fn scheduler_over(tasks: &Arc<TaskRuntime>) -> Arc<CronScheduler> {
+  Arc::new(CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()))
+}
+
+/// The signed run token of one launched run of `session_id`: the credential an agent sends.
+async fn agent_token(features: &FeatureContext, session_id: &str) -> String {
+  let run_id = format!("run-{session_id}");
+  let record = RunRecord {
+    id: run_id.clone(),
+    session_id: session_id.to_string(),
+    kind: RunKind::Work,
+    input_event_ids: Vec::new(),
+    task_spec_hash: None,
+    task_spec_ref: None,
+    prompt_snapshot_ref: None,
+    retry_of_run_id: None,
+    review_of_run_id: None,
+    backend: None,
+    model: None,
+    native_session_id: None,
+    pid: None,
+    pid_start: None,
+    started_at: None,
+    ended_at: None,
+    exit_code: None,
+    error: None,
+    repo_path: None,
+    base_branch: None,
+    branch_name: None,
+    worktree_path: None,
+    work_commits: None,
+    sequence_ref: None,
+    raw_log_ref: None,
+    events_ref: None,
+    result_ref: None,
+    claimed_at: None,
+  };
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, session_id, record, Some("synthetic cron run")).await.unwrap();
+  drop(guard);
+  features.store.record_launch(session_id, &run_id, 424242, "12345").await.unwrap();
+  let claims = RunTokenClaims { session_id: session_id.to_string(), run_id, agent: "synthetic-agent".to_string() };
+  run_token::sign_run_token(&claims, ACCESS_KEY).unwrap()
+}
+
+/// A worker session under `parent_id`, the shape a worker agent's run holds.
+async fn worker(features: &FeatureContext, parent_id: &str, request_id: &str) -> SessionMetadata {
+  features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: request_id.to_string(),
+        task_parent_id: Some(parent_id.to_string()),
+        profile: TaskProfile::Worker,
+        task: None,
+        name: Some("Synthetic cron worker".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await
+    .unwrap()
+}
+
+fn create_body(name: &str, prompt: &Path, session_id: Option<&str>) -> Value {
+  let mut body = json!({"name": name, "cron": "0 8 * * *", "prompt_file": prompt});
+  if let Some(session_id) = session_id {
+    body["session_id"] = json!(session_id);
+  }
+  body
+}
+
+#[tokio::test]
+async fn an_agent_manager_creates_a_task_whose_bound_session_is_its_child() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-agent-caller").await.unwrap();
+  let token = agent_token(&features, &caller.id).await;
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+  let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
+
+  let (status, created) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "POST",
+    "/api/cron/tasks",
+    create_body("synthetic-task", &prompt, None),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  let session_id = created["session_id"].as_str().unwrap();
+  let node = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(node.task_parent_id.as_deref(), Some(caller.id.as_str()));
+  assert_eq!(node.profile, TaskProfile::Manager);
+  let expected_backend = features.config.get().unwrap().backends.new_session_backend().unwrap();
+  assert_eq!(node.backend, expected_backend);
+  assert_eq!(node.group.as_deref(), None);
+  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  assert_eq!(persisted.get("session_id").and_then(serde_yaml::Value::as_str), Some(session_id));
+}
+
+/// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
+struct RefuseAgentWork;
+
+impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
+  fn run_read_only<'a>(
+    &'a self,
+    _features: &'a charliebot_services::FeatureContext,
+    _session_id: &'a str,
+    _run_id: &'a str,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(async { false })
+  }
+
+  fn refuse_agent_work<'a>(
+    &'a self,
+    _features: &'a FeatureContext,
+    _caller: &'a charliebot_services::caller_identity::CallerIdentity,
+  ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
+    Box::pin(async { Some("refused: synthetic colleague thread") })
+  }
+}
+
+#[tokio::test]
+async fn cron_work_entries_refuse_a_colleague_run_with_403() {
+  let (home, tasks) = keyed_with_gate();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-colleague-caller").await.unwrap();
+  let token = agent_token(&features, &caller.id).await;
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+  let router = routes(&scheduler_over(&tasks));
+  let body = create_body("colleague-create", &prompt, Some(caller.id.as_str()));
+  let entries = [
+    ("POST", "/api/cron/tasks", body.clone()),
+    ("PUT", "/api/cron/tasks/colleague-update", body),
+    ("POST", "/api/cron/tasks/colleague-run/run", json!({})),
+  ];
+  for (method, path, body) in entries {
+    let (status, refusal) = send_as(&router, method, path, body, Some(&token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+    assert_eq!(refusal["detail"], "refused: synthetic colleague thread", "{method} {path}");
+  }
+}
+
+#[tokio::test]
+async fn an_agent_binds_a_new_task_only_to_its_own_session_or_below() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-bind-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-bind-child").await.unwrap();
+  let outside = manager(&features, "cron-bind-outside").await.unwrap();
+  let worker = worker(&features, &caller.id, "cron-bind-worker").await;
+  let caller_token = agent_token(&features, &caller.id).await;
+  let worker_token = agent_token(&features, &worker.id).await;
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+  let router = routes(&scheduler_over(&tasks));
+
+  let refused = [
+    (create_body("refused-outside", &prompt, Some(outside.id.as_str())), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    (create_body("refused-worker-unbound", &prompt, None), worker_token.as_str(), MANAGER_REFUSAL),
+    (create_body("refused-worker-bound", &prompt, Some(child.id.as_str())), worker_token.as_str(), MANAGER_REFUSAL),
+  ];
+  for (body, token, rule) in refused {
+    let path = home.path().join(format!("config.d/cron.d/{}.yaml", body["name"].as_str().unwrap()));
+    let (status, response) = send_as(&router, "POST", "/api/cron/tasks", body, Some(token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(response["detail"], rule);
+    assert!(!path.exists());
+  }
+
+  for (name, session_id) in [("bound-child-task", &child.id), ("bound-self-task", &caller.id)] {
+    let body = create_body(name, &prompt, Some(session_id.as_str()));
+    let (status, created) = send_as(&router, "POST", "/api/cron/tasks", body, Some(&caller_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["session_id"], json!(session_id));
+  }
+}
+
+#[tokio::test]
+async fn an_agent_rebinds_a_task_only_within_its_subtree() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-rebind-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-rebind-child").await.unwrap();
+  let outside = manager(&features, "cron-rebind-outside").await.unwrap();
+  let worker = worker(&features, &caller.id, "cron-rebind-worker").await;
+  let caller_token = agent_token(&features, &caller.id).await;
+  let worker_token = agent_token(&features, &worker.id).await;
+  let router = routes(&scheduler_over(&tasks));
+  write_prompted_task(home.path(), "inside-task", &json!({"cron": "0 8 * * *", "session_id": child.id}));
+  write_prompted_task(home.path(), "outside-task", &json!({"cron": "0 8 * * *", "session_id": outside.id}));
+
+  let refused = [
+    ("inside-task", json!({"session_id": outside.id}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    ("inside-task", json!({"session_id": null}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    ("inside-task", json!({"session_id": "ghost-session"}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    ("inside-task", json!({"session_id": caller.id}), worker_token.as_str(), MANAGER_REFUSAL),
+    ("outside-task", json!({"session_id": child.id}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+  ];
+  for (name, body, token, rule) in refused {
+    let path = home.path().join(format!("config.d/cron.d/{name}.yaml"));
+    let before = std::fs::read_to_string(&path).unwrap();
+    let (status, response) = send_as(&router, "PUT", &format!("/api/cron/tasks/{name}"), body, Some(token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(response["detail"], rule);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  }
+
+  // A schedule-only update by a worker agent changes the schedule and keeps the binding.
+  let (status, updated) =
+    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"cron": "0 9 * * *"}), Some(&worker_token)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(updated["cron"], "0 9 * * *");
+  assert_eq!(updated["session_id"], json!(child.id));
+
+  // The caller moves the binding to its own session, which is within its subtree.
+  let (status, moved) =
+    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"session_id": caller.id}), Some(&caller_token)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(moved["session_id"], json!(caller.id));
+
+  // A request that repeats the stored binding changes nothing about it, for a worker agent too.
+  let (status, repeated) =
+    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"session_id": caller.id}), Some(&worker_token)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(repeated["session_id"], json!(caller.id));
+}
+
+#[tokio::test]
+async fn operator_calls_on_the_cron_routes_keep_their_behavior() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let outside = manager(&features, "cron-operator-outside").await.unwrap();
+  let router = routes(&scheduler_over(&tasks));
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+
+  // A create without a session binds none: the scheduler auto-binds a root session later.
+  let (status, created) =
+    send(&router, "POST", "/api/cron/tasks", create_body("operator-root-task", &prompt, None)).await;
+  assert_eq!(status, StatusCode::OK);
+  assert!(created.get("session_id").is_none());
+  assert!(created.get("next_run").is_none());
+
+  // The access key may bind a session outside every agent subtree, and may clear a binding.
+  let (status, created) = send_as(
+    &router,
+    "POST",
+    "/api/cron/tasks",
+    create_body("operator-bound-task", &prompt, Some(outside.id.as_str())),
+    Some(ACCESS_KEY),
+  )
+  .await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(created["session_id"], json!(outside.id));
+  let (status, updated) =
+    send_as(&router, "PUT", "/api/cron/tasks/operator-root-task", json!({"session_id": outside.id}), Some(ACCESS_KEY))
+      .await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(updated["session_id"], json!(outside.id));
+  let (status, cleared) =
+    send(&router, "PUT", "/api/cron/tasks/operator-bound-task", json!({"session_id": null})).await;
+  assert_eq!(status, StatusCode::OK);
+  assert!(cleared.get("session_id").is_none());
+}
+
+/// The names of the task files in the home's cron directory, sorted.
+fn cron_file_names(home: &Path) -> Vec<String> {
+  let mut names = match std::fs::read_dir(home.join("config.d/cron.d")) {
+    Ok(entries) => entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(error) => panic!("reading the cron directory failed: {error}"),
+  };
+  names.sort();
+  names
+}
+
+#[tokio::test]
+async fn a_create_with_an_invalid_schedule_is_refused_with_400_and_writes_nothing() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+  let router = routes(&scheduler_over(&tasks));
+  let cases = [
+    ("99 * * * *", "America/Los_Angeles", "\"99\""),
+    ("@daily", "America/Los_Angeles", "\"@daily\""),
+    ("*/0 * * * *", "America/Los_Angeles", "\"*/0\""),
+    ("0 0 30 2 *", "America/Los_Angeles", "\"0 0 30 2 *\""),
+    ("0 8 * * *", "Mars/Olympus", "\"Mars/Olympus\""),
+    ("0 8 * * *", "", "\"\""),
+  ];
+  let indexed_cases = cases.into_iter().enumerate();
+  for (index, (cron, timezone, rejected)) in indexed_cases {
+    let name = format!("refused-{index}");
+    let body = json!({"name": name, "cron": cron, "timezone": timezone, "prompt_file": prompt});
+    let (status, response) = send(&router, "POST", "/api/cron/tasks", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "cron {cron:?} timezone {timezone:?}: {response}");
+    let detail = response["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains(rejected), "cron {cron:?} timezone {timezone:?} must name {rejected}: {response}");
+  }
+  assert!(cron_file_names(home.path()).is_empty(), "a refused create leaves the cron directory empty");
+}
+
+#[tokio::test]
+async fn a_create_naming_a_session_that_does_not_exist_is_refused_with_400_and_writes_nothing() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+
+  let (status, response) = send(
+    &routes(&scheduler_over(&tasks)),
+    "POST",
+    "/api/cron/tasks",
+    create_body("stale-binding", &prompt, Some("ghost-session")),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::BAD_REQUEST);
+  assert_eq!(response["detail"], "session \"ghost-session\" does not exist");
+  assert!(cron_file_names(home.path()).is_empty());
+}
+
+#[tokio::test]
+async fn a_schedule_update_that_fails_validation_is_refused_with_400_and_keeps_the_file() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let path = write_prompted_task(home.path(), "held", &json!({"cron": "0 8 * * *"}));
+  let before = std::fs::read_to_string(&path).unwrap();
+  let router = routes(&scheduler_over(&tasks));
+
+  for (body, rejected) in [
+    (json!({"cron": "99 * * * *"}), "\"99\""),
+    (json!({"timezone": "Mars/Olympus"}), "\"Mars/Olympus\""),
+    (json!({"cron": "0 0 30 2 *", "timezone": "America/Los_Angeles"}), "\"0 0 30 2 *\""),
+  ] {
+    let (status, response) = send(&router, "PUT", "/api/cron/tasks/held", body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {response}");
+    let detail = response["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains(rejected), "{body} must name {rejected}: {response}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  }
+}
+
+#[tokio::test]
+async fn a_schedule_only_put_keeps_every_other_key_of_a_prompt_steps_or_handler_task() {
+  let (home, tasks) = feature_context();
+  let _features = Arc::clone(&tasks.features);
+  let router = routes(&scheduler_over(&tasks));
+  let prompt_path = write_prompted_task(home.path(), "prompted", &json!({"cron": "0 8 * * *", "mode": "worker"}));
+  let first = home.path().join("selector.md");
+  let second = home.path().join("reviewer.md");
+  std::fs::write(&first, "Select\n").unwrap();
+  std::fs::write(&second, "Review\n").unwrap();
+  let steps_path = home.path().join("config.d/cron.d/steps.yaml");
+  std::fs::write(
+    &steps_path,
+    crate::yaml::dump(&json!({
+      "cron": "27 6 * * *",
+      "timezone": "America/Los_Angeles",
+      "allow_failure": true,
+      "steps": [
+        {"name": "selector", "prompt_file": first, "backend": "synthetic"},
+        {"name": "reviewer", "prompt_file": second, "backend": "synthetic", "distinct_backend_from": "selector"}
+      ],
+    }))
+    .unwrap(),
+  )
+  .unwrap();
+  let handler_path = home.path().join("config.d/cron.d/handled.yaml");
+  std::fs::write(
+    &handler_path,
+    crate::yaml::dump(&json!({"cron": "30 4 * * *", "handler": "synthetic_handler", "allow_failure": true})).unwrap(),
+  )
+  .unwrap();
+
+  for (name, path) in [("prompted", &prompt_path), ("steps", &steps_path), ("handled", &handler_path)] {
+    let before = super::read_yaml_mapping(path).unwrap();
+    let body = json!({"cron": "35 * * * *", "timezone": "America/New_York", "enabled": false});
+    let (status, updated) = send(&router, "PUT", &format!("/api/cron/tasks/{name}"), body).await;
+
+    assert_eq!(status, StatusCode::OK, "{name}: {updated}");
+    assert!(updated.get("next_run").is_none(), "{name}: the response omits the derived next fire");
+    let after = super::read_yaml_mapping(path).unwrap();
+    assert_eq!(Value::Object(after.clone()), updated, "the response is the file as written");
+    assert_eq!(after["cron"], "35 * * * *");
+    assert_eq!(after["timezone"], "America/New_York");
+    assert_eq!(after["enabled"], false);
+    let kept_keys = before.keys().filter(|key| !["cron", "timezone", "enabled"].contains(&key.as_str()));
+    for key in kept_keys {
+      assert_eq!(after[key], before[key], "{name}: {key} is kept");
+    }
+  }
+}

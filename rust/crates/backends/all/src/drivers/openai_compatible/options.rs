@@ -2,7 +2,7 @@
 
 use charliebot_core::backend_types;
 use charliebot_core::config::{API_BASE_KEY, CREDENTIAL_KEY, OptionField, OptionFieldDefault};
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle, optional_text};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle, optional_text};
 use serde_yaml::Mapping;
 
 use crate::drivers::claude_code::options::{self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};

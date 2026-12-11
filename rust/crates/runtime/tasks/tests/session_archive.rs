@@ -3,23 +3,21 @@
 use std::fs;
 use std::sync::Arc;
 
-use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::run_token::RunTokenClaims;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::SequenceCompletion;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{Registry, thread_origin};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::{Late, RuntimeHooks, thread_origin};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, TaskCaller};
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
-use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
+use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::session_archive::{self, ArchiveMode, interleave, point};
+use charliebot_tasks::task_runtime::TaskRuntime;
+use charliebot_tasks::test_support::task_runtime_over;
 
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -31,6 +29,7 @@ struct Harness {
   features: Arc<FeatureContext>,
   completion: Arc<TaskCompletion>,
   dispatcher: Arc<Dispatcher>,
+  tasks: Arc<TaskRuntime>,
 }
 
 impl Harness {
@@ -40,18 +39,21 @@ impl Harness {
 
   /// The same home opened again, as a server restart does: every fact comes back from the files it left.
   fn restart(self) -> Self {
-    let Self { home, ttl_minutes, features, completion, dispatcher } = self;
-    drop((features, completion, dispatcher));
+    let Self { home, ttl_minutes, features, completion, dispatcher, tasks } = self;
+    drop((features, completion, dispatcher, tasks));
     Self::open(home, ttl_minutes)
   }
 
   fn open(home: Arc<TempDir>, ttl_minutes: u64) -> Self {
     let config = format!("session_archive:\n  ttl_minutes: {ttl_minutes}\n");
     fs::write(home.path().join("config.yaml"), config).expect("config writes");
-    let mut registry = Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("runtime tasks register");
+    let late = Late::default();
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("test.thread_origin", |registry| {
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
+      .expect("runtime tasks register");
+    registry
+      .install_package("test.thread_origin", |registry| {
         registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
           owner: "slack",
           on: charliebot_core::metadata_slot::MetadataFile::Session,
@@ -61,41 +63,17 @@ impl Harness {
         registry.thread_origin_field("slack", "slack_origin")
       })
       .expect("the test thread origin registers");
-    let registry = Arc::new(registry);
-    let loaded = registry.load_config(home.path()).expect("the config loads");
-    let reload_config = loaded.clone();
-    let config_reload = HotReload::new(
-      loaded.config_file(),
-      "session_archive_test_config_reload_failed",
-      Box::new(move || Ok(reload_config.clone())),
-    );
-    let store = Arc::new(
-      charliebot_store::Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
-        .expect("the store opens"),
-    );
-    let credential_home = home.path().to_path_buf();
-    let credentials = HotReload::new(
-      home.path().join("credentials.yaml"),
-      "session_archive_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    );
-    let startup = Arc::new(StartupState::default());
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials),
-      store,
-      registry,
-      startup: Arc::clone(&startup),
-    });
-    startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("completion inserts once");
-    let completion = startup.require::<TaskCompletion>().expect("completion is present");
-    let sequence: Arc<dyn SequenceCompletion> = completion.clone();
-    let run: Arc<dyn RunFinishedCompletion> = completion.clone();
-    startup
-      .insert(Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run))
-      .expect("dispatcher inserts once");
-    let dispatcher = startup.require::<Dispatcher>().expect("dispatcher is present");
-    Self { home, ttl_minutes, features, completion, dispatcher }
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
+    let tasks = task_runtime_over(features);
+    late.set(Arc::clone(&tasks));
+    Self {
+      home,
+      ttl_minutes,
+      features: Arc::clone(&tasks.features),
+      completion: Arc::clone(&tasks.completion),
+      dispatcher: Arc::clone(&tasks.dispatch),
+      tasks,
+    }
   }
 
   async fn create_manager(&self, request_id: &str, parent: Option<&str>, slots: Map<String, Value>) -> SessionMetadata {
@@ -194,7 +172,7 @@ async fn scanner_archives_a_due_idle_ttl_session_as_the_server() {
   let h = Harness::new(60);
   let session = h.create_ttl("ttl-due", hours_ago(2)).await;
 
-  let archived = archive_scanner::scan_once(&h.features).await.expect("the scanner round completes");
+  let archived = archive_scanner::scan_once(&h.tasks).await.expect("the scanner round completes");
 
   assert_eq!(archived, 1);
   assert_eq!(h.state(&session.id).await, "archived");
@@ -216,12 +194,12 @@ async fn scanner_reads_the_later_of_inbound_time_and_subtree_run_end() {
   let session = h.create_ttl("ttl-run-clock", hours_ago(2)).await;
   h.finish_run_at(&session.id, "run-1", minutes_ago(30)).await;
 
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
 
   let later = h.create_ttl("ttl-trigger-fired-clock", hours_ago(2)).await;
   h.finish_run_at(&later.id, "run-1", hours_ago(2)).await;
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 1);
   assert_eq!(h.state(&later.id).await, "archived");
 }
 
@@ -257,7 +235,7 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
   let parent = h.create_ttl("ttl-open-child", hours_ago(2)).await;
   h.create_manager("open-child", Some(&parent.id), Map::new()).await;
 
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   for session in [&pending_trigger.id, &queued.id, &running.id, &parent.id] {
     assert_eq!(h.state(session).await, "open", "{session}");
   }
@@ -343,8 +321,12 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
   for (body, expected) in [("", 10_080), ("session_archive:\n  ttl_minutes: 5\n", 5)] {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("runtime.tasks", |hooks| {
+        charliebot_tasks::register(hooks, &charliebot_services::Late::default())
+      })
+      .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     assert_eq!(session_archive::ttl_minutes(&config), expected);
   }
@@ -352,8 +334,12 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
   for body in ["session_archive:\n  unknown: 1\n", "session_archive:\n  ttl_minutes: seven\n"] {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("runtime.tasks", |hooks| {
+        charliebot_tasks::register(hooks, &charliebot_services::Late::default())
+      })
+      .unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }
 }
@@ -392,11 +378,11 @@ async fn a_run_past_the_ttl_keeps_its_session_open_and_its_end_restarts_the_cloc
   let session = h.create_ttl("ttl-long-run", hours_ago(3)).await;
   register_live(&h, &session.id, "long-run").await;
 
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "a live run past the ttl blocks the archive");
 
   finish_run_at_locked(&h, &session.id, "long-run", minutes_ago(30)).await;
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "the run end restarts the ttl clock");
 }
 
@@ -422,7 +408,7 @@ async fn a_change_inside_the_final_lock_writes_no_close_fact() {
       })
     });
 
-    assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0, "{change:?}");
+    assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0, "{change:?}");
     assert_eq!(h.state(&session.id).await, "open", "{change:?}");
     assert_eq!(task_closed_count(&h, &session.id), 0, "{change:?}");
   }
@@ -442,17 +428,17 @@ async fn a_queued_input_and_the_commit_gate_race_both_ways() {
         .unwrap();
     })
   });
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
   assert_eq!(h.dispatcher.pending_inputs(&session.id).unwrap().len(), 1);
 
   // Archive first: the archive commits, and the input admission rechecks the archived state under the lock.
   let h = Harness::new(60);
   let session = h.create_ttl("ttl-archive-first", hours_ago(2)).await;
-  let (features, id) = (Arc::clone(&h.features), session.id.clone());
+  let (tasks, id) = (Arc::clone(&h.tasks), session.id.clone());
   interleave::hold(point::INPUT_BEFORE_ADMISSION, &session.id, move || {
     Box::pin(async move {
-      assert_eq!(archive_scanner::scan_once(&features).await.unwrap(), 1);
+      assert_eq!(archive_scanner::scan_once(&tasks).await.unwrap(), 1);
     })
   });
   let result =
@@ -481,7 +467,7 @@ async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline()
     session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap(),
     activity_before
   );
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
 }
 
@@ -496,7 +482,7 @@ async fn a_crash_after_the_inbound_write_keeps_the_deadline_on_the_persisted_clo
 
   let h = h.restart();
 
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "the persisted inbound time moves the deadline");
 }
 
@@ -514,12 +500,12 @@ async fn a_thread_manager_and_a_web_manager_follow_the_same_ttl_policy() {
       h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{} {result:?}", session.id);
   }
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
 
   for session in [&web, &thread] {
     finish_run_at_locked(&h, &session.id, "run-1", hours_ago(2)).await;
   }
-  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 2);
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 2);
   assert_eq!(h.state(&web.id).await, "archived");
   assert_eq!(h.state(&thread.id).await, "archived");
 }

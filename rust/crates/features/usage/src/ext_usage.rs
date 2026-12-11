@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use charliebot_registry::usage::{PANEL_PROVIDER, PANEL_PROVIDER_LABEL, POLL_ERROR_EVENT, QuotaAccount};
+use charliebot_services::usage::{PANEL_PROVIDER, PANEL_PROVIDER_LABEL, POLL_ERROR_EVENT, QuotaAccount};
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -182,7 +182,7 @@ mod tests {
   use std::pin::Pin;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
-  use charliebot_registry::usage::{PANEL_EXPIRED, PANEL_RESETS_AT, PANEL_WINDOWS};
+  use charliebot_services::usage::{PANEL_EXPIRED, PANEL_RESETS_AT, PANEL_WINDOWS};
   use tokio::time::Instant;
 
   use super::*;

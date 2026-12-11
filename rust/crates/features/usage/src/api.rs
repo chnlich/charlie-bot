@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::response::Response;
 use charliebot_compat::{responses, routing};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
 use serde_json::{Value, json};

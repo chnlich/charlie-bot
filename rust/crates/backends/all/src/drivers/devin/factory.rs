@@ -3,7 +3,7 @@
 use anyhow::Context;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::devin_cli::DevinBackend;
 use crate::shared::cli_driver::{CliBackend, resolve_binary};

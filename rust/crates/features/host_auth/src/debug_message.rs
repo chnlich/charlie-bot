@@ -7,7 +7,7 @@
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home;
 use charliebot_core::log_dir::log_dir_from_environment;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 
 use crate::config::BrowserLoginConfig;
 use crate::host_auth;

@@ -1,11 +1,11 @@
 //! The public entry of the `openai_compatible` package: its package label and the registration that
-//! `app/packages` calls.
+//! `app/wiring` calls.
 
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_registry::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
+use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::drivers::claude_code::USAGE_SOURCE;
 use crate::drivers::claude_code::claude_lifecycle::ClaudeCliLifecycle;
@@ -19,7 +19,7 @@ use crate::shared::register::{TypeRegistration, Usage, default_traits, register_
 pub const PACKAGE: &str = "backends.openai_compatible";
 
 /// The registration of the proxy route, the `cc-openai-compatible` type and its usage attribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(anthropic_proxy::router, anthropic_proxy::matches)?;
   register_type(
     registry,

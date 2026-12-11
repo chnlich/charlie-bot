@@ -307,7 +307,8 @@ mod tests {
   #[test]
   fn a_real_run_writes_one_host_file_per_default_entry_and_the_rerun_reports_exists() {
     let repo = repo_with_defaults();
-    let (_home, features) = crate::test_support::feature_context_with_extra_backends(&["claude-opus", "claude-fable"]);
+    let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&["claude-opus", "claude-fable"]);
+    let features = &tasks.features;
     let cfg = features.config.get().expect("the test config loads");
 
     let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the first seed");
@@ -342,7 +343,8 @@ mod tests {
 
   #[test]
   fn a_default_entry_names_only_the_backend_ids_the_host_config_holds() {
-    let (_home, features) = crate::test_support::feature_context();
+    let (_home, tasks) = crate::test_support::feature_context();
+    let features = &tasks.features;
     let cfg = features.config.get().unwrap();
     let body = json!({"steps": [
       {"name": "selector", "backend": "synthetic"},
@@ -355,7 +357,8 @@ mod tests {
   fn a_missing_default_step_backend_id_refuses_the_seed_before_writing_memory_curator() {
     let repo = repo_with_defaults();
     for (present, missing) in [("claude-fable", "claude-opus"), ("claude-opus", "claude-fable")] {
-      let (_home, features) = crate::test_support::feature_context_with_extra_backends(&[present]);
+      let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&[present]);
+      let features = &tasks.features;
       let cfg = features.config.get().expect("the test config loads");
 
       let error = seed_default_cron_tasks(&cfg, repo.path(), false).expect_err("the missing backend refuses the seed");

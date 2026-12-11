@@ -12,8 +12,7 @@ use charliebot_agents::slot_reservation::ReservationHandle;
 use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_registry::StartupState;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG,
   IdleArmContext, Launch, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure, ReattachHold,
 };
@@ -177,6 +176,12 @@ impl ClaudeCodeLifecycle {
     Self { no_pool: ClaudeCliLifecycle, state, pool: BoundPool::default() }
   }
 
+  /// Bind the process-wide backend pool the lifecycle reads its accounts from. The wiring calls this once, after it
+  /// builds the pool from the hooks that already hold this lifecycle.
+  pub fn bind_pool(&self, pool: Arc<BackendPool>) -> anyhow::Result<()> {
+    self.pool.set(pool).map_err(|_| anyhow::anyhow!("the Claude backend pool is already bound"))
+  }
+
   fn launch_args(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map<String, Value>> {
     launch_kwargs(ctx, first_process)
   }
@@ -335,11 +340,6 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
-  fn bind_startup(&self, startup: &StartupState) -> anyhow::Result<()> {
-    let pool = startup.require::<BackendPool>()?;
-    self.pool.set(pool).map_err(|_| anyhow::anyhow!("the Claude backend pool is already bound"))
-  }
-
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       if ctx.kind == LaunchKind::Turn {

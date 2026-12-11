@@ -2,15 +2,18 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::Late;
+use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_session_api::Handles;
 
 use crate::{api, archive_policy, listener, sidebar};
 
-/// `register`: the router, then the sidebar contribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+/// `register`: the routers over the handle bundle, the archive policy, the listener's colleague gate and the sidebar.
+pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
-  registry.router(listener::api::routes, listener::api::matches)?;
+  let listener_handles = handles.clone();
+  registry.router(move |_| listener::api::routes(&listener_handles.get()), listener::api::matches)?;
   archive_policy::register(registry)?;
-  registry.pre_recovery_step("listener_turn_gate", listener::turn::gate_step)?;
+  registry.set_colleague_gate(Arc::new(listener::turn::ListenerTurnGate))?;
   registry.sidebar_contribution("chat_threads", Arc::new(sidebar::ChatThreadsSidebar))
 }

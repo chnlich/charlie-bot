@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace, scope_of_key};
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::{ListenerPlatform, ResolvedPlace, scope_of_key};
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::listener_moved::{self, ReleasedPlace};
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{ChatEvent, ControlGuard, Store};
-use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Value, json};
 
 use crate::listener::arrival::home_of;
@@ -31,7 +31,7 @@ async fn place_of_link(
   link: &str,
   wanted: Option<&str>,
 ) -> Result<(&'static str, Arc<dyn ListenerPlatform>, ResolvedPlace), ThreadReplyError> {
-  for (name, platform) in features.registry.listener_platforms() {
+  for (name, platform) in features.hooks.listener_platforms() {
     if wanted.is_some_and(|wanted| wanted != name) {
       continue;
     }
@@ -53,7 +53,7 @@ fn listener_of(
 ) -> Result<Option<(&'static str, String, ListenerFile)>, ThreadReplyError> {
   let home = home_of(features)?;
   let mut found = None;
-  for (name, _) in features.registry.listener_platforms() {
+  for (name, _) in features.hooks.listener_platforms() {
     if let Some((key, file)) = listener_files::listener_of_session(&home, name, session_id)? {
       if found.is_some() {
         return Err(ThreadReplyError::failure(format!("session {session_id} listens to two places")));
@@ -67,14 +67,12 @@ fn listener_of(
 /// The waiting inputs of `session_id` that came from the place `key` on `platform`: the stored inputs no round has
 /// claimed yet, whose platform block names the place.
 fn waiting_inputs_of_place(
-  features: &FeatureContext,
+  handles: &Handles,
   session_id: &str,
   platform: &str,
   key: &str,
 ) -> Result<Vec<Value>, ThreadReplyError> {
-  let dispatcher =
-    features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
-  let waiting: Vec<ChatEvent> = dispatcher.pending_inputs(session_id)?;
+  let waiting: Vec<ChatEvent> = handles.tasks.dispatch.pending_inputs(session_id)?;
   Ok(
     waiting
       .iter()
@@ -85,8 +83,8 @@ fn waiting_inputs_of_place(
 }
 
 /// Cancel every wake of `session_id` whose label starts with `prefix`.
-async fn cancel_wakes(features: &FeatureContext, session_id: &str, prefix: &str) -> Result<(), ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>().map_err(ThreadReplyError::failure)?;
+async fn cancel_wakes(handles: &Handles, session_id: &str, prefix: &str) -> Result<(), ThreadReplyError> {
+  let triggers = &handles.triggers;
   for trigger in triggers.list_triggers(session_id).await.map_err(ThreadReplyError::failure)? {
     if trigger.message.starts_with(prefix) {
       triggers.cancel_trigger(session_id, &trigger.id).await.map_err(ThreadReplyError::failure)?;
@@ -96,9 +94,9 @@ async fn cancel_wakes(features: &FeatureContext, session_id: &str, prefix: &str)
 }
 
 /// Arm the wake a batch of moved messages starts in `session_id`, at the quiet delay from now.
-async fn arm_wake(features: &FeatureContext, session_id: &str, label: &str) -> Result<(), ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>().map_err(ThreadReplyError::failure)?;
-  triggers
+async fn arm_wake(handles: &Handles, session_id: &str, label: &str) -> Result<(), ThreadReplyError> {
+  handles
+    .triggers
     .create_trigger(session_id, FOLLOW_QUIET_SECONDS, label, None, None, None, false)
     .await
     .map_err(ThreadReplyError::failure)?;
@@ -108,7 +106,7 @@ async fn arm_wake(features: &FeatureContext, session_id: &str, label: &str) -> R
 /// The listener platform registered under `name`.
 fn platform_named(features: &FeatureContext, name: &str) -> Result<Arc<dyn ListenerPlatform>, ThreadReplyError> {
   features
-    .registry
+    .hooks
     .listener_platforms()
     .find(|(platform, _)| *platform == name)
     .map(|(_, platform)| platform)
@@ -141,14 +139,15 @@ struct Held<'a> {
 /// session, its file goes, and the `listener_moved` record names the departure (`kind`). Returns the count of messages
 /// withdrawn.
 async fn release_listener(
-  features: &FeatureContext,
+  handles: &Handles,
   guard: &ControlGuard,
   session_id: &str,
   epoch: u64,
   held: &Held<'_>,
   kind: &'static str,
 ) -> Result<usize, ThreadReplyError> {
-  let waiting = waiting_inputs_of_place(features, session_id, held.platform, held.key)?;
+  let features = &handles.features;
+  let waiting = waiting_inputs_of_place(handles, session_id, held.platform, held.key)?;
   let place = ReleasedPlace {
     platform: held.platform,
     key: held.key,
@@ -189,12 +188,13 @@ struct MovedFrom {
 /// `move_place`; without it the answer is 409 naming the holder. A session that held another place leaves that place
 /// first. Returns the listener, the session the place moved from, and the count of waiting messages that moved.
 pub async fn attach(
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   link: &str,
   wanted: Option<&str>,
   move_place: bool,
 ) -> Result<Value, ThreadReplyError> {
+  let features = &handles.features;
   let store = &features.store;
   let session_name = store
     .get_session(session_id)
@@ -228,14 +228,14 @@ pub async fn attach(
   let mut left_previous = None;
   if let Some((previous_name, previous_key, previous_file)) = &previous {
     let held = Held { platform: previous_name, key: previous_key, label: &previous_file.label };
-    release_listener(features, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED).await?;
+    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED).await?;
     left_previous = Some(*previous_name);
   }
 
   let scope = scope_of(features, name, &place.key)?;
   let (moved_from, moved) = match holder {
     Some(file) => {
-      let moved = waiting_inputs_of_place(features, &file.session_id, name, &place.key)?;
+      let moved = waiting_inputs_of_place(handles, &file.session_id, name, &place.key)?;
       let released = ReleasedPlace {
         platform: name,
         key: &place.key,
@@ -292,10 +292,10 @@ pub async fn attach(
   drop(guard);
 
   if let Some(previous_name) = left_previous {
-    cancel_wakes(features, session_id, &wake_prefix_of(features, previous_name)?).await?;
+    cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, previous_name)?).await?;
   }
   if let Some(from) = &moved_from {
-    cancel_wakes(features, &from.session_id, &wake_prefix_of(features, name)?).await?;
+    cancel_wakes(handles, &from.session_id, &wake_prefix_of(&handles.features, name)?).await?;
   }
   mark_sidebar_dirty(session_id);
   if let Some(from) = &moved_from {
@@ -303,8 +303,8 @@ pub async fn attach(
   }
   let moved_count = moved.len();
   if !moved.is_empty() {
-    cancel_wakes(features, session_id, platform.wake_prefix()).await?;
-    arm_wake(features, session_id, &platform.wake_label()).await?;
+    cancel_wakes(handles, session_id, platform.wake_prefix()).await?;
+    arm_wake(handles, session_id, &platform.wake_label()).await?;
   }
   Ok(json!({
     "listener": file.attached(name, &place.key),
@@ -316,15 +316,16 @@ pub async fn attach(
 /// Remove the listener of `session_id` (`DELETE .../listener`). The place's waiting messages stop being pending in the
 /// session, its wake is cancelled and its file goes. Returns the count of waiting messages withdrawn. A session that
 /// listens to no place is 404.
-pub async fn remove(features: &Arc<FeatureContext>, session_id: &str) -> Result<Value, ThreadReplyError> {
+pub async fn remove(handles: &Arc<Handles>, session_id: &str) -> Result<Value, ThreadReplyError> {
+  let features = &handles.features;
   let (name, key, file) = listener_of(features, session_id)?
     .ok_or_else(|| ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no place"))?;
   let epoch = features.store.prime_aggregator(session_id).await?;
   let guard = features.store.control_lock().await;
   let held = Held { platform: name, key: &key, label: &file.label };
-  let withdrawn = release_listener(features, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED).await?;
+  let withdrawn = release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED).await?;
   drop(guard);
-  cancel_wakes(features, session_id, &wake_prefix_of(features, name)?).await?;
+  cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, name)?).await?;
   mark_sidebar_dirty(session_id);
   Ok(json!({"withdrawn_messages": withdrawn}))
 }

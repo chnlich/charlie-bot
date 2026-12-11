@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::{CompactValue, StoreError};
 use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand};
 

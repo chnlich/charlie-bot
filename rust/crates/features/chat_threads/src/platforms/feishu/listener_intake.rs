@@ -19,7 +19,8 @@ use crate::platforms::feishu::owners::is_operator;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::Context;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
@@ -87,15 +88,16 @@ fn any_listener(features: &FeatureContext) -> anyhow::Result<bool> {
 /// it, or None when no listened place takes it.
 pub async fn accept_message(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   message: &Message,
 ) -> anyhow::Result<Option<String>> {
+  let features = &handles.features;
   if !any_listener(features)? {
     return Ok(None);
   }
   let origin = origin_of_message(message)?;
   let thread = gateway_thread_message(message)?;
-  Ok(backfill::accept_arrival(adapter, features, &origin, &thread).await?)
+  Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?)
 }
 
 /// The acceptance of one person's `@` in a listened place: the mention lands in the listening session, and starts its
@@ -103,9 +105,10 @@ pub async fn accept_message(
 /// topic or group, so the summon path takes it.
 pub async fn accept_mention(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   message: &Message,
 ) -> anyhow::Result<Option<String>> {
+  let features = &handles.features;
   if !any_listener(features)? {
     return Ok(None);
   }
@@ -115,19 +118,22 @@ pub async fn accept_mention(
   };
   let thread = gateway_thread_message(message)?;
   // Feishu admits every member of a group that has an owner, so the sender is admitted; the operator is the allowed user.
-  let role = SenderRole::of(is_operator(features, &message.sender_id)?, true);
-  mention::take_mention(adapter, features, &target, &origin, &thread, role).await?;
+  let role = SenderRole::of(is_operator(&handles.features, &message.sender_id)?, true);
+  mention::take_mention(adapter, handles, &target, &origin, &thread, role).await?;
   Ok(Some(target.session_id))
 }
 
 /// Connect-time catch-up of every listened place of Feishu: the topic listeners through `backfill`, then each group
 /// listener through its message list. Returns the count of places that landed messages.
-pub async fn backfill_on_connect(features: &Arc<FeatureContext>, client: FeishuClient) -> anyhow::Result<usize> {
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(FeishuThreadAdapter::with_client(Bot::new(Arc::clone(features), api_base_of(features)), client.clone()));
-  let mut places = backfill::catch_up_listened_threads(&adapter, features).await?;
+pub async fn backfill_on_connect(handles: &Arc<Handles>, client: FeishuClient) -> anyhow::Result<usize> {
+  let features = &handles.features;
+  let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
+    Bot::new(Arc::clone(handles), api_base_of(&handles.features)),
+    client.clone(),
+  ));
+  let mut places = backfill::catch_up_listened_threads(&adapter, handles).await?;
   for (key, file) in catch_up::channel_listeners(features, &FEISHU)? {
-    if catch_up_chat(&client, &adapter, features, &key, &file).await? > 0 {
+    if catch_up_chat(&client, &adapter, handles, &key, &file).await? > 0 {
       places += 1;
     }
   }
@@ -136,19 +142,20 @@ pub async fn backfill_on_connect(features: &Arc<FeatureContext>, client: FeishuC
 
 /// The catch-up of one reopened session's listened Feishu place, topic or group. A session that listens to no Feishu
 /// place does nothing.
-pub async fn catch_up_session(features: &Arc<FeatureContext>, session_id: &str) -> anyhow::Result<()> {
+pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyhow::Result<()> {
+  let features = &handles.features;
   let home = arrival::home_of(features)?;
   let Some((key, file)) = listener_files::listener_of_session(&home, FEISHU.name, session_id)? else {
     return Ok(());
   };
-  let bot = Bot::new(Arc::clone(features), api_base_of(features));
+  let bot = Bot::new(Arc::clone(handles), api_base_of(&handles.features));
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::new(bot.clone()));
   if (FEISHU.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(&adapter, features, session_id).await?;
+    backfill::catch_up_reopened_thread(&adapter, handles, session_id).await?;
     return Ok(());
   }
   let client = bot.client()?;
-  catch_up_chat(&client, &adapter, features, &key, &file).await?;
+  catch_up_chat(&client, &adapter, handles, &key, &file).await?;
   Ok(())
 }
 
@@ -159,10 +166,11 @@ pub async fn catch_up_session(features: &Arc<FeatureContext>, session_id: &str) 
 async fn catch_up_chat(
   client: &FeishuClient,
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   if !catch_up::takes_catch_up(features, &FEISHU, key, file).await? {
     return Ok(0);
   }
@@ -207,13 +215,13 @@ async fn catch_up_chat(
     }
     let origin = json!({(TENANT_KEY): tenant_key, (CHAT_ID): chat_id, (ROOT_ID): root, (THREAD_ID): thread_id});
     let thread = adapter::thread_message(item).map_err(ThreadReplyError::failure)?;
-    if backfill::accept_arrival(adapter, features, &origin, &thread).await?.is_some() {
+    if backfill::accept_arrival(adapter, handles, &origin, &thread).await?.is_some() {
       landed += 1;
     }
   }
   let topics_landed = catch_up::catch_up_threads(
     adapter,
-    features,
+    handles,
     &FEISHU,
     key,
     file,
@@ -237,22 +245,23 @@ fn text_of<'a>(item: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError
 /// person among its members. Returns the session the event reached, or None when no session took it.
 pub async fn route_inbound(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: &FeishuClient,
   allowed: &BTreeMap<String, String>,
   inbound: Inbound,
 ) -> anyhow::Result<Option<String>> {
+  let _features = &handles.features;
   match inbound {
     Inbound::Drop(_) => Ok(None),
-    Inbound::Listened(message) => accept_message(adapter, features, &message).await,
+    Inbound::Listened(message) => accept_message(adapter, handles, &message).await,
     Inbound::Summon(message) => {
-      if let Some(session) = accept_mention(adapter, features, &message).await? {
+      if let Some(session) = accept_mention(adapter, handles, &message).await? {
         return Ok(Some(session));
       }
       if !owners::chat_has_owner(client, allowed, &message.chat_id).await? {
         return Ok(None);
       }
-      adapter::accept_summon(adapter, features, &message).await
+      adapter::accept_summon(adapter, handles, &message).await
     }
   }
 }

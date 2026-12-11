@@ -2,30 +2,29 @@
 
 use std::sync::Arc;
 
-use charliebot_agents::backend_pool::backend_pool;
 use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::lost_turn::LostTurn;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::lost_turn::LostTurn;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
 use charliebot_store::{CreateTask, TaskCaller};
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
-use charliebot_tasks::execution::TaskExecutionAdapter;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 
+use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{auto_manager, feature_context_with_auto, install_execution, write_prompted_task};
 use crate::trigger_retry;
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 const TASK: &str = "trigger-retry";
 
 /// The trigger inputs of `session_id` that are queued and not yet claimed.
-fn pending_inputs(features: &FeatureContext, session_id: &str) -> Vec<CompactValue> {
-  charliebot_tasks::dispatch::dispatcher(features).unwrap().pending_inputs(session_id).unwrap()
+fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
+  tasks.dispatch.pending_inputs(session_id).unwrap()
 }
 
 /// The persisted events of `session_id` whose type is `event_type`.
@@ -54,8 +53,9 @@ fn task_slot(meta: &SessionMetadata, key: &str) -> Option<Value> {
 
 /// A manager bound to the one-member pool `auto` on `member-a`, with a prompted task bound to it that never falls due
 /// in these tests (yearly), so only the tests' own fires and retries run.
-async fn bound_task(features: &Arc<FeatureContext>) -> SessionMetadata {
-  let node = auto_manager(features, "trigger-retry-node", "member-a").await.unwrap();
+async fn bound_task(tasks: &Arc<TaskRuntime>) -> SessionMetadata {
+  let features = Arc::clone(&tasks.features);
+  let node = auto_manager(&features, "trigger-retry-node", "member-a").await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
   write_prompted_task(
     &home,
@@ -74,16 +74,15 @@ fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
 
 #[tokio::test]
 async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure() {
-  let (_home, features) = feature_context_with_auto(&["member-a"]);
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
+  install_turn_execution(&tasks);
   // The fire's turn runs through the task execution adapter, so an exhausted pool ends the turn as it does in a server.
-  let adapter: Arc<dyn DispatchExecutor> = features.startup.require::<TaskExecutionAdapter>().unwrap();
-  features.startup.require::<Dispatcher>().unwrap().set_executor(Some(adapter));
   let reset = utc_whole_second(Utc::now() + Duration::hours(2));
   let reset_utc = UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
   let cfg = features.config.get().unwrap();
-  backend_pool(&features)
-    .unwrap()
+  tasks
+    .pool
     .record_member_failure(
       &cfg,
       "member-a",
@@ -92,14 +91,14 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
       Some(reset_utc),
     )
     .unwrap();
-  let node = bound_task(&features).await;
-  let scheduler = CronScheduler::new(Arc::clone(&features));
+  let node = bound_task(&tasks).await;
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
 
   // The fire's turn finds no selectable member and ends with the pool's error. Its trigger input is consumed.
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let original = events_of_type(&features, &node.id, event_types::SCHEDULED_TRIGGER);
   assert_eq!(original.len(), 1, "one trigger input: {original:?}");
-  assert!(pending_inputs(&features, &node.id).is_empty(), "the failed turn claimed the trigger input");
+  assert!(pending_inputs(&tasks, &node.id).is_empty(), "the failed turn claimed the trigger input");
   let pending = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().expect("the lost fire has a retry");
   assert_eq!(pending.resume_at, reset_utc, "the retry resumes at the reset the pool names");
   assert!(retry_inputs(&features, &node.id).is_empty(), "nothing is re-admitted before the reset");
@@ -136,13 +135,14 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
 
 #[tokio::test]
 async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried() {
-  let (_home, features) = feature_context_with_auto(&["member-a"]);
+  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
   // No executor: the fire's trigger input stays queued, as it does while the turn that claims it has not started.
-  install_execution(&features).await;
-  let node = bound_task(&features).await;
-  let scheduler = CronScheduler::new(Arc::clone(&features));
+  install_execution(&tasks).await;
+  let node = bound_task(&tasks).await;
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
-  let trigger = pending_inputs(&features, &node.id).into_iter().next().expect("the fire's input is queued");
+  let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 
   // The turn starts the fire's bound round, then ends on the quota error.
   let round = features
@@ -196,12 +196,13 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
 /// failed, with the reason, and schedules no retry of its own (F2's cron half).
 #[tokio::test]
 async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_failed() {
-  let (_home, features) = feature_context_with_auto(&["member-a"]);
-  install_execution(&features).await;
-  let node = bound_task(&features).await;
-  let scheduler = CronScheduler::new(Arc::clone(&features));
+  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = bound_task(&tasks).await;
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
-  let trigger = pending_inputs(&features, &node.id).into_iter().next().expect("the fire's input is queued");
+  let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 
   let lost = LostTurn {
     session_id: node.id.clone(),
@@ -238,4 +239,14 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
   );
   let pending_now = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap();
   assert_eq!(pending_now.map(|retry| retry.input_id), Some(pending.input_id), "no second retry is scheduled");
+}
+
+/// The credentials a fire's turn reads. The production task execution adapter stays installed, so the turn runs as it
+/// does in a server.
+fn install_turn_execution(tasks: &TaskRuntime) {
+  std::fs::write(
+    tasks.features.config.get().unwrap().credentials_file(),
+    "charliebot:\n  access_key: synthetic-access-key\n",
+  )
+  .unwrap();
 }

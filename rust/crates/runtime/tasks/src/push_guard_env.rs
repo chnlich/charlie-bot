@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
 use charliebot_core::paths;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 use charliebot_store::run_records::{RunKind, RunRecord};
 
 /// The wrapper's directory under the profile home.

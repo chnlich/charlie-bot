@@ -182,7 +182,7 @@ const EXCEPTIONS = [
     ['0x85 => "\\u{2026}".to_owned(),', TEST_DATA_REASON],
     ['0x9b => "\\u{203a}".to_owned(),', TEST_DATA_REASON],
   ]),
-  ...byFile('rust/crates/runtime/registry/src/icons.rs', [
+  ...byFile('rust/crates/runtime/services/src/icons.rs', [
     ['_eq!(template.matches(r#"<span class="ar">→</span>"#).count(), 0);', MODULE_REASON],
     ['"<svg class=\\"{class_name}\\" width=\\"{size}\\" height=\\"{size}\\" vi', MODULE_REASON],
     ['source.find("<svg").ok_or_else(|| IconError::new(format!("Lucide S', MODULE_REASON],
@@ -190,7 +190,7 @@ const EXCEPTIONS = [
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 ', MODULE_REASON],
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><circle cx=\\"1', MODULE_REASON],
   ]),
-  ...byFile('rust/crates/runtime/registry/src/templating.rs', [
+  ...byFile('rust/crates/runtime/services/src/templating/tests.rs', [
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><path d=\\"M1 2', MODULE_REASON],
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><path d=\\"M3 4', MODULE_REASON],
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><path d=\\"M5 6', MODULE_REASON],

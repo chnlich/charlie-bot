@@ -10,20 +10,20 @@ use axum::response::Response;
 use charliebot_agents::call_resolve::{self, RESOLVE_PATH, ResolveError};
 use charliebot_agents::model_pool::turn_member;
 use charliebot_agents::slot_environment;
-use charliebot_agents::slot_selector::SlotSelector;
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, yaml_mapping_to_json};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_ENV, CLAUDE_CONFIG_DIR_FIELD};
-use charliebot_registry::caller::CallerIdentity;
+use charliebot_services::FeatureContext;
+use charliebot_services::backend::{CLAUDE_CONFIG_DIR_ENV, CLAUDE_CONFIG_DIR_FIELD};
+use charliebot_services::caller_identity::CallerIdentity;
 use serde_json::Value;
 
 use crate::route_support::store_error;
+use crate::{Handles, SessionRouteState};
 
 /// The resolve route over the shared feature context.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route(RESOLVE_PATH, post_only(resolve)).with_state(Arc::clone(features))
+pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
+  Router::new().route(RESOLVE_PATH, post_only(resolve)).with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// Whether a path is the resolve route, for the trailing-slash redirect.
@@ -57,6 +57,7 @@ fn target_of(body: &Value) -> Result<Target<'_>, String> {
 /// `improve_review` call leaves out. An unset key, an unknown id or an empty pool answers 409 with the reason.
 async fn resolve(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   caller: CallerIdentity,
   Json(body): Json<Value>,
 ) -> Response {
@@ -82,7 +83,7 @@ async fn resolve(
           Ok(meta) => meta,
           Err(error) => return store_error(error),
         };
-        match turn_member(&features, &cfg, &meta) {
+        match turn_member(&handles.0.tasks.pool, &cfg, &meta) {
           Ok(member) => member,
           Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
         }
@@ -91,10 +92,7 @@ async fn resolve(
   } else {
     None
   };
-  let selector = match SlotSelector::from_features(&features, &cfg) {
-    Ok(selector) => selector,
-    Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
-  };
+  let selector = handles.0.tasks.pool.selector(&cfg);
   let resolved = match target {
     Target::Call(class) => call_resolve::resolve_call(&cfg, &selector, class, author.as_deref()),
     Target::Backend(id) => call_resolve::resolve_backend(&cfg, &selector, id),
@@ -107,7 +105,7 @@ async fn resolve(
     Err(ResolveError::Failed(error)) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
   // The login directory of the slot the answer names, for a backend that keeps one per login.
-  let account_env = match slot_environment::account_env(&features.registry, &cfg, &choice.slot) {
+  let account_env = match slot_environment::account_env(&features.hooks, &cfg, &choice.slot) {
     Ok(env) => env,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
@@ -127,7 +125,6 @@ async fn resolve(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_agents::backend_pool::insert_owners;
   use charliebot_core::run_token::RunTokenClaims;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::json;
@@ -156,16 +153,15 @@ backends:
     - {id: accounted, label: Accounted, type: synthetic, model: model-a}
 ";
 
-  fn context_with(config: &str) -> (GatedHome, Arc<FeatureContext>) {
-    let (home, features) = feature_context_with_auto(config);
-    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
-    (home, features)
+  fn context_with(config: &str) -> (GatedHome, Arc<Handles>) {
+    feature_context_with_auto(config)
   }
 
   async fn resolve_body(body: Value) -> (StatusCode, Value) {
-    let (_home, features) = context_with(CONFIG);
+    let (_home, handles) = context_with(CONFIG);
+    let features = Arc::clone(&handles.features);
     let caller = CallerIdentity::Operator { session_id: None };
-    answer(resolve(State(features), caller, Json(body)).await).await
+    answer(resolve(State(features), State(SessionRouteState(Arc::clone(&handles))), caller, Json(body)).await).await
   }
 
   /// The resolve route answers the option's record for a call class or a backend id, with the credential's name and no
@@ -206,9 +202,19 @@ backends:
 
   #[tokio::test]
   async fn the_resolve_route_gets_a_login_directory_from_the_account_environment() {
-    let (_home, features) = context_with(ACCOUNT_CONFIG);
+    let (_home, handles) = context_with(ACCOUNT_CONFIG);
+    let features = Arc::clone(&handles.features);
     let caller = CallerIdentity::Operator { session_id: None };
-    let (status, body) = answer(resolve(State(features), caller, Json(json!({"backend": "accounted"}))).await).await;
+    let (status, body) = answer(
+      resolve(
+        State(features),
+        State(SessionRouteState(Arc::clone(&handles))),
+        caller,
+        Json(json!({"backend": "accounted"})),
+      )
+      .await,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["option"]["id"], "accounted");
@@ -218,7 +224,8 @@ backends:
   /// A run token excludes the session's current member when resolving `improve_review`.
   #[tokio::test]
   async fn a_run_token_excludes_the_author_member_on_improve_review() {
-    let (_home, features) = context_with(CONFIG);
+    let (_home, handles) = context_with(CONFIG);
+    let features = Arc::clone(&handles.features);
     let mut session = SessionMetadata::new("author-session", "Author session", TaskProfile::Manager);
     session.backend = "synthetic-a".to_string();
     let metadata_path = features.store.metadata_path(&session.id);
@@ -227,8 +234,16 @@ backends:
     let caller = CallerIdentity::Agent {
       claims: RunTokenClaims { session_id: "author-session".into(), run_id: "run-1".into(), agent: "worker".into() },
     };
-    let (status, body) =
-      answer(resolve(State(Arc::clone(&features)), caller, Json(json!({"call": "improve_review"}))).await).await;
+    let (status, body) = answer(
+      resolve(
+        State(Arc::clone(&features)),
+        State(SessionRouteState(Arc::clone(&handles))),
+        caller,
+        Json(json!({"call": "improve_review"})),
+      )
+      .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["option"]["id"], "synthetic-b");
   }
@@ -236,7 +251,8 @@ backends:
   /// Resolving a backend id does not depend on the caller's session backend still being configured.
   #[tokio::test]
   async fn an_explicit_backend_resolution_does_not_read_the_callers_session_backend() {
-    let (_home, features) = context_with(CONFIG);
+    let (_home, handles) = context_with(CONFIG);
+    let features = Arc::clone(&handles.features);
     let mut session = SessionMetadata::new("stale-session", "Stale session", TaskProfile::Manager);
     session.backend = "removed".to_string();
     let metadata_path = features.store.metadata_path(&session.id);
@@ -246,8 +262,16 @@ backends:
       claims: RunTokenClaims { session_id: session.id, run_id: "run-1".into(), agent: "worker".into() },
     };
 
-    let (status, body) =
-      answer(resolve(State(Arc::clone(&features)), caller, Json(json!({"backend": "synthetic-b"}))).await).await;
+    let (status, body) = answer(
+      resolve(
+        State(Arc::clone(&features)),
+        State(SessionRouteState(Arc::clone(&handles))),
+        caller,
+        Json(json!({"backend": "synthetic-b"})),
+      )
+      .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["option"]["id"], "synthetic-b");
   }

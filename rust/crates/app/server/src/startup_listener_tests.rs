@@ -15,10 +15,10 @@ use charliebot_agents::gh_wrapper;
 use charliebot_agents::ssh_guard;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::lifespan::{Lifespan, StartupOutcome};
-use charliebot_registry::startup_timing::StartupClock;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, StartupState, StartupStop};
+use charliebot_services::lifespan::{Lifespan, StartupOutcome};
+use charliebot_services::startup_timing::StartupClock;
+use charliebot_services::templating::Templating;
+use charliebot_services::{FeatureContext, RuntimeServices, StartupStop};
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
@@ -68,7 +68,8 @@ fn checkout_root() -> PathBuf {
 
 /// The feature context over the synthetic home `home`, assembled as `run_server` assembles it.
 fn features_over(home: &Path) -> Arc<FeatureContext> {
-  let registry = Arc::new(crate::packages::registry().expect("the listed packages register"));
+  let wired = charliebot_wiring::register_all().expect("the listed packages register");
+  let registry = Arc::clone(&wired.hooks);
   let cfg = registry.load_config(home).expect("the synthetic config loads");
   let checkout = checkout_root();
   let repo_root = RepoRoot::new(Some(checkout.as_os_str().to_owned())).expect("the repo root is named");
@@ -78,17 +79,17 @@ fn features_over(home: &Path) -> Arc<FeatureContext> {
     &ssh_guard::dir_under(&checkout),
   )
   .expect("the agent base environment resolves");
-  let startup = StartupState::with_stop(StartupStop::default());
-  startup.insert(Templating::new(repo_root.path(), registry.page_packages())).expect("the templating inserts");
-  startup.insert(repo_root).expect("the repo root inserts");
-  startup.insert(agent_base).expect("the agent base environment inserts");
-  Arc::new(FeatureContext {
-    config: crate::state::config_cache(home, Arc::clone(&registry)),
-    credentials: crate::state::credentials_cache(home),
-    store: Arc::new(crate::store_setup::create(cfg, Arc::clone(&registry)).expect("the store opens")),
+  let templating = Arc::new(Templating::new(repo_root.path(), registry.page_packages(), None));
+  let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), StartupStop::default());
+  let features = Arc::new(FeatureContext::new(
+    crate::state::config_cache(home, Arc::clone(&registry)),
+    crate::state::credentials_cache(home),
+    Arc::new(crate::store_setup::create(cfg, Arc::clone(&registry)).expect("the store opens")),
     registry,
-    startup: Arc::new(startup),
-  })
+    services,
+  ));
+  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late).expect("the task objects build");
+  features
 }
 
 /// One Slack thread session per place, each holding its origin.

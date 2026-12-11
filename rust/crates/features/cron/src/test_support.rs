@@ -1,27 +1,29 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_pool::insert_owners;
 use charliebot_core::config::{
   BackendOption, CONFIG_FILENAME, ConfigSection, HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig,
   PoolMember, PoolRule, SectionValue,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::backend::{
+use charliebot_services::Late;
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
   TransportKind,
 };
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
-use charliebot_registry::registry::HostLogin;
-use charliebot_registry::registry::HostRowReaders;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::hooks::ColleagueGate;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::hooks::HostLogin;
+use charliebot_services::hooks::HostRowReaders;
+use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::test_home::features_with_config;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
-use charliebot_store::{CreateTask, Store, TaskCaller};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::rotation_pools;
+use charliebot_tasks::test_support::task_runtime_over;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -51,11 +53,17 @@ fn auto_pool(members: &[&str]) -> PoolConfig {
   }
 }
 
-pub fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+/// The task objects over a cron home whose hooks hold `gate` as the colleague gate.
+pub fn feature_context_with_colleague_gate(gate: Arc<dyn ColleagueGate>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  let entries = [("synthetic", "synthetic", Mapping::new())];
+  feature_context_at(&entries, None, &[], repo_root(), Some(gate))
+}
+
+pub fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   feature_context_with_extra_backends(&[])
 }
 
-pub fn feature_context_with_extra_backends(extra_backend_ids: &[&str]) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub fn feature_context_with_extra_backends(extra_backend_ids: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> = std::iter::once("synthetic")
     .chain(extra_backend_ids.iter().copied())
     .map(|id| (id, "synthetic", Mapping::new()))
@@ -65,7 +73,7 @@ pub fn feature_context_with_extra_backends(extra_backend_ids: &[&str]) -> (tempf
 
 /// A feature context whose `backends.pools` holds the priority pool `auto` over `members`, each a synthetic backend
 /// option in config order.
-pub fn feature_context_with_auto(members: &[&str]) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub fn feature_context_with_auto(members: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   feature_context_with_auto_login_hosts(members, &[])
 }
 
@@ -73,7 +81,7 @@ pub fn feature_context_with_auto(members: &[&str]) -> (tempfile::TempDir, Arc<Fe
 /// task's `improve_host` may name any of them.
 /// The second option is `claude`, a `cc-claude` type: the member kind that a keyed task's session holds (see
 /// [`keyed_manager`]). The third is `gemini`, a type no keyed round may run on. The fourth is [`PROXY_BACKEND_ID`].
-pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   feature_context_with_entries(
     &[
       ("synthetic", "synthetic", Mapping::new()),
@@ -90,7 +98,7 @@ pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (tempfile::TempDir, A
 pub fn feature_context_with_auto_login_hosts(
   members: &[&str],
   hosts: &[&str],
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> = members.iter().map(|id| (*id, "synthetic", Mapping::new())).collect();
   feature_context_with_entries(&entries, Some(auto_pool(members)), hosts)
 }
@@ -145,13 +153,13 @@ fn feature_context_with_entries(
   entries: &[(&str, &str, Mapping)],
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
-  feature_context_at(entries, auto, login_hosts, repo_root())
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  feature_context_at(entries, auto, login_hosts, repo_root(), None)
 }
 
 /// A feature context whose repo root is `repo`, for a test that reads templates from a checkout of its own.
-pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<FeatureContext>) {
-  feature_context_at(&[("synthetic", "synthetic", Mapping::new())], None, &[], repo.to_path_buf())
+pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  feature_context_at(&[("synthetic", "synthetic", Mapping::new())], None, &[], repo.to_path_buf(), None)
 }
 
 fn feature_context_at(
@@ -159,7 +167,8 @@ fn feature_context_at(
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
   repo: PathBuf,
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
+  colleague_gate: Option<Arc<dyn ColleagueGate>>,
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary cron home");
   std::fs::create_dir_all(home.path().join("sessions")).expect("session directory provisions");
   std::fs::create_dir_all(home.path().join("config.d/cron.d")).expect("cron directory provisions");
@@ -167,20 +176,21 @@ fn feature_context_at(
   if !login_hosts.is_empty() {
     std::fs::write(home.path().join(CONFIG_FILENAME), host_auth_config(login_hosts)).expect("config file writes");
   }
-  let mut registry = Registry::new();
-  registry.register_package("features.cron", crate::register).expect("cron registration");
-  registry.register_package("test.cron_handlers", register_test_handler).expect("handler registration");
+  let late_tasks = Late::default();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("features.cron", |hooks| crate::register(hooks, &late_tasks)).expect("cron registration");
+  registry.install_package("test.cron_handlers", register_test_handler).expect("handler registration");
+  registry.install_package("test.cron_backend", register_test_backend).expect("backend registration");
+  registry.install_package("test.host_auth", register_host_auth_stub).expect("host auth registration");
   registry
-    .register_package("test.remote_tree_sweep", charliebot_remote_tree_sweep::register)
-    .expect("handler registration");
-  registry.register_package("test.cron_backend", register_test_backend).expect("backend registration");
-  registry.register_package("test.host_auth", register_host_auth_stub).expect("host auth registration");
-  registry
-    .register_package("features.model_pool", charliebot_agents::model_pool::register)
+    .install_package("features.model_pool", charliebot_agents::model_pool::register)
     .expect("auto backend registration");
   registry
-    .register_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
+    .install_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
     .expect("backend pool registration");
+  if let Some(gate) = colleague_gate {
+    registry.set_colleague_gate(gate).expect("the colleague gate registers once");
+  }
   let registry = Arc::new(registry);
   let mut cfg = registry.load_config(home.path()).expect("default config loads");
   cfg.paths.worktree_dir = home.path().join("worktrees").display().to_string();
@@ -207,43 +217,32 @@ fn feature_context_at(
   cfg.backends.pools = rotation;
   cfg.backends.calls = calls;
   cfg.backends.pools.extend(auto);
-  let store = Arc::new(
-    Store::new(
-      cfg.clone(),
-      registry.metadata_slots(),
-      charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry)),
-    )
-    .expect("test store opens"),
-  );
   std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")
     .expect("credentials file writes");
   let config_value = cfg.clone();
-  let config = Arc::new(HotReload::new(
+  let _config = Arc::new(HotReload::new(
     cfg.config_file(),
     "cron_test_config_reload_failed",
     Box::new(move || Ok(config_value.clone())),
   ));
   let credential_home = cfg.charliebot_home.clone();
-  let credentials = Arc::new(HotReload::new(
+  let _credentials = Arc::new(HotReload::new(
     cfg.credentials_file(),
     "cron_test_credentials_reload_failed",
     Box::new(move || load_credentials(&credential_home)),
   ));
-  let startup = Arc::new(StartupState::default());
-  startup
-    .insert(AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(home.path(), "/usr/bin") })
-    .expect("agent base environment inserts");
-  insert_owners(&startup, home.path(), Arc::clone(&registry), true).expect("the pool owners insert");
-  startup.insert(RepoRoot::new(Some(repo.into_os_string())).expect("repo root value")).expect("repo root inserts");
-  let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
-  (home, features)
+  let agent_env = charliebot_agents::gh_wrapper::stub_environment(home.path(), "/usr/bin");
+  let features = features_with_config(home.path(), &repo, agent_env, cfg, registry);
+  let tasks = task_runtime_over(features);
+  late_tasks.set(Arc::clone(&tasks));
+  (home, tasks)
 }
 
 pub fn repo_root() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("crate is nested under rust/crates").to_path_buf()
 }
 
-fn register_test_handler(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry
     .scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("synthetic result".to_string()) }))?;
   registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
@@ -335,7 +334,7 @@ impl Translate for TestTranslate {
   }
 }
 
-fn register_test_backend(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -392,7 +391,7 @@ pub fn host_probe_count(home: &Path, alias: &str) -> usize {
     .count()
 }
 
-fn register_host_auth_stub(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_host_auth_stub(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(ConfigSection {
     key: HOST_AUTH_SECTION_KEY,
     legacy_keys: &[],
@@ -667,7 +666,7 @@ pub fn write_task_file(home: &Path, task: &crate::config::ScheduledTaskConfig) -
 /// Start a round of the task `task_name` in `session_id` through the tasks route, as a bound delegation whose note is
 /// `note` (empty for none). Returns the HTTP status and the response body.
 pub async fn bound_delegate(
-  features: &Arc<FeatureContext>,
+  tasks: &Arc<TaskRuntime>,
   session_id: &str,
   task_name: &str,
   note: &str,
@@ -688,7 +687,7 @@ pub async fn bound_delegate(
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(body))
     .unwrap();
-  let router = charliebot_tasks::routes::routes(features);
+  let router = charliebot_tasks::routes::routes(tasks);
   let response = router.oneshot(request).await.unwrap();
   let status = response.status();
   let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -698,14 +697,15 @@ pub async fn bound_delegate(
 /// The worker leaf and its work run that a bound delegation starts for `task`, whose file is written first. Panics
 /// unless the delegation is accepted.
 pub async fn bound_round_leaf(
-  features: &Arc<FeatureContext>,
+  tasks: &Arc<TaskRuntime>,
   task: &crate::config::ScheduledTaskConfig,
   note: &str,
 ) -> (SessionMetadata, charliebot_store::run_records::RunRecord) {
+  let features = &tasks.features;
   let home = features.config.get().unwrap().charliebot_home.clone();
   write_task_file(&home, task);
   let session_id = task.session_id.as_deref().expect("a bound task names its session");
-  let (status, body) = bound_delegate(features, session_id, &task.name, note).await;
+  let (status, body) = bound_delegate(tasks, session_id, &task.name, note).await;
   assert_eq!(status, axum::http::StatusCode::OK, "{body}");
   let leaf_id = body["session_id"].as_str().expect("the response names the worker").to_string();
   let leaf = features.store.get_session(&leaf_id).await.unwrap().expect("the worker exists");
@@ -713,15 +713,13 @@ pub async fn bound_round_leaf(
   (leaf, run)
 }
 
-/// Provision the task execution adapter on `features`: the access key the bound delegations read, the recovery step
-/// that installs the adapter, and no dispatch executor, so a launched run stays queued in the test.
-pub async fn install_execution(features: &Arc<FeatureContext>) {
+/// Provision the task execution of `tasks`: the access key the bound delegations read, and no dispatch executor, so a
+/// launched run stays queued in the test.
+pub async fn install_execution(tasks: &TaskRuntime) {
   std::fs::write(
-    features.config.get().unwrap().credentials_file(),
+    tasks.features.config.get().unwrap().credentials_file(),
     "charliebot:\n  access_key: synthetic-access-key\n",
   )
   .unwrap();
-  charliebot_tasks::execution::pre_recovery_step(Arc::clone(features)).await.unwrap();
-  let dispatcher = features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().unwrap();
-  dispatcher.set_executor(None);
+  tasks.dispatch.set_executor(None);
 }

@@ -24,15 +24,10 @@ use axum::routing::post;
 use charliebot_backends::drivers::openai_compatible;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
-use charliebot_store::Store;
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use futures_util::stream;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -55,7 +50,7 @@ impl BackendFactory for OtherType {
   }
 }
 
-fn register_other_type(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_other_type(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "other-type",
     traits: BackendTraits {
@@ -75,41 +70,21 @@ fn register_other_type(registry: &mut Registry) -> Result<(), RegistryError> {
 }
 
 /// The registry a server would build for the proxy, plus the other type the type check refuses.
-fn test_registry() -> Registry {
-  let mut registry = Registry::new();
-  registry.register_package(PACKAGE, openai_compatible::register).unwrap();
-  registry.register_package("tests.other_type", register_other_type).unwrap();
+fn test_registry() -> RuntimeHooks {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package(PACKAGE, openai_compatible::register).unwrap();
+  registry.install_package("tests.other_type", register_other_type).unwrap();
   registry
 }
 
 /// The feature context over `home`, with the config and credentials reloading from it, as the server builds it.
 fn features(home: &Path) -> Arc<FeatureContext> {
-  let registry = Arc::new(test_registry());
-  let cfg = registry.load_config(home).unwrap();
-  let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.to_path_buf();
-  let credentials_home = home.to_path_buf();
-  Arc::new(FeatureContext {
-    config: Arc::new(HotReload::new(
-      home.join(CONFIG_FILENAME),
-      CONFIG_RELOAD_FAILED_EVENT,
-      Box::new(move || config_registry.load_config(&config_home)),
-    )),
-    credentials: Arc::new(HotReload::new(
-      home.join(CREDENTIALS_FILENAME),
-      CREDENTIALS_RELOAD_FAILED_EVENT,
-      Box::new(move || load_credentials(&credentials_home)),
-    )),
-    store: Arc::new(store),
-    registry,
-    startup: Arc::new(StartupState::default()),
-  })
+  test_home::features_over(home, Arc::new(test_registry()))
 }
 
 /// The proxy route as the server mounts it: the router the proxy's registration gave, on a loopback port.
 async fn serve_route(features: &Arc<FeatureContext>) -> SocketAddr {
-  let route = features.registry.routers().iter().find(|route| route.package == PACKAGE).unwrap();
+  let route = features.hooks.routers().first().expect("the proxy registers its router");
   let app: Router = (route.build)(features);
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();

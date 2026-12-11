@@ -7,8 +7,8 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::responses;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::task_errors::store_error;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::task_errors::store_error;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, TaskCaller};
 use serde_json::Map;

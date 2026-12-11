@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::Store;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::metadata::UtcDateTime;

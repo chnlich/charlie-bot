@@ -10,8 +10,8 @@ use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME, CharlieBotConf
 use charliebot_core::fsutil;
 use charliebot_core::paths;
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::Registry;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::hooks::FeatureContext;
 use serde_json::{Map, Value};
 
 use crate::config::{ScheduledTaskConfig, ScheduledTaskError};
@@ -536,14 +536,14 @@ fn read_enabled(path: &Path) -> Option<bool> {
 }
 
 fn repo_root(features: &FeatureContext) -> Arc<RepoRoot> {
-  features.startup.require::<RepoRoot>().expect("the server inserts the checkout before registering request handlers")
+  Arc::clone(&features.services.repo_root)
 }
 
 /// The cron-file startup check, run before the server serves and by `--check-config`. Every cron file goes through the
 /// loader the server's snapshot uses, so a file the server refuses fails here, named by its path and its error. A
 /// valid task's step backend must name a backends.options id or a backends.pools id. A distinct-step conflict is
 /// checked when the firing reaches that step, so one task cannot prevent the server from starting.
-pub fn backend_refs_check(_registry: &Registry, cfg: &CharlieBotConfig) -> Result<(), String> {
+pub fn backend_refs_check(_registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
   let repo = std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV)
     .map(PathBuf::from)
     .ok_or_else(|| format!("{} is not set", charliebot_core::repo_root::REPO_ROOT_ENV))?;
@@ -579,6 +579,7 @@ fn cron_files_problems(cfg: &CharlieBotConfig, repo: &Path) -> Result<(), String
 #[cfg(test)]
 mod tests {
   use std::path::Path;
+  use std::sync::Arc;
 
   use charliebot_core::config::{CharlieBotConfig, HOST_AUTH_SECTION_KEY, HostAuthConfig};
   use serde_json::{Value, json};
@@ -688,7 +689,8 @@ mod tests {
 
   #[test]
   fn prompt_pointers_resolve_and_bad_task_sources_are_isolated() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Synthetic body\n");
     write_task(&cfg, "valid", &json!({"cron":"0 8 * * *", "prompt_file":prompt}));
@@ -714,7 +716,8 @@ mod tests {
 
   #[test]
   fn improve_host_is_checked_per_file_against_the_login_hosts_and_refused_off_a_prompted_worker_task() {
-    let (home, features) = feature_context_with_login_hosts(&["remote-test-host"]);
+    let (home, tasks) = feature_context_with_login_hosts(&["remote-test-host"]);
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Synthetic body\n");
     write_task(&cfg, "keyed", &json!({"cron":"0 8 * * *", "prompt_file":prompt, "improve_host":"remote-test-host"}));
@@ -761,7 +764,8 @@ mod tests {
 
   #[test]
   fn unchanged_cron_snapshot_reuses_yaml_and_prompt_reads_until_a_fingerprint_moves() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let directory = cfg.config_d_dir().join("cron.d");
     let prompt = write_prompt(home.path(), "synthetic-prompt.md", "Synthetic prompt\n");
@@ -809,7 +813,8 @@ mod tests {
 
   #[test]
   fn a_file_with_an_invalid_cron_or_an_unknown_timezone_is_isolated_and_refused_at_startup() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Synthetic body\n");
     write_task(&cfg, "valid", &json!({"cron":"0 8 * * *", "prompt_file":prompt}));
@@ -845,7 +850,8 @@ mod tests {
 
   #[test]
   fn the_cron_startup_check_fails_a_file_the_server_refuses_naming_the_file_and_the_field() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Prompt");
     write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "prompt_file":prompt, "backend":"synthetic"}));
@@ -856,7 +862,8 @@ mod tests {
 
   #[test]
   fn a_cron_file_that_fails_to_load_logs_cron_task_load_failed() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "backend":"synthetic"}));
     let capture = charliebot_core::test_support::LogCapture::default();
@@ -930,7 +937,8 @@ mod tests {
 
   #[test]
   fn startup_registration_does_not_seed_cron_files_and_seed_dump_is_stable() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     assert_eq!(std::fs::read_dir(cfg.config_d_dir().join("cron.d")).unwrap().count(), 0);
     let value = json!({"cron":"27 6 * * *","timezone":"local","steps":[

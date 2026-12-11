@@ -152,8 +152,8 @@ between the sides. Any other change runs the after side on a binary built from t
 `origin/main`. The intended change is the only source difference between the sides.
 
 The embedded set is read from the source by `dev/improve/embedded-files.mjs`, from the commits' own objects. It holds
-the web files that `rust/crates/runtime/inline-js/src/names.rs` lists, each resolved as `build.rs` of
-`charliebot-inline-js` resolves it, and the files that production Rust code includes with `include_str!`,
+the web files that `rust/crates/app/server/src/inline_js/names.rs` lists, each resolved as `build.rs` of
+`charliebot-server` resolves it, and the files that production Rust code includes with `include_str!`,
 `include_bytes!` or `include!` (`dev/improve/rust-production-scan.mjs` leaves the test code out). A web file that the
 page reads at run time is not in the set, so the side serves it from its own tree.
 

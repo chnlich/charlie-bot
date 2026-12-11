@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use charliebot_core::{RepoRoot, posix_path, str_methods, text_repr, timefmt};
-use charliebot_registry::FeatureContext;
+use charliebot_core::{posix_path, str_methods, text_repr, timefmt};
+use charliebot_services::FeatureContext;
 use charliebot_store::sidebar_state;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -257,17 +257,14 @@ async fn validate_new_version_file(
   let artifact = features.store.session_dir(session_id).join(&file_relative);
   let config =
     features.config.get().map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
-  let repo_root = features
-    .startup
-    .require::<RepoRoot>()
-    .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
+  let repo_root = &features.services.repo_root;
   let outcomes = artifact_check::run_assertions(
     artifact_check::Genre::Plan,
     artifact,
     &config,
     repo_root.path().to_path_buf(),
     only,
-    &features.registry,
+    &features.hooks,
   )
   .await
   .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: format!("{error:#}") })?;

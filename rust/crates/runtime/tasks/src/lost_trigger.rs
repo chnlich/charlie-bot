@@ -6,7 +6,7 @@
 
 use charliebot_agents::pool_recovery;
 use charliebot_core::event_types;
-use charliebot_registry::lost_turn::LostTurn;
+use charliebot_services::lost_turn::LostTurn;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 
@@ -24,15 +24,15 @@ impl TaskExecutionAdapter {
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow::anyhow!("run {run_id} does not exist in session {session_id}"))?;
     let inputs = refused_turn::claimed_inputs(&self.features, session_id, &run)?;
-    refused_turn::notify_unstarted_turn(&self.features, session_id, &run, reason, &inputs).await?;
-    let Some(on_lost) = self.features.registry.lost_trigger_observer() else { return Ok(()) };
+    refused_turn::notify_unstarted_turn(&self.features, &self.dispatch, session_id, &run, reason, &inputs).await?;
+    let Some(on_lost) = self.features.hooks.lost_trigger_observer() else { return Ok(()) };
     let triggers: Vec<ChatEvent> = inputs.into_iter().filter(is_scheduled_trigger).collect();
     if triggers.is_empty() {
       return Ok(());
     }
     let cfg = self.features.config.get()?;
     let meta = self.features.store.load_task_meta(session_id).await?;
-    let resets_at = pool_recovery::earliest_recovery(&self.features, &cfg, &meta.backend)?;
+    let resets_at = pool_recovery::earliest_recovery(&self.pool, &cfg, &meta.backend)?;
     on_lost(
       &self.features,
       LostTurn {

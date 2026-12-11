@@ -5,7 +5,7 @@ use anyhow::bail;
 use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials;
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::openai_compatible_claude;
 use super::options::CcOpenAiOption;

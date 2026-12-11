@@ -9,7 +9,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
-use charliebot_registry::{FeatureContext, WebSocketRequest};
+use charliebot_services::{FeatureContext, WebSocketRequest};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -862,8 +862,8 @@ mod tests {
   #[tokio::test]
   async fn archive_final_writes_audio_and_transcript_before_delivery() {
     let home = tempfile::tempdir().expect("make an isolated relay home");
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("features.voice", crate::register).expect("register the voice config section");
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.install_package("features.voice", crate::register).expect("register the voice config section");
     let config = Arc::new(registry.load_config(home.path()).expect("load synthetic voice config"));
     let queue = AudioQueue::new_with_limits_for_test(4, 4);
     assert!(queue.put(vec![1, 2, 3, 4]).await);

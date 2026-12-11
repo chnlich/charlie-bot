@@ -9,7 +9,7 @@ use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
-use charliebot_registry::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
+use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType, requester_words_heading_line};
 
 use super::{

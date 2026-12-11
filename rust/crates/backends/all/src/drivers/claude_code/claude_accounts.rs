@@ -25,9 +25,9 @@ use charliebot_core::model_id;
 use charliebot_core::paths;
 use charliebot_core::proc_identity;
 use charliebot_core::text_repr::is_truthy;
-use charliebot_registry::account_usage::QuotaWindowReading;
-use charliebot_registry::backend::{IMPROVE_TOKEN_MIN_SECONDS, LaunchContext};
-use charliebot_registry::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
+use charliebot_services::account_usage::QuotaWindowReading;
+use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, LaunchContext};
+use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -713,7 +713,7 @@ pub fn retire_transcript_copies(cfg: &CharlieBotConfig, session_id: &str, keep: 
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::usage::WEEKLY_WINDOW_MINUTES;
+  use charliebot_services::usage::WEEKLY_WINDOW_MINUTES;
   use std::time::Duration as StdDuration;
 
   use serde_json::json;

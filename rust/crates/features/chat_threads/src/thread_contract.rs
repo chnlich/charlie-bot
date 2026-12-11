@@ -5,7 +5,7 @@
 //! records carry, so a change to a key name, its order or its separator fails before a stored session or a listener
 //! file stops reading.
 
-use charliebot_registry::listener::ListenerPlace;
+use charliebot_services::listener::ListenerPlace;
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::{split_key, str_field};
@@ -74,7 +74,7 @@ fn join_fields(origin: &Value, fields: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod compat_tests {
-  use charliebot_registry::listener::ListenerPlace;
+  use charliebot_services::listener::ListenerPlace;
   use serde_json::Value;
 
   use crate::platforms::discord::metadata::{DISCORD_ORIGIN, DiscordOrigin};

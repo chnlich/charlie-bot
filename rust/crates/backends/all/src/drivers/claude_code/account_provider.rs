@@ -12,11 +12,11 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::model_id;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::account_usage::{
+use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
 };
-use charliebot_registry::backend::Env;
-use charliebot_registry::usage::PANEL_SCOPE_LABEL;
+use charliebot_services::backend::Env;
+use charliebot_services::usage::PANEL_SCOPE_LABEL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
@@ -203,7 +203,7 @@ mod tests {
   use charliebot_agents::slot_selector::SelectionContext;
   use charliebot_core::config::ConfigError;
   use charliebot_core::slot::Slot;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use serde_json::json;
 
   use super::*;
@@ -211,8 +211,10 @@ mod tests {
 
   /// Loads a config with `options` as its `backends.options` entries and `accounts_yaml` as its `accounts:` section.
   fn load(options: &str, accounts_yaml: &str) -> Result<CharlieBotConfig, ConfigError> {
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::drivers::claude_code::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .unwrap();
     let home = tempfile::tempdir().unwrap();
     let accounts = if accounts_yaml.is_empty() { String::new() } else { format!("accounts:\n{accounts_yaml}") };
     std::fs::write(home.path().join("config.yaml"), format!("backends:\n  options:\n{options}{accounts}")).unwrap();
@@ -306,8 +308,10 @@ accounts:
 ";
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::drivers::claude_code::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .unwrap();
     let cfg = registry.load_config(home.path()).unwrap();
     assert_eq!(cfg.backends.pool("pool").unwrap().members.len(), 2);
   }

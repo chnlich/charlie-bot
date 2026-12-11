@@ -11,7 +11,8 @@ use axum::response::Response;
 use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_tasks::dispatch::Dispatcher;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ use crate::probe::probe_host_fresh as host_probe;
 use crate::test_support::bound_probe as host_probe;
 
 /// The host-auth routes, registered with the application feature context as shared state.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
+pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Router {
   Router::new()
     .route(PAGE_PATH, get_only(host_auth_page))
     .route("/api/host-auth/status", get_only(host_auth_status))
@@ -47,7 +48,7 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
     .route(LOGIN_START_PATH, post_only(browser_login_start))
     .route(LOGIN_INPUT_PATH, post_only(browser_login_input))
     .with_state(Arc::clone(features))
-    .merge(sudo_api::routes(features))
+    .merge(sudo_api::routes(features, dispatch))
 }
 
 /// The paths the routes answer, for the trailing-slash redirect: a slashed form of one of them redirects to it.

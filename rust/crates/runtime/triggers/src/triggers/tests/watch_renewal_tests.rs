@@ -296,10 +296,9 @@ async fn a_restart_resumes_the_renewal_schedule_from_the_trigger_file() {
 async fn schedule_route_refuses_a_pure_delay_past_its_limit() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(
@@ -321,15 +320,14 @@ async fn schedule_route_refuses_a_pure_delay_past_its_limit() {
 async fn schedule_route_takes_a_watch_up_to_the_watch_limit() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let sleeper = Sleeper::spawn();
   let post = |delay: i64| {
     let body = format!(
       r#"{{"session_id":"{SESSION_ID}","delay_seconds":{delay},"message":"long job","watch_targets":[{{"kind":"local_pid","pid":{}}}]}}"#,
       sleeper.pid()
     );
-    let router = routes(&features);
+    let router = routes(&manager);
     async move { send(&router, Method::POST, "/api/internal/schedule-trigger", &body).await }
   };
 

@@ -8,9 +8,8 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use charliebot_core::list_price::{self, TokenCounts};
-use charliebot_registry::templating::Templating;
-use charliebot_registry::usage::{NativeCacheRead, RecordKind, UsageRecord, UsageSource};
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::usage::{NativeCacheRead, RecordKind, UsageRecord, UsageSource};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use http::{Method, Request, StatusCode};
 use jiff::Timestamp;
 use rusqlite::params;
@@ -25,7 +24,7 @@ use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{UsdMap, WindowUsd};
 use crate::pacific::{self, Week};
 use crate::page_rows::compact;
-use crate::test_support::{feature_context, registry};
+use crate::test_support::{feature_context_at, registry};
 
 const CC: &str = "Claude Code";
 const CODEX: &str = "Codex";
@@ -43,10 +42,9 @@ fn repo_root() -> &'static Path {
 }
 
 /// The features of a page test: `registry`'s sources, the repo's templates, and a home at `home`.
-fn page_features(home: &Path, registry: Registry) -> Arc<FeatureContext> {
-  let features = feature_context(home, registry);
-  features.startup.insert(Templating::new(repo_root(), &["features.usage"])).expect("the templating inserts once");
-  features
+fn page_features(home: &Path, mut registry: RuntimeHooks) -> Arc<FeatureContext> {
+  registry.add_page_package("features.usage").expect("the usage page package lists once");
+  feature_context_at(home, repo_root(), registry)
 }
 
 fn parts(path: &str) -> http::request::Parts {
@@ -201,7 +199,7 @@ fn read_of(
 
 /// The page context of synthetic rows, with no ledger behind them.
 fn context_of(features: &FeatureContext, rows: Vec<LedgerRow>) -> Value {
-  token_usage_context(&read_of(features, rows, &[], None), &features.registry).expect("the context builds")
+  token_usage_context(&read_of(features, rows, &[], None), &features.hooks).expect("the context builds")
 }
 
 /// The serialized rows the page's script would feed its charts and table from.
@@ -287,13 +285,13 @@ fn slots_and_totals(row: &Value) -> Vec<(i64, i64)> {
 }
 
 /// Sources registered in an order other than the server's: CLC, opencode, Claude Code and Codex.
-fn register_reordered(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: CLC,
     id_prefixes: &["charlie-code-", "clc-"],
     run_logs_only: true,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -302,8 +300,8 @@ fn register_reordered(registry: &mut Registry) -> Result<(), RegistryError> {
     name: OC,
     id_prefixes: &["opencode-", "oc-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -312,8 +310,8 @@ fn register_reordered(registry: &mut Registry) -> Result<(), RegistryError> {
     name: CC,
     id_prefixes: &["claude-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -322,8 +320,8 @@ fn register_reordered(registry: &mut Registry) -> Result<(), RegistryError> {
     name: CODEX,
     id_prefixes: &["codex-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -497,7 +495,7 @@ fn charlie_bot_native_accounts_read_as_clc() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   let rows = vec![row(CB, "glm-z", [0, 0, 0, 100, 40], vec![account("charlie-code-x", 2, 40, 140)])];
-  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.registry)
+  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
     .expect("the context builds");
   let payload = payload_rows(&context);
   assert_eq!(slots_and_totals(&payload[0]), [(5, 140)]);
@@ -512,7 +510,7 @@ fn charlie_bot_antigravity_accounts_read_as_antigravity() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   let rows = vec![row(CB, "gem-2-5", [0, 0, 0, 0, 40], vec![account("agy-antigravity", 2, 40, 140)])];
-  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.registry)
+  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
     .expect("the context builds");
   let payload = payload_rows(&context);
   assert_eq!(slots_and_totals(&payload[0]), [(4, 140)]);
@@ -603,8 +601,8 @@ async fn page_legend_names_the_cli_sources_without_charlie_bot() {
 #[ignore = "integration"]
 async fn cards_follow_registration_order_with_run_log_sources_last() {
   let home = tempfile::tempdir().expect("a temporary home");
-  let mut reordered = Registry::new();
-  reordered.register_package("test.usage_sources", register_reordered).expect("the sources register");
+  let mut reordered = RuntimeHooks::new();
+  reordered.install_package("test.usage_sources", register_reordered).expect("the sources register");
   let features = page_features(home.path(), reordered);
   seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
@@ -765,7 +763,7 @@ fn the_to_date_window_names_no_end_before_its_start() {
   );
   stamp_capture(home.path(), "2026-03-08T20:00:00Z");
   let read = read_ledger_at(&features, at("2026-03-10T20:00:00Z")).expect("the ledger reads");
-  let context = token_usage_context(&read, &features.registry).expect("the context builds");
+  let context = token_usage_context(&read, &features.hooks).expect("the context builds");
   assert_eq!(context["ctx"]["to_date"]["start"], "2026-03-09 00:00 PDT");
   assert_eq!(context["ctx"]["to_date"]["end"], "no records this week yet");
 }
@@ -786,7 +784,7 @@ async fn this_week_heading_anchors_and_breaks_only_between_its_stamps() {
   );
   stamp_capture(home.path(), "2026-03-10T18:00:00Z");
   let read = read_ledger_at(&features, at("2026-03-10T20:00:00Z")).expect("the ledger reads");
-  let context = token_usage_context(&read, &features.registry).expect("the context builds");
+  let context = token_usage_context(&read, &features.hooks).expect("the context builds");
   let start = context["ctx"]["to_date"]["start"].as_str().expect("the start stamp is text");
   let end = context["ctx"]["to_date"]["end"].as_str().expect("the end stamp is text");
   let body = page_body(&features, &read).await;
@@ -817,7 +815,7 @@ fn an_account_no_source_attributes_fails_the_context() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   let rows = vec![row(CB, "glm-z", [0, 0, 0, 0, 40], vec![account("mystery-7", 1, 40, 40)])];
-  let error = token_usage_context(&read_of(&features, rows, &[], None), &features.registry)
+  let error = token_usage_context(&read_of(&features, rows, &[], None), &features.hooks)
     .expect_err("no source attributes the account");
   assert!(error.to_string().contains("mystery-7"), "{error}");
 }
@@ -906,7 +904,7 @@ fn priced_week_result(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> anyhow:
   read.usd.previous = one_request_each(&previous);
   read.week_rows = last;
   read.previous_week_rows = previous;
-  token_usage_context(&read, &features.registry)
+  token_usage_context(&read, &features.hooks)
 }
 
 fn week_payload(context: &Value) -> BTreeMap<String, Value> {

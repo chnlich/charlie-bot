@@ -5,9 +5,9 @@ use std::sync::{Arc, RwLock};
 
 use charliebot_core::event_types;
 use charliebot_core::text_repr::{field_text, is_truthy, truthy_field_text};
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::context::{FeatureContext, StateError};
-use charliebot_registry::sequence::{SequenceCompletion, SequenceDispatch};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::{SequenceCompletion, SequenceDispatch};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER, REPORT_TO_FIELD};
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
@@ -984,11 +984,6 @@ fn finished_worker_refusal(session_id: &str, task_state: &str) -> String {
 /// Format a child report as the parent's typed turn input (`task_input_prompt.child_report_text` owns the format).
 pub use crate::task_input_prompt::child_report_text;
 
-/// Read the dispatcher inserted into typed startup state.
-pub fn dispatcher(features: &FeatureContext) -> Result<Arc<Dispatcher>, StateError> {
-  features.startup.require::<Dispatcher>()
-}
-
 /// Return the task input type assigned to a verified operator or agent caller.
 pub fn input_event_type_for_caller(caller: &CallerIdentity) -> &'static str {
   match caller {
@@ -1114,16 +1109,13 @@ impl crate::midturn_delivery::ClaimEchoedInputs for Dispatcher {
 
 #[cfg(test)]
 mod tests {
-  use super::{
-    Dispatcher, RunFinishedCompletion, agent_provenance, deduplicate_pending_inputs, input_event_type_for_caller,
-  };
+  use super::{Dispatcher, agent_provenance, deduplicate_pending_inputs, input_event_type_for_caller};
   use crate::completion::TaskCompletion;
   use crate::test_fixtures;
   use charliebot_core::event_types;
   use charliebot_core::run_token::RunTokenClaims;
-  use charliebot_registry::caller::CallerIdentity;
-  use charliebot_registry::context::FeatureContext;
-  use charliebot_registry::sequence::SequenceCompletion;
+  use charliebot_services::caller_identity::CallerIdentity;
+  use charliebot_services::hooks::FeatureContext;
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::{RunKind, RunRecord};
   use charliebot_store::{CreateTask, StoreError, TaskCaller};
@@ -1137,11 +1129,8 @@ mod tests {
     (home, features)
   }
 
-  fn dispatcher(features: &Arc<FeatureContext>) -> Dispatcher {
-    let completion = Arc::new(TaskCompletion::new(Arc::clone(features)));
-    let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
-    let run_completion: Arc<dyn RunFinishedCompletion> = completion;
-    Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence_completion, run_completion)
+  fn dispatcher(features: &Arc<FeatureContext>) -> Arc<Dispatcher> {
+    TaskCompletion::with_dispatcher(Arc::clone(features)).1
   }
 
   fn run_record(session_id: &str, run_id: &str) -> RunRecord {

@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{event_types, paths, proc_identity};
-use charliebot_registry::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
+use charliebot_services::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_object};

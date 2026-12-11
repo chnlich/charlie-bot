@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 
 use crate::transport::silence;
 

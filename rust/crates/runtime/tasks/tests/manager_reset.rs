@@ -8,7 +8,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use charliebot_core::event_types;
-use charliebot_registry::RegisterFn;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use charliebot_tasks::test_support::recovery_support::{
@@ -48,7 +48,7 @@ fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str) -> any
   meta.native_model = Some(format!("{BACKEND_ID}-model"));
   std::fs::write(
     stack.store().metadata_path(session_id),
-    meta.to_json_string(&stack.features.registry.metadata_slots(), true),
+    meta.to_json_string(&stack.features.hooks.metadata_slots(), true),
   )?;
   stack.store().invalidate_cache(session_id);
   Ok(())
@@ -89,9 +89,11 @@ fn saved_prompt(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result
 
 /// The two turns of a manager on `backend_type` whose own status Goal changes between them: the scripted launches,
 /// the session id, the second run's id and its launch prompt.
+type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
+
 async fn turns_around_a_goal_change(backend_type: &str) -> anyhow::Result<(Stack, Scripts, String, String, String)> {
   let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
-  let web_reply: (&'static str, RegisterFn) = ("charliebot.web_reply", charliebot_web_reply::register);
+  let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
   let stack =
     Stack::start_with_package(vec![scripts.option(BACKEND_ID, backend_type)], vec![BACKEND_ID.to_string()], web_reply)
       .await?;

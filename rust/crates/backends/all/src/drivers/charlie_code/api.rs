@@ -1,12 +1,12 @@
 //! The public entry of the `charlie-code` package: its package label, its backend type name, its usage source and
-//! the two registrations that `app/packages` and the tests call.
+//! the two registrations that `app/wiring` and the tests call.
 
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_registry::backend::{BackendTraits, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use charliebot_agents::cli_base::CliHost;
 
@@ -24,12 +24,12 @@ pub const PACKAGE: &str = "backends.charlie_code";
 pub const TYPE_NAME: &str = backend_types::CHARLIE_CODE;
 
 /// The registration of the `charlie-code` type and the CLC usage source, which attributes the type's usage.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_host(registry, registration_step(PACKAGE, CliHost::from_process())?)
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register_with_host(registry, registration_step(CliHost::from_process())?)
 }
 
 /// [`register`] over an explicit host.
-pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
+pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
   register_type(
     registry,
     TypeRegistration {

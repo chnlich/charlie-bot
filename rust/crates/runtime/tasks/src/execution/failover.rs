@@ -12,17 +12,18 @@ use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool;
 use charliebot_agents::quota_ledger::{CooldownReason, switch_cause, switch_recovery_label};
 use charliebot_agents::slot_failure;
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::QuotaFailure;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunRecord};
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 impl TaskExecutionAdapter {
   /// The quota failure recorded for one run, left recorded for the owner that takes it.
@@ -127,7 +128,8 @@ impl TaskExecutionAdapter {
     };
     let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
     left.push(from.to_string());
-    let switch = auto_switch::switch_member(&self.features, &pool_id, meta, source, from, failure, &left).await?;
+    let switch =
+      auto_switch::switch_member(&self.features, &self.pool, &pool_id, meta, source, from, failure, &left).await?;
     let member = match switch {
       MemberSwitch::Moved { member } => member,
       MemberSwitch::Exhausted(message) => return Ok(Failover::Exhausted(message)),
@@ -224,7 +226,7 @@ impl TaskExecutionAdapter {
       }
     }
     let archive_run = deciding_run.unwrap_or(run);
-    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    let completion = Arc::clone(&self.completion);
     completion.archive_unsuccessful_worker(session_id, &archive_run.id, outcome).await?;
     Ok(())
   }
@@ -242,7 +244,7 @@ impl TaskExecutionAdapter {
       .filter(|backend| !backend.is_empty())
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
     let cfg = self.features.config.get()?;
-    let selector = SlotSelector::from_features(&self.features, &cfg)?;
+    let selector = self.pool.selector(&cfg);
     let exhausted = selector.exhausted_message(backend, &SelectionContext::new(UtcDateTime::now()))?;
     let own = self.worker_failure_summary(&meta.id, run).await?;
     Ok(format!("{exhausted}\n\n{own}"))
@@ -285,7 +287,7 @@ impl TaskExecutionAdapter {
       (run.backend.as_deref().filter(|backend| !backend.is_empty()), failure.reason.as_deref())
     {
       let cfg = self.features.config.get()?;
-      let pool = backend_pool::backend_pool(&self.features)?;
+      let pool = Arc::clone(&self.pool);
       let selector = pool.selector(&cfg);
       slot_failure::record_session_failure(
         &selector,
@@ -305,7 +307,8 @@ impl TaskExecutionAdapter {
           .as_deref()
           .filter(|backend| !backend.is_empty())
           .with_context(|| format!("run {run_id} records no backend; refusing to notify its parent"))?;
-        refused_turn::notify_launched_quota_end(&self.features, &meta.id, run_id, backend).await?;
+        refused_turn::notify_launched_quota_end(&self.features, &self.dispatch, &self.pool, &meta.id, run_id, backend)
+          .await?;
       }
       return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
     }
@@ -325,7 +328,8 @@ impl TaskExecutionAdapter {
           )
           .await?;
         tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
-        refused_turn::notify_launched_member_failure(&self.features, &meta.id, run_id, &message).await?;
+        refused_turn::notify_launched_member_failure(&self.features, &self.dispatch, &meta.id, run_id, &message)
+          .await?;
         self.report_lost_trigger(&meta.id, run_id, &message).await
       }
       Failover::NoMember => Ok(()),

@@ -1,7 +1,7 @@
 //! The drafts package's chat renderers: the approval card and the two outcome lines.
 
 use charliebot_core::event_types;
-use charliebot_registry::turn::{EventRenderer, TurnContribution};
+use charliebot_services::turn::{EventRenderer, TurnContribution};
 
 use crate::card;
 

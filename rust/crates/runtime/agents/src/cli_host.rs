@@ -10,15 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
-use crate::agent_environment::AgentBaseEnvironment;
 use crate::backend_pool::BackendPool;
+use charliebot_services::child_env::AgentBaseEnvironment;
 
 /// One CLI process's composed state.
 pub struct CliHost {
   pub cfg: CharlieBotConfig,
-  pub registry: Arc<Registry>,
+  pub registry: Arc<RuntimeHooks>,
   /// The `CHARLIEBOT_REPO_ROOT` checkout: the prompts under `prompts/` are read from it.
   pub repo_root: PathBuf,
   pub base_env: AgentBaseEnvironment,

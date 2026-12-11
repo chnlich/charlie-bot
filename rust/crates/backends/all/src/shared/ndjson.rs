@@ -2,7 +2,7 @@
 //! driver's event translation takes that object.
 
 use anyhow::bail;
-use charliebot_registry::backend::Translate;
+use charliebot_services::backend::Translate;
 use serde_json::{Map, Value};
 
 /// A driver's event translation. `DRIVER` names the driver in the refusal of a line that is not a JSON object.

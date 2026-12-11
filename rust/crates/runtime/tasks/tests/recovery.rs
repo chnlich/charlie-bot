@@ -25,13 +25,13 @@ use charliebot_core::config::{
   BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
 };
 use charliebot_core::event_types;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
   Translate, TransportKind,
 };
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::registry::ReattachHold;
-use charliebot_registry::sequence::{SequenceCompletion, SequenceExecutor};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::ReattachHold;
+use charliebot_services::sequence::{SequenceCompletion, SequenceExecutor};
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
@@ -43,7 +43,6 @@ use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{CreateTask, PatchTask, TaskCaller, control_events};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::execution::{TaskExecutionAdapter, is_out_of_space_error};
-use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
 use charliebot_tasks::recovery::{self, PassCounters};
 use process_guard::ProcessGroupGuard;
@@ -338,9 +337,9 @@ async fn delegate_creates_one_worker_and_replays_the_same_run() -> anyhow::Resul
   // The user message authorizes takeoff but must not launch a manager turn in this route-focused test.
   stack.dispatch.set_executor(None);
   stack.dispatch.admit_input(&parent.id, event_types::USER, "Start the synthetic task.", "user", json!({})).await?;
-  stack.dispatch.set_executor(Some(Arc::new(stack.adapter.clone())));
+  stack.dispatch.set_executor(Some(stack.adapter.clone()));
 
-  let router = charliebot_tasks::routes::routes(&stack.features);
+  let router = charliebot_tasks::routes::routes(&stack.tasks);
   let body = json!({
     "session_id": parent.id,
     "description": task_spec_markdown("Synthetic repo-less task"),
@@ -650,8 +649,8 @@ impl BackendLifecycle for ReattachLifecycle {
 }
 
 fn register_reattach_pool(
-  registry: &mut charliebot_registry::Registry,
-) -> Result<(), charliebot_registry::RegistryError> {
+  registry: &mut charliebot_services::RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(scripted_type(
     "reattach_pool",
     BackendTraits {
@@ -860,7 +859,7 @@ fn held_type(type_name: &'static str, factory: HeldFactory) -> BackendTypeRegist
   }
 }
 
-fn register_held_types(registry: &mut charliebot_registry::Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_held_types(registry: &mut charliebot_services::RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(held_type(HELD_BUILD_TYPE, HeldFactory { hold: &BUILD_HOLD, point: HoldPoint::Build }))?;
   registry
     .backend_type(held_type(HELD_TRANSLATE_TYPE, HeldFactory { hold: &TRANSLATE_HOLD, point: HoldPoint::Translate }))
@@ -874,7 +873,7 @@ fn server_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 /// Release `hold` once the let-go has aborted the launches (`launches_let_go_for_test`). The let-go waits for a held
 /// launch to end, so the release cannot wait for the let-go to finish. A release by clock could come before the abort
 /// under load, and a launch released first runs on to its spawn, which loses the cut.
-fn release_after_let_go(hold: &'static Hold, adapter: TaskExecutionAdapter) -> JoinHandle<()> {
+fn release_after_let_go(hold: &'static Hold, adapter: Arc<TaskExecutionAdapter>) -> JoinHandle<()> {
   std::thread::spawn(move || {
     let deadline = Instant::now() + TEST_DEADLINE;
     while !adapter.launches_let_go_for_test() {
@@ -906,7 +905,7 @@ async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool)
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
   stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
   if after_let_go {
-    recovery::let_go_step(Arc::clone(&stack.features)).await?;
+    recovery::let_go_step(Arc::clone(&stack.adapter)).await?;
   }
   let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
   let run_id = decision["run_id"].as_str().with_context(|| format!("the dispatch names no run: {decision}"))?;
@@ -917,7 +916,7 @@ async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool)
 /// released once the let-go has aborted the launches, which the let-go's own wait on a held launch needs.
 fn stop_server(runtime: tokio::runtime::Runtime, stack: &Stack, hold: &'static Hold) -> anyhow::Result<()> {
   let releaser = release_after_let_go(hold, stack.adapter.clone());
-  runtime.block_on(recovery::let_go_step(Arc::clone(&stack.features)))?;
+  runtime.block_on(recovery::let_go_step(Arc::clone(&stack.adapter)))?;
   drop(runtime);
   releaser.join().expect("the hold releaser does not panic");
   Ok(())
@@ -2607,8 +2606,12 @@ async fn refuse_manager_turn(stack: &Stack, manager: &SessionMetadata, run_id: &
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
     Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
-  let queue = stack.features.startup.require::<MasterQueue>()?;
-  let callbacks = queue.session_callbacks(Arc::clone(&stack.features), Arc::new(|_| Ok((false, String::new()))));
+  let queue = Arc::clone(&stack.tasks.queue);
+  let callbacks = queue.session_callbacks(
+    Arc::clone(&stack.features),
+    Arc::clone(&stack.completion),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   queue
     .run_message(MasterTurnRequest {
       cfg: Arc::clone(&stack.cfg),
@@ -3157,7 +3160,7 @@ async fn a_launch_without_a_controller_fails_loudly_naming_the_owner_ref() -> an
   let leaf = stack.node("leaf", Some(&manager.id), TaskProfile::Worker, None).await?;
   stack.register(orphan_run(&leaf.id, "orphan")).await?;
 
-  let observation = SequenceExecutor::launch_and_settle(&stack.adapter, &leaf.id, "orphan", None).await?;
+  let observation = SequenceExecutor::launch_and_settle(stack.adapter.as_ref(), &leaf.id, "orphan", None).await?;
 
   assert_eq!(observation.withheld, None);
   assert_eq!(observation.outcome.as_deref(), Some("failed"));
@@ -4520,9 +4523,9 @@ async fn recovery_done_logs_one_line_with_marker_and_skip_counters() -> anyhow::
   )
   .await?;
 
-  recovery::recovery_step(Arc::clone(&stack.features)).await?;
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
   backdate_durable_files(&stack, &worker.id, Duration::from_secs(2))?;
-  recovery::recovery_step(Arc::clone(&stack.features)).await?;
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
   let text = log.text();
   assert_eq!(text.matches("task_tree_recovery_done").count(), 2, "one done line per pass: {text}");
   assert!(text.contains("full=2"), "first pass counts the full checks: {text}");

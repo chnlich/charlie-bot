@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use crate::runner::active::ActiveProcess;
 use crate::transport::silence::SilenceWatch;
 use crate::transport::{follow, silence};
-use charliebot_registry::backend::{AgentBackend, ServeTransport, TransportKind};
+use charliebot_services::backend::{AgentBackend, ServeTransport, TransportKind};
 use charliebot_store::run_records::RAW_LOG_NAME;
 
 pub(super) async fn supervise_serve_turn<F, T, C>(

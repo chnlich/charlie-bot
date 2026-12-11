@@ -24,10 +24,10 @@ mod sources;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::run_kind::RunKind;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
 pub use crate::spawner_prompt::reviewer_run_follows;
-pub use charliebot_registry::turn::{PromptSource, RuleSegment};
+pub use charliebot_services::turn::{PromptSource, RuleSegment};
 pub use coherent::{
   CoherentSnapshot, assemble_coherent_snapshot, assemble_coherent_snapshot_for_launch, capture_prompt_chain,
   capture_session_goals, resolve_launch_overlay,
@@ -120,6 +120,6 @@ impl std::error::Error for TaskPromptError {}
 /// What one assembly reads: the config for the home, the registry contributions, and the validated checkout root.
 pub struct PromptEnv<'a> {
   pub cfg: &'a CharlieBotConfig,
-  pub registry: &'a Registry,
+  pub registry: &'a RuntimeHooks,
   pub checkout: &'a RepoRoot,
 }

@@ -16,7 +16,7 @@ use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::release_start::release_started_at;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use serde_json::Value;
 
 use crate::status_record::WAITING_FIELD;
@@ -29,8 +29,8 @@ pub fn unchecked_taste_reason(
   session_id: &str,
   text: &str,
 ) -> anyhow::Result<Option<String>> {
-  features.registry.taste_hooks()?.check_delivery_text(
-    &*features.registry,
+  features.hooks.taste_hooks()?.check_delivery_text(
+    &*features.hooks,
     Some(features.store.as_ref()),
     home,
     session_id,
@@ -67,7 +67,7 @@ pub(crate) fn stored_status_for_set(
 /// `current` is the stored status from `stored_status_for_set`, or `null` when that read nothing. Then no submitted page
 /// predates the release, so every submitted page is checked.
 pub(crate) fn waiting_refusal(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   session_id: &str,
   submitted: &[PathBuf],
@@ -96,7 +96,7 @@ pub(crate) fn waiting_pages(waiting: Option<&Value>) -> Result<Vec<PathBuf>, Cli
 
 /// The first page that the taste hooks refuse, with the hooks' reason, or `None` when every page may go out.
 pub(crate) fn check_taste_pages(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   session_id: &str,
   pages: &[PathBuf],

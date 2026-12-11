@@ -18,7 +18,7 @@ use charliebot_core::cgroup::{
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
 use charliebot_core::proc_identity;
-use charliebot_registry::StartupStop;
+use charliebot_services::StartupStop;
 
 /// The pre-spawn memory counter snapshot for one session cgroup.
 #[derive(Clone, Debug)]

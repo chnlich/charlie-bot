@@ -25,7 +25,7 @@ use crate::{auth, etag, gzip, request_log, request_path};
 pub fn build(state: Arc<AppState>) -> BoxCloneSyncService<Request, Response, Infallible> {
   let features = Arc::clone(&state.features);
   let router = features
-    .registry
+    .hooks
     .routers()
     .iter()
     .fold(routes::router().with_state(state.clone()), |router, route| router.merge((route.build)(&features)))

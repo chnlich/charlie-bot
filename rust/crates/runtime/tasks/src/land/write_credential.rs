@@ -13,7 +13,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use tokio::process::Command;
 
 /// The App token command's exit status for "the App is not installed on this repository": the wrapper's exit 3.
@@ -44,7 +44,11 @@ pub(super) enum StatusRoute {
 /// The status route of a landing. The origin decides whether a status applies; the host's config under `home` decides
 /// whether the landing writes one, and the token commands that write it. The gh gate reads the status only where the
 /// App token command is set, so a GitHub origin without it writes no status.
-pub(super) fn status_route(origin_on_github: bool, registry: &Registry, home: &Path) -> anyhow::Result<StatusRoute> {
+pub(super) fn status_route(
+  origin_on_github: bool,
+  registry: &RuntimeHooks,
+  home: &Path,
+) -> anyhow::Result<StatusRoute> {
   if !origin_on_github {
     return Ok(StatusRoute::NoGithub);
   }

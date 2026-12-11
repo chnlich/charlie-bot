@@ -18,8 +18,8 @@ use axum::response::Response;
 use axum::routing::any;
 use charliebot_compat::responses;
 use charliebot_compat::static_files;
-use charliebot_registry::pages::STATIC_URL_PREFIX;
-use charliebot_registry::templating::Templating;
+use charliebot_services::pages::STATIC_URL_PREFIX;
+use charliebot_services::templating::Templating;
 use http::{HeaderName, HeaderValue, StatusCode, header};
 
 use crate::connection::ConnectionInfo;
@@ -67,9 +67,7 @@ async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response
     let mount = &state.static_mounts[index];
     let below = mount.route_path(&path).expect("the mount matched this path above");
     let mut response = static_files::serve(&mount.directory, &state.mime_types, below, &method, &headers);
-    let templating =
-      state.features.startup.require::<Templating>().expect("boot inserts the templating before readiness");
-    stamp_asset_version(&mut response, &templating);
+    stamp_asset_version(&mut response, &state.features.services.templating);
     response
   })
   .await
@@ -88,7 +86,7 @@ pub async fn not_found(State(state): State<Arc<AppState>>, request: Request) -> 
   if path != "/" {
     let toggled = if path.ends_with('/') { path.trim_end_matches('/').to_string() } else { format!("{path}/") };
     let family_matches = FAMILIES.iter().any(|family| (family.matches)(&state, &toggled));
-    let router_matches = state.features.registry.routers().iter().any(|route| route.claims(&toggled));
+    let router_matches = state.features.hooks.routers().iter().any(|route| route.claims(&toggled));
     if family_matches || router_matches {
       return responses::redirect(&redirect_url(&request, &toggled));
     }
@@ -132,7 +130,7 @@ mod tests {
   #[test]
   fn a_static_answer_names_the_static_asset_version() {
     let repo_root = tempfile::tempdir().expect("temporary repo root");
-    let templating = Templating::new(repo_root.path(), &[]);
+    let templating = Templating::new(repo_root.path(), &[], None);
     let mut response = Response::new(axum::body::Body::empty());
     stamp_asset_version(&mut response, &templating);
     let expected = templating.static_asset_version().expect("the version reads the empty tree");

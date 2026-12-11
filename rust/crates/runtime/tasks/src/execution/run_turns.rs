@@ -24,8 +24,8 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::git::remote_ref;
 use charliebot_core::text_repr;
-use charliebot_registry::backend::{LaunchArgs, LaunchRefused};
-use charliebot_registry::sequence::QuotaFailure;
+use charliebot_services::backend::{LaunchArgs, LaunchRefused};
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::{
@@ -79,7 +79,7 @@ impl TaskExecutionAdapter {
     let prompt_hash = snapshot.prompt_hash();
     let reloads_instructions = self
       .features
-      .registry
+      .hooks
       .backend_type_of(&option.backend_type)
       .is_some_and(|registration| registration.traits.resume_reloads_instructions);
     let fresh_native = !native_continuation_matches(
@@ -266,7 +266,7 @@ impl TaskExecutionAdapter {
     } else if let Some((previous, from)) = worker_failover_source(&self.features, meta, run, option)? {
       let reason = {
         let cfg = self.features.config.get()?;
-        backend_pool::backend_pool(&self.features)?
+        Arc::clone(&self.pool)
           .selector(&cfg)
           .member_reason_code(&from, &model_pool::session_selection(meta, UtcDateTime::now()))?
           .unwrap_or_default()
@@ -290,10 +290,10 @@ impl TaskExecutionAdapter {
     let mut binding = worker_binding(run_id, session_id, run);
     let registration = self
       .features
-      .registry
+      .hooks
       .backend_type_of(&option.backend_type)
       .ok_or_else(|| anyhow!("unknown backend type {}", option.backend_type))?;
-    let lifecycle = self.features.registry.lifecycle_for(&option.backend_type)?;
+    let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
     let held_native_id = continuation.as_ref().and_then(|continuation| continuation.native_id.clone());
     if registration.traits.preassigned_session_id {
       let preassigned = held_native_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -717,7 +717,7 @@ impl TaskExecutionAdapter {
       }
     };
     let launch = LaunchArgs { log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
-    match backend_types::build_backend(Arc::clone(&self.features.registry), option, &cfg, launch) {
+    match backend_types::build_backend(Arc::clone(&self.features.hooks), option, &cfg, launch) {
       Ok(built) => match crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), log_dir) {
         Ok(translate) => translate,
         Err(error) => {

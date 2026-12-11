@@ -9,7 +9,7 @@
 //! module stays a leaf that `reply` and `status` can both read.
 
 use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY_CHECK};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Map, Value, json};

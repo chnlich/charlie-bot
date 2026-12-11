@@ -8,7 +8,7 @@ use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::is_truthy;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 

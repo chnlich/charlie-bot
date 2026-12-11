@@ -130,7 +130,7 @@ injects a test git program lives in `charliebot_core::git`. Production builds us
 
 `dispatch::Dispatcher` owns durable task inputs, run claims and child reports over the shared store. Its executor and
 post-finish completion traits are supplied by the execution and completion stages. The dispatcher also implements
-`charliebot_registry::sequence::SequenceDispatch` for sequence controllers.
+`charliebot_services::sequence::SequenceDispatch` for sequence controllers.
 
 - `dispatch` module
 - `dispatch::DispatchExecutor` and `DispatchExecutor::launch`
@@ -270,7 +270,7 @@ and the run-context read. On this branch neither has a caller outside `tests/tas
 the validated checkout root held in typed startup state.
 
 - `prompts::SNAPSHOT_FILENAME`, `prompts::LAUNCH_TEXT_FILENAME`
-- `charliebot_registry::turn::SCOPE_BASE`, `SCOPE_MEMORY`, `SCOPE_SUBTREE`, `SCOPE_NODE`, `SCOPE_TASTE`,
+- `charliebot_services::turn::SCOPE_BASE`, `SCOPE_MEMORY`, `SCOPE_SUBTREE`, `SCOPE_NODE`, `SCOPE_TASTE`,
   `DELIVERY_FULL`, `DELIVERY_INDEX`
 - `prompts::MANAGER_KINDS`, `prompts::WORKER_KINDS`
 - `prompts::COHERENCE_PASSES`

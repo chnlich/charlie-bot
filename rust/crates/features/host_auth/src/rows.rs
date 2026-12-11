@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use charliebot_registry::host_row::HostLoginRow;
+use charliebot_services::host_row::HostLoginRow;
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 

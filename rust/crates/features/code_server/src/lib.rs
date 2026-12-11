@@ -2,7 +2,7 @@
 //! shows the diff page's open button. The module also holds the `/api/code-server/open` route that opens a folder in
 //! code-server.
 
-// The helpers answer a failure as the HTTP response it sends, as `charliebot_registry::caller` does, so their
+// The helpers answer a failure as the HTTP response it sends, as `charliebot_services::caller` does, so their
 // `Err` is a `Response`.
 #![allow(clippy::result_large_err)]
 

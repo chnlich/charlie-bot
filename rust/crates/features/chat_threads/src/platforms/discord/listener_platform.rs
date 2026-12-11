@@ -3,8 +3,8 @@
 //! `<guild>-<channel>`. A Discord place's messages are read by `listener_intake`, which the gateway and the reopen call.
 
 use anyhow::{Context, Result};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::ResolvedPlace;
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::ResolvedPlace;
 use futures_util::future::BoxFuture;
 
 use crate::platforms::discord::api_base::api_base_of;

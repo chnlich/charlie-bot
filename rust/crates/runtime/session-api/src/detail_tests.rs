@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::io::Write;
 
-use charliebot_registry::{Registry, store_hooks};
+use charliebot_services::RuntimeHooks;
+
 use charliebot_store::for_you::{self, FOR_YOU_MAX_JSON_BYTES, FOR_YOU_MAX_ROWS};
 use charliebot_store::run_records::RunKind;
 use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskCaller};
@@ -9,6 +10,7 @@ use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskC
 use charliebot_compat::compression::{gzip_level_four, zstd_request_body};
 
 use super::*;
+use crate::Handles;
 use crate::test_support::{answer, create_node, feature_context, feature_context_with_auto};
 
 const AUTO_CONFIG: &str = "\
@@ -27,7 +29,8 @@ backends:
 
 #[tokio::test]
 async fn the_session_detail_returns_the_pool_member_and_lists_the_pools_switchable() {
-  let (_home, features) = feature_context_with_auto(AUTO_CONFIG);
+  let (_home, handles) = feature_context_with_auto(AUTO_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = features
     .store
     .create_task(
@@ -84,7 +87,8 @@ async fn the_session_detail_returns_the_pool_member_and_lists_the_pools_switchab
 
 #[tokio::test]
 async fn a_session_on_a_plain_option_lists_the_pools_when_pools_are_configured() {
-  let (_home, features) = feature_context_with_auto(AUTO_CONFIG);
+  let (_home, handles) = feature_context_with_auto(AUTO_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "plain-option-node", None, TaskProfile::Manager).await;
   let cfg = features.config.get().expect("the test config loads");
 
@@ -114,7 +118,8 @@ backends:
 
 #[tokio::test]
 async fn a_session_on_a_plain_option_lists_every_pool_as_switchable() {
-  let (_home, features) = feature_context_with_auto(TWO_POOLS_CONFIG);
+  let (_home, handles) = feature_context_with_auto(TWO_POOLS_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "two-pools-node", None, TaskProfile::Manager).await;
   let cfg = features.config.get().expect("the test config loads");
 
@@ -147,7 +152,8 @@ backends:
 /// visible option and pool stay in config order.
 #[tokio::test]
 async fn a_switch_list_drops_the_hidden_option_and_the_hidden_pool() {
-  let (_home, features) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let (_home, handles) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "visibility-node", None, TaskProfile::Manager).await;
   let cfg = features.config.get().expect("the test config loads");
 
@@ -160,7 +166,8 @@ async fn a_switch_list_drops_the_hidden_option_and_the_hidden_pool() {
 /// list as the current value, while the other hidden entries stay out.
 #[tokio::test]
 async fn a_session_on_a_hidden_option_still_shows_it_as_its_current_value() {
-  let (_home, features) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let (_home, handles) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = features
     .store
     .create_task(
@@ -190,7 +197,8 @@ async fn a_session_on_a_hidden_option_still_shows_it_as_its_current_value() {
 /// pool stays offered.
 #[tokio::test]
 async fn a_session_on_a_hidden_pool_still_shows_it_as_its_current_value() {
-  let (_home, features) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let (_home, handles) = feature_context_with_auto(VISIBILITY_CONFIG);
+  let features = Arc::clone(&handles.features);
   let meta = features
     .store
     .create_task(
@@ -218,7 +226,8 @@ async fn a_session_on_a_hidden_pool_still_shows_it_as_its_current_value() {
 
 #[tokio::test]
 async fn without_pools_the_switch_list_holds_the_options_only() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "plain-no-pool-node", None, TaskProfile::Manager).await;
   let cfg = features.config.get().expect("the test config loads");
 
@@ -228,7 +237,8 @@ async fn without_pools_the_switch_list_holds_the_options_only() {
 
 #[tokio::test]
 async fn a_session_on_an_unconfigured_backend_lists_its_id_first() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = features
     .store
     .create_task(
@@ -305,7 +315,8 @@ async fn bootstrap_body(features: &Arc<FeatureContext>, session_id: &str, gzip: 
 /// gzip answer deflates that body once, while later ones reuse the stored gzip.
 #[tokio::test]
 async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let cfg = features.config.get().expect("the test config loads");
   let meta = crate::test_support::create_node(&features.store, "gzip-bootstrap", None, TaskProfile::Manager).await;
   features
@@ -358,7 +369,8 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
 /// `tojson` filter would have written.
 #[tokio::test]
 async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "page-bootstrap", None, TaskProfile::Manager).await;
   features
     .store
@@ -393,7 +405,8 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
 /// session's payload no longer displaces the other's.
 #[tokio::test]
 async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let first = crate::test_support::create_node(&features.store, "page-bootstrap-a", None, TaskProfile::Manager).await;
   let second = crate::test_support::create_node(&features.store, "page-bootstrap-b", None, TaskProfile::Manager).await;
   let memo = PageBootstrapMemo::default();
@@ -526,7 +539,8 @@ fn a_last_row_over_the_budget_alone_is_kept_past_the_budget() {
 /// where scroll-up paging picks the dropped history up.
 #[tokio::test]
 async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_the_newest_marker() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-bootstrap", None, TaskProfile::Manager).await;
   for turn in 1..=8usize {
     features
@@ -595,7 +609,8 @@ async fn append_fixture_turn(store: &Store, session_id: &str, turn: usize, user_
 /// history's turn starts as the tail's own indexes would then land between turns at every step.
 #[tokio::test]
 async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolute_ordinals() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-long-bootstrap", None, TaskProfile::Manager).await;
   let turns = 18usize;
   let mut turn_starts = Vec::new();
@@ -650,7 +665,8 @@ fn a_bootstrap_read_grows_to_the_budget_and_no_further_than_the_log() {
 /// budget's messages, and the cursor names the first of their events inside the log.
 #[tokio::test]
 async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "two-read-bootstrap", None, TaskProfile::Manager).await;
   // Each turn is a user event and a note that folds to nothing, so the first read of the budget's count of events
   // folds to half the budget's messages. The loop then reads again.
@@ -694,7 +710,8 @@ async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
 /// character user message cannot fit, so the cut lands on the reply, and the separator and `run_finished` follow it.
 #[tokio::test]
 async fn a_closed_newest_turn_over_the_budget_keeps_its_last_reply() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-oversized-turn", None, TaskProfile::Manager).await;
   append_fixture_turn(&features.store, &meta.id, 1, 1_600, true).await;
   append_fixture_turn(&features.store, &meta.id, 2, 20_000, true).await;
@@ -716,7 +733,8 @@ fn renders(messages: &[Value], text: &str) -> bool {
 /// renders above the running turn.
 #[tokio::test]
 async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-running", None, TaskProfile::Manager).await;
   let finished_reply = fixture_text(201, 700);
   features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(1, 1_600)})).await.unwrap();
@@ -752,7 +770,8 @@ async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
 /// fit. The last finished reply drops: the first screen shows the running turn, and its size stays bounded.
 #[tokio::test]
 async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-running-over", None, TaskProfile::Manager).await;
   append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
   features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)})).await.unwrap();
@@ -796,7 +815,8 @@ async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
 /// reply and the separator still render, and the trim keeps more than the last row.
 #[tokio::test]
 async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-mid-turn", None, TaskProfile::Manager).await;
   append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
   // Ten user messages in one turn: each folds to one row, and together they are over the budget.
@@ -840,7 +860,8 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
 /// `session.web_status` counts against the budget. When it alone is over the budget, the newest reply still renders.
 #[tokio::test]
 async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_reply() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let mut meta = crate::test_support::create_node(&features.store, "trim-web-status", None, TaskProfile::Manager).await;
   append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
   append_fixture_turn(&features.store, &meta.id, 2, 700, true).await;
@@ -857,7 +878,8 @@ async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_re
 /// lines the tail covers, so the next page starts where the bootstrap's messages do instead of past them.
 #[tokio::test]
 async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "malformed-tail", None, TaskProfile::Manager).await;
   for turn in 1..=3usize {
     append_fixture_turn(&features.store, &meta.id, turn, 700, true).await;
@@ -882,7 +904,8 @@ async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
 /// past the budget's count of events until the tail folds to the budget, and the trim keeps its last messages.
 #[tokio::test]
 async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "budget-bootstrap", None, TaskProfile::Manager).await;
   // 45 turns of two events that fold to one message. The budget's count of events folds to 20 messages, so the read
   // doubles to 80 and stops at the budget, leaving events older than the kept tail.
@@ -908,7 +931,8 @@ async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
 /// The route's answer carries the untrimmed wire size in its header.
 #[tokio::test]
 async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "header-bootstrap", None, TaskProfile::Manager).await;
   features
     .store
@@ -958,7 +982,8 @@ fn hidden_filler() -> Value {
 /// The user's messages and the error rows show; the assistant's reply between them does not.
 #[tokio::test]
 async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_first_screen() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "for-you-rows", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut events = Vec::new();
@@ -990,7 +1015,8 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
 /// The scan keeps the newest ten rows, and within 16 KiB of JSON the newest row is kept whatever its size.
 #[tokio::test]
 async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "for-you-cap", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let events = (0..30usize).map(|turn| json!({"type": "user", "content": format!("cap {turn}")})).collect();
@@ -1017,7 +1043,8 @@ async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
 /// The JSON cap counts the array brackets and commas, so an array one byte over the cap drops its older row.
 #[tokio::test]
 async fn the_for_you_json_cap_counts_the_array_delimiters() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta =
     crate::test_support::create_node(&features.store, "for-you-json-boundary", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
@@ -1049,7 +1076,8 @@ async fn the_for_you_json_cap_counts_the_array_delimiters() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_for_you_scan_stops_at_its_2000_line_bound() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "for-you-bound", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut events = vec![json!({"type": "user", "content": "far"})];
@@ -1067,7 +1095,8 @@ async fn the_for_you_scan_stops_at_its_2000_line_bound() {
 /// The scan reads the archived lines behind a session's first screen.
 #[tokio::test]
 async fn the_for_you_scan_reads_rows_from_the_archive() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "for-you-archive", None, TaskProfile::Manager).await;
   let mut events = Vec::new();
   for index in 0..60usize {
@@ -1109,7 +1138,8 @@ async fn the_for_you_scan_reads_rows_from_the_archive() {
 /// events, and a manager session with no For-you rows carries none.
 #[tokio::test]
 async fn only_a_manager_session_carries_older_for_you_rows() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let worker = crate::test_support::create_node(&features.store, "for-you-worker", None, TaskProfile::Worker).await;
   let events = (0..3usize).map(|turn| json!({"type": "user", "content": format!("worker {turn}")})).collect();
   append_all(&features, &worker.id, events).await;
@@ -1127,7 +1157,8 @@ fn cfg_of(features: &Arc<FeatureContext>) -> Arc<CharlieBotConfig> {
 
 #[tokio::test]
 async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   features.store.append_chat_event("worker", json!({"type": "run_stop_requested", "run_id": "stopped"})).await.unwrap();
   let facts = TaskFacts {
     task_state: "open".to_string(),
@@ -1189,7 +1220,8 @@ fn pending_inputs_remove_confirmed_and_claimed_ids() {
 
 #[tokio::test]
 async fn pending_inputs_fold_the_history_once_per_cache_generation() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(
     &features.store,
     "pending-inputs-count",
@@ -1218,7 +1250,8 @@ async fn pending_inputs_fold_the_history_once_per_cache_generation() {
 /// An undelivered `--no-wake` message is listed with its mark, so a reader can tell it from an input that starts a turn.
 #[tokio::test]
 async fn pending_inputs_list_a_no_wake_message_with_its_mark() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let profile = charliebot_store::metadata::TaskProfile::Manager;
   let meta = crate::test_support::create_node(&features.store, "pending-inputs-held", None, profile).await;
   let held = json!({"type": "agent_message", "content": "fyi", "from_session": "s", "no_wake": true});
@@ -1236,7 +1269,8 @@ async fn pending_inputs_list_a_no_wake_message_with_its_mark() {
 /// the read.
 #[tokio::test]
 async fn runs_of_a_cold_session_without_a_checkpoint_answer_what_a_warm_read_answers() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "cold-runs", None, TaskProfile::Manager).await;
   features
     .store
@@ -1299,7 +1333,8 @@ fn displayed_backend_uses_worker_map_and_metadata_fallback() {
     Some("synthetic-retired-backend")
   );
 
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   features.store.note_run_backend(&worker.id, "synthetic-retired-backend");
   let cfg = features.config.get().expect("the test config loads");
   let payload = active_backend_payload(&features.store, &worker, &cfg).unwrap();
@@ -1314,7 +1349,7 @@ fn add_trigger_session(features: &FeatureContext) {
   let metadata = SessionMetadata::new(TRIGGER_SESSION_ID, "Synthetic trigger session", TaskProfile::Manager);
   let path = features.store.metadata_path(TRIGGER_SESSION_ID);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(&path, metadata.to_json_string(&features.registry.metadata_slots(), true)).unwrap();
+  std::fs::write(&path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).unwrap();
 }
 
 fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
@@ -1338,8 +1373,13 @@ fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
   std::fs::write(directory.join(format!("{}.json", trigger.id)), serde_json::to_vec_pretty(trigger).unwrap()).unwrap();
 }
 
-async fn pending_triggers_response(features: &Arc<FeatureContext>, session_id: &str) -> (StatusCode, Value) {
-  let response = pending_triggers(State(Arc::clone(features)), AxumPath(session_id.to_string())).await;
+async fn pending_triggers_response(handles: &Arc<Handles>, session_id: &str) -> (StatusCode, Value) {
+  let response = pending_triggers(
+    State(Arc::clone(&handles.features)),
+    State(SessionRouteState(Arc::clone(handles))),
+    AxumPath(session_id.to_string()),
+  )
+  .await;
   let status = response.status();
   let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
   (status, serde_json::from_slice(&body).unwrap())
@@ -1347,19 +1387,19 @@ async fn pending_triggers_response(features: &Arc<FeatureContext>, session_id: &
 
 #[tokio::test]
 async fn pending_triggers_are_empty_without_trigger_records() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   add_trigger_session(&features);
-  features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
-  let (status, body) = pending_triggers_response(&features, TRIGGER_SESSION_ID).await;
+  let (status, body) = pending_triggers_response(&handles, TRIGGER_SESSION_ID).await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(body, json!([]));
 }
 
 #[tokio::test]
 async fn pending_triggers_list_only_pending_records_by_fire_at() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   add_trigger_session(&features);
-  features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
   // Creation order runs opposite to fire order, so `soon` leads only because the route sorts by `fire_at`.
   for trigger in [
     trigger_record("late", TriggerStatus::Pending, "2026-10-18T12:00:00Z", "2026-10-18T09:30:00Z"),
@@ -1370,7 +1410,7 @@ async fn pending_triggers_list_only_pending_records_by_fire_at() {
   ] {
     write_trigger(&features, &trigger);
   }
-  let (status, body) = pending_triggers_response(&features, TRIGGER_SESSION_ID).await;
+  let (status, body) = pending_triggers_response(&handles, TRIGGER_SESSION_ID).await;
   assert_eq!(status, StatusCode::OK);
   let records = body.as_array().unwrap();
   let ids: Vec<&str> = records.iter().map(|record| record["id"].as_str().unwrap()).collect();
@@ -1380,9 +1420,9 @@ async fn pending_triggers_list_only_pending_records_by_fire_at() {
 
 #[tokio::test]
 async fn pending_triggers_refuse_a_missing_session() {
-  let (_home, features) = feature_context();
-  features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
-  let (status, body) = pending_triggers_response(&features, "synthetic-missing-session").await;
+  let (_home, handles) = feature_context();
+  let _features = Arc::clone(&handles.features);
+  let (status, body) = pending_triggers_response(&handles, "synthetic-missing-session").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
   assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
 }
@@ -1390,10 +1430,10 @@ async fn pending_triggers_refuse_a_missing_session() {
 #[test]
 fn fallback_events_pages_keep_cold_physical_line_indexes() {
   let home = tempfile::tempdir().unwrap();
-  let registry = Arc::new(Registry::new());
+  let registry = Arc::new(RuntimeHooks::new());
   let config = registry.load_config(home.path()).unwrap();
   let slots = registry.metadata_slots();
-  let store = Store::new(config, slots.clone(), store_hooks::store_hooks(Arc::clone(&registry))).unwrap();
+  let store = Store::new(config, slots.clone(), registry.store_hooks()).unwrap();
   let session_id = "synthetic-lines";
   let meta = SessionMetadata::new(session_id, "Synthetic lines", TaskProfile::Manager);
   let metadata_path = store.metadata_path(session_id);
@@ -1455,7 +1495,8 @@ async fn events_page_body(features: &Arc<FeatureContext>, session_id: &str, quer
 /// the older page holds the events before the cursor, and the first screen holds the events from it on.
 #[tokio::test]
 async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_gap() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "mid-cursor-join", None, TaskProfile::Manager).await;
   append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
   let turn_users: Vec<String> = (0..10).map(|index| fixture_text(300 + index, 1_600)).collect();
@@ -1484,7 +1525,8 @@ async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_
 /// in it.
 #[tokio::test]
 async fn a_repeat_events_page_serves_its_body_until_the_log_grows() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "events-page-memo", None, TaskProfile::Manager).await;
   for turn in 0..3 {
     features
@@ -1567,7 +1609,8 @@ fn an_events_window_snaps_into_line_before_a_mid_line_offset() {
 
 #[tokio::test]
 async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_files() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager).await;
   let path = features.store.chat_events_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();

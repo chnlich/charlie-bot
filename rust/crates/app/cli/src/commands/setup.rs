@@ -36,7 +36,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 /// The setup flow: provision the home, then the steps in registration order. A step failure exits 1 with its
 /// message on stderr.
 fn run(dry_run: bool) -> Result<(), String> {
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
+  let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let repo = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let home_dir = home::charliebot_home_dir().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;

@@ -15,7 +15,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::paths;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_core::timefmt;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, utc_isoformat,
 };
 use regex::Regex;
@@ -214,7 +214,7 @@ fn count(value: Option<&Value>) -> anyhow::Result<i64> {
 mod tests {
   use std::collections::BTreeSet;
 
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use serde_json::json;
   use tempfile::TempDir;
 
@@ -250,7 +250,7 @@ mod tests {
     // A host without the database contributes nothing.
     let root = TempDir::new().unwrap();
     let db = root.path().join("opencode.db");
-    let cfg = Registry::new().load_config(root.path()).unwrap();
+    let cfg = RuntimeHooks::new().load_config(root.path()).unwrap();
     let source = OpencodeLogs::new(db.clone(), root.path().join("proc"), Arc::default());
 
     assert!(source.logs(&cfg).unwrap().is_empty());

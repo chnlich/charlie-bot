@@ -1,22 +1,29 @@
-//! The registration entry: the one item the package registry calls to mount the cron feature.
+//! The registration entry: the one call that mounts the cron feature on the hooks the server builds.
 
 use std::sync::Arc;
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_store::metadata::CRON_SLOT_FIELDS;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use serde_json::Value;
 
+use crate::late_scheduler::LateScheduler;
 use crate::scheduler_service::SchedulerService;
+use crate::sequence_controller::CronSequenceController;
 use crate::slot_validation::validate_cron_fields;
 use crate::turn::CronTurnContribution;
-use crate::{api, host_gate, loader, rounds, scheduler, sequence_controller, trigger_retry};
+use crate::{api, host_gate, loader, rounds, scheduler, trigger_retry};
 
-/// The feature registration: scheduled-task routes, metadata, the scheduler service and the sequence owner.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.router_patterns(api::routes, api::ROUTE_PATTERNS)?;
-  registry.turn_contribution("cron", Arc::new(CronTurnContribution))?;
-  registry.metadata_slot_with_validator(
+/// The feature registration: scheduled-task routes, metadata, the scheduler service over the task objects, the sequence
+/// owner, the backup handler, the run-log compaction handler and the remote-tree sweep handler.
+pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
+  crate::backup::register(hooks)?;
+  let scheduler = LateScheduler::new(tasks.clone());
+  let router_scheduler = scheduler.clone();
+  hooks.router_patterns(move |_| api::routes(&router_scheduler.get()), api::ROUTE_PATTERNS)?;
+  hooks.turn_contribution("cron", Arc::new(CronTurnContribution))?;
+  hooks.metadata_slot_with_validator(
     MetadataSlot {
       owner: "cron",
       on: MetadataFile::Session,
@@ -25,13 +32,13 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     },
     validate_cron_fields,
   )?;
-  registry.startup_check("cron_backend_refs", loader::backend_refs_check)?;
-  registry.derived_waiting_items(host_gate::derived_waiting_rows)?;
-  registry.bound_round(rounds::bound_round_readers())?;
-  registry.lost_trigger(trigger_retry::on_lost_turn)?;
-  registry.bound_next_fire(scheduler::sessions_with_next_fire)?;
-  let (registry_sender, registry_receiver) = tokio::sync::watch::channel(None);
-  registry.service(Arc::new(sequence_controller::BindingContextService::new(registry_sender)))?;
-  registry.service(Arc::new(SchedulerService::default()))?;
-  registry.sequence_controller("cron", Arc::new(sequence_controller::CronSequenceController::new(registry_receiver)))
+  hooks.startup_check("cron_backend_refs", loader::backend_refs_check)?;
+  hooks.derived_waiting_items(host_gate::derived_waiting_rows)?;
+  hooks.bound_round(rounds::bound_round_readers(tasks.clone()))?;
+  hooks.lost_trigger(trigger_retry::on_lost_turn)?;
+  hooks.bound_next_fire(scheduler::sessions_with_next_fire)?;
+  hooks.service(Arc::new(SchedulerService::new(scheduler)))?;
+  hooks.sequence_controller("cron", Arc::new(CronSequenceController::new(tasks.clone())))?;
+  crate::run_log_compaction::register(hooks)?;
+  crate::remote_tree_sweep::register(hooks)
 }

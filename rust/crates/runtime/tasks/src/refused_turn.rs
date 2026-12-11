@@ -9,9 +9,12 @@
 //! A failover to the next pool member sends nothing, because the same inputs run on that member.
 
 use anyhow::Context;
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_agents::backend_pool::BackendPool;
+
+use crate::dispatch::Dispatcher;
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_FIELD};
@@ -49,6 +52,7 @@ pub(crate) fn claimed_inputs(
 /// its own notice: G's on a live end, F's on a resumed end.
 pub(crate) async fn notify_unstarted_turn(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   run: &RunRecord,
   error: &str,
@@ -61,7 +65,7 @@ pub(crate) async fn notify_unstarted_turn(
   if meta.profile != TaskProfile::Manager {
     return Ok(());
   }
-  send(features, session_id, &run.id, error, inputs, closing(true, inputs), "e").await
+  send(features, dispatcher, session_id, &run.id, error, inputs, closing(true, inputs), "e").await
 }
 
 /// F: tell the parent of a resumed manager turn that ended on an upstream error. The resume path calls it after the
@@ -69,6 +73,7 @@ pub(crate) async fn notify_unstarted_turn(
 /// goes to the quota handoff, so a claimed scheduled trigger belongs to its cron owner.
 pub(crate) async fn notify_resumed_turn(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   run_id: &str,
   error: &str,
@@ -79,7 +84,7 @@ pub(crate) async fn notify_resumed_turn(
     .read_run_sync(session_id, run_id)?
     .with_context(|| format!("run {run_id} does not exist in session {session_id}"))?;
   let inputs = claimed_inputs(features, session_id, &run)?;
-  send(features, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f").await
+  send(features, dispatcher, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f").await
 }
 
 /// G: tell the parent of a launched manager run that ended on a member failure with no member left to move it to: a
@@ -87,6 +92,7 @@ pub(crate) async fn notify_resumed_turn(
 /// for it. The turn's claimed trigger, if any, belongs to its cron owner, as in E.
 pub(crate) async fn notify_launched_member_failure(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   run_id: &str,
   error: &str,
@@ -99,21 +105,23 @@ pub(crate) async fn notify_launched_member_failure(
     return Ok(());
   }
   let inputs = claimed_inputs(features, session_id, &run)?;
-  send(features, session_id, run_id, error, &inputs, closing(true, &inputs), "g").await
+  send(features, dispatcher, session_id, run_id, error, &inputs, closing(true, &inputs), "g").await
 }
 
 /// G: build the current exhausted line after the finish recorder records a quota end, then tell the parent of a
 /// launched single-model manager run. The slot selector reads its recovery time from the quota ledger.
 pub(crate) async fn notify_launched_quota_end(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
+  pool: &BackendPool,
   session_id: &str,
   run_id: &str,
   backend_id: &str,
 ) -> anyhow::Result<()> {
   let cfg = features.config.get()?;
-  let selector = SlotSelector::from_features(features, &cfg)?;
+  let selector = pool.selector(&cfg);
   let error = selector.exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now()))?;
-  notify_launched_member_failure(features, session_id, run_id, &error).await
+  notify_launched_member_failure(features, dispatcher, session_id, run_id, &error).await
 }
 
 /// The closing line: a turn that handed off with a claimed scheduled trigger leaves it to the cron owner's retry.
@@ -125,8 +133,10 @@ fn closing(handed_off: bool, inputs: &[ChatEvent]) -> &'static str {
 
 /// Send the run-error notice to the session's parent. A root session has no one to tell, so it renders nothing. A
 /// notice this call admits logs one `refused_turn_notice` line; `part` names the notice's owner, `e`, `f` or `g`.
+#[allow(clippy::too_many_arguments)]
 async fn send(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   run_id: &str,
   error: &str,
@@ -139,7 +149,7 @@ async fn send(
   }
   let lines = inputs.iter().map(consumed_line).collect::<anyhow::Result<Vec<_>>>()?;
   let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
-  initiator_notice::notify_run_error(features, session_id, run_id, error, &lines, closing, |parent_id| {
+  initiator_notice::notify_run_error(features, dispatcher, session_id, run_id, error, &lines, closing, |parent_id| {
     tracing::info!(
       target: "charliebot_tasks",
       session_id = %session_id,

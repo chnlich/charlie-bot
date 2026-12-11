@@ -18,7 +18,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{ClickRecord, Store};
 use charliebot_tasks::{cold_read, session_turn};
@@ -202,7 +202,7 @@ fn require_current_plan_links(
   items: &[WaitingItem],
   scan_context: &ScanContext,
 ) -> Result<PlanLinks, WebReplyError> {
-  let read_plans = features.registry.plan_registry_reader().map_err(WebReplyError::Failed)?;
+  let read_plans = features.hooks.plan_registry_reader().map_err(WebReplyError::Failed)?;
   let mut links = PlanLinks::new(sessions_dir_in(&scan_context.charliebot_home), read_plans);
   let stale = links.stale_links(items, scan_context)?;
   if !stale.is_empty() {
@@ -933,7 +933,7 @@ async fn derived_items(
   features: &FeatureContext,
   holders: Option<&HashSet<String>>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
-  let read = features.registry.derived_waiting_items_reader().map_err(WebReplyError::Failed)?;
+  let read = features.hooks.derived_waiting_items_reader().map_err(WebReplyError::Failed)?;
   let rows = read(features).await.map_err(WebReplyError::Failed)?;
   Ok(
     rows

@@ -65,7 +65,7 @@ rust = "package(charliebot-shell-harness)"
 # The chat page test renders the checkout's templates, script tail and static tree, so a change to the server or to the
 # templating crate or to those files selects the server binary's integration tests.
 [[entry]]
-paths = ["rust/crates/app/server/**", "rust/crates/runtime/registry/**", "web/templates/**", "web/static/**"]
+paths = ["rust/crates/app/server/**", "rust/crates/runtime/services/**", "web/templates/**", "web/static/**"]
 rust = "binary_id(charliebot-server::bin/charliebot-server)"
 
 # The check's wait test is an integration test in the switch tests' binary, so a change to those tests selects it.
@@ -166,10 +166,10 @@ rust = "binary_id(charliebot-script-tests::poor_network_build)"
 node = ["dev/poor-network/*.integration.test.*", "dev/poor-network/lock.integration.test.mjs"]
 
 # web/tests/frontend_structure.integration.test.js runs web/tests/frontend_structure_graph.js, which reads the
-# server's package registry to learn the package load order. The table lives in entry.rs; lib.rs stays listed because
-# it declares the package's modules.
+# server's wiring list to learn the package load order. The list lives in entry.rs; lib.rs stays listed because
+# it declares the wiring's modules.
 [[entry]]
-paths = ["rust/crates/app/packages/src/entry.rs", "rust/crates/app/packages/src/lib.rs"]
+paths = ["rust/crates/app/wiring/src/entry.rs", "rust/crates/app/wiring/src/lib.rs"]
 node = ["web/tests/frontend_structure.integration.test.js"]
 
 # web/tests/client_readback.integration.test.mjs runs the committed readback script on fixture logs.

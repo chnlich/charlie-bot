@@ -3,8 +3,11 @@
 
 use std::sync::Arc;
 
+use charliebot_services::Late;
+use charliebot_session_api::Handles;
+
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, valid_origin};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 use serde_json::{Map, Value};
 
@@ -16,9 +19,10 @@ use crate::platforms::feishu::{api, config, metadata};
 use crate::turn_contribution::ChannelTurn;
 
 /// The service, the routes and the package's other registrations, all registered in server order.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.service(Arc::new(ChannelService::<FeishuDriver>::default()))?;
-  registry.router(api::routes, api::matches)?;
+pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  registry.service(Arc::new(ChannelService::<FeishuDriver>::new(handles.clone())))?;
+  let api_handles = handles.clone();
+  registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
   registry.config_section(config::section())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
@@ -30,8 +34,8 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     validate_session_fields,
   )?;
   registry.thread_origin_field(NAME, metadata::FEISHU_ORIGIN)?;
-  registry.listener_platform(NAME, Arc::new(ChannelListenerHook::<FeishuDriver>::default()));
-  registry.turn_contribution(NAME, Arc::new(ChannelTurn::<FeishuDriver>::default()))
+  registry.listener_platform(NAME, Arc::new(ChannelListenerHook::<FeishuDriver>::new(handles.clone())));
+  registry.turn_contribution(NAME, Arc::new(ChannelTurn::<FeishuDriver>::new(handles.clone())))
 }
 
 fn validate_session_fields(values: &mut Map<String, Value>) -> Option<String> {

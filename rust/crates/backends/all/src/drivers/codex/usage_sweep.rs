@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use charliebot_core::timefmt;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   CODEX_ROLLOUTS_CATEGORY, FreelistResult, SWEEP_DIR_SCAN_FAILED_EVENT, SWEEP_FILE_STAT_FAILED_EVENT, SourceSweep,
   SweepScope,
 };
-use charliebot_registry::usage_sweep::SweepCounter;
+use charliebot_services::usage_sweep::SweepCounter;
 use regex::Regex;
 
 use super::rollout::{is_rollout_file, rollout_thread_id, walk_files};

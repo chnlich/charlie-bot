@@ -2,7 +2,7 @@
 //! stores a Waiting on you item that no recorded click answered.
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
-use charliebot_registry::sidebar::SidebarContribution;
+use charliebot_services::sidebar::SidebarContribution;
 use charliebot_store::Store;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;

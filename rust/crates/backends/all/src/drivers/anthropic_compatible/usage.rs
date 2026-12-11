@@ -2,7 +2,7 @@
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::run_kind::RunKind;
-use charliebot_registry::backend::ContextLimits;
+use charliebot_services::backend::ContextLimits;
 
 use super::options::CcAnthropicCompatibleOption;
 use crate::drivers::claude_code::claude_launch;

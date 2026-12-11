@@ -76,7 +76,7 @@ fn main() {
   let program = argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| "charliebot".to_string());
   let args: Vec<OsString> = argv.collect();
 
-  if let Some(code) = charliebot_packages::helper_entry::run(&args) {
+  if let Some(code) = charliebot_wiring::helper_entry::run(&args) {
     exit(code.into());
   }
 

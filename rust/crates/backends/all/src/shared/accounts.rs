@@ -6,11 +6,11 @@
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::account_usage::{
+use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
 };
-use charliebot_registry::backend::Env;
-use charliebot_registry::usage::DEFAULT_ACCOUNT_LABEL;
+use charliebot_services::backend::Env;
+use charliebot_services::usage::DEFAULT_ACCOUNT_LABEL;
 use serde_json::Value;
 
 /// The windows of a backend's last successful read of one option, with the time it was sampled and the scope that

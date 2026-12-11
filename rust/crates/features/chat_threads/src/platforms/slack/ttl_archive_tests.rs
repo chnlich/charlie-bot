@@ -5,11 +5,9 @@ use std::sync::Arc;
 
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
-use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
 
 use crate::platforms::slack::listener_intake::handle_message;
-use crate::platforms::slack::slack_client::ApiEndpoint;
 use crate::platforms::slack::slack_listener::{handle_app_mention, summon_session_id};
 use crate::platforms::slack::test_support::{FakeApi, Home, recent_ts};
 
@@ -26,24 +24,23 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   // The backfill window reads the newest message of the thread, so the follow-up and the mention are recent.
   let follow_ts = recent_ts(200);
   let mention_ts = recent_ts(300);
-  let home = Home::new();
   let api = FakeApi::start(&[]).await;
+  // The reopen's catch-up builds its own client from the features, so it reads the fake's endpoint.
+  let home = Home::with_api(&api);
   let session_id = summon_session_id("T_TEST", "C_TEST", TS);
   home.thread_session(&session_id, TS).await;
-  // The reopen's catch-up builds its own client from the features, so it reads the fake's endpoint.
-  home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
   home.listen_thread(&session_id, TS, Some(TS)).await;
   session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(long_ago())).await.unwrap();
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let follow = json!({
     "type": "message", "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": follow_ts,
     "text": "follow-up without a mention",
   });
-  let armed = handle_message(&follow, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = handle_message(&follow, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, None);
-  let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let triggers = home.handles.triggers.clone();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
 
   api.set_thread_messages(vec![
@@ -55,7 +52,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     "type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": mention_ts,
     "text": "please answer",
   });
-  let accepted = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  let accepted = handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted.as_deref(), Some(session_id.as_str()));
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");

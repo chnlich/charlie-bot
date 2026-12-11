@@ -17,7 +17,7 @@ pub struct ProtectedPath {
 pub const PROTECTED_PATHS: &[ProtectedPath] = &[
   ProtectedPath { path: "rust/crates/runtime/tasks/src/web_screenshots.rs", counts_as_web: true },
   ProtectedPath { path: "rust/crates/runtime/tasks/src/web_screenshots/", counts_as_web: true },
-  ProtectedPath { path: "rust/crates/runtime/registry/src/pages.rs", counts_as_web: true },
+  ProtectedPath { path: "rust/crates/runtime/services/src/pages.rs", counts_as_web: true },
   ProtectedPath { path: "rust/crates/app/cli/src/commands/screenshots.rs", counts_as_web: true },
   ProtectedPath { path: "dev/window-sizes.json", counts_as_web: true },
   ProtectedPath { path: "rust/crates/runtime/tasks/src/land.rs", counts_as_web: false },
@@ -80,7 +80,7 @@ mod tests {
   #[test]
   fn only_the_classifier_files_count_as_web_changes() {
     assert!(counts_as_web("dev/window-sizes.json"));
-    assert!(counts_as_web("rust/crates/runtime/registry/src/pages.rs"));
+    assert!(counts_as_web("rust/crates/runtime/services/src/pages.rs"));
     assert!(counts_as_web("rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs"));
     assert!(!counts_as_web("dev/improve/github-post.sh"));
     assert!(!counts_as_web(".github/workflows/ci.yml"));

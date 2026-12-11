@@ -31,18 +31,46 @@ const identifyShadowedGlobals = require(path.join(sucraseDist, 'identifyShadowed
 
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-// Registered packages in registration order: "features.cron" -> "features/cron". The table
-// lives in the server's package registry (rust/crates/app/packages/src/entry.rs), which is also
-// the order the served page assembles its package part templates in. The table is private to
-// its module (`const PACKAGES`), so the read admits an optional leading `pub ` but still anchors
-// to the whole table.
-const PACKAGES_TABLE_PATH = 'rust/crates/app/packages/src/entry.rs';
-const registry = read(PACKAGES_TABLE_PATH);
-const packagesMatch = registry.match(/(?:pub )?const PACKAGES[^=]*=\s*&\[([\s\S]*?)\n\];/);
-if (packagesMatch === null) {
-  throw new Error(`frontend_structure_graph: no PACKAGES table found in ${PACKAGES_TABLE_PATH}`);
+// Registered packages in registration order: "features.cron" -> "features/cron". The order is the sequence of
+// `package(hooks_ref, <label>, ...)` calls in the server's wiring list (rust/crates/app/wiring/src/entry.rs), which is
+// also the order the served page assembles its package part templates in. A call names its label either as a literal
+// or as a crate's `PACKAGE` constant (`charliebot_backends::drivers::codex::PACKAGE`).
+const PACKAGES_TABLE_PATH = 'rust/crates/app/wiring/src/entry.rs';
+const PACKAGE_CONST_DECL = /pub const PACKAGE: &str = "((?:features|backends)\.[A-Za-z0-9_]+)";/;
+const RUST_CRATES_DIR = path.join(root, 'rust', 'crates');
+
+function rustSourceFiles(dir = RUST_CRATES_DIR) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return rustSourceFiles(full);
+    return entry.name.endsWith('.rs') ? [full] : [];
+  });
 }
-const packages = [...packagesMatch[1].matchAll(/"(features|backends)\.([A-Za-z0-9_]+)"/g)].map((m) => `${m[1]}/${m[2]}`);
+
+// The label a `PACKAGE` constant reference names: the constant's owner is the path segment before `PACKAGE`, without
+// the `charliebot_` crate prefix. Exactly one source file under that owner declares the constant.
+function packageLabelOf(reference) {
+  const segments = reference.split('::');
+  const owner = segments[segments.length - 2].replace(/^charliebot_/, '');
+  const labels = [];
+  for (const file of rustSourceFiles()) {
+    const declaration = PACKAGE_CONST_DECL.exec(fs.readFileSync(file, 'utf8'));
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    if (declaration && (rel.includes(`/${owner}/`) || rel.endsWith(`/${owner}.rs`))) labels.push(declaration[1]);
+  }
+  if (labels.length !== 1) {
+    throw new Error(`frontend_structure_graph: ${reference} names ${labels.length} PACKAGE constants, expected 1`);
+  }
+  return labels[0];
+}
+
+const wiring = read(PACKAGES_TABLE_PATH);
+const packages = [
+  ...wiring.matchAll(/package\(\s*hooks_ref,\s*(?:"((?:features|backends)\.[A-Za-z0-9_]+)"|([A-Za-z_][\w:]*::PACKAGE))/g),
+].map((m) => (m[1] ?? packageLabelOf(m[2])).replace('.', '/'));
+if (packages.length === 0) {
+  throw new Error(`frontend_structure_graph: no package registrations found in ${PACKAGES_TABLE_PATH}`);
+}
 
 // The page part templates of one package: page_*.html files under its templates directory, in
 // walk order.

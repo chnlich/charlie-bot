@@ -1,7 +1,7 @@
 //! The antigravity option fields. A turn runs `agy acp` with no backend-specific setting, so the option takes no field.
 
 use charliebot_core::config::OptionField;
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
 use serde_yaml::Mapping;
 
 /// The backend type this package registers: the `type` a `backends.options` entry names, and the key `SCHEMA` below

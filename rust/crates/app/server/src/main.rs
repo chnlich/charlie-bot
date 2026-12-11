@@ -12,7 +12,7 @@
 //! without let-go steps. SIGINT runs let-go steps after the log and returns 0. A failed bind logs `bind_failed` with no
 //! `server_ready`, runs let-go steps after its shutdown line and returns 1.
 //!
-//! Each startup phase ends one `startup_segment` line (`charliebot_registry::startup_timing`), and the segments of one
+//! Each startup phase ends one `startup_segment` line (`charliebot_services::startup_timing`), and the segments of one
 //! start sum to its `server_ready` `ready_in_ms`.
 //!
 //! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot checkout whose `web/`,
@@ -22,15 +22,16 @@ mod allocator;
 mod app;
 mod auth;
 mod buildinfo;
+mod composition;
 mod connection;
 mod cookies;
 mod env_switch;
 mod etag;
 mod gzip;
 mod home_fence;
+mod inline_js;
 mod listener;
 mod memory_accounting;
-mod packages;
 mod request_log;
 mod request_path;
 mod routes;
@@ -48,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use axum::ServiceExt;
 use axum::extract::Request;
-use charliebot_agents::agent_environment::{self, AgentBaseEnvironment};
+use charliebot_agents::agent_environment;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::local_work_guard;
 use charliebot_agents::ssh_guard;
@@ -59,13 +60,13 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
-use charliebot_registry::lifespan::{CloseTimings, Lifespan, StartupOutcome, StepTiming};
-use charliebot_registry::pages::web_templates_directory;
-use charliebot_registry::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
-use charliebot_registry::startup_timing::StartupClock;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, Registry, StartupState, StartupStop};
-use charliebot_session_api::api::ReadyClock;
+use charliebot_services::child_env::AgentBaseEnvironment;
+use charliebot_services::lifespan::{CloseTimings, Lifespan, StartupOutcome, StepTiming};
+use charliebot_services::pages::web_templates_directory;
+use charliebot_services::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
+use charliebot_services::startup_timing::StartupClock;
+use charliebot_services::templating::Templating;
+use charliebot_services::{FeatureContext, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_store::v1_sessions;
 use nix::sys::signal::{SigHandler, Signal};
 use tokio::runtime::Builder;
@@ -133,7 +134,7 @@ fn stop_sequence(reason: StopReason) -> Vec<StopAction> {
 fn main() -> ExitCode {
   allocator::configure();
   let args: Vec<_> = std::env::args_os().skip(1).collect();
-  if let Some(code) = charliebot_packages::helper_entry::run(&args) {
+  if let Some(code) = charliebot_wiring::helper_entry::run(&args) {
     return ExitCode::from(code);
   }
   if args.first().is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG) {
@@ -164,8 +165,8 @@ fn check_config() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
-  let registry = match packages::registry() {
-    Ok(registry) => Arc::new(registry),
+  let registry = match charliebot_wiring::hooks() {
+    Ok(registry) => registry,
     Err(error) => {
       eprintln!("charliebot-server: {error}");
       return ExitCode::from(EXIT_CONFIG);
@@ -245,8 +246,8 @@ async fn run(
     let _ = signal_sender.send(received);
   });
   let mut clock = StartupClock::new(Instant::now());
-  let registry = match packages::registry() {
-    Ok(registry) => Arc::new(registry),
+  let wired = match charliebot_wiring::register_all() {
+    Ok(wired) => wired,
     Err(error) => {
       tracing::error!(error = %error, "packages_registry_failed");
       return ExitCode::from(EXIT_CONFIG);
@@ -256,6 +257,7 @@ async fn run(
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, None, signal_receiver).await;
   }
+  let registry = Arc::clone(&wired.hooks);
   let state_parts = match load_inputs(&registry, &repo_root) {
     Ok(parts) => parts,
     Err(message) => {
@@ -303,7 +305,7 @@ async fn run(
     return ExitCode::from(EXIT_STARTUP);
   }
   clock.segment("home_init");
-  match packages::seed_default_cron_tasks(&cfg, repo_root.path()) {
+  match charliebot_wiring::seed_default_cron_tasks(&cfg, repo_root.path()) {
     Ok(seeded) => {
       let created_seeds = seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED);
       for item in created_seeds {
@@ -317,7 +319,7 @@ async fn run(
     }
   }
   clock.segment("cron_seed");
-  if let Err(error) = packages::seed_memory_store(&cfg.charliebot_home) {
+  if let Err(error) = charliebot_wiring::seed_memory_store(&cfg.charliebot_home) {
     writer_fence.release();
     tracing::error!(error = %error, "memory_store_seed_failed");
     return ExitCode::from(EXIT_STARTUP);
@@ -338,21 +340,23 @@ async fn run(
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }
   tracing::info!(path = %paths::display(&cfg.charliebot_home), "charliebot_home_ready");
-  let startup = StartupState::with_stop(startup_stop.clone());
-  startup.insert(repo_root.clone()).expect("the startup state is empty before the lifespan begins");
-  startup.insert(agent_base).expect("the startup state is empty before the lifespan begins");
-  startup
-    .insert(Templating::new(repo_root.path(), registry.page_packages()))
-    .expect("the startup state is empty before the lifespan begins");
-  let features = Arc::new(FeatureContext {
-    config: state_parts.config,
-    credentials: state_parts.credentials,
-    store: Arc::new(store),
-    registry: Arc::clone(&registry),
-    startup: Arc::new(startup),
-  });
-  // Cron sequence controllers read the context during the lifespan, so bind it before startup begins.
-  registry.bind_feature_context(&features).expect("the registry binds its feature context once, at startup");
+  let templating = Arc::new(Templating::new(repo_root.path(), registry.page_packages(), Some(inline_js::row)));
+  let services =
+    RuntimeServices::new(Arc::new(repo_root.clone()), templating, Arc::new(agent_base), startup_stop.clone());
+  let features = Arc::new(FeatureContext::new(
+    state_parts.config,
+    state_parts.credentials,
+    Arc::new(store),
+    Arc::clone(&registry),
+    services,
+  ));
+  // The task objects, the trigger manager and the session handles are built over the features, then the late cells the
+  // registrations captured are filled. The lifespan's steps and the routes read them from those cells.
+  if let Err(error) = charliebot_wiring::build_objects(Arc::clone(&features), &wired.late) {
+    writer_fence.release();
+    tracing::error!(error = %format!("{error:#}"), "boot_objects_failed");
+    return ExitCode::from(EXIT_STARTUP);
+  }
   clock.segment("features");
   let mut lifespan = match Lifespan::start(Arc::clone(&features), &mut clock).await {
     Ok(StartupOutcome::Ready(lifespan)) => lifespan,
@@ -391,7 +395,7 @@ async fn run(
     }
   };
   // The socket handshake reports its uptime from this instant, so a watched restart's return point is the readiness.
-  state.features.startup.insert(ReadyClock(Instant::now())).expect("the ready clock is inserted once, at readiness");
+  state.features.services.ready_at.set(Instant::now()).expect("the ready clock is set once, at readiness");
   // `server_ready` is logged after the ready-phase services start and after the bind.
   // The host_auth poller's 300 ms startup tail keeps its first state read after this line while preserving the stop
   // check: a boot stopped before readiness does not emit `server_ready`.
@@ -606,7 +610,7 @@ fn launch_bin_dir_from(argv0: &OsStr, cwd: &Path) -> Result<PathBuf, String> {
 }
 
 /// The home's loaded files, checked against the checkout; any error names the input it concerns.
-fn load_inputs(registry: &Arc<Registry>, repo_root: &RepoRoot) -> Result<StateParts, String> {
+fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot) -> Result<StateParts, String> {
   if !web_templates_directory(repo_root.path()).is_dir() {
     return Err(format!(
       "{REPO_ROOT_ENV}={} holds no web/templates directory; set it to a charlie-bot checkout",
@@ -659,8 +663,8 @@ mod tests {
   use std::sync::{Arc, Mutex};
 
   use charliebot_core::test_support::EventSink;
-  use charliebot_registry::backend::Env;
-  use charliebot_registry::wiring::{Phase, Service, ServiceContext};
+  use charliebot_services::backend::Env;
+  use charliebot_services::hooks::{Phase, Service, ServiceContext};
   use futures_util::future::BoxFuture;
   use tracing::Event;
   use tracing::field::{Field, Visit};
@@ -932,20 +936,13 @@ mod tests {
     }
   }
 
-  fn slow_stop_package(registry: &mut charliebot_registry::Registry) -> Result<(), charliebot_registry::RegistryError> {
+  fn slow_stop_package(registry: &mut charliebot_services::RuntimeHooks) -> Result<(), charliebot_services::HookError> {
     registry.service(Arc::new(SlowStop))
   }
 
   /// The feature context over the synthetic home `home`, assembled as `run` assembles it.
-  fn features_over(home: &Path, registry: Arc<charliebot_registry::Registry>) -> Arc<FeatureContext> {
-    let cfg = registry.load_config(home).expect("the synthetic config loads");
-    Arc::new(FeatureContext {
-      config: state::config_cache(home, Arc::clone(&registry)),
-      credentials: state::credentials_cache(home),
-      store: Arc::new(store_setup::create(cfg, Arc::clone(&registry)).expect("the store opens")),
-      registry,
-      startup: Arc::new(StartupState::with_stop(StartupStop::default())),
-    })
+  fn features_over(home: &Path, registry: Arc<charliebot_services::RuntimeHooks>) -> Arc<FeatureContext> {
+    charliebot_services::test_home::features_over(home, registry)
   }
 
   #[tokio::test]
@@ -954,8 +951,8 @@ mod tests {
     let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
     let home = tempfile::tempdir().expect("the synthetic home is created");
     std::fs::write(home.path().join("config.yaml"), "").expect("the synthetic config is written");
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("features.slow_stop", slow_stop_package).expect("the test service registers");
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.install_package("features.slow_stop", slow_stop_package).expect("the test service registers");
     let features = features_over(home.path(), Arc::new(registry));
     let mut lifespan =
       match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.expect("the lifespan starts") {

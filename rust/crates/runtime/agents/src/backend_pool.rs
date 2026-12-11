@@ -14,10 +14,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::slot::Slot;
 use charliebot_core::text_repr;
 use charliebot_core::timeouts::ROUTER_TIMEOUT_SECONDS;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::registry::StartupState;
-use charliebot_registry::{Registry, RegistryError};
-use futures_util::future::BoxFuture;
+use charliebot_services::{HookError, RuntimeHooks};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -28,7 +25,7 @@ use tokio::process::{Child, Command};
 
 use crate::policy_refusal;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
-use crate::slot_reservation::{ReservationTable, herd_reservation_enabled};
+use crate::slot_reservation::ReservationTable;
 use crate::slot_selector::{Choice, RotationPositions, SelectionContext, SlotSelector};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_store::metadata::UtcDateTime;
@@ -66,7 +63,7 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
 /// gateway's model-access refusal.
 pub const ACCESS_REFUSED_PATTERNS: &[&str] = &["failed to authenticate", "not allowed to access model"];
 
-pub use charliebot_registry::backend::MemberFailure;
+pub use charliebot_services::backend::MemberFailure;
 
 /// The session metadata slot that records the route a delegation keeps.
 pub const METADATA_OWNER: &str = "backend_pool";
@@ -144,7 +141,7 @@ impl std::error::Error for RouterError {}
 /// The state every unpinned backend caller shares: the quota ledger, the reservations of the runs in flight, the rotation
 /// positions of the rotate pools, and the registry whose account providers expand each option into its slots.
 pub struct BackendPool {
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
   positions: Arc<RotationPositions>,
@@ -153,7 +150,7 @@ pub struct BackendPool {
 impl BackendPool {
   /// Build the pool on top of the owners that the startup step or the CLI host creates.
   pub fn new(
-    registry: Arc<Registry>,
+    registry: Arc<RuntimeHooks>,
     ledger: Arc<QuotaLedger>,
     reservations: Arc<ReservationTable>,
     positions: Arc<RotationPositions>,
@@ -172,7 +169,7 @@ impl BackendPool {
   }
 
   /// The registry whose account providers this pool's options are expanded through.
-  pub fn registry(&self) -> Arc<Registry> {
+  pub fn registry(&self) -> Arc<RuntimeHooks> {
     Arc::clone(&self.registry)
   }
 
@@ -426,46 +423,11 @@ pub fn is_temporary_unavailable_result(event: &Value) -> bool {
   }
 }
 
-/// Read the process-wide pool inserted by the startup step.
-pub fn backend_pool(features: &FeatureContext) -> anyhow::Result<Arc<BackendPool>> {
-  Ok(features.startup.require::<BackendPool>()?)
-}
-
-/// Insert the process-wide owners and the pool that reads them before recovery starts. A ledger file that exists but
-/// cannot be read fails the step, and the startup stops with the error that names the file.
-pub fn pre_recovery_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    let cfg = features.config.get()?;
-    insert_owners(&features.startup, &cfg.charliebot_home, Arc::clone(&features.registry), herd_reservation_enabled()?)
-  })
-}
-
-/// Insert the owners every unpinned backend caller shares into the startup state: the quota ledger under `home`, the
-/// reservation table, the rotation positions, and the pool over them. Each owner is inserted once.
-pub fn insert_owners(
-  startup: &StartupState,
-  home: &Path,
-  registry: Arc<Registry>,
-  reservations_enabled: bool,
-) -> anyhow::Result<()> {
-  startup.insert(QuotaLedger::open(home))?;
-  startup.insert(ReservationTable::new(reservations_enabled))?;
-  startup.insert(RotationPositions::default())?;
-  startup.insert(BackendPool::new(
-    Arc::clone(&registry),
-    startup.require::<QuotaLedger>()?,
-    startup.require::<ReservationTable>()?,
-    startup.require::<RotationPositions>()?,
-  ))?;
-  registry.bind_lifecycles(startup)
-}
-
-/// The package label the composition list registers this module's package under.
+/// Register the session metadata slot the backend pool owns: the `route` each session carries.
 pub const PACKAGE: &str = "features.backend_pool";
 
-/// Register the session metadata slot owned by `features.backend_pool`.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.metadata_slot_with_validator(
+pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
+  hooks.metadata_slot_with_validator(
     MetadataSlot {
       owner: METADATA_OWNER,
       on: MetadataFile::Session,
@@ -474,6 +436,17 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     },
     validate_backend_pool_fields,
   )
+}
+
+/// The process-wide pool: the quota ledger under `home`, the reservation table, the rotation positions, and the pool over
+/// them. The ledger reads its file on first use, so building the pool does not touch the disk.
+pub fn build_pool(home: &Path, hooks: Arc<RuntimeHooks>, reservations_enabled: bool) -> Arc<BackendPool> {
+  Arc::new(BackendPool::new(
+    hooks,
+    Arc::new(QuotaLedger::open(home)),
+    Arc::new(ReservationTable::new(reservations_enabled)),
+    Arc::new(RotationPositions::default()),
+  ))
 }
 
 fn validate_backend_pool_fields(values: &mut Map<String, Value>) -> Option<String> {
@@ -704,7 +677,7 @@ mod tests {
   /// A pool on a live home, for the tests that record a member out through the ledger.
   fn pool_at(home: &Path) -> BackendPool {
     BackendPool::new(
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),

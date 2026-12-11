@@ -17,8 +17,8 @@ use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::git::TRASH_DIR_NAME;
 use charliebot_core::timefmt;
-use charliebot_registry::usage::{CLAUDE_TRANSCRIPTS_CATEGORY, SWEEP_DIR_SCAN_FAILED_EVENT, SourceSweep, SweepScope};
-use charliebot_registry::usage_sweep::SweepCounter;
+use charliebot_services::usage::{CLAUDE_TRANSCRIPTS_CATEGORY, SWEEP_DIR_SCAN_FAILED_EVENT, SourceSweep, SweepScope};
+use charliebot_services::usage_sweep::SweepCounter;
 use regex::Regex;
 use walkdir::WalkDir;
 
@@ -283,7 +283,7 @@ mod tests {
   use std::sync::Arc;
   use std::time::{Duration, SystemTime};
 
-  use charliebot_registry::usage::SessionFacts;
+  use charliebot_services::usage::SessionFacts;
   use charliebot_store::metadata::UtcDateTime;
 
   use crate::drivers::claude_code::test_support;

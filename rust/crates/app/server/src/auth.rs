@@ -19,7 +19,7 @@ use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, TEXT_HTML};
 use charliebot_compat::responses;
 use charliebot_core::run_token;
-use charliebot_registry::pages::STATIC_URL_PREFIX;
+use charliebot_services::pages::STATIC_URL_PREFIX;
 use http::{HeaderMap, Method, StatusCode, header};
 use subtle::ConstantTimeEq;
 

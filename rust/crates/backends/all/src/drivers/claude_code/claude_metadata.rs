@@ -1,6 +1,6 @@
 //! Accessors for Claude-owned session and thread metadata fields.
 
-use charliebot_registry::backend::{CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD};
+use charliebot_services::backend::{CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata};
 use serde_json::Value;
 

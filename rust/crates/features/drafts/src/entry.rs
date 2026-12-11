@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::api;
 use crate::turn_contribution::DraftsTurnContribution;
 
 /// `register`: the two draft routes and the three chat renderers.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.router_patterns(api::routes, api::ROUTE_PATTERNS)?;
+pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
+  let router_tasks = tasks.clone();
+  registry.router_patterns(move |features| api::routes(features, &router_tasks.get().dispatch), api::ROUTE_PATTERNS)?;
   registry.turn_contribution("drafts", Arc::new(DraftsTurnContribution))
 }

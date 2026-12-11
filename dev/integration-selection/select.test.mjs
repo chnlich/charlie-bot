@@ -122,10 +122,10 @@ test('invalid nextest filters fail with their mapping entry', () => {
 test('the committed mapping selects the structure test when the package registry changes', () => {
   const parsed = mapping(
     readFileSync(COMMITTED_MAPPING, 'utf8'),
-    [{ path: 'rust/crates/app/packages', name: 'charliebot-packages' }],
+    [{ path: 'rust/crates/app/wiring', name: 'charliebot-wiring' }],
     ['web/tests/frontend_structure.integration.test.js'],
   );
-  const selection = selectIntegrationTests(['rust/crates/app/packages/src/lib.rs'], parsed);
+  const selection = selectIntegrationTests(['rust/crates/app/wiring/src/lib.rs'], parsed);
 
   assert.equal(selection.all, false);
   assert.deepEqual(selection.nodeFiles, ['web/tests/frontend_structure.integration.test.js']);

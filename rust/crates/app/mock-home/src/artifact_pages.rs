@@ -68,7 +68,7 @@ mod tests {
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_core::config;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::layout;
   use charliebot_user_text_checks::UserTextChecksConfig;
   use serde_json::{Value, json};
@@ -91,9 +91,9 @@ mod tests {
   ];
 
   /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
-  fn checks_registry() -> Registry {
-    let mut registry = Registry::new();
-    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+  fn checks_registry() -> RuntimeHooks {
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
     registry
   }
 

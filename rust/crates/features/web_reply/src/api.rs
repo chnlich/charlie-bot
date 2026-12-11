@@ -14,8 +14,8 @@ use axum::response::Response;
 use charliebot_compat::choices;
 use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller;
 use charliebot_tasks::cold_read;
 use charliebot_tasks::page_read;
 use http::StatusCode;
@@ -359,8 +359,8 @@ mod tests {
   use axum::http::Request;
   use charliebot_compat::responses::Failure;
   use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_registry::caller::CallerIdentity;
-  use charliebot_registry::colleague_gate::ColleagueGate;
+  use charliebot_services::caller_identity::CallerIdentity;
+  use charliebot_services::hooks::ColleagueGate;
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::{RunKind, RunRecord};
   use futures_util::future::BoxFuture;
@@ -565,8 +565,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_colleague_run_writes_its_web_reply_and_status_and_its_reads_stay_open() {
-    let home = Home::new();
-    home.features.startup.insert(Arc::new(ColleagueRun) as Arc<dyn ColleagueGate>).unwrap();
+    let home = Home::with_colleague_gate(Arc::new(ColleagueRun));
     let session_id = home
       .manager(
         "colleague thread",

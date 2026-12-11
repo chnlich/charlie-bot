@@ -7,10 +7,9 @@ use serde_json::json;
 
 use super::*;
 use crate::listener_connection::CLOSE_TIMEOUT;
-use crate::platforms::slack::test_support::{FakeApi, FixedClientWakeGate, Home, SocketPlan, recent_ts};
+use crate::platforms::slack::test_support::{FakeApi, Home, SocketPlan, recent_ts};
 use crate::platforms::slack::thread_adapter::ACCEPTANCE_REACTION;
 use crate::thread_entry::ThreadMessage;
-use charliebot_registry::colleague_gate::WakeGate;
 
 mod team_source_tests;
 
@@ -68,7 +67,7 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
   assert_eq!(expected_id, "43570b06-d31a-5613-a2ae-7ba251bdef29");
 
-  let accepted = handle_app_mention(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  let accepted = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(accepted.as_deref(), Some(expected_id.as_str()));
   wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
 
@@ -121,9 +120,9 @@ async fn duplicate_mention_reuses_one_summon_and_ack() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let event = mention();
-  let first = handle_app_mention(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().unwrap();
+  let first = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap().unwrap();
   wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
-  let second = handle_app_mention(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().unwrap();
+  let second = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap().unwrap();
 
   assert_eq!(first, second);
   assert_eq!(home.features.store.list_sessions_readonly(SessionStatus::Active).unwrap().len(), 1,);
@@ -158,7 +157,7 @@ async fn accepted_slack_post_timeout_is_recovered_by_its_metadata_key() {
 
   let reply = crate::thread_entry::post_reply_with_request_id(
     &adapter,
-    &home.features,
+    &home.handles,
     &session.id,
     "accepted before the response failed",
     Some("timeout-request"),
@@ -195,7 +194,7 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
 
   let first = crate::thread_entry::post_reply_with_request_id(
     &adapter,
-    &home.features,
+    &home.handles,
     &session.id,
     "post before event write",
     Some("write-request"),
@@ -207,7 +206,7 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
 
   let second = crate::thread_entry::post_reply_with_request_id(
     &adapter,
-    &home.features,
+    &home.handles,
     &session.id,
     "post before event write",
     Some("write-request"),
@@ -247,7 +246,7 @@ async fn retry_of_a_partial_slack_reply_posts_only_the_missing_segment() {
 
   let reply = crate::thread_entry::post_reply_with_request_id(
     &adapter,
-    &home.features,
+    &home.handles,
     &session.id,
     &text,
     Some("partial-request"),
@@ -276,7 +275,7 @@ async fn colleague_mention_in_a_thread_with_the_operator_starts_a_summon_that_re
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted.as_deref(), Some(expected_id.as_str()));
   wait_until(|| home.launches().len() == 1).await;
@@ -301,7 +300,7 @@ async fn colleague_mention_in_a_channel_without_the_operator_starts_no_summon() 
   api.set_thread_messages(vec![json!({"ts": TS, "user": COLLEAGUE, "text": "<@U_ALLOWED> help"})]);
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted, None);
   assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
@@ -315,7 +314,7 @@ async fn a_failed_colleague_summon_admission_sends_one_owner_dm_and_starts_no_su
   api.set_members_error(json!({"ok": false, "error": "missing_scope", "needed": "mpim:read"}));
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted, None);
   assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
@@ -343,26 +342,25 @@ async fn colleague_follow_message_that_is_not_admitted_arms_no_follow() {
   });
 
   let armed =
-    listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(armed, None);
-  let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let triggers = home.handles.triggers.clone();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
-  let home = Home::new();
   let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
   let later = recent_ts(200);
   let session_id = summon_session_id("T_TEST", "C_TEST", TS);
   home.thread_session(&session_id, TS).await;
-  home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
-  let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let triggers = home.handles.triggers.clone();
   api.set_thread_messages(vec![json!({"ts": TS, "user": COLLEAGUE, "text": "help"})]);
 
   api.set_member_pages(&[&["U_OTHER"]]);
-  let armed = backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, 0, "an unread colleague message that is not admitted arms nothing");
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
 
@@ -371,15 +369,15 @@ async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
     json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
     json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
   ]);
-  let armed = backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, 1, "an admitted colleague message arms the follow");
   assert_eq!(triggers.list_triggers(&session_id).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn backfill_sends_one_owner_dm_when_the_colleague_gate_read_fails() {
-  let home = Home::new();
   let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
   let later = recent_ts(200);
   let session_id = summon_session_id("T_TEST", "C_TEST", TS);
   home.thread_session(&session_id, TS).await;
@@ -389,14 +387,13 @@ async fn backfill_sends_one_owner_dm_when_the_colleague_gate_read_fails() {
     .append_chat_event(&session_id, json!({"type": "agent_message", "slack": {"sender_user_id": COLLEAGUE}}))
     .await
     .unwrap();
-  home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
   api.set_thread_messages(vec![
     json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
     json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
   ]);
   api.set_replies_error_on_call(2, json!({"ok": false, "error": "channel_not_found"}));
 
-  let armed = backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(armed, 0, "a failed colleague gate read does not arm a follow");
   let dms = home.owner_dms();
@@ -415,7 +412,7 @@ async fn unhandled_event_drops_with_no_side_effects() {
   ] {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
-    assert_eq!(handle_app_mention(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+    assert_eq!(handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap(), None);
     assert!(api.calls().is_empty());
     assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
   }
@@ -452,10 +449,10 @@ async fn eligible_thread_message_arms_the_follow_trigger() {
     });
 
     let armed =
-      listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()));
-    let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+    let triggers = home.handles.triggers.clone();
     let records = triggers.list_triggers(&session_id).await.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].message, "slack-thread-follow");
@@ -527,10 +524,10 @@ async fn thread_message_guard_chain_drops() {
       "ts": "1700000000.000040"}),
   ] {
     let landed =
-      listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(landed, None);
   }
-  let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let triggers = home.handles.triggers.clone();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
   // A drop posts and reads nothing; the only call is the bot's identity, which the own-post check reads once per client.
   assert!(api.calls().iter().all(|call| call.1 == "/api/auth.test"), "{:?}", api.calls());
@@ -551,7 +548,7 @@ async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
 
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-  let error = thread_entry::post_reply_to_thread(&adapter, &home.features, &session.id, "reply", None, None, None)
+  let error = thread_entry::post_reply_to_thread(&adapter, &home.handles, &session.id, "reply", None, None, None)
     .await
     .unwrap_err();
 
@@ -581,7 +578,7 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
   let mention =
     json!({"type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "ts": summon, "thread_ts": root});
 
-  let session_id = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client))
+  let session_id = handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client))
     .await
     .unwrap()
     .expect("the operator's mention summons the session");
@@ -601,7 +598,7 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
 
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-  crate::thread_entry::post_reply_to_thread(&adapter, &home.features, &session_id, "the answer", None, None, None)
+  crate::thread_entry::post_reply_to_thread(&adapter, &home.handles, &session_id, "the answer", None, None, None)
     .await
     .expect("the reply to the operator's summon posts");
 
@@ -620,7 +617,7 @@ async fn envelope_team_id_admits_a_mention_whose_inner_event_has_no_team() {
   );
   let api = FakeApi::start(&[SocketPlan::Deliver(frame)]).await;
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
-    Arc::clone(&home.features),
+    Arc::clone(&home.handles),
     Arc::clone(&api.client),
     ws_client::Settings::default(),
     Duration::ZERO,
@@ -644,7 +641,7 @@ async fn a_listed_mention_without_an_envelope_team_sends_one_owner_dm_and_starts
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
 
-  let error = handle_app_mention(&mention(), None, &home.features, Arc::clone(&api.client)).await.unwrap_err();
+  let error = handle_app_mention(&mention(), None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
   assert_eq!(error.to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -659,7 +656,7 @@ async fn a_colleague_mention_without_an_envelope_team_sends_one_owner_dm() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
 
-  let result = handle_app_mention(&colleague_mention(), None, &home.features, Arc::clone(&api.client)).await;
+  let result = handle_app_mention(&colleague_mention(), None, &home.handles, Arc::clone(&api.client)).await;
   assert!(result.is_err());
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -674,7 +671,7 @@ async fn an_unlisted_mention_without_an_envelope_team_is_refused_with_one_owner_
   let api = FakeApi::start(&[]).await;
   let event = json!({"type": "app_mention", "user": "U_STRANGER", "channel": "C_TEST", "ts": TS});
 
-  let error = handle_app_mention(&event, None, &home.features, Arc::clone(&api.client)).await.unwrap_err();
+  let error = handle_app_mention(&event, None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
   assert_eq!(error.to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -685,11 +682,8 @@ async fn an_unlisted_mention_without_an_envelope_team_is_refused_with_one_owner_
 async fn listener_cancel_skips_the_close_wait() {
   let home = Home::new();
   let api = FakeApi::start(&[SocketPlan::Hold]).await;
-  let task = tokio::spawn(run_listener_loop(
-    Arc::clone(&home.features),
-    Arc::clone(&api.client),
-    ws_client::Settings::default(),
-  ));
+  let task =
+    tokio::spawn(run_listener_loop(Arc::clone(&home.handles), Arc::clone(&api.client), ws_client::Settings::default()));
   api.wait_for_sockets(1).await;
 
   let started = Instant::now();
@@ -703,7 +697,7 @@ async fn listener_reconnects_within_three_seconds_after_disconnect() {
   let home = Home::new();
   let api = FakeApi::start(&[SocketPlan::Disconnect, SocketPlan::Hold]).await;
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
-    Arc::clone(&home.features),
+    Arc::clone(&home.handles),
     Arc::clone(&api.client),
     ws_client::Settings::default(),
     Duration::ZERO,
@@ -722,7 +716,7 @@ async fn listener_reconnects_after_a_dropped_connection() {
   let home = Home::new();
   let api = FakeApi::start(&[SocketPlan::Drop, SocketPlan::Hold]).await;
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
-    Arc::clone(&home.features),
+    Arc::clone(&home.handles),
     Arc::clone(&api.client),
     ws_client::Settings::default(),
     Duration::ZERO,
@@ -740,7 +734,7 @@ async fn listener_retries_a_failed_apps_connections_open() {
   api.set_open_failures(1);
   let started = Instant::now();
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
-    Arc::clone(&home.features),
+    Arc::clone(&home.handles),
     Arc::clone(&api.client),
     ws_client::Settings::default(),
     Duration::ZERO,

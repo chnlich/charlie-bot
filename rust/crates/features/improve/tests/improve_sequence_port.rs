@@ -5,20 +5,18 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use charliebot_agents::backend_pool::{self, BackendPool};
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
 use charliebot_core::event_types;
-use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_improve::{command, landing, register, sequence};
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::SequenceTree;
+use charliebot_services::sequence::SequenceTree;
+use charliebot_services::{Late, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, SequenceRef};
 use charliebot_store::{CreateTask, StoreResult, TaskCaller};
@@ -33,7 +31,7 @@ use tower::ServiceExt;
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   BackendPool::new(
-    Arc::new(Registry::new()),
+    Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
     Arc::new(RotationPositions::default()),
@@ -41,9 +39,9 @@ fn test_pool() -> BackendPool {
 }
 
 /// Whether `backend_id` is cooling at now: the pool's option-level read of the quota ledger.
-fn cooling(features: &FeatureContext, backend_id: &str) -> anyhow::Result<bool> {
-  let cfg = features.config.get()?;
-  let pool = backend_pool::backend_pool(features)?;
+fn cooling(stack: &Stack, backend_id: &str) -> anyhow::Result<bool> {
+  let cfg = stack.features.config.get()?;
+  let pool = &stack.pool;
   Ok(pool.selector(&cfg).cooling_until(backend_id, &SelectionContext::new(UtcDateTime::now()))?.is_some())
 }
 
@@ -129,7 +127,7 @@ impl BackendLifecycle for QuotaOnceLifecycle {
   }
 }
 
-fn register_improve_port(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_improve_port(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(recovery_support::scripted_type(
     TEST_BACKEND_TYPE,
     BackendTraits {
@@ -143,7 +141,7 @@ fn register_improve_port(registry: &mut Registry) -> Result<(), charliebot_regis
     },
     Some(Arc::new(QuotaOnceLifecycle)),
   ))?;
-  register(registry)
+  register(registry, &Late::default())
 }
 
 struct ControllerTask {
@@ -288,8 +286,8 @@ impl LoopHarness {
     let cfg = Arc::clone(&self.stack.cfg);
     let tree = charliebot_tasks::recovery::sequence_tree(&self.stack.features, &self.stack.adapter)
       .expect("the sequence tree is installed");
-    let repo_root = self.stack.features.startup.require::<RepoRoot>().expect("the repo root is installed");
-    let pool = backend_pool::backend_pool(&self.stack.features).expect("the backend pool is installed");
+    let repo_root = Arc::clone(&self.stack.features.services.repo_root);
+    let pool = Arc::clone(&self.stack.pool);
     let adapter = self.stack.adapter.clone();
     let session_id = self.manager.id.clone();
     let child_id = self.child.id.clone();
@@ -370,7 +368,7 @@ impl LoopHarness {
 fn install_local_improve_launcher(stack: &Stack) -> anyhow::Result<()> {
   use std::os::unix::fs::PermissionsExt;
 
-  let checkout = stack.features.startup.require::<RepoRoot>()?;
+  let checkout = Arc::clone(&stack.features.services.repo_root);
   let dev = checkout.path().join("dev");
   std::fs::remove_file(&dev)?;
   std::fs::create_dir_all(dev.join("improve"))?;
@@ -569,7 +567,7 @@ async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() 
 async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_message() -> anyhow::Result<()> {
   let harness = LoopHarness::new(&[], &[], Vec::new()).await?;
   let features = &harness.stack.features;
-  backend_pool::backend_pool(features)?.record_member_failure(
+  harness.stack.pool.record_member_failure(
     &*features.config.get()?,
     "fake",
     CooldownReason::QuotaError.event_reason(),
@@ -588,7 +586,7 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
 
   let pool_harness = LoopHarness::new(&["fake"], &[], Vec::new()).await?;
   let features = &pool_harness.stack.features;
-  backend_pool::backend_pool(features)?.record_member_failure(
+  pool_harness.stack.pool.record_member_failure(
     &*features.config.get()?,
     "fake",
     CooldownReason::QuotaError.event_reason(),
@@ -630,7 +628,7 @@ async fn a_launch_quota_failure_cools_the_only_member_with_its_reset() -> anyhow
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(harness.wake_count(), 1);
   assert!(harness.final_reports()[0]["summary"].as_str().unwrap().contains("launch refused with quota exhausted:"));
-  assert!(cooling(&harness.stack.features, "quota")?, "the spent member is recorded out");
+  assert!(cooling(&harness.stack, "quota")?, "the spent member is recorded out");
   Ok(())
 }
 
@@ -656,8 +654,8 @@ async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Resul
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("failed"), Some("success")]
   );
-  assert!(cooling(&harness.stack.features, "quota")?, "the spent member is recorded out");
-  assert!(!cooling(&harness.stack.features, "next")?, "the member that answered is not recorded out");
+  assert!(cooling(&harness.stack, "quota")?, "the spent member is recorded out");
+  assert!(!cooling(&harness.stack, "next")?, "the member that answered is not recorded out");
   assert_eq!(
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?.status,
     command::LoopStatus::Blocked
@@ -703,9 +701,9 @@ async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("success")]
   );
-  assert!(!cooling(&harness.stack.features, "short")?, "a token shortage records no member out");
-  assert!(!cooling(&harness.stack.features, "short_again")?, "a token shortage records no member out");
-  let pool = backend_pool::backend_pool(&harness.stack.features)?;
+  assert!(!cooling(&harness.stack, "short")?, "a token shortage records no member out");
+  assert!(!cooling(&harness.stack, "short_again")?, "a token shortage records no member out");
+  let pool = Arc::clone(&harness.stack.pool);
   let selection = SelectionContext::new(UtcDateTime::now());
   let selected =
     pool.selector(&harness.stack.cfg).select("pool", &selection)?.choice.map(|choice| choice.slot.option_id);
@@ -749,8 +747,8 @@ async fn a_keyed_round_that_loses_its_token_moves_to_the_next_member_without_rec
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("success")]
   );
-  assert!(!cooling(&harness.stack.features, "lost")?, "a lost forwarded token records no member out");
-  assert!(!cooling(&harness.stack.features, "next")?, "the member that answered is not recorded out");
+  assert!(!cooling(&harness.stack, "lost")?, "a lost forwarded token records no member out");
+  assert!(!cooling(&harness.stack, "next")?, "the member that answered is not recorded out");
   Ok(())
 }
 
@@ -917,7 +915,7 @@ async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -
   let controller = harness
     .stack
     .features
-    .registry
+    .hooks
     .sequence_controllers()
     .find(|controller| controller.sequence_kind() == sequence::SEQUENCE_KIND)
     .expect("the improve controller is registered");
@@ -925,20 +923,17 @@ async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -
   assert!(controller.binding(&harness.manager.id).is_none());
   assert!(!controller.owns_session(&harness.manager));
   assert!(controller.listing_fields(std::slice::from_ref(&harness.manager.id), UtcDateTime::now()).is_empty());
-  assert!(harness.stack.features.registry.binding_for(&harness.manager.id)?.is_none());
+  assert!(harness.stack.features.hooks.binding_for(&harness.manager.id)?.is_none());
 
   let controller_ids = [harness.manager.id.clone()];
   let mut base_listing = HashMap::from([(harness.manager.id.clone(), Map::new())]);
-  let bases = harness.stack.features.registry.sequence_controllers().filter(|base| base.sequence_kind() != "improve");
+  let bases = harness.stack.features.hooks.sequence_controllers().filter(|base| base.sequence_kind() != "improve");
   for base in bases {
     for (session_id, fields) in base.listing_fields(&controller_ids, UtcDateTime::now()) {
       base_listing.entry(session_id).or_default().extend(fields);
     }
   }
-  assert_eq!(
-    harness.stack.features.registry.sequence_listing_fields(&controller_ids, UtcDateTime::now()),
-    base_listing
-  );
+  assert_eq!(harness.stack.features.hooks.sequence_listing_fields(&controller_ids, UtcDateTime::now()), base_listing);
 
   let run = recovery_support::synthetic_run(&harness.child.id, "synthetic-improve-run", RunKind::Iteration);
   let mut run = run;
@@ -1182,7 +1177,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     .uri("/api/internal/improve")
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(body.to_string()))?;
-  let response = charliebot_improve::api::routes(&stack.features).oneshot(request).await?;
+  let response = charliebot_improve::api::routes(&stack.tasks).oneshot(request).await?;
   assert_eq!(response.status(), StatusCode::OK, "the improve route accepts a pool id");
   let started: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await?)?;
   let child_id = started["child_session_id"].as_str().expect("the route returns its child").to_string();

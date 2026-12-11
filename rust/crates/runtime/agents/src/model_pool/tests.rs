@@ -3,11 +3,11 @@ use std::sync::Arc;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
 use charliebot_core::event_types::{self, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET};
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_registry::account_usage::{
+use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
 };
-use charliebot_registry::backend::Env;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::backend::Env;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use serde_json::json;
 
@@ -113,14 +113,14 @@ impl AccountProvider for TokenLife {
   }
 }
 
-fn register_token_life(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_token_life(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.account_provider(LIFE_TYPE, Arc::new(TokenLife))
 }
 
 struct Fixture {
   _home: tempfile::TempDir,
   cfg: CharlieBotConfig,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   positions: Arc<RotationPositions>,
   reservations: Arc<ReservationTable>,
@@ -128,17 +128,17 @@ struct Fixture {
 
 impl Fixture {
   fn new() -> Self {
-    Self::build(CONFIG, Registry::new())
+    Self::build(CONFIG, RuntimeHooks::new())
   }
 
   /// The fixture whose `life` options hold logins with the token life `TOKEN_LIFE` names.
   fn with_token_life() -> Self {
-    let mut registry = Registry::new();
-    registry.register_package("test.model_pool", register_token_life).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.model_pool", register_token_life).unwrap();
     Self::build(LIFE_CONFIG, registry)
   }
 
-  fn build(config: &str, registry: Registry) -> Self {
+  fn build(config: &str, registry: RuntimeHooks) -> Self {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     let schema =

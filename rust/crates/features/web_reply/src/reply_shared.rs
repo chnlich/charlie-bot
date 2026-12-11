@@ -3,7 +3,6 @@
 
 use axum::http::StatusCode;
 use charliebot_core::event_types::{AGENT_MESSAGE, EventFields, NUDGE_OF, USER, WEB_REPLY};
-use charliebot_registry::StateError;
 use charliebot_store::StoreError;
 
 /// A refused web reply or status write, or a failure the route answers as an unhandled exception.
@@ -24,12 +23,6 @@ impl WebReplyError {
 
 impl From<StoreError> for WebReplyError {
   fn from(error: StoreError) -> Self {
-    Self::Failed(error.into())
-  }
-}
-
-impl From<StateError> for WebReplyError {
-  fn from(error: StateError) -> Self {
     Self::Failed(error.into())
   }
 }

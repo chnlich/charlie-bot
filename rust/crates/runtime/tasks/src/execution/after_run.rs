@@ -12,13 +12,12 @@ use crate::spawner_prompt;
 use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool;
 use charliebot_agents::slot_failure;
-use charliebot_agents::slot_selector::SlotSelector;
 use charliebot_core::config::CallClass;
 #[cfg(feature = "test-hooks")]
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_core::text_repr;
-use charliebot_registry::sequence::QuotaFailure;
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::StoreError;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime};
@@ -26,6 +25,7 @@ use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
+use std::sync::Arc;
 
 /// Whether a work run of the node other than `run` follows it: a retry registers after its attempt ends and starts
 /// after it, and a retry that a crash left registered has not started. The run listing sorts unstarted runs first, so
@@ -131,7 +131,7 @@ impl TaskExecutionAdapter {
       && let Some(backend) = run.backend.as_deref()
     {
       let cfg = self.features.config.get()?;
-      let pool = backend_pool::backend_pool(&self.features)?;
+      let pool = Arc::clone(&self.pool);
       let selector = pool.selector(&cfg);
       slot_failure::record_session_failure(
         &selector,
@@ -156,7 +156,7 @@ impl TaskExecutionAdapter {
     }
     if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {
-        let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+        let completion = Arc::clone(&self.completion);
         if completion.pause_delivery(session_id, &run.id)?.is_some() {
           return Ok(());
         }
@@ -227,7 +227,7 @@ impl TaskExecutionAdapter {
     self.record_cold_read_attempt(meta, run, &error)?;
     let tried = work_runs.iter().filter_map(|record| record.backend.clone()).collect::<Vec<_>>();
     let cfg = self.features.config.get()?;
-    let pool = backend_pool::backend_pool(&self.features)?;
+    let pool = Arc::clone(&self.pool);
     let parent_id = meta.task_parent_id.as_deref().unwrap_or_default();
     let selection =
       spawner_backends::select_verify_backend(&cfg, store, parent_id, CallClass::ColdRead, &tried, &pool).await?;
@@ -260,7 +260,7 @@ impl TaskExecutionAdapter {
       page_read::record(&self.features, &owner, page, backend_id, answer).await?;
     }
     let body = self.cold_read_report(meta, run, ColdReadOutcome::Answered { backend_id, answer })?;
-    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    let completion = Arc::clone(&self.completion);
     match completion.evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None).await {
       Ok(_) => Ok(()),
       Err(StoreError::Conflict(blockers)) => {
@@ -392,7 +392,7 @@ impl TaskExecutionAdapter {
     let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
     let cfg = self.features.config.get()?;
-    let selector = SlotSelector::from_features(&self.features, &cfg)?;
+    let selector = self.pool.selector(&cfg);
     let meta = store.load_meta(session_id).await?;
     let route = meta
       .as_ref()
@@ -505,7 +505,7 @@ impl TaskExecutionAdapter {
       self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
       return Ok(());
     }
-    let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
+    let completion = Arc::clone(&self.completion);
     if completion.pause_delivery(session_id, &run.id)?.is_some() {
       return Ok(());
     }

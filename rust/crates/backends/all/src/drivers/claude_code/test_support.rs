@@ -9,17 +9,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use charliebot_agents::backend_pool::{BackendPool, insert_owners};
+use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME};
-use charliebot_registry::backend::{Env, LaunchArgs};
-use charliebot_registry::{Registry, RegistryError, StartupState};
+use charliebot_services::backend::{Env, LaunchArgs};
+use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::drivers::claude_code::ClaudeCodeBackend;
 use crate::drivers::claude_code::claude_accounts::ClaudeAccountState;
+use crate::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use crate::drivers::claude_code::entry::register_with_state;
 use crate::drivers::claude_code::usage_quota::QuotaHttp;
 use crate::drivers::claude_code::{ClaudeHost, PACKAGE, register_with_host, usage_quota};
@@ -42,13 +43,13 @@ pub fn quota_http() -> QuotaHttp {
   QuotaHttp::with_endpoints(client, usage_quota::USAGE_URL, usage_quota::TOKEN_REFRESH_URL)
 }
 
-/// The owners of one Claude test home: the config it loads, the registry with the Claude backend type over `state`, the
-/// startup state the pool owners are inserted in, and the pool that the startup step builds.
+/// The owners of one Claude test home: the config it loads, the hooks with the Claude backend type over `state`, the
+/// lifecycle that package registers (bound to the pool), and the pool built over the hooks.
 pub struct PoolFixture {
   pub cfg: Arc<CharlieBotConfig>,
-  pub registry: Arc<Registry>,
+  pub registry: Arc<RuntimeHooks>,
   pub state: Arc<ClaudeAccountState>,
-  pub startup: StartupState,
+  pub lifecycle: Arc<ClaudeCodeLifecycle>,
   pub pool: Arc<BackendPool>,
 }
 
@@ -57,16 +58,18 @@ pub fn pool_fixture(home: &Path, config_yaml: &str) -> anyhow::Result<PoolFixtur
   fs::create_dir_all(home)?;
   fs::write(home.join(charliebot_core::config::CONFIG_FILENAME), config_yaml)?;
   let state = Arc::new(ClaudeAccountState::new());
-  let mut registry = Registry::new();
-  registry.register_package(PACKAGE, |registry| {
-    register_with_state(registry, synthetic_host(), quota_http(), Arc::clone(&state))
+  let mut registry = RuntimeHooks::new();
+  let mut lifecycle = None;
+  registry.install_package(PACKAGE, |registry| {
+    lifecycle = Some(register_with_state(registry, synthetic_host(), quota_http(), Arc::clone(&state))?);
+    Ok(())
   })?;
   let cfg = Arc::new(registry.load_config(home)?);
   let registry = Arc::new(registry);
-  let startup = StartupState::default();
-  insert_owners(&startup, home, Arc::clone(&registry), true)?;
-  let pool = startup.require::<BackendPool>()?;
-  Ok(PoolFixture { cfg, registry, state, startup, pool })
+  let pool = build_pool(home, Arc::clone(&registry), true);
+  let lifecycle = lifecycle.expect("the Claude package registers its lifecycle");
+  lifecycle.bind_pool(Arc::clone(&pool))?;
+  Ok(PoolFixture { cfg, registry, state, lifecycle, pool })
 }
 
 /// The `accounts` section of a Claude home that lists `accounts` as `accounts.claude`.
@@ -88,8 +91,8 @@ pub fn claude_config(accounts: &[(&str, &Path)]) -> String {
   )
 }
 
-pub fn register_synthetic(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_host(registry, synthetic_host(), quota_http())
+pub fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register_with_host(registry, synthetic_host(), quota_http()).map(|_| ())
 }
 
 /// Loads `home/config.yaml` through the registry, with the `accounts.claude` pool and the worktree directory.
@@ -106,8 +109,8 @@ pub fn load_config(home: &Path, accounts: &[(&str, &Path)], worktree_dir: &Path)
   let text = format!("paths:\n  worktree_dir: '{}'\naccounts:\n{rows}", worktree_dir.display());
   fs::create_dir_all(home).expect("the synthetic home exists");
   fs::write(home.join(charliebot_core::config::CONFIG_FILENAME), text).expect("the synthetic config is written");
-  let mut registry = Registry::new();
-  registry.register_package(PACKAGE, register_synthetic).expect("the Claude package registers");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package(PACKAGE, register_synthetic).expect("the Claude package registers");
   registry.load_config(home).expect("the synthetic config loads")
 }
 

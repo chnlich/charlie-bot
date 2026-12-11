@@ -12,22 +12,20 @@ use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
 use crate::listener::reply::stored_message_id;
-use crate::listener::turn;
 use crate::thread_base::ThreadAdapter;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_compat::http_client;
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::colleague_gate::refuse_colleague_work;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
 use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
-use crate::platforms::feishu::api_base::ApiEndpoint;
 use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::event::{self, RECEIVE_EVENT};
 use crate::platforms::feishu::listener_intake::{backfill_on_connect, route_inbound};
@@ -116,10 +114,10 @@ fn client(stub: &Stub) -> FeishuClient {
 async fn route(home: &Home, stub: &Stub, payload: &Value) -> Option<String> {
   let inbound = event::classify(payload, BOT_OPEN).expect("the event classifies");
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
-    Bot::new(Arc::clone(&home.features), stub.base_url.clone()),
+    Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
     client(stub),
   ));
-  route_inbound(&adapter, &home.features, &client(stub), &BTreeMap::new(), inbound).await.expect("the event routes")
+  route_inbound(&adapter, &home.handles, &client(stub), &BTreeMap::new(), inbound).await.expect("the event routes")
 }
 
 /// A stub that answers every Open API call with an empty success.
@@ -225,7 +223,7 @@ async fn a_group_listener_replies_in_the_named_message_thread_without_a_session_
     _ => Answer::json(json!({"code": 99991672, "msg": "unexpected request"})),
   })
   .await;
-  let router = crate::platforms::feishu::api::routes_at(&home.features, &stub.base_url);
+  let router = crate::platforms::feishu::api::routes_at(&home.handles, &stub.base_url);
   let request = Request::builder()
     .method(Method::POST)
     .uri("/api/internal/feishu/reply")
@@ -284,7 +282,7 @@ async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
     _ => Answer::json(json!({"code": 99991672, "msg": "unexpected request"})),
   })
   .await;
-  let router = crate::platforms::feishu::api::routes_at(&home.features, &stub.base_url);
+  let router = crate::platforms::feishu::api::routes_at(&home.handles, &stub.base_url);
   let request = Request::builder()
     .method(Method::POST)
     .uri("/api/internal/feishu/reply")
@@ -348,7 +346,6 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
 
 #[tokio::test]
 async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_in_the_window() {
-  let home = Home::new();
   let fresh = recent_millis(10);
   let stub = serve(move |request| {
     // A topic's root names its thread (`GET .../messages/{root}`); the thread's messages are listed by thread id.
@@ -370,11 +367,11 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
     }
   })
   .await;
-  home.features.startup.insert(ApiEndpoint(stub.base_url.clone())).expect("the endpoint inserts once");
+  let home = Home::with_api(&stub);
   listen_topic(&home, "s-recent", RECENT_ROOT, Some(OLD_COMPOSITE)).await;
   listen_topic(&home, "s-old", OLD_ROOT, Some(OLD_COMPOSITE)).await;
 
-  let landed = backfill_on_connect(&home.features, client(&stub)).await.unwrap();
+  let landed = backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
 
   assert_eq!(landed, 1, "only the topic whose newest message is in the window lands");
   assert!(home.stored("s-recent").contains("recent reply"), "the recent topic is backfilled");
@@ -413,7 +410,6 @@ async fn a_bot_post_in_a_topic_no_person_wrote_in_stores_its_marker_and_is_a_ful
   let home = Home::new();
   let stub = empty_stub().await;
   listen_topic(&home, "s-alert", ROOT, Some(OLD_COMPOSITE)).await;
-  turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let post = app(message("om_synthetic_alert", &recent_millis(1), Some((ROOT, TOPIC_THREAD)), "alert fired", false));
 
   assert_eq!(route(&home, &stub, &post).await.as_deref(), Some("s-alert"));
@@ -437,7 +433,6 @@ async fn a_bot_post_in_a_topic_a_colleague_wrote_in_makes_the_run_read_only() {
   let home = Home::new();
   let stub = empty_stub().await;
   listen_topic(&home, "s-colleague", ROOT, Some(OLD_COMPOSITE)).await;
-  turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let note = person(
     COLLEAGUE,
     message("om_synthetic_note", &recent_millis(1), Some((ROOT, TOPIC_THREAD)), "a colleague's note", false),
@@ -464,7 +459,6 @@ async fn a_bot_post_in_a_topic_a_colleague_wrote_in_makes_the_run_read_only() {
 
 #[tokio::test]
 async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_name() {
-  let home = Home::new();
   let stub = serve(|request| {
     if request.target.contains("/chats/") {
       Answer::json(json!({"code": 0, "data": {"tenant_key": TENANT, "name": "Release room"}}))
@@ -473,10 +467,10 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
     }
   })
   .await;
-  home.features.startup.insert(ApiEndpoint(stub.base_url.clone())).expect("the endpoint inserts once");
+  let home = Home::with_api(&stub);
   home.plain_session("s-attach").await;
 
-  attach(&home.features, "s-attach", &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"), None, false)
+  attach(&home.handles, "s-attach", &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"), None, false)
     .await
     .expect("the group link attaches");
   let file_root = home_of(&home.features).expect("the home resolves");
@@ -484,7 +478,7 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
   assert_eq!(file.expect("the group's listener file exists").session_id, "s-attach");
 
   let refused =
-    attach(&home.features, "s-attach", "https://ws.feishu.cn/messenger/?openChatId=xx_synthetic", None, false)
+    attach(&home.handles, "s-attach", "https://ws.feishu.cn/messenger/?openChatId=xx_synthetic", None, false)
       .await
       .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);

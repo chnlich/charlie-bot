@@ -10,7 +10,7 @@ axum.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
-charliebot-registry.workspace = true
+charliebot-services.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true
 serde.workspace = true
@@ -21,6 +21,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+charliebot-agents.workspace = true
+charliebot-session-api.workspace = true
 charliebot-taste.workspace = true
 futures-util.workspace = true
 tempfile.workspace = true

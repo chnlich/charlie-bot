@@ -10,9 +10,9 @@ use charliebot_agents::runner::EventFn;
 use charliebot_agents::transport::silence::SilenceWatch;
 use charliebot_agents::transport::spawn;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs};
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs};
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -72,13 +72,13 @@ pub(crate) fn route_resume_session(
   cc_session_id: Option<&str>,
 ) -> anyhow::Result<(Vec<String>, Option<String>)> {
   let Some(cc_session_id) = cc_session_id.filter(|id| !id.is_empty()) else { return Ok((Vec::new(), None)) };
-  features.registry.resume_parts(&option.backend_type, cc_session_id)
+  features.hooks.resume_parts(&option.backend_type, cc_session_id)
 }
 
 /// The silence rule of a resumed turn, judged on the transport of its backend. A FinalStdout run without a recorded
 /// native id resolves the session created since the run's start.
 pub(crate) fn resumed_turn_watch(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   option: &BackendOption,
   cfg: &CharlieBotConfig,
   run_dir: &Path,

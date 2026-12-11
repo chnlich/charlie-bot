@@ -16,7 +16,7 @@ use anyhow::Context;
 use charliebot_agents::quota_ledger::{switch_cause, switch_recovery_label};
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};

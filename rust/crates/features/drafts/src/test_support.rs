@@ -5,21 +5,20 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
-use charliebot_registry::draft::{
+use charliebot_services::draft::{
   DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
 };
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
+use charliebot_session_api::build_handles;
 use charliebot_store::metadata::TaskProfile;
-use charliebot_store::{CreateTask, Store, TaskCaller};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::dispatch::DispatchExecutor;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -134,7 +133,7 @@ thread_local! {
   static CURRENT_PLATFORM: RefCell<Option<Arc<SyntheticPlatform>>> = const { RefCell::new(None) };
 }
 
-fn register_test_platform(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_platform(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let platform = CURRENT_PLATFORM.with(|slot| slot.borrow().clone()).expect("the fixture installed a platform");
   let factory: DraftPlatformFactory =
     Arc::new(move |_context: &DraftContext| Ok(platform.clone() as Arc<dyn DraftPlatform>));
@@ -154,7 +153,7 @@ impl BackendFactory for NeverBuilt {
   }
 }
 
-fn register_test_backend(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -174,7 +173,7 @@ fn register_test_backend(registry: &mut Registry) -> Result<(), RegistryError> {
 }
 
 /// A temporary home with the drafts package and the synthetic platform registered.
-pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = Some(platform));
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
@@ -184,38 +183,19 @@ pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<Feature
     format!("backends:\n  options:\n    - {{id: {BACKEND_ID}, label: Synthetic, type: synthetic, model: model-a}}\n"),
   )
   .expect("the config file");
-  let mut registry = Registry::new();
-  registry.register_package("features.drafts", crate::register).expect("the drafts package registers");
-  registry.register_package("test.backend", register_test_backend).expect("the test backend registers");
-  registry.register_package("test.platform", register_test_platform).expect("the test platform registers");
-  registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
-  let registry = Arc::new(registry);
+  let tasks = Late::default();
+  let mut registry = RuntimeHooks::new();
+  registry
+    .install_package("features.drafts", |hooks| crate::register(hooks, &tasks))
+    .expect("the drafts package registers");
+  registry.install_package("test.backend", register_test_backend).expect("the test backend registers");
+  registry.install_package("test.platform", register_test_platform).expect("the test platform registers");
+  registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = None);
-
-  let config_value = registry.load_config(home.path()).expect("the test config loads");
-  let store = Arc::new(
-    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
-      .expect("the test store"),
-  );
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.path().to_path_buf();
-  let credential_home = home.path().to_path_buf();
-  let features = Arc::new(FeatureContext {
-    config: Arc::new(HotReload::new(
-      config_value.config_file(),
-      "drafts_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    )),
-    credentials: Arc::new(HotReload::new(
-      home.path().join("credentials.yaml"),
-      "drafts_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    )),
-    store,
-    registry,
-    startup: Arc::new(StartupState::default()),
-  });
-  (home, features)
+  let features = test_home::features_over(home.path(), Arc::new(registry));
+  let handles = build_handles(Arc::clone(&features), build_pool(home.path(), Arc::clone(&features.hooks), false));
+  tasks.set(Arc::clone(&handles.tasks));
+  (home, features, Arc::clone(&handles.tasks))
 }
 
 /// One manager session node's id, created on the fixture.
@@ -284,15 +264,9 @@ impl DispatchExecutor for RecordingExecutor {
   }
 }
 
-/// The recorder installed on a dispatcher whose executor records launches.
-pub fn install_wake_recorder(features: &Arc<FeatureContext>) -> Arc<RecordingExecutor> {
-  let completion = Arc::new(TaskCompletion::new(Arc::clone(features)));
-  features.startup.insert(Arc::clone(&completion)).expect("the completion owner inserts once");
-  let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-  let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
-  let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence, run);
+/// The recorder installed as the task dispatcher's executor, so each launch is recorded and no agent starts.
+pub fn install_wake_recorder(tasks: &TaskRuntime) -> Arc<RecordingExecutor> {
   let recorder = Arc::new(RecordingExecutor::default());
-  dispatcher.set_executor(Some(recorder.clone()));
-  features.startup.insert(dispatcher).expect("the dispatcher inserts once");
+  tasks.dispatch.set_executor(Some(recorder.clone()));
   recorder
 }

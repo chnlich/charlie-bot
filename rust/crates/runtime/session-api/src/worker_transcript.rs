@@ -606,7 +606,7 @@ fn client_revision(
 mod tests {
   use std::fs;
 
-  use charliebot_registry::FeatureContext;
+  use charliebot_services::FeatureContext;
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 
@@ -649,8 +649,9 @@ mod tests {
 
   async fn worker_context(
     label: &str,
-  ) -> (crate::test_support::GatedHome, Arc<charliebot_registry::FeatureContext>, String) {
-    let (home, features) = feature_context();
+  ) -> (crate::test_support::GatedHome, Arc<charliebot_services::FeatureContext>, String) {
+    let (home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let root = create_node(features.store.as_ref(), &format!("{label}-manager"), None, TaskProfile::Manager).await;
     let worker =
       create_node(features.store.as_ref(), &format!("{label}-worker"), Some(&root.id), TaskProfile::Worker).await;
@@ -909,7 +910,8 @@ mod tests {
 
   #[tokio::test]
   async fn running_summary_tracks_appends_without_moving_the_client_revision() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let worker =
       create_node(features.store.as_ref(), &format!("running-{}", uuid::Uuid::new_v4()), None, TaskProfile::Worker)
         .await;

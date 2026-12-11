@@ -60,8 +60,8 @@ fn discord_failure(error: anyhow::Error) -> ThreadReplyError {
 impl Bot {
   /// The session's pending summons' mention ids, each rendered as text.
   async fn pending_summon_ids(&self, session_id: &str) -> Result<HashSet<String>, ThreadReplyError> {
-    let events = thread_entry::load_chat_events(&self.features, session_id).await?;
-    thread_entry::pending_summon_mention_ids(&DISCORD, &self.features.store, session_id, &events, |mention| {
+    let events = thread_entry::load_chat_events(&self.handles.features, session_id).await?;
+    thread_entry::pending_summon_mention_ids(&DISCORD, &self.handles.features.store, session_id, &events, |mention| {
       Ok(text_repr::value_str(&mention.to_value()))
     })
     .map_err(ThreadReplyError::failure)
@@ -72,9 +72,9 @@ impl Bot {
   /// oldest unread message fit inside one `limit`-sized window. The starter rides first, outside the count, when it
   /// lives in the parent channel: a 404 there means the thread has none.
   async fn read_own_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&DISCORD, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id).await?;
     let origin: DiscordOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let read_point = arrival::read_point(&self.features, &DISCORD, &session.origin)?;
+    let read_point = arrival::read_point(&self.handles.features, &DISCORD, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
@@ -91,13 +91,13 @@ impl Bot {
       thread_messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect();
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
     let unread_ids =
-      reply_list::read_unread_ids(&dyn_adapter, &self.features, &session.meta, &session.origin, &judged).await?;
+      reply_list::read_unread_ids(&dyn_adapter, &self.handles, &session.meta, &session.origin, &judged).await?;
     let pending = self.pending_summon_ids(session_id).await?;
     let thread = (DISCORD.listener.thread_of)(&session.origin)
       .ok_or_else(|| ThreadReplyError::failure("the Discord origin carries no thread id"))?;
     let window = thread_read::read_window(
       &adapter,
-      &self.features,
+      &self.handles,
       session_id,
       &thread,
       thread_read::ThreadRead {
@@ -131,7 +131,7 @@ impl Bot {
     before
       .parse::<u64>()
       .map_err(|_| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "before is a Discord message id"))?;
-    let session = thread_entry::thread_read_session(&DISCORD, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id).await?;
     let origin: DiscordOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
@@ -148,7 +148,7 @@ impl Bot {
       .collect();
     Ok(json!({
       (thread_read::MESSAGES): messages,
-      (DISCORD.read_point_key()): arrival::read_point(&self.features, &DISCORD, &session.origin)?,
+      (DISCORD.read_point_key()): arrival::read_point(&self.handles.features, &DISCORD, &session.origin)?,
       (thread_read::MORE_OLDER): page_start,
     }))
   }
@@ -199,7 +199,7 @@ impl Bot {
   /// permissions. `ok` is the intent on and no guild missing anything. Refusals: 409 when the bot token is unset, 502
   /// when a Discord call fails.
   pub async fn check_setup(&self) -> Result<Value, ThreadReplyError> {
-    let credentials = self.features.credentials.get().map_err(ThreadReplyError::failure)?;
+    let credentials = self.handles.features.credentials.get().map_err(ThreadReplyError::failure)?;
     if crate::platforms::discord::config::bot_token(&credentials).is_none() {
       return Err(ThreadReplyError::refused(StatusCode::CONFLICT, "credentials.discord.bot_token is not set"));
     }

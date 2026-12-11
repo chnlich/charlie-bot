@@ -6,10 +6,10 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use charliebot_registry::FeatureContext;
-use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
-use charliebot_registry::registry::HostLogin;
-use charliebot_registry::registry::HostRowReaders;
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::HostLogin;
+use charliebot_services::hooks::HostRowReaders;
+use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use futures_util::future::BoxFuture;
 
 use crate::config::{self, BrowserLoginConfig};

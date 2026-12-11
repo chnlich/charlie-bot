@@ -752,8 +752,8 @@ mod tests {
   use std::sync::Arc;
   use std::time::{Duration, SystemTime};
 
-  use charliebot_registry::Registry;
-  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use serde_json::{Value, json};
 
   use super::{render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links};
@@ -823,10 +823,10 @@ mod tests {
     }
   }
 
-  fn refusing_registry() -> Registry {
-    let mut registry = Registry::new();
+  fn refusing_registry() -> RuntimeHooks {
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("tests.taste", |registry| {
+      .install_package("tests.taste", |registry| {
         registry.register_taste_hooks(Arc::new(RefusingTasteHooks { bare_id_only: false }))
       })
       .unwrap();
@@ -834,10 +834,10 @@ mod tests {
   }
 
   /// The registry whose stand-in judge refuses only a page that holds the bare id `T636`.
-  fn bare_id_registry() -> Registry {
-    let mut registry = Registry::new();
+  fn bare_id_registry() -> RuntimeHooks {
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("tests.taste", |registry| {
+      .install_package("tests.taste", |registry| {
         registry.register_taste_hooks(Arc::new(RefusingTasteHooks { bare_id_only: true }))
       })
       .unwrap();

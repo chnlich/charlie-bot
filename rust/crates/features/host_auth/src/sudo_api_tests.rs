@@ -4,21 +4,19 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request as HttpRequest};
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::run_token::{self, RunTokenClaims};
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
-use charliebot_registry::sequence::SequenceCompletion;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{Registry, RegistryError, StartupState};
+use charliebot_services::{HookError, Late, RuntimeHooks, test_home};
+use charliebot_session_api::build_handles;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunKind, RunRecord};
-use charliebot_store::{CreateTask, Store, TaskCaller};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::dispatch::DispatchExecutor;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::FutureExt;
 use serde_json::Map;
 use serde_json::Value;
@@ -48,7 +46,7 @@ impl BackendFactory for NeverBuilt {
   }
 }
 
-fn register_test_backend(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -71,6 +69,7 @@ fn register_test_backend(registry: &mut Registry) -> Result<(), RegistryError> {
 struct Fixture {
   home: TempDir,
   features: Arc<FeatureContext>,
+  tasks: Arc<TaskRuntime>,
   session: String,
 }
 
@@ -87,27 +86,17 @@ async fn fixture_with_whitelist(whitelisted: bool) -> Fixture {
       format!("host_auth:\n{sudo_hosts}backends:\n  options:\n    - {{id: {TEST_BACKEND}, label: Synthetic, type: synthetic, model: model-a}}\n"),
     )
     .expect("config");
-  let mut registry = Registry::new();
-  registry.register_package("features.host_auth", crate::register).expect("the package registers");
-  registry.register_package("test.backend", register_test_backend).expect("the test backend registers");
-  let registry = Arc::new(registry);
-  let cfg = registry.load_config(home.path()).expect("the config loads");
-  let store =
-    Arc::new(Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"));
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.path().to_path_buf();
-  let config = Arc::new(HotReload::new(
-    home.path().join("config.yaml"),
-    "sudo_test_config_reload_failed",
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join("credentials.yaml"),
-    "sudo_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let session = store
+  let tasks = Late::default();
+  let mut registry = RuntimeHooks::new();
+  registry
+    .install_package("features.host_auth", |hooks| crate::register(hooks, &tasks))
+    .expect("the package registers");
+  registry.install_package("test.backend", register_test_backend).expect("the test backend registers");
+  let features = test_home::features_over(home.path(), Arc::new(registry));
+  let handles = build_handles(Arc::clone(&features), build_pool(home.path(), Arc::clone(&features.hooks), false));
+  tasks.set(Arc::clone(&handles.tasks));
+  let session = features
+    .store
     .create_task(
       CreateTask {
         request_id: "sudo-test".to_string(),
@@ -125,9 +114,7 @@ async fn fixture_with_whitelist(whitelisted: bool) -> Fixture {
     .await
     .expect("a session node")
     .id;
-  let features =
-    Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
-  Fixture { home, features, session }
+  Fixture { home, features, tasks: Arc::clone(&handles.tasks), session }
 }
 
 struct HomeEnv {
@@ -270,14 +257,9 @@ impl DispatchExecutor for WakeRecorder {
   }
 }
 
-fn install_wake_recorder(features: &Arc<FeatureContext>) -> Arc<WakeRecorder> {
-  let completion = Arc::new(TaskCompletion::new(Arc::clone(features)));
-  let sequence: Arc<dyn SequenceCompletion> = completion.clone();
-  let run: Arc<dyn RunFinishedCompletion> = completion;
-  let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence, run);
+fn install_wake_recorder(tasks: &TaskRuntime) -> Arc<WakeRecorder> {
   let recorder = Arc::new(WakeRecorder::default());
-  dispatcher.set_executor(Some(recorder.clone()));
-  features.startup.insert(dispatcher).expect("the dispatcher registers");
+  tasks.dispatch.set_executor(Some(recorder.clone()));
   recorder
 }
 
@@ -356,6 +338,7 @@ async fn approve_with(fixture: &Fixture, id: &str, password: &str, run: RunFn) -
   let expected = fingerprint(HOST, COMMAND);
   let answer = start_execution(
     &fixture.features,
+    &fixture.tasks.dispatch,
     fixture.home.path(),
     id,
     ZeroizingBytes::new(password.as_bytes().to_vec()),
@@ -389,7 +372,7 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let token = launched_token(&fixture).await;
-  let router = routes(&fixture.features);
+  let router = routes(&fixture.features, &fixture.tasks.dispatch);
 
   let created = router
     .clone()
@@ -459,7 +442,7 @@ async fn an_empty_default_whitelist_refuses_an_http_create() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture_with_whitelist(false).await;
   let _home_env = use_home(fixture.home.path());
-  let response = routes(&fixture.features)
+  let response = routes(&fixture.features, &fixture.tasks.dispatch)
     .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload(&fixture.session), None))
     .await
     .expect("create route answers");
@@ -473,7 +456,7 @@ async fn the_http_create_validates_timeout_and_change_ticket() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let router = routes(&fixture.features);
+  let router = routes(&fixture.features, &fixture.tasks.dispatch);
 
   for timeout_sec in [0, SUDO_MAX_TIMEOUT_SEC + 1] {
     let mut payload = create_payload(&fixture.session);
@@ -515,10 +498,10 @@ async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let wakes = install_wake_recorder(&fixture.features);
+  let wakes = install_wake_recorder(&fixture.tasks);
   let due = pending(&fixture, -1);
 
-  let response = routes(&fixture.features)
+  let response = routes(&fixture.features, &fixture.tasks.dispatch)
     .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
     .await
     .expect("list route answers");
@@ -527,7 +510,9 @@ async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
   assert_eq!(value["requests"][0]["status"], "expired");
   assert_eq!(status_of(&fixture, &due.id), Status::Expired);
 
-  expire_due_in(&fixture.features, fixture.home.path()).await.expect("a later poll does not fail");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("a later poll does not fail");
   assert_eq!(messages(&fixture), 1);
   assert_eq!(
     wakes.launches(),
@@ -541,7 +526,7 @@ async fn a_dropped_http_response_does_not_cancel_the_running_executor() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture, 1800);
-  let response = routes_with_runner(&fixture.features, held_verbatim_success)
+  let response = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success)
     .oneshot(api_request(
       Method::POST,
       &format!("{REQUESTS_PATH}/{}/approve", record.id),
@@ -582,7 +567,7 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture, 1800);
-  let router = routes_with_runner(&fixture.features, held_verbatim_success);
+  let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success);
   let approve = || {
     api_request(
       Method::POST,
@@ -649,6 +634,7 @@ async fn a_mismatched_fingerprint_is_refused_and_the_request_stays_pending() {
   let record = pending(&fixture, 1800);
   let refusal = start_execution(
     &fixture.features,
+    &fixture.tasks.dispatch,
     fixture.home.path(),
     &record.id,
     ZeroizingBytes::new(b"pw".to_vec()),
@@ -669,18 +655,18 @@ async fn an_expired_request_is_refused_and_notified_once_even_when_swept_again()
   let refusal = approve_with(&fixture, &record.id, "pw", finished_ok).await.expect_err("an expired request is refused");
   assert_eq!(refusal, StatusCode::CONFLICT);
   assert_eq!(status_of(&fixture, &record.id), Status::Expired);
-  expire_due_in(&fixture.features, fixture.home.path()).await.expect("the sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("the sweep runs");
   assert_eq!(messages(&fixture), 1, "one expiry message in total");
 }
 
 #[tokio::test]
 async fn the_poller_sweep_expires_a_due_request_and_wakes_the_session_once() {
   let fixture = fixture().await;
-  let wakes = install_wake_recorder(&fixture.features);
+  let wakes = install_wake_recorder(&fixture.tasks);
   let due = pending(&fixture, -1);
   let open = pending(&fixture, 1800);
-  expire_due_in(&fixture.features, fixture.home.path()).await.expect("the sweep runs");
-  expire_due_in(&fixture.features, fixture.home.path()).await.expect("a second sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("the sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("a second sweep runs");
   assert_eq!(status_of(&fixture, &due.id), Status::Expired);
   assert_eq!(status_of(&fixture, &open.id), Status::Pending, "a request inside its TTL is left alone");
   assert_eq!(messages(&fixture), 1);
@@ -693,12 +679,16 @@ async fn the_poller_sweep_expires_a_due_request_and_wakes_the_session_once() {
 #[tokio::test]
 async fn a_running_record_left_by_a_restart_is_interrupted_and_announced_once() {
   let fixture = fixture().await;
-  let wakes = install_wake_recorder(&fixture.features);
+  let wakes = install_wake_recorder(&fixture.tasks);
   let mut record = pending(&fixture, 1800);
   record.status = Status::Running;
   store::write(fixture.home.path(), &record).expect("the running record writes");
-  recover_interrupted_in(&fixture.features, fixture.home.path()).await.expect("the recovery runs");
-  recover_interrupted_in(&fixture.features, fixture.home.path()).await.expect("a second recovery runs");
+  recover_interrupted_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("the recovery runs");
+  recover_interrupted_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("a second recovery runs");
   assert_eq!(status_of(&fixture, &record.id), Status::Interrupted);
   assert_eq!(messages(&fixture), 1);
   assert_eq!(
@@ -711,15 +701,21 @@ async fn a_running_record_left_by_a_restart_is_interrupted_and_announced_once() 
 async fn a_rejection_ends_the_request_and_a_second_decision_is_refused() {
   let fixture = fixture().await;
   let record = pending(&fixture, 1800);
-  let rejected = match reject_locked(&fixture.features, fixture.home.path(), &record.id, Some("not tonight"))
-    .await
-    .expect("the rejection runs")
+  let rejected = match reject_locked(
+    &fixture.features,
+    &fixture.tasks.dispatch,
+    fixture.home.path(),
+    &record.id,
+    Some("not tonight"),
+  )
+  .await
+  .expect("the rejection runs")
   {
     Ok(record) => record,
     Err(response) => panic!("the first rejection was refused with {}", response.status()),
   };
   assert_eq!(rejected.status, Status::Rejected);
-  let again = reject_locked(&fixture.features, fixture.home.path(), &record.id, None)
+  let again = reject_locked(&fixture.features, &fixture.tasks.dispatch, fixture.home.path(), &record.id, None)
     .await
     .expect("the second rejection runs")
     .expect_err("a rejected request takes no second decision");

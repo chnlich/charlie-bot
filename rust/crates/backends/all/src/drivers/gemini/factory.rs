@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use super::gemini_cli::GeminiBackend;
 use crate::shared::cli_driver::{CliBackend, resolve_binary};

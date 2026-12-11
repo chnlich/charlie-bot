@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
-use charliebot_registry::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
 use serde_json::{Value, json};
 
 use crate::capture::{CHARLIE_BOT_SOURCE, backend_source};
@@ -119,7 +119,7 @@ pub(crate) fn merge(
   rows: &[LedgerRow],
   usd: &UsdMap,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   cards: &[&UsageSource],
 ) -> anyhow::Result<Vec<PageRow>> {
   let mut groups: BTreeMap<String, Vec<&LedgerRow>> = BTreeMap::new();
@@ -138,7 +138,7 @@ fn merge_group(
   parts: &[&LedgerRow],
   usd: &UsdMap,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   cards: &[&UsageSource],
 ) -> anyhow::Result<PageRow> {
   let mut accounts: BTreeMap<(String, String, bool), Tally> = BTreeMap::new();
@@ -212,7 +212,7 @@ pub(crate) fn account_source(
   row: &LedgerRow,
   account: &str,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<(String, bool)> {
   if row.source != CHARLIE_BOT_SOURCE {
     return Ok((row.source.clone(), false));
@@ -226,7 +226,7 @@ pub(crate) fn account_source(
 pub(crate) fn backend_page_source<'a>(
   backend: &str,
   config: &CharlieBotConfig,
-  registry: &'a Registry,
+  registry: &'a RuntimeHooks,
 ) -> anyhow::Result<&'a UsageSource> {
   backend_source(backend, config, registry)?.ok_or_else(|| {
     anyhow::anyhow!("{backend}: neither a registered backend type nor a known type prefix has a usage source")

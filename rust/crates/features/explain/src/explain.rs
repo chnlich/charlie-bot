@@ -18,8 +18,8 @@ use charliebot_agents::slot_selector::Choice;
 use charliebot_agents::{agent_one_shot_text, build_backend};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{fsutil, tempdir, timefmt};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::backend::LaunchArgs;
+use charliebot_services::FeatureContext;
+use charliebot_services::backend::LaunchArgs;
 use charliebot_store::{Store, session_channel};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -249,9 +249,9 @@ impl Generation {
       backend_kwargs: Map::new(),
       manager_turn: false,
     };
-    let built = build_backend(Arc::clone(&self.features.registry), &self.choice.option, &self.cfg, launch)?;
+    let built = build_backend(Arc::clone(&self.features.hooks), &self.choice.option, &self.cfg, launch)?;
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
-    let env = slot_environment::with_slot_env(&base_env.values, &self.features.registry, &self.cfg, &self.choice.slot)?;
+    let env = slot_environment::with_slot_env(&base_env.values, &self.features.hooks, &self.cfg, &self.choice.slot)?;
     agent_one_shot_text(built, &env, &prompt, prompt::SYSTEM, Some(timeout)).await
   }
 
@@ -377,7 +377,7 @@ mod tests {
   use std::os::unix::fs::PermissionsExt;
   use std::time::SystemTime;
 
-  use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+  use charliebot_agents::slot_selector::SelectionContext;
   use charliebot_core::utc_datetime::UtcDateTime;
 
   use super::*;
@@ -390,7 +390,7 @@ mod tests {
 
   fn choice_of(home: &Home) -> Choice {
     let cfg = home.features.config.get().expect("the config loads");
-    let selector = SlotSelector::from_features(&home.features, &cfg).expect("the selector is ready");
+    let selector = home.pool.selector(&cfg);
     selector
       .select(OPTION_ID, &SelectionContext::new(UtcDateTime::now()))
       .expect("the option is selectable")

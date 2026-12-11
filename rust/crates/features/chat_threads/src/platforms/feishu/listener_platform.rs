@@ -3,8 +3,8 @@
 //! root message's id. The messages of a place are read by `intake`, which the long connection and the reopen call.
 
 use anyhow::{Context, Result, anyhow};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::ResolvedPlace;
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::ResolvedPlace;
 use futures_util::future::BoxFuture;
 
 use crate::platforms::feishu::adapter::{client_from, composite_id};

@@ -10,10 +10,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
 use serde_json::{Map, Value, json};
 
-use crate::channel_harness::{ChannelHome, HomeSpec};
+use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::discord::thread_contract::DISCORD;
 
 /// One request a fake Discord server received.
@@ -257,25 +259,15 @@ impl Deref for Home {
 impl Home {
   /// A home whose config allows `ALLOWED_USER` and whose credentials hold `TEST_TOKEN` when `token`.
   pub async fn new(token: bool) -> Self {
-    Self::create_home(token, true).await
+    Self::create_home(token).await
   }
 
   /// A home for listener cases with no followed sessions or task dispatch.
   pub async fn new_without_thread_runtime(token: bool) -> Self {
-    Self::create_home(token, false).await
+    Self::create_home(token).await
   }
 
-  async fn create_home(token: bool, dispatch: bool) -> Self {
-    let home = ChannelHome::new(HomeSpec {
-      config: format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
-      credentials: token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n")),
-      package: "features.discord",
-      register: crate::platforms::discord::register,
-      backend: FIXTURE_BACKEND,
-      route_sessions: true,
-      dispatch,
-      caller: TaskCaller::Operator,
-    });
+  async fn create_home(token: bool) -> Self {
     let fake_discord = FakeDiscord {
       channels: HashMap::new(),
       channel_objects: HashMap::new(),
@@ -296,17 +288,22 @@ impl Home {
     let discord = Arc::new(Mutex::new(fake_discord));
     let fake = Arc::clone(&discord);
     let api = serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request)).await;
-    home
-      .features
-      .startup
-      .insert(crate::platforms::discord::api_base::ApiEndpoint(api.clone()))
-      .expect("the endpoint inserts once");
+    let home = ChannelHome::new(HomeSpec {
+      config: format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
+      credentials: token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n")),
+      package: "features.discord",
+      register: register_for_test,
+      backend: FIXTURE_BACKEND,
+      route_sessions: true,
+      caller: TaskCaller::Operator,
+      api_base: Some((crate::platforms::discord::config::NAME, api.clone())),
+    });
     Self { home, api, discord }
   }
 
   /// The routes of this package, answering on the fake's API base.
   pub fn router(&self) -> Router {
-    crate::platforms::discord::api::routes_at(&self.features, &self.api)
+    crate::platforms::discord::api::routes_at(&self.handles, &self.api)
   }
 
   /// A Discord-origin manager session `session_id` (or a generated id) listening to `thread`, with an optional read
@@ -411,4 +408,11 @@ pub fn snowflake(i: u64) -> String {
 pub(crate) fn recent_snowflake(offset: u64) -> String {
   let now_millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis() as u64;
   (((now_millis - 1_420_070_400_000) << 22) + offset).to_string()
+}
+
+/// The Discord package's registration for the channel harness: the production registration, with the harness's owner DM
+/// recorder.
+fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  crate::platforms::discord::register(registry, handles)?;
+  registry.owner_dm(record_owner_dm)
 }

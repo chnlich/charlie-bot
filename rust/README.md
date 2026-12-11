@@ -148,11 +148,12 @@ A removal that a still-running process races with retries for up to 10 seconds b
   `static` declared inside `thread_local!` included.
   *Purpose:* a public static lets any module change shared state without the owning module's checks, so no reader can
   tell which code changed it, and the access function gives those checks one place to live.
-- **The PACKAGES list alone decides registration order.** The `PACKAGES` list in `rust/crates/app/packages/src/entry.rs`
-  sets the order in which packages register; `RUNTIME` in the same file registers before it.
+- **The wiring list alone decides registration order.** The `register_all` calls in
+  `rust/crates/app/wiring/src/entry.rs` set the order in which runtime and packages register, and each call names its
+  package label.
   *Purpose:* routes, page parts, metadata keys, template paths and lifespan steps follow registration order
   (`docs/registry.md` in the repository root), so a second list that set that order would change the server's output
-  with no diff to `PACKAGES`.
+  with no diff to the wiring list.
 - **Each file kind has one owner.** The owner module holds the file's paths, its record type, its line rules and the
   functions that decode and encode its lines, and other modules read and write the file through those functions, also
   when they only pass the path to a helper: the owner's decoder and encoder are the only ones code outside the owner
@@ -177,7 +178,7 @@ rust/
 
 - [`cli`](crates/app/cli/README.md) — the `charliebot` dispatcher, one file per subcommand under `src/commands/`; its library target holds the switch helpers (`charliebot switch-helper`, the reads `scripts/switch-server.sh` performs on the home, the run records and the API answers, plus the switch's file and git steps)
 - `mock-home` — the synthetic session home: `generate` writes it, `check` reads a served copy back against its manifest
-- [`packages`](crates/app/packages/README.md) — the composition root both binaries share: the runtime registrations and the package list, in registration order
+- [`wiring`](crates/app/wiring/README.md) — the composition root both binaries share: the runtime registrations, the package list in registration order, and the process objects the registrations serve
 - `script-tests` — the stand-in servers (`src/bin`) and the switch-server tests (`tests/switch_server/`)
 - `server` — `charliebot-server`: startup, the middleware stack, the route families, graceful shutdown
 - `structure` — the structure tests: name ownership, the environment rule, private statics, file-kind ownership
@@ -197,26 +198,21 @@ rust/
 `crates/features/` — one crate per product feature:
 
 - `artifacts` — the session plan registry with its routes and verbs, the publish config, and the `artifact`/`publish` CLI
-- `backup` — the scheduled home backup, pruned by a tiered retention policy
-- `chat_threads` — the Slack/Discord/Feishu thread sessions and their turn contribution
+- `chat_threads` — the Slack, Discord and Feishu thread sessions: their gateways, internal routes, thread verbs and turn contribution
 - `code_server` — the code-server config section, the open route and the template global
-- [`cron`](crates/features/cron/README.md) — scheduled tasks in `config.d/cron.d`: loading, scheduling, manual runs and sequence recovery
+- [`cron`](crates/features/cron/README.md) — scheduled tasks in `config.d/cron.d`: loading, scheduling, manual runs and sequence recovery; the scheduled home backup with its retention and manual trigger; the run-log compaction that stores a finished run's log files as `.zst`; and the `remote_tree_sweep` handler that runs the remote runner's `--sweep` on the build host's trees, with a 600-second cap that kills the run's process group
 - `diag` — the write-only client timing telemetry route
 - `diff_view` — the `/diff` page and the `/api/git` routes it calls
-- `discord` — the Discord gateway service, internal routes and thread reply verbs
 - `disk_sweep` — the daily handler and its delete stage, the `task_worktrees` cleanup and its safety checks, the `disk_sweep:` config section, the standing classes that section's `classes` names (`standing/`: selection, guards, and the per-path delete; the reference guard keeps each path a pending trigger, the host config, a cron file, a systemd unit or a crontab names, and the `transcripts` class keeps each transcript a session resumes), the per-path records, and the read-only `disk-sweep list` verb
 - `drafts` — the approval card of a message or publication in the operator's name, and the operator-only send route
 - `explain` — the explain button's routes and their background generation
 - `failure_triage` — the failure-triage scan: failed runs and error logs grouped by signature, judged in code and by one model one-shot
-- `feishu` — the Feishu long-connection service, internal routes and thread verbs
 - `files` — the file server at `/absolute_filepath/{path}`
+- `google` — the `charliebot google` command group: the account table, the consent and code exchange, and the authenticated requests
 - `github` — the `charliebot github` command group, its draft-target validation and the draft sender
 - `host_auth` — the host login status table at `/host-auth`
 - [`improve`](crates/features/improve/README.md) — the improve loop: `charliebot improve start` runs an iterative worker loop on the task tree as one sequence
 - `memory` — the labeled-entry memory store's server half and its turn contribution
-- `remote_tree_sweep` — the cron handler `remote_tree_sweep` that runs the remote runner's `--sweep` on the build host's trees, with a 600-second cap that kills the run's process group
-- `run_log_compaction` — the cron handler that stores a finished run's log files as `.zst` once a day old
-- `slack` — the Slack Socket Mode summon listener, thread reply routes and turn hooks
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution
 - `terminal` — the `/ws/terminal` route and its per-profile tmux and PTY relay
 - `trace` — the Perfetto trace viewer and the merged-trace cache
@@ -236,13 +232,13 @@ rust/
 
 `crates/runtime/` — the machinery a session runs on:
 
-- [`agents`](crates/runtime/agents/README.md) — agent process transport, backend launch planning and environment setup
-- `registry` — the plug-in seam: the `Registry` every feature and backend crate fills through its `register`
+- [`agents`](crates/runtime/agents/README.md) — agent process transport, backend launch planning, environment setup, the ACP client and the session usage projection
+- `backend_check` — the scan that finds each hardcoded backend choice in the source text
+- `services` — the typed runtime services and the hooks every feature and backend crate fills through its `register`
 - `session-api` — the session listing routes and the shared listing helpers
 - [`store`](crates/runtime/store/README.md) — the single writer for session metadata and chat event logs
 - [`tasks`](crates/runtime/tasks/README.md) — manager turns and task execution: delegation, worker runs, the worktree lifecycle and review
 - [`triggers`](crates/runtime/triggers/README.md) — delayed and watched triggers that admit scheduled task inputs
-- `usage` — the session's usage projection: backend resolver precedence, event-fold tiers and context state
 - `user_text_checks` — the shared checks for user-facing page and reply text
 
 ## Behavior notes

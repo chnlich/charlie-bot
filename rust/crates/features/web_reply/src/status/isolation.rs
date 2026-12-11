@@ -57,7 +57,7 @@ fn stored_descendant(
 mod tests {
   use std::fs;
 
-  use charliebot_registry::registry::OpenWaitingRow;
+  use charliebot_services::hooks::OpenWaitingRow;
   use charliebot_store::metadata::UtcDateTime;
   use serde_json::{Value, json};
 

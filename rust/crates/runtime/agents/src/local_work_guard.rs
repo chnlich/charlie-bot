@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use charliebot_core::config::ServerConfig;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 
 /// The refusal scripts' directory, relative to the runtime checkout.
 const GUARD_DIR: &str = "dev/local-work-guard";

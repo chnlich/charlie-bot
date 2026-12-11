@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use charliebot_core::text_repr::{self, JsonStyle, json_dumps, sha256_hex, str_repr, type_name};
-use charliebot_registry::turn::{SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE};
+use charliebot_services::turn::{SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE};
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use serde_json::{Map, Value, json};
 
@@ -290,7 +290,7 @@ fn equals_count(value: &Value, measured: usize) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use charliebot_registry::turn::DELIVERY_FULL;
+  use charliebot_services::turn::DELIVERY_FULL;
 
   fn source(scope: &str, source_ref: &str, owner: Option<&str>) -> PromptSource {
     PromptSource {

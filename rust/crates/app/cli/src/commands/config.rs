@@ -24,7 +24,7 @@ use charliebot_core::config::{self, BackendOption, CharlieBotConfig, OptionField
 use charliebot_core::home;
 use charliebot_core::linear_config::LINEAR_KEY;
 use charliebot_core::paths;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_tasks::delegate_origin::{
   CONFIG_SECTION as DELEGATE_CONFIG_SECTION, DelegateConfig, ORIGIN_READING_ENTRIES_KEY,
 };
@@ -85,7 +85,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: ConfigCli = cli_args::parse("charliebot config", args);
   let ConfigVerb::Get { key } = cli.verb;
 
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   // The key check takes the schema only: an unknown key is a usage error even when `config.yaml`
   // itself would fail to load.
   if !known_key(&key, &registry) {
@@ -120,7 +120,7 @@ const RUNNER_HOST_KEY: &str = "remote_run.host";
 const RUNNER_BASE_KEY: &str = "remote_run.remote_base";
 
 /// True for a top-level field, a registered section, the default-home fact, or one of the nested keys.
-fn known_key(key: &str, registry: &Registry) -> bool {
+fn known_key(key: &str, registry: &RuntimeHooks) -> bool {
   key == DEFAULT_HOME_KEY
     || key == PUBLIC_URL_KEY
     || key == GUARD_SWITCH_KEY
@@ -132,7 +132,7 @@ fn known_key(key: &str, registry: &Registry) -> bool {
 }
 
 /// One key's stdout text, or the failure that exits.
-fn get(key: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<String, Failure> {
+fn get(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<String, Failure> {
   render(key, value(key, cfg, registry)?)
 }
 
@@ -149,7 +149,7 @@ fn render(key: &str, value: Option<Rendered>) -> Result<String, Failure> {
 }
 
 /// Resolve one key to its value. An unknown key is a usage error; a null value is unset.
-fn value(key: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<Option<Rendered>, Failure> {
+fn value(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<Option<Rendered>, Failure> {
   let rendered = match key {
     config::CHARLIEBOT_HOME_KEY => Rendered::Scalar(paths::display(&cfg.charliebot_home)),
     DEFAULT_HOME_KEY => Rendered::Scalar(paths::display(&home::default_charliebot_home())),
@@ -203,13 +203,13 @@ fn optional_text(value: &Option<String>) -> Rendered {
 
 /// `backends`, with each option rendered from its registered schema: the shared fields, then the type's own
 /// fields in declaration order, each present whether the entry set it or takes the field's default.
-fn backends_json(cfg: &CharlieBotConfig, registry: &Registry) -> Result<Value, String> {
+fn backends_json(cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<Value, String> {
   let options =
     cfg.backends.options.iter().map(|option| option_json(option, registry)).collect::<Result<Vec<_>, _>>()?;
   cfg.backends.dump_json(options).map_err(|error| error.to_string())
 }
 
-fn option_json(option: &BackendOption, registry: &Registry) -> Result<Value, String> {
+fn option_json(option: &BackendOption, registry: &RuntimeHooks) -> Result<Value, String> {
   let schema = registry
     .registered_option_schema(&option.backend_type)
     .ok_or_else(|| format!("backend type {:?} registers no option schema", option.backend_type))?;
@@ -252,6 +252,8 @@ fn option_field_json(raw: &serde_yaml::Value, kind: OptionFieldKind) -> Result<V
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use super::*;
 
   /// A profile home holding the committed synthetic `config.yaml`.
@@ -273,7 +275,7 @@ mod tests {
 
   fn run(key: &str) -> Result<String, Failure> {
     let home = fixture_home();
-    let registry = charliebot_packages::registry().expect("the packages register");
+    let registry = charliebot_wiring::hooks().expect("the packages register");
     let cfg = registry.load_config(home.path()).expect("the synthetic config loads");
     get(key, &cfg, &registry)
   }
@@ -332,10 +334,10 @@ mod tests {
     get(key, &cfg, &registry)
   }
 
-  fn load_yaml(yaml: &str) -> (tempfile::TempDir, Registry, CharlieBotConfig) {
+  fn load_yaml(yaml: &str) -> (tempfile::TempDir, Arc<RuntimeHooks>, CharlieBotConfig) {
     let home = tempfile::tempdir().expect("a temp dir");
     std::fs::write(home.path().join(config::CONFIG_FILENAME), yaml).expect("write the config");
-    let registry = charliebot_packages::registry().expect("the packages register");
+    let registry = charliebot_wiring::hooks().expect("the packages register");
     let cfg = registry.load_config(home.path()).expect("the synthetic config loads");
     (home, registry, cfg)
   }

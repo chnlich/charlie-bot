@@ -11,12 +11,14 @@ use axum::body::{Body, to_bytes};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::channel_harness::{ChannelHome, HomeSpec};
+use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 const TOKEN_PATH: &str = "/open-apis/auth/v3/tenant_access_token/internal";
@@ -73,15 +75,24 @@ impl Deref for Home {
 impl Home {
   /// A home whose config allows one person, with the Feishu app credentials and task dispatch.
   pub fn new() -> Self {
+    Self::build(None)
+  }
+
+  /// The same home, with its Feishu clients calling the stub's Open API at `base_url`.
+  pub fn with_api(stub: &Stub) -> Self {
+    Self::build(Some(stub.base_url.clone()))
+  }
+
+  fn build(api_base: Option<String>) -> Self {
     Self(ChannelHome::new(HomeSpec {
       config: "feishu:\n  allowed_users:\n    ou_0000000000000000000000000000000000000001: tester\n".to_string(),
       credentials: Some("feishu:\n  app_id: cli_synthetic\n  app_secret: s\n".to_string()),
       package: "features.feishu",
-      register: crate::platforms::feishu::register,
+      register: register_for_test,
       backend: TEST_BACKEND,
       route_sessions: false,
-      dispatch: true,
       caller: TaskCaller::Operator,
+      api_base: api_base.map(|base| (crate::platforms::feishu::package::NAME, base)),
     }))
   }
 
@@ -159,4 +170,11 @@ impl IntoResponse for Answer {
     response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(self.content_type));
     response
   }
+}
+
+/// The Feishu package's registration for the channel harness: the production registration, with the harness's owner DM
+/// recorder.
+fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  crate::platforms::feishu::register(registry, handles)?;
+  registry.owner_dm(record_owner_dm)
 }

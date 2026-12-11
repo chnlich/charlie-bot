@@ -27,7 +27,7 @@ const ISC_LINE = /^<!-- @license lucide-static \S+ - ISC -->$/;
 // A call-site key the table lacks may stand only where the icon module's own test calls it on purpose.
 const CALL_EXCEPTIONS = [
   {
-    file: 'rust/crates/runtime/registry/src/icons.rs',
+    file: 'rust/crates/runtime/services/src/icons.rs',
     text: '"not-in-the-table"',
     reason: 'the icon module\'s own test of an unknown key: the error is what it checks',
   },

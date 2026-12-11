@@ -2,7 +2,7 @@
 //! and diffs through `git`. Two memos keep the diff manifest of each resolved range and the branch list of each repo,
 //! so a repeat view runs no diff.
 
-// The helpers answer a failure as the HTTP response it sends, as `charliebot_registry::caller` does, so their
+// The helpers answer a failure as the HTTP response it sends, as `charliebot_services::caller` does, so their
 // `Err` is a `Response`.
 #![allow(clippy::result_large_err)]
 

@@ -13,8 +13,8 @@ use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::model_id;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{
   CLAUDE_ACCOUNT_KWARG, CompactionOutcome, CompactionRun, CompactionRunFn, Env, IdleArmContext, LaunchArgs,
 };
 use charliebot_store::compact::CompactValue;
@@ -311,7 +311,7 @@ pub fn account_for_session(
 
 /// Build the session's resumed Claude command and its selected-account environment.
 pub fn build_idle_process(
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
   account: &ClaudeAccount,
@@ -414,7 +414,7 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
     let compaction = compaction.unwrap_or_else(compaction_runner);
     let inspect_features = Arc::clone(&features);
     let inspect_option = option.clone();
-    let inspect_registry = Arc::clone(&features.registry);
+    let inspect_registry = Arc::clone(&features.hooks);
     let inspect_session_id = session_id.clone();
     let inspect_context_state = Arc::clone(&context_state);
     let inspect_env = base_env.clone();
@@ -635,8 +635,8 @@ mod tests {
   use std::time::Duration;
 
   use charliebot_core::config::CharlieBotConfig;
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::Env;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::Env;
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::run_records::RunKind;
   use serde_json::Value;
@@ -705,7 +705,7 @@ mod tests {
     }
   }
 
-  fn config(root: &std::path::Path, with_login: bool) -> (Arc<Registry>, CharlieBotConfig) {
+  fn config(root: &std::path::Path, with_login: bool) -> (Arc<RuntimeHooks>, CharlieBotConfig) {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let body = if with_login {
@@ -714,8 +714,10 @@ mod tests {
       "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n"
     };
     std::fs::write(home.join("config.yaml"), body).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::drivers::claude_code::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .unwrap();
     let cfg = registry.load_config(&home).unwrap();
     (Arc::new(registry), cfg)
   }

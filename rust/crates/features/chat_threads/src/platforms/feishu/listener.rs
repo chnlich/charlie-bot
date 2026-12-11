@@ -13,8 +13,7 @@ use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::thread_entry::ThreadAdapter;
 use anyhow::{Context, bail};
 use charliebot_compat::ws_client::{self, Message as WsMessage, Receiver, Sender};
-use charliebot_registry::FeatureContext;
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_session_api::Handles;
 use serde_json::Value;
 
 use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
@@ -29,7 +28,7 @@ use crate::platforms::feishu::package::NAME;
 /// The state one connection needs: the shared context, the app's client, the bot's open_id, and the service id the
 /// endpoint URL names, which every ping carries.
 struct Connection {
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: FeishuClient,
   bot_open_id: String,
   service_id: i32,
@@ -37,11 +36,10 @@ struct Connection {
 
 /// The long-connection listener, which runs until the process stops it (`run_listener`). The bot's identity is read
 /// once for the service start. A missing bot capability stops the listener before it opens the long connection.
-pub(crate) async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(&features), api_base_of(&features));
+pub(crate) async fn run_listener(handles: Arc<Handles>) -> anyhow::Result<()> {
+  let bot = Bot::new(Arc::clone(&handles), api_base_of(&handles.features));
   let client = bot.client()?;
-  let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
-  run_listener_loop(features, client, ws_client::Settings::from_env()).await
+  run_listener_loop(handles, client, ws_client::Settings::from_env()).await
 }
 
 /// The bot identity read once per service start. Feishu answers 11205 while the app has no bot capability, which only
@@ -71,7 +69,7 @@ fn bot_capability_off(error: &anyhow::Error) -> bool {
 /// The reconnect loop the service start reaches once the bot identity is known. A connection that opens or drops
 /// retries with backoff from 1 s to 30 s. The identity itself is never read again.
 async fn run_listener_loop(
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: FeishuClient,
   settings: ws_client::Settings,
 ) -> anyhow::Result<()> {
@@ -101,7 +99,7 @@ async fn run_listener_loop(
     tracing::info!(event = "feishu_listener_connected");
     backoff.reset();
     let connection = Connection {
-      features: Arc::clone(&features),
+      handles: Arc::clone(&handles),
       client: client.clone(),
       bot_open_id: bot_open_id.clone(),
       service_id,
@@ -125,7 +123,7 @@ async fn run_connection(
   connection: &Connection,
   ping_interval: Duration,
 ) -> anyhow::Result<()> {
-  listener_intake::backfill_on_connect(&connection.features, connection.client.clone()).await?;
+  listener_intake::backfill_on_connect(&connection.handles, connection.client.clone()).await?;
   let mut ping = tokio::time::interval(ping_interval);
   let mut reassembler = Reassembler::default();
   loop {
@@ -173,20 +171,20 @@ async fn handle_frame(
 /// is not logged: it carries the event's verification token.
 async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result<()> {
   let event: Value = serde_json::from_slice(payload).context("the event payload is not JSON")?;
-  let config = connection.features.config.get()?;
+  let config = connection.handles.features.config.get()?;
   let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
   let inbound = event::classify(&event, &connection.bot_open_id)?;
   if let Inbound::Drop(reason) = inbound {
     if reason == Drop::UnknownSender {
-      listener_intake::log_unknown_sender(&connection.features, &event)?;
+      listener_intake::log_unknown_sender(&connection.handles.features, &event)?;
     }
     tracing::debug!(event = "feishu_listener_event_dropped", reason = ?reason);
     return Ok(());
   }
-  let bot = Bot::new(Arc::clone(&connection.features), api_base_of(&connection.features));
+  let bot = Bot::new(Arc::clone(&connection.handles), api_base_of(&connection.handles.features));
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(bot, connection.client.clone()));
   let session =
-    listener_intake::route_inbound(&adapter, &connection.features, &connection.client, allowed, inbound).await?;
+    listener_intake::route_inbound(&adapter, &connection.handles, &connection.client, allowed, inbound).await?;
   tracing::info!(event = "feishu_listener_message_handled", session = ?session);
   Ok(())
 }
@@ -272,7 +270,7 @@ mod tests {
     let _guard = capture.install();
     tokio::time::timeout(
       Duration::from_secs(2),
-      run_listener_loop(Arc::clone(&home.features), client, ws_client::Settings::from_env()),
+      run_listener_loop(Arc::clone(&home.handles), client, ws_client::Settings::from_env()),
     )
     .await
     .expect("the listener stops instead of retrying")

@@ -6,20 +6,18 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
+use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_store::{ChatEvent, CreateTask, Store, StoreResult, TaskCaller};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
+use charliebot_tasks::dispatch::DispatchExecutor;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -35,15 +33,16 @@ pub(crate) struct HomeSpec {
   pub(crate) credentials: Option<String>,
   /// The platform package's name and its registration body.
   pub(crate) package: &'static str,
-  /// The registration the package runs under `package`: it registers the package's routes, sidebar and services.
-  pub(crate) register: fn(&mut Registry) -> Result<(), RegistryError>,
+  /// The registration the package runs under `package`: it registers the package's routes, sidebar and services, and
+  /// its services reach the home's handles through the late cell.
+  pub(crate) register: fn(&mut RuntimeHooks, &Late<Handles>) -> Result<(), HookError>,
   /// The synthetic backend the home's config defines, and which new sessions run on when `route_sessions` is set.
   pub(crate) backend: &'static str,
   pub(crate) route_sessions: bool,
-  /// Whether the case runs task dispatch and triggers. A case with no followed sessions runs neither.
-  pub(crate) dispatch: bool,
   /// The caller the platform's fixture sessions are created under: the production path that creates them names it.
   pub(crate) caller: TaskCaller,
+  /// The platform's name and the REST base its clients call in this home, when a fake server answers for it.
+  pub(crate) api_base: Option<(&'static str, String)>,
 }
 
 /// The executor every test home dispatches through. It records each launch and starts no agent process.
@@ -70,22 +69,19 @@ impl DispatchExecutor for RecordingExecutor {
   }
 }
 
-/// The owner DMs a home's platform sent, in order.
-struct RecordedOwnerDms(Arc<Mutex<Vec<String>>>);
+/// The file a home's recorded owner DMs append to, one JSON string per line.
+const OWNER_DM_LOG: &str = "owner_dms.jsonl";
 
-/// The owner-DM sender every platform test home registers: it records the text and answers a synthetic timestamp.
+/// The owner-DM sender every platform test home registers: it records the text in the home and answers a synthetic
+/// timestamp.
 pub(crate) fn record_owner_dm<'a>(
   features: &'a FeatureContext,
   text: &'a str,
 ) -> BoxFuture<'a, anyhow::Result<String>> {
   Box::pin(async move {
-    features
-      .startup
-      .require::<RecordedOwnerDms>()?
-      .0
-      .lock()
-      .expect("the owner DM recorder is never poisoned")
-      .push(text.to_string());
+    let path = features.config.get()?.charliebot_home.join(OWNER_DM_LOG);
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(log, "{}", serde_json::to_string(text)?)?;
     Ok("synthetic-owner-dm-ts".to_string())
   })
 }
@@ -94,8 +90,8 @@ pub(crate) fn record_owner_dm<'a>(
 pub struct ChannelHome {
   _dir: TempDir,
   pub(crate) features: Arc<FeatureContext>,
+  pub(crate) handles: Arc<Handles>,
   pub(crate) executor: Arc<RecordingExecutor>,
-  owner_dms: Arc<Mutex<Vec<String>>>,
   backend: &'static str,
   caller: TaskCaller,
 }
@@ -125,59 +121,48 @@ impl ChannelHome {
       fs::write(dir.path().join("credentials.yaml"), credentials).expect("the synthetic credentials write");
     }
 
-    let mut registry = Registry::new();
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
-    registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
-    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
-    registry.register_package(spec.package, spec.register).expect("the platform package registers");
-    let registry = Arc::new(registry);
+    let late_tasks = Late::default();
+    let late_handles = Late::default();
+    let mut hooks = RuntimeHooks::new();
+    hooks
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
+      .expect("the task slots register");
+    hooks
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
+      .expect("the thread archive config registers");
+    hooks.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    hooks
+      .install_package(spec.package, |hooks| (spec.register)(hooks, &late_handles))
+      .expect("the platform package registers");
+    if let Some((platform, base)) = spec.api_base {
+      hooks.set_api_base_override(platform, base).expect("the API base override registers once");
+    }
+    let hooks = Arc::new(hooks);
 
     // The config is reloaded from the home on each read, and every load carries the fixture backend.
-    let mut loaded = registry.load_config(dir.path()).expect("the synthetic config loads");
+    let mut loaded = hooks.load_config(dir.path()).expect("the synthetic config loads");
     fixture_backend(&mut loaded, spec.backend, spec.route_sessions);
     fs::create_dir_all(loaded.sessions_dir()).expect("the synthetic sessions directory exists");
-    let (reload_home, reload_registry) = (dir.path().to_path_buf(), Arc::clone(&registry));
+    let (reload_home, reload_hooks) = (dir.path().to_path_buf(), Arc::clone(&hooks));
     let (backend, route) = (spec.backend, spec.route_sessions);
-    let config = Arc::new(HotReload::new(
-      loaded.config_file(),
-      "channel_test_config_reload_failed",
+    let features = test_home::features_with_reload(
+      dir.path(),
+      loaded,
+      Arc::clone(&hooks),
       Box::new(move || {
-        let mut config = reload_registry.load_config(&reload_home)?;
+        let mut config = reload_hooks.load_config(&reload_home)?;
         fixture_backend(&mut config, backend, route);
         Ok(config)
       }),
-    ));
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
     );
-    let credential_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join("credentials.yaml"),
-      "channel_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let owner_dms = Arc::new(Mutex::new(Vec::new()));
-    let startup = StartupState::default();
-    startup.insert(RecordedOwnerDms(Arc::clone(&owner_dms))).expect("the owner DM recorder inserts once");
-    let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
-    features.registry.bind_feature_context(&features).expect("the registry binds its feature context once");
 
+    let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), hooks, false));
+    late_tasks.set(Arc::clone(&handles.tasks));
+    late_handles.set(Arc::clone(&handles));
     let executor = Arc::new(RecordingExecutor::default());
-    if spec.dispatch {
-      features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("task completion inserts once");
-      let completion = features.startup.require::<TaskCompletion>().expect("task completion is present");
-      let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-      let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
-      let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run);
-      let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
-      dispatcher.set_executor(Some(dyn_executor));
-      features.startup.insert(dispatcher).expect("the task dispatcher inserts once");
-      features
-        .startup
-        .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
-        .expect("trigger manager inserts once");
-    }
-    Self { _dir: dir, features, executor, owner_dms, backend: spec.backend, caller: spec.caller }
+    let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
+    handles.tasks.dispatch.set_executor(Some(dyn_executor));
+    Self { _dir: dir, features, handles, executor, backend: spec.backend, caller: spec.caller }
   }
 
   pub(crate) fn launches(&self) -> Vec<(String, Vec<Value>)> {
@@ -185,7 +170,9 @@ impl ChannelHome {
   }
 
   pub(crate) fn owner_dms(&self) -> Vec<String> {
-    self.owner_dms.lock().expect("the owner DM recorder is never poisoned").clone()
+    let path = self._dir.path().join(OWNER_DM_LOG);
+    let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
+    text.lines().map(|line| serde_json::from_str(line).expect("a recorded owner DM is a JSON string")).collect()
   }
 
   /// A manager session created in the home, carrying `slots`.
@@ -322,7 +309,7 @@ impl ChannelHome {
 
   /// The pending thread-follow wakes of `session_id` for `platform`.
   pub(crate) async fn pending_follow_wakes(&self, platform: &ThreadPlatform, session_id: &str) -> usize {
-    let manager = self.features.startup.require::<Arc<TriggerManager>>().expect("the trigger manager is registered");
+    let manager = &self.handles.triggers;
     manager
       .list_triggers(session_id)
       .await

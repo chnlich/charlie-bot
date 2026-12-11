@@ -6,12 +6,12 @@
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{paths, text_repr};
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
 /// `check_backend_ids`: `Err` lists every `backends.options` entry whose id its type's usage source cannot attribute.
 /// One error carries every violation, and each line names the config file, the options index, the id, the type and the
 /// allowed prefixes.
-pub fn check_backend_ids(registry: &Registry, cfg: &CharlieBotConfig) -> Result<(), String> {
+pub fn check_backend_ids(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
   let config_file = paths::display(&cfg.config_file());
   let mut problems = Vec::new();
   let options = cfg.backends.options.iter().enumerate();

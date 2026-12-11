@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use charliebot_cli_common::draft::REGISTER_PATH;
@@ -18,12 +18,14 @@ use charliebot_compat::routing::post_only;
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
 use charliebot_core::text_repr::sha256_hex;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -36,12 +38,31 @@ pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
 pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, SEND_PATH];
 
-/// The draft routes with the feature context as their state.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
+/// The state of the draft routes: the feature context, and the dispatcher that wakes a session after a send.
+#[derive(Clone)]
+pub struct DraftsRouteState {
+  features: Arc<FeatureContext>,
+  dispatch: Arc<Dispatcher>,
+}
+
+impl FromRef<DraftsRouteState> for Arc<FeatureContext> {
+  fn from_ref(state: &DraftsRouteState) -> Self {
+    Arc::clone(&state.features)
+  }
+}
+
+impl FromRef<DraftsRouteState> for Arc<Dispatcher> {
+  fn from_ref(state: &DraftsRouteState) -> Self {
+    Arc::clone(&state.dispatch)
+  }
+}
+
+/// The draft routes over the feature context and the dispatcher.
+pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Router {
   Router::new()
     .route(REGISTER_PATH, post_only(register))
     .route(SEND_PATH, post_only(send))
-    .with_state(Arc::clone(features))
+    .with_state(DraftsRouteState { features: Arc::clone(features), dispatch: Arc::clone(dispatch) })
 }
 
 /// The body of the register route. `target` is the platform's target object, and `replaces` names the draft the new one
@@ -124,6 +145,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
 
 async fn send(
   State(features): State<Arc<FeatureContext>>,
+  State(dispatch): State<Arc<Dispatcher>>,
   Path((session_id, draft_id)): Path<(String, String)>,
   request: Request<Body>,
 ) -> Response {
@@ -175,7 +197,7 @@ async fn send(
     Err(response) => return *response,
   };
   match platform.send(&draft.target, &draft.body).await {
-    Ok(sent) => match record_sent(&features, &session_id, &draft, &sent).await {
+    Ok(sent) => match record_sent(&features, &dispatch, &session_id, &draft, &sent).await {
       Ok(()) => responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url})),
       Err(response) => *response,
     },
@@ -195,6 +217,7 @@ async fn send(
 /// send is already a fact.
 async fn record_sent(
   features: &FeatureContext,
+  dispatch: &Dispatcher,
   session_id: &str,
   draft: &log::RegisteredDraft,
   sent: &DraftSent,
@@ -214,13 +237,8 @@ async fn record_sent(
     .persist_and_broadcast(session_id, event)
     .await
     .map_err(|error| Box::new(internal(error.to_string())))?;
-  match charliebot_tasks::dispatch::dispatcher(features) {
-    Ok(dispatch) => {
-      if let Err(error) = dispatch.dispatch_pending(session_id).await {
-        tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
-      }
-    }
-    Err(error) => tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_unavailable"),
+  if let Err(error) = dispatch.dispatch_pending(session_id).await {
+    tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
   }
   Ok(())
 }
@@ -243,7 +261,7 @@ async fn record_failed(
 }
 
 fn platform(features: &FeatureContext, name: &str) -> Result<Arc<dyn DraftPlatform>, Box<Response>> {
-  let Some(factory) = features.registry.draft_platform_factory(name) else {
+  let Some(factory) = features.hooks.draft_platform_factory(name) else {
     return Err(Box::new(responses::http_exception_with_detail(
       StatusCode::UNPROCESSABLE_ENTITY,
       &format!("no draft platform is registered as {name}"),
@@ -268,15 +286,16 @@ mod tests {
   use axum::body::{Body, to_bytes};
   use axum::http::{Request as HttpRequest, StatusCode, header};
   use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_registry::route_claims::RouteClaims;
+  use charliebot_services::route_claims::RouteClaims;
   use charliebot_store::run_records::{RunKind, RunRecord};
   use tower::ServiceExt;
 
   use super::*;
   use crate::test_support::{self, ACCESS_KEY, Reply, SyntheticPlatform};
+  use charliebot_tasks::task_runtime::TaskRuntime;
 
-  fn service(features: &Arc<FeatureContext>) -> axum::Router {
-    routes(features)
+  fn service(tasks: &TaskRuntime) -> axum::Router {
+    routes(&tasks.features, &tasks.dispatch)
   }
 
   fn register_request(session_id: &str, target: Value, body: &str, replaces: Option<&str>) -> HttpRequest<Body> {
@@ -327,14 +346,13 @@ mod tests {
 
   #[tokio::test]
   async fn registration_stores_the_draft_and_returns_its_card_link() {
-    let (_home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-register").await;
     let body = "first line\nsecond line\n";
 
-    let (status, value) = answer(
-      service(&features).oneshot(register_request(&session, json!({"channel": "C1"}), body, None)).await.unwrap(),
-    )
-    .await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(register_request(&session, json!({"channel": "C1"}), body, None)).await.unwrap())
+        .await;
 
     assert_eq!(status, StatusCode::OK);
     let draft_id = value["draft_id"].as_str().unwrap();
@@ -353,13 +371,12 @@ mod tests {
 
   #[tokio::test]
   async fn an_invalid_target_registers_nothing() {
-    let (_home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-bad-target").await;
 
-    let (status, value) = answer(
-      service(&features).oneshot(register_request(&session, json!({"channel": ""}), "body", None)).await.unwrap(),
-    )
-    .await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(register_request(&session, json!({"channel": ""}), "body", None)).await.unwrap())
+        .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(value["detail"], "target.channel must be a non-empty string");
@@ -368,11 +385,11 @@ mod tests {
 
   #[tokio::test]
   async fn an_empty_body_registers_nothing() {
-    let (_home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-empty-body").await;
 
     let (status, value) = answer(
-      service(&features).oneshot(register_request(&session, json!({"channel": "C1"}), "  \n", None)).await.unwrap(),
+      service(&tasks).oneshot(register_request(&session, json!({"channel": "C1"}), "  \n", None)).await.unwrap(),
     )
     .await;
 
@@ -403,12 +420,12 @@ mod tests {
 
   #[tokio::test]
   async fn a_draft_with_a_bare_taste_id_is_refused_with_422_naming_it() {
-    let (home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let (home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
     let session = test_support::create_session(&features, "draft-bare-taste-id").await;
 
     let (status, value) = answer(
-      service(&features)
+      service(&tasks)
         .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634 保留原文\n", None))
         .await
         .unwrap(),
@@ -422,12 +439,12 @@ mod tests {
 
   #[tokio::test]
   async fn a_draft_with_a_glossed_taste_id_registers() {
-    let (home, features) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let (home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
     let session = test_support::create_session(&features, "draft-glossed-taste-id").await;
 
     let (status, _value) = answer(
-      service(&features)
+      service(&tasks)
         .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634（10-05：保留你的原文）\n", None))
         .await
         .unwrap(),
@@ -437,9 +454,9 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
   }
 
-  async fn registered_draft(features: &Arc<FeatureContext>, session: &str, body: &str) -> String {
+  async fn registered_draft(tasks: &TaskRuntime, session: &str, body: &str) -> String {
     let (status, value) =
-      answer(service(features).oneshot(register_request(session, json!({"channel": "C1"}), body, None)).await.unwrap())
+      answer(service(tasks).oneshot(register_request(session, json!({"channel": "C1"}), body, None)).await.unwrap())
         .await;
     assert_eq!(status, StatusCode::OK);
     value["draft_id"].as_str().unwrap().to_string()
@@ -448,13 +465,12 @@ mod tests {
   #[tokio::test]
   async fn the_operator_send_posts_the_registered_body_and_records_the_platform_result() {
     let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-send").await;
     let body = "line one\nline two\n";
-    let draft_id = registered_draft(&features, &session, body).await;
+    let draft_id = registered_draft(&tasks, &session, body).await;
 
-    let (status, value) =
-      answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(value, json!({"sender": "U0SYNTHETIC", "url": "https://chat.example/archives/C1/p1"}));
@@ -474,12 +490,12 @@ mod tests {
   #[tokio::test]
   async fn the_sent_event_wakes_the_registered_session() {
     let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
-    let (_home, features) = test_support::home(platform);
+    let (_home, features, tasks) = test_support::home(platform);
     let session = test_support::create_session(&features, "draft-wake").await;
-    let recorder = test_support::install_wake_recorder(&features);
-    let draft_id = registered_draft(&features, &session, "the body").await;
+    let recorder = test_support::install_wake_recorder(&tasks);
+    let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, _) = answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
     let launches = recorder.launches();
@@ -528,15 +544,15 @@ mod tests {
   #[tokio::test]
   async fn an_agent_run_credential_gets_403_and_the_platform_receives_nothing() {
     let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-agent-caller").await;
-    let draft_id = registered_draft(&features, &session, "the body").await;
+    let draft_id = registered_draft(&tasks, &session, "the body").await;
     launch_run(&features, &session, "run-agent").await;
     let claims = RunTokenClaims { session_id: session.clone(), run_id: "run-agent".into(), agent: "worker".into() };
     let token = run_token::sign_run_token(&claims, ACCESS_KEY).unwrap();
 
     let (status, value) = answer(
-      service(&features).oneshot(send_request(&session, &draft_id, Some(&format!("Bearer {token}")))).await.unwrap(),
+      service(&tasks).oneshot(send_request(&session, &draft_id, Some(&format!("Bearer {token}")))).await.unwrap(),
     )
     .await;
 
@@ -549,26 +565,25 @@ mod tests {
   #[tokio::test]
   async fn a_sent_draft_and_a_replaced_draft_each_get_409() {
     let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-conflicts").await;
-    let sent_id = registered_draft(&features, &session, "the body").await;
-    let (status, _) = answer(service(&features).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
+    let sent_id = registered_draft(&tasks, &session, "the body").await;
+    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, value) =
-      answer(service(&features).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
+    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(value["detail"], format!("draft {sent_id} was already sent"));
     assert_eq!(platform.calls().len(), 1);
 
-    let replaced_id = registered_draft(&features, &session, "the replacement").await;
+    let replaced_id = registered_draft(&tasks, &session, "the replacement").await;
     let request = register_request(&session, json!({"channel": "C1"}), "a newer replacement", Some(&replaced_id));
-    let (status, _) = answer(service(&features).oneshot(request).await.unwrap()).await;
+    let (status, _) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(events(&features, &session).iter().any(|event| event["replaces"] == replaced_id));
 
     let (status, value) =
-      answer(service(&features).oneshot(send_request(&session, &replaced_id, None)).await.unwrap()).await;
+      answer(service(&tasks).oneshot(send_request(&session, &replaced_id, None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(value["detail"], format!("draft {replaced_id} was replaced by a later draft"));
     assert_eq!(platform.calls().len(), 1);
@@ -577,24 +592,24 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn two_concurrent_sends_make_one_platform_request_and_one_409() {
     let platform = SyntheticPlatform::scripted(vec![Reply::delayed(150)]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-concurrent").await;
-    let draft_id = registered_draft(&features, &session, "the body").await;
+    let draft_id = registered_draft(&tasks, &session, "the body").await;
 
     let first = {
-      let features = Arc::clone(&features);
+      let tasks = Arc::clone(&tasks);
       let session = session.clone();
       let draft_id = draft_id.clone();
       tokio::spawn(async move {
-        answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
       })
     };
     let second = {
-      let features = Arc::clone(&features);
+      let tasks = Arc::clone(&tasks);
       let session = session.clone();
       let draft_id = draft_id.clone();
       tokio::spawn(async move {
-        answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
       })
     };
     let statuses: Vec<StatusCode> = vec![first.await.unwrap().0, second.await.unwrap().0];
@@ -607,12 +622,11 @@ mod tests {
   #[tokio::test]
   async fn a_platform_error_records_rejected_and_is_not_retried() {
     let platform = SyntheticPlatform::scripted(vec![Reply::rejected("missing_scope")]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-rejected").await;
-    let draft_id = registered_draft(&features, &session, "the body").await;
+    let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, value) =
-      answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(value, json!({"detail": "missing_scope", "outcome": "rejected"}));
@@ -630,12 +644,11 @@ mod tests {
   #[tokio::test]
   async fn a_timeout_records_unknown_and_is_not_retried() {
     let platform = SyntheticPlatform::scripted(vec![Reply::unknown("request timed out")]);
-    let (_home, features) = test_support::home(Arc::clone(&platform));
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-unknown").await;
-    let draft_id = registered_draft(&features, &session, "the body").await;
+    let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, value) =
-      answer(service(&features).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(value["outcome"], "unknown");
@@ -650,13 +663,13 @@ mod tests {
   #[tokio::test]
   async fn an_unknown_draft_and_an_unknown_session_are_404() {
     let platform = SyntheticPlatform::scripted(Vec::new());
-    let (_home, features) = test_support::home(platform);
+    let (_home, features, tasks) = test_support::home(platform);
     let session = test_support::create_session(&features, "draft-404").await;
 
-    let (status, _) = answer(service(&features).oneshot(send_request(&session, "no-such", None)).await.unwrap()).await;
+    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, "no-such", None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = answer(service(&features).oneshot(send_request("no-such", "no-such", None)).await.unwrap()).await;
+    let (status, _) = answer(service(&tasks).oneshot(send_request("no-such", "no-such", None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
   }
 }

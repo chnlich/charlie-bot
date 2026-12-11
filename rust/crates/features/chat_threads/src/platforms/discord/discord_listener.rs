@@ -16,9 +16,9 @@ use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Recei
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 use charliebot_core::str_methods;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -64,32 +64,33 @@ pub fn client_of(features: &FeatureContext, base_url: &str) -> anyhow::Result<Di
 }
 
 /// The adapter the listener's intake hands the shared core, reading through `client`.
-pub(crate) fn listener_adapter(features: &Arc<FeatureContext>, client: DiscordClient) -> Arc<dyn ThreadAdapter> {
-  Arc::new(DiscordThreadAdapter::with_client(Bot::new(Arc::clone(features), api_base_of(features)), client))
+pub(crate) fn listener_adapter(handles: &Arc<Handles>, client: DiscordClient) -> Arc<dyn ThreadAdapter> {
+  let _features = &handles.features;
+  Arc::new(DiscordThreadAdapter::with_client(Bot::new(Arc::clone(handles), api_base_of(&handles.features)), client))
 }
 
 /// The bot's handle on Discord: the feature context that reads the config and the credentials on each call, and the
 /// REST base URL (`BASE_URL` in production).
 #[derive(Clone)]
 pub struct Bot {
-  pub(crate) features: Arc<FeatureContext>,
+  pub(crate) handles: Arc<Handles>,
   base_url: String,
 }
 
 impl Bot {
-  pub fn new(features: Arc<FeatureContext>, base_url: impl Into<String>) -> Self {
-    Self { features, base_url: base_url.into() }
+  pub fn new(handles: Arc<Handles>, base_url: impl Into<String>) -> Self {
+    Self { handles, base_url: base_url.into() }
   }
 
   /// The client every outbound call posts through, built on `credentials.discord.bot_token`. A missing
   /// token fails the call.
   pub fn client(&self) -> anyhow::Result<DiscordClient> {
-    client_of(&self.features, &self.base_url)
+    client_of(&self.handles.features, &self.base_url)
   }
 
   /// The loaded config, read for one call.
   pub(crate) fn config(&self) -> anyhow::Result<Arc<CharlieBotConfig>> {
-    Ok(self.features.config.get()?)
+    Ok(self.handles.features.config.get()?)
   }
 
   /// The adapter the wrappers hand the shared core.
@@ -113,7 +114,7 @@ impl Bot {
   ) -> Result<Value, thread_entry::ThreadReplyError> {
     thread_entry::post_reply_to_thread(
       &self.adapter(),
-      &self.features,
+      &self.handles,
       session_id,
       text,
       thread,
@@ -175,12 +176,12 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let thread = str_field(address, THREAD_ID)?;
-      own_post::record_post(&self.bot.features, &DISCORD, &nonce_of(post_key), session_id).await?;
+      own_post::record_post(&self.bot.handles.features, &DISCORD, &nonce_of(post_key), session_id).await?;
       let client = self.client().await?;
       ensure_thread(client, address).await?;
       let created = client.create_message_with_post_key(thread, text, post_key).await?;
       let posted = created["id"].as_str().context("the created Discord message names no id")?;
-      own_post::record_post(&self.bot.features, &DISCORD, posted, session_id).await?;
+      own_post::record_post(&self.bot.handles.features, &DISCORD, posted, session_id).await?;
       Ok(())
     })
   }
@@ -189,11 +190,11 @@ impl ThreadAdapter for DiscordThreadAdapter {
   /// message by its id. A message neither record names is someone else's post.
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
     if let Some(nonce) = message.metadata.as_ref().and_then(|metadata| metadata["nonce"].as_str())
-      && let Some(session) = own_post::posted_session(&self.bot.features, &DISCORD, nonce)?
+      && let Some(session) = own_post::posted_session(&self.bot.handles.features, &DISCORD, nonce)?
     {
       return Ok(Some(session));
     }
-    own_post::posted_session(&self.bot.features, &DISCORD, &message.id)
+    own_post::posted_session(&self.bot.handles.features, &DISCORD, &message.id)
   }
 
   /// Whether `message` is the bot's own, by its author. A person's message never is, so only a bot-authored message
@@ -337,10 +338,11 @@ fn str_field<'a>(object: &'a Value, name: &str) -> anyhow::Result<&'a str> {
 /// listens to lands there, from anyone (`listener_intake`). Otherwise an `@` from an allowed person is a summon.
 pub async fn handle_message_create(
   message: &Value,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<DiscordClient>,
   bot_user_id: &str,
 ) -> anyhow::Result<Option<String>> {
+  let features = &handles.features;
   let config = features.config.get()?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
   let channel_id = required_text(message, CHANNEL_ID)?;
@@ -363,9 +365,9 @@ pub async fn handle_message_create(
     return Ok(None);
   };
 
-  let adapter = listener_adapter(features, client.as_ref().clone());
+  let adapter = listener_adapter(handles, client.as_ref().clone());
   if let Some(session) =
-    listener_intake::accept_gateway_message(&adapter, features, &client, message, guild_id, mentioned).await?
+    listener_intake::accept_gateway_message(&adapter, handles, &client, message, guild_id, mentioned).await?
   {
     return Ok(Some(session));
   }
@@ -412,7 +414,7 @@ pub async fn handle_message_create(
   Ok(Some(
     thread_entry::accept_summon(
       &adapter,
-      features,
+      handles,
       Summon {
         session_id: &session_id,
         label: &format!("Discord #{parent_name}"),
@@ -463,9 +465,10 @@ fn required_text<'a>(message: &'a Value, field: &str) -> anyhow::Result<&'a str>
 }
 
 /// The queued Discord summons reported lost across a restart (`backfill_lost_summons`).
-pub async fn backfill_lost_summons(features: &Arc<FeatureContext>) -> anyhow::Result<usize> {
-  let bot = Bot::new(Arc::clone(features), api_base_of(features));
-  Ok(thread_entry::backfill_lost_summons(&bot.adapter(), features).await?)
+pub async fn backfill_lost_summons(handles: &Arc<Handles>) -> anyhow::Result<usize> {
+  let _features = &handles.features;
+  let bot = Bot::new(Arc::clone(handles), api_base_of(&handles.features));
+  Ok(thread_entry::backfill_lost_summons(&bot.adapter(), handles).await?)
 }
 
 /// The gateway intent and per-guild permissions checked once for a service start.
@@ -487,31 +490,33 @@ async fn preflight(client: &DiscordClient) -> anyhow::Result<bool> {
 }
 
 /// The Discord gateway listener's run, until a stop close code arrives (`run_listener`).
-pub(crate) async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(&features), api_base_of(&features));
+pub(crate) async fn run_listener(handles: Arc<Handles>) -> anyhow::Result<()> {
+  let features = Arc::clone(&handles.features);
+  let bot = Bot::new(Arc::clone(&handles), api_base_of(&handles.features));
   let client = Arc::new(bot.client()?);
-  let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
   let credentials = features.credentials.get()?;
   let token = crate::platforms::discord::config::require_bot_token(&credentials)?;
-  run_listener_loop(features, client, token, ws_client::Settings::from_env()).await
+  run_listener_loop(handles, client, token, ws_client::Settings::from_env()).await
 }
 
 async fn run_listener_loop(
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: Arc<DiscordClient>,
   token: String,
   settings: ws_client::Settings,
 ) -> anyhow::Result<()> {
-  run_listener_loop_with_initial_backoff(features, client, token, settings, INITIAL_BACKOFF).await
+  let _features = Arc::clone(&handles.features);
+  run_listener_loop_with_initial_backoff(handles, client, token, settings, INITIAL_BACKOFF).await
 }
 
 async fn run_listener_loop_with_initial_backoff(
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: Arc<DiscordClient>,
   token: String,
   settings: ws_client::Settings,
   initial_backoff: Duration,
 ) -> anyhow::Result<()> {
+  let _features = Arc::clone(&handles.features);
   if !preflight(&client).await? {
     return Ok(());
   }
@@ -536,7 +541,7 @@ async fn run_listener_loop_with_initial_backoff(
       }
     };
 
-    let result = run_connection(&sender, receiver, &token, &features, Arc::clone(&client)).await;
+    let result = run_connection(&sender, receiver, &token, &handles, Arc::clone(&client)).await;
     let close = sender.close().await;
     let result = match (result, close) {
       (Err(error), Err(close_error)) if !is_closed(&close_error) => {
@@ -605,9 +610,10 @@ async fn run_connection(
   sender: &Sender,
   mut receiver: Receiver,
   token: &str,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<DiscordClient>,
 ) -> anyhow::Result<ConnectionExit> {
+  let _features = &handles.features;
   let hello = match receive_json(&mut receiver, false).await? {
     Ok(hello) => hello,
     Err(exit) => return Ok(exit),
@@ -677,12 +683,12 @@ async fn run_connection(
               .context("Discord READY has no bot user id")?
               .to_string();
             tracing::info!(event = "discord_listener_connected");
-            let adapter = listener_adapter(features, client.as_ref().clone());
-            listener_intake::backfill_on_connect(&adapter, features, &client).await?;
+            let adapter = listener_adapter(handles, client.as_ref().clone());
+            listener_intake::backfill_on_connect(&adapter, handles, &client).await?;
           }
           Some(0) if payload.get("t").and_then(Value::as_str) == Some("MESSAGE_CREATE") => {
             let message = payload.get("d").context("Discord MESSAGE_CREATE has no data")?;
-            let result = handle_message_create(message, features, Arc::clone(&client), &bot_user_id).await;
+            let result = handle_message_create(message, handles, Arc::clone(&client), &bot_user_id).await;
             match result {
               Ok(session) => tracing::info!(
                 event = "discord_listener_message_handled",

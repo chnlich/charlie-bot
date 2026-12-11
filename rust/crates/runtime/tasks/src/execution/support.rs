@@ -9,7 +9,7 @@ use anyhow::Context;
 use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, ThreadMetadata, ThreadStatus, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord, visit_events_from_end};

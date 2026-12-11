@@ -5,14 +5,14 @@ use std::sync::Arc;
 use charliebot_core::config::{BackendOption, CallTarget, CharlieBotConfig};
 use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::account_usage::{
+use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
 };
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, CLAUDE_ACCOUNT_FIELD, Env, LaunchArgs,
   ResumeStyle,
 };
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -188,7 +188,7 @@ impl AccountProvider for SingleLoginFallback {
   }
 }
 
-fn register_fake(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_fake(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   for type_name in [SUB_TYPE, PAYG_TYPE, SINGLE_TYPE] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
@@ -215,7 +215,7 @@ fn register_fake(registry: &mut Registry) -> Result<(), RegistryError> {
 struct Fixture {
   home: TempDir,
   cfg: CharlieBotConfig,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
   positions: Arc<RotationPositions>,
@@ -226,8 +226,8 @@ impl Fixture {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config_body).unwrap();
     std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n").unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("test.slot_selector", register_fake).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.slot_selector", register_fake).unwrap();
     let cfg = registry.load_config(home.path()).unwrap();
     let ledger = Arc::new(QuotaLedger::open(home.path()));
     Self {

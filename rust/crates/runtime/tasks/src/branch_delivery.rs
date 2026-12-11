@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use charliebot_core::git::remote_ref;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::RunRecord;
@@ -37,7 +37,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deliver the task of `task_session_id`: land it on its base, or, when its spec declares `branch`, publish its
 /// reviewed branch and record the approval. The base branch is never written on the second path.
 pub async fn deliver(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   task_session_id: &str,
   options: &LandOptions,

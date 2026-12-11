@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 
 use crate::platforms::feishu::client::{FeishuClient, Page};
 use crate::platforms::feishu::config::FeishuConfig;

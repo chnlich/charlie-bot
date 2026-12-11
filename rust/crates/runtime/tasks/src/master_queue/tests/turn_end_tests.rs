@@ -10,7 +10,7 @@ use super::*;
 async fn a_turn_end_reaches_each_contribution_before_its_master_done() {
   let home = tempfile::tempdir().unwrap();
   let features = context_features(home.path());
-  let queue = Arc::new(MasterQueue::new(test_pool()));
+  let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
   let on_finish = busy_at_finish(&features, "settled-session", Arc::new(Mutex::new(Vec::new())));
 
   queue.run_message(refused_turn(&queue, &features, "settled-session", on_finish)).await.unwrap();

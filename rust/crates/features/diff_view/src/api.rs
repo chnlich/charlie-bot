@@ -16,7 +16,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::paths;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -65,14 +65,14 @@ pub(crate) struct BranchKey {
 /// the two memos.
 pub(crate) struct GitState {
   config: Arc<HotReload<CharlieBotConfig>>,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   pub(crate) diff_cap: usize,
   pub(crate) manifests: LockedMemo<ManifestKey, Arc<Manifest>>,
   pub(crate) branches: LockedMemo<BranchKey, Arc<Vec<String>>>,
 }
 
 impl GitState {
-  pub(crate) fn new(config: Arc<HotReload<CharlieBotConfig>>, registry: Arc<Registry>) -> Self {
+  pub(crate) fn new(config: Arc<HotReload<CharlieBotConfig>>, registry: Arc<RuntimeHooks>) -> Self {
     Self {
       config,
       registry,
@@ -93,7 +93,7 @@ struct Range {
 
 /// The `/api/git` routes, with the feature context's config and registry as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  router(Arc::new(GitState::new(Arc::clone(&features.config), Arc::clone(&features.registry))))
+  router(Arc::new(GitState::new(Arc::clone(&features.config), Arc::clone(&features.hooks))))
 }
 
 pub(crate) fn router(state: Arc<GitState>) -> Router {
@@ -356,7 +356,7 @@ async fn revision_line_count(repo: &Path, revision: &str, path: &str) -> Result<
 
 /// The repository `repo` names, resolved, when it holds `.git` and lies under a
 /// workspace directory or a registered diff root.
-fn resolve_repo(repo: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<PathBuf, Response> {
+fn resolve_repo(repo: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<PathBuf, Response> {
   let repo_path = paths::realpath(&PathBuf::from(paths::expanduser(repo)));
   if !repo_path.join(GIT_DIR_NAME).exists() {
     return Err(responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("Not a git repo: {repo}")));

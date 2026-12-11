@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, ThreadSlot, validate_thread_slot};
-use charliebot_registry::registry::OwnerDmFn;
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::Late;
+use charliebot_services::hooks::OwnerDmFn;
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
+use charliebot_session_api::Handles;
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 use futures_util::future::BoxFuture;
 
@@ -24,16 +26,21 @@ const THREAD_SLOT: ThreadSlot = ThreadSlot {
 };
 
 /// `register`: the service, the routes and the package's other registrations, in server order.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_owner_dm(registry, post_owner_dm)
+pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  register_with_owner_dm(registry, handles, post_owner_dm)
 }
 
-pub(crate) fn register_with_owner_dm(registry: &mut Registry, owner_dm: OwnerDmFn) -> Result<(), RegistryError> {
-  registry.service(Arc::new(ChannelService::<SlackDriver>::default()))?;
-  registry.router(api::routes, api::matches)?;
+pub(crate) fn register_with_owner_dm(
+  registry: &mut RuntimeHooks,
+  handles: &Late<Handles>,
+  owner_dm: OwnerDmFn,
+) -> Result<(), HookError> {
+  registry.service(Arc::new(ChannelService::<SlackDriver>::new(handles.clone())))?;
+  let api_handles = handles.clone();
+  registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
   registry.draft_platform("slack", draft::platform_factory())?;
   registry.config_section(config::section())?;
-  registry.pre_recovery_step("slack_colleague_gate", colleague::gate_step)?;
+  registry.set_wake_gate(Arc::new(colleague::SlackWakeGate))?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: "slack",
@@ -47,8 +54,8 @@ pub(crate) fn register_with_owner_dm(registry: &mut Registry, owner_dm: OwnerDmF
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("slack", THREAD_SLOT.origin_field)?;
-  registry.listener_platform("slack", Arc::new(ChannelListenerHook::<SlackDriver>::default()));
-  registry.turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::default()))?;
+  registry.listener_platform("slack", Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())));
+  registry.turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)
 }

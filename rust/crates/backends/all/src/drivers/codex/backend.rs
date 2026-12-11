@@ -17,7 +17,7 @@ use charliebot_core::paths::HOME_ENV;
 use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::value_str;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind,
 };
 use futures_util::future::BoxFuture;

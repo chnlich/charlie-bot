@@ -2,8 +2,8 @@
 
 use axum::response::Response;
 use charliebot_compat::responses::Failure;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
 use http::request::Parts;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -28,8 +28,7 @@ pub fn render(
   let debug = debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
   let mut context =
     context(state, now, &logins, &debug).map_err(|error| Failure::new("Exception", error.to_string()))?;
-  let templating =
-    features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
   let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
   if let Some(object) = context.as_object_mut() {

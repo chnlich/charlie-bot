@@ -14,8 +14,8 @@ use charliebot_core::event_types::{
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 use charliebot_core::text_repr::is_truthy;
-use charliebot_registry::Registry;
-use charliebot_registry::usage::{
+use charliebot_services::RuntimeHooks;
+use charliebot_services::usage::{
   CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource,
   UsageSourceImpl, cache_write_1h_of, file_signature,
 };
@@ -84,7 +84,7 @@ pub fn capture_usage(
   host: &str,
   sessions_dir: &Path,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<(String, usize)>> {
   let sources = registry.usage_sources().collect::<Vec<_>>();
   if sources.is_empty() {
@@ -115,7 +115,7 @@ pub fn capture_usage(
 pub fn capture_local(
   ledger: &mut UsageLedger,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<(String, usize)>> {
   capture_usage(ledger, &host_name()?, &config.sessions_dir(), config, registry)
 }
@@ -124,7 +124,7 @@ pub fn capture_local(
 /// before any deletion, so a failure here stops the sweep.
 pub(crate) fn capture_into_default_ledger(
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<(String, usize)>> {
   let mut ledger = UsageLedger::open(default_ledger_path(&config.charliebot_home))?;
   let written = capture_local(&mut ledger, config, registry)?;
@@ -144,7 +144,7 @@ pub fn capture_charliebot(
   host: &str,
   sessions_dir: &Path,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   captured: &BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
   let mut live = LiveSessions::default();
@@ -169,7 +169,7 @@ pub fn capture_runs(
   host: &str,
   sessions_dir: &Path,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   captured: &BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
   let mut live = LiveSessions::default();
@@ -206,7 +206,7 @@ pub fn capture_runs(
 fn run_file_records(
   path: &Path,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   live: &mut LiveSessions,
   conversations: &mut ConversationRuns,
 ) -> anyhow::Result<Vec<StoredRecord>> {
@@ -229,7 +229,7 @@ pub fn rebuild_run_records(
   ledger: &mut UsageLedger,
   host: &str,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<usize> {
   let origins = ledger.native_run_origins(host)?;
   let mut live = LiveSessions::default();
@@ -389,7 +389,7 @@ fn path_parts(path: &Path) -> anyhow::Result<Vec<String>> {
 fn thread_records(
   path: &Path,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   live: &mut LiveSessions,
 ) -> anyhow::Result<Vec<StoredRecord>> {
   let Some(metadata) = thread_metadata(path)? else {
@@ -460,7 +460,11 @@ fn thread_metadata(path: &Path) -> anyhow::Result<Option<Map<String, Value>>> {
   }
 }
 
-fn master_records(path: &Path, config: &CharlieBotConfig, registry: &Registry) -> anyhow::Result<Vec<StoredRecord>> {
+fn master_records(
+  path: &Path,
+  config: &CharlieBotConfig,
+  registry: &RuntimeHooks,
+) -> anyhow::Result<Vec<StoredRecord>> {
   let lines = ndjson::parse_marker_lines(path, &MASTER_MARKERS)?;
   let mut model = None;
   let mut last_result = None;
@@ -535,7 +539,7 @@ fn run_record(
   objects: &[Value],
   metadata: &Map<String, Value>,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   backend: &str,
   path: &Path,
   state: (&mut LiveSessions, &mut ConversationRuns),
@@ -657,7 +661,7 @@ impl<'a> ConversationRuns<'a> {
     metadata: &Map<String, Value>,
     source: &UsageSource,
     config: &CharlieBotConfig,
-    registry: &Registry,
+    registry: &RuntimeHooks,
   ) -> anyhow::Result<Option<(PathBuf, Vec<Value>)>> {
     if self.entries.is_none() {
       let mut entries = ConversationIndex::new();
@@ -771,7 +775,7 @@ fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::
 pub(crate) fn backend_source<'a>(
   backend: &str,
   config: &CharlieBotConfig,
-  registry: &'a Registry,
+  registry: &'a RuntimeHooks,
 ) -> anyhow::Result<Option<&'a UsageSource>> {
   if let Some(option) = config.get_backend_option(backend) {
     return registry.usage_source_for(&option.backend_type);
@@ -782,7 +786,7 @@ pub(crate) fn backend_source<'a>(
 fn backend_verdict<'a>(
   backend: &str,
   config: &CharlieBotConfig,
-  registry: &'a Registry,
+  registry: &'a RuntimeHooks,
 ) -> anyhow::Result<Option<(Verdict, &'a UsageSource)>> {
   let Some(source) = backend_source(backend, config, registry)? else {
     return Ok(None);
@@ -810,14 +814,14 @@ fn admitted(
   }
 }
 
-fn run_logs_only(option: &BackendOption, registry: &Registry) -> anyhow::Result<bool> {
+fn run_logs_only(option: &BackendOption, registry: &RuntimeHooks) -> anyhow::Result<bool> {
   Ok(registry.usage_source_for(&option.backend_type)?.is_some_and(|source| source.run_logs_only))
 }
 
 fn thread_row_model(
   metadata: &Map<String, Value>,
   config: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   backend: &str,
 ) -> anyhow::Result<String> {
   if let Some(model) = truthy_string(metadata, "model")? {

@@ -16,7 +16,7 @@ use charliebot_core::proc_identity::{
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use futures_util::future::BoxFuture;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -462,16 +462,16 @@ pub(crate) fn close_renderer() -> anyhow::Result<()> {
 /// The server lifecycle hook that closes the process-wide renderer on every stop path.
 pub(crate) struct RendererLifecycle;
 
-impl charliebot_registry::wiring::Service for RendererLifecycle {
+impl charliebot_services::hooks::Service for RendererLifecycle {
   fn name(&self) -> &'static str {
     "headless_renderer"
   }
 
-  fn phase(&self) -> charliebot_registry::wiring::Phase {
-    charliebot_registry::wiring::Phase::Early
+  fn phase(&self) -> charliebot_services::hooks::Phase {
+    charliebot_services::hooks::Phase::Early
   }
 
-  fn start<'a>(&'a self, _ctx: charliebot_registry::wiring::ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn start<'a>(&'a self, _ctx: charliebot_services::hooks::ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -886,8 +886,8 @@ mod tests {
   use std::os::unix::process::CommandExt;
   use std::thread::JoinHandle;
 
-  use charliebot_registry::lifespan::{Lifespan, StartupOutcome};
-  use charliebot_registry::startup_timing::StartupClock;
+  use charliebot_services::lifespan::{Lifespan, StartupOutcome};
+  use charliebot_services::startup_timing::StartupClock;
   use serde_json::{Value, json};
   use tungstenite::accept;
 

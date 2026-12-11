@@ -19,7 +19,7 @@ use charliebot_compat::compression::entity_tag_hashes;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
 use http_body_util::BodyExt;
@@ -29,7 +29,7 @@ use tower::util::BoxCloneSyncService;
 
 use crate::app;
 use crate::buildinfo::BuildInfo;
-use crate::packages::composed_app;
+use crate::composition::composed_app;
 use crate::state::{AppState, StaticMount};
 
 type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;

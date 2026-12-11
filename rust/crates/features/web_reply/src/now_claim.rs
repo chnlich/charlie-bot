@@ -120,7 +120,6 @@ fn pending_trigger_count(session_id: &str) -> Result<usize, CliExit> {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::sync::Arc;
 
   use axum::body::Body;
   use charliebot_core::event_types::TASK_CLOSED;
@@ -132,17 +131,6 @@ mod tests {
 
   use super::*;
   use crate::test_support::Home;
-
-  /// A home whose startup state holds the trigger manager, as the server's does.
-  fn new_home() -> Home {
-    let home = Home::new();
-    home
-      .features
-      .startup
-      .insert(Arc::new(charliebot_triggers::triggers::TriggerManager::new(Arc::clone(&home.features))))
-      .expect("the trigger manager registers");
-    home
-  }
 
   /// Closes the task of `session_id` through the event the close route writes.
   async fn close_task(home: &Home, session_id: &str) {
@@ -193,7 +181,7 @@ mod tests {
   async fn session_api_get(home: &Home, uri: &str) -> Value {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
     let response =
-      charliebot_session_api::routes(&home.features).oneshot(request).await.expect("the router is infallible");
+      charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the router is infallible");
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     serde_json::from_slice(&bytes).expect("the body is JSON")
@@ -221,7 +209,7 @@ mod tests {
 
   #[tokio::test]
   async fn closed_workers_are_archived_and_no_source_even_when_all_completed() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     for name in ["first", "second", "third"] {
       let worker = home.worker(&root, name).await;
@@ -237,7 +225,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_open_worker_is_a_source_whether_it_runs_or_is_idle() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let worker = home.worker(&root, "idle").await;
 
@@ -248,7 +236,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_running_worker_under_a_closed_parent_is_archived_and_no_source() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     let worker = home.worker(&child, "worker").await;
@@ -263,7 +251,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_running_manager_child_is_no_source() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     running_run(&home, &child);
@@ -273,7 +261,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_pending_delayed_trigger_of_the_session_is_a_source() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     assert!(pending_triggers(&home, &root).await.is_empty());
 
@@ -285,7 +273,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_pending_watch_trigger_of_the_session_is_a_source() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let target = WatchTarget::LocalPid { pid: 1, exit_file: None, log: None };
 

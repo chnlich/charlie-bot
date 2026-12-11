@@ -6,14 +6,14 @@ use anyhow::Context;
 use charliebot_agents::transport::identity::ProcessIdentity;
 use charliebot_agents::transport::silence::{self, SilenceWatch};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::Registry;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::hooks::FeatureContext;
 
 use crate::master_state::MasterResumeRecord;
 use crate::run_support::resumed_turn_watch;
 
 pub(super) fn resumed_turn_watch_for_manager(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   option: &BackendOption,
   cfg: &CharlieBotConfig,
   log_dir: &Path,
@@ -35,7 +35,7 @@ pub(super) fn resumed_turn_watch_for_manager(
 pub(super) async fn recover_final_stdout_for_manager<C>(
   watch_option: &Option<Arc<SilenceWatch>>,
   record: &MasterResumeRecord,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   option: &BackendOption,
   cfg: &CharlieBotConfig,
   log_dir: &Path,
@@ -116,7 +116,7 @@ where
   }
   let pid = record.pid.context("a silent resumed manager run has no recorded pid")?;
   let identity = ProcessIdentity { pid, pid_start: record.pid_start.clone() };
-  let serve = features.registry.serve_transport(backend_type);
+  let serve = features.hooks.serve_transport(backend_type);
   match silence::terminate_silent_turn(&identity, || is_alive() && !is_cancelled(), serve.as_deref()).await {
     Ok(true) => Ok(Some(message)),
     Ok(false) => Ok(None),

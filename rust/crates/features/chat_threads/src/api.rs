@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_session_api::listing::{self, SessionsListMemos};
 use charliebot_store::sidebar_state::DerivedSidebarMap;
 use serde_json::{Map, Value, json};
@@ -119,7 +119,7 @@ fn list_chat_threads_sync(features: Arc<FeatureContext>, request: Request<Body>)
     );
   }
   let listing::ListingCorpus { mut rows, derived, sequence_fields } =
-    match listing::active_listing_corpus(&features.store, &features.registry) {
+    match listing::active_listing_corpus(&features.store, &features.hooks) {
       Ok(corpus) => corpus,
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
     };
@@ -163,12 +163,11 @@ mod tests {
 
   use axum::body::to_bytes;
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
+
   use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{Registry, StartupState};
-  use charliebot_store::Store;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::{Late, test_home};
+
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::Value;
 
@@ -178,11 +177,13 @@ mod tests {
     let home = tempfile::tempdir().expect("a temporary home is available");
     fs::write(home.path().join("config.yaml"), "").expect("the config file writes");
     fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("the credentials file writes");
-    let mut registry = Registry::new();
-    registry.register_package("features.chat_threads", crate::register).expect("the chat threads package registers");
-    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("test.discord", |registry| {
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &Late::default()))
+      .expect("the chat threads package registers");
+    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+      .install_package("test.discord", |registry| {
         registry.metadata_slot(MetadataSlot {
           owner: "discord",
           on: MetadataFile::Session,
@@ -192,28 +193,8 @@ mod tests {
         registry.thread_origin_field("discord", "discord_origin")
       })
       .expect("the test origin slot registers");
-    let registry = Arc::new(registry);
-    let loaded = registry.load_config(home.path()).expect("the synthetic config loads");
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      home.path().join("config.yaml"),
-      "chat_threads_api_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "chat_threads_api_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    (
-      home,
-      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) }),
-    )
+    let features = test_home::features_over(home.path(), Arc::new(registry));
+    (home, features)
   }
 
   fn seed_thread(features: &FeatureContext) {
@@ -222,7 +203,7 @@ mod tests {
     let path = features.store.metadata_path(&meta.id);
     fs::create_dir_all(path.parent().expect("a session file has a directory"))
       .expect("the session directory is created");
-    fs::write(path, meta.to_json_string(&features.registry.metadata_slots(), true)).expect("the metadata is written");
+    fs::write(path, meta.to_json_string(&features.hooks.metadata_slots(), true)).expect("the metadata is written");
   }
 
   fn list_request() -> Request<Body> {

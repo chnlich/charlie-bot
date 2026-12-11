@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_acp::usage::{Usage, response_id};
+use charliebot_agents::acp::usage::{Usage, response_id};
 use charliebot_store::run_logs as run_log_files;
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::Value;

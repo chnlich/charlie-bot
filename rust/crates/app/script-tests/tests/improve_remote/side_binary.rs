@@ -107,7 +107,7 @@ fn checkout() -> Checkout {
   // A serve side runs the trial.sh of its kit, which is this synthetic repository's own; the stub records that it ran.
   let release = sandbox.dir("repo/scripts/release");
   harness::write_executable(&release.join("trial.sh"), format!("#!/usr/bin/env bash\n{TRIAL}"));
-  write(&repo, "rust/crates/runtime/inline-js/src/names.rs", NAMES);
+  write(&repo, "rust/crates/app/server/src/inline_js/names.rs", NAMES);
   write(&repo, "rust/crates/features/cron/src/rounds.rs", ROUNDS);
   write(&repo, EMBEDDED_RUST, "member\n");
   write(&repo, EMBEDDED_WEB, "const groups = 1;\n");

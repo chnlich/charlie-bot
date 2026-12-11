@@ -3,7 +3,7 @@
 use crate::shared::ndjson::NdjsonTranslator;
 use std::path::Path;
 
-use charliebot_registry::backend::{Env, LaunchArgs, Translate, TransportKind};
+use charliebot_services::backend::{Env, LaunchArgs, Translate, TransportKind};
 
 use super::translate::GeminiTranslator;
 use crate::shared::cli_driver::CliDriver;

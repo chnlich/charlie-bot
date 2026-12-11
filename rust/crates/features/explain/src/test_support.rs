@@ -10,16 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::bail;
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
+use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
   TransportKind,
 };
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{Store, Subscription, session_channel};
 use futures_util::future::BoxFuture;
@@ -169,6 +166,7 @@ pub struct Home {
   pub dir: TempDir,
   pub features: Arc<FeatureContext>,
   pub factory: Arc<Scripted>,
+  pub pool: Arc<BackendPool>,
 }
 
 impl Home {
@@ -197,41 +195,16 @@ impl Home {
     let factory = Scripted::new(starts);
     let registry = scripted_registry(Arc::clone(&factory));
     fs::write(dir.path().join("config.yaml"), config_yaml).expect("the test config");
-    let cfg = registry.load_config(dir.path()).expect("the test config loads");
-    let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("a store");
-    let startup = StartupState::default();
-    startup
-      .insert(AgentBaseEnvironment {
-        values: charliebot_agents::gh_wrapper::stub_environment(dir.path(), "/bin:/usr/bin"),
-      })
-      .expect("the agent base environment");
-    charliebot_agents::backend_pool::insert_owners(&startup, dir.path(), Arc::clone(&registry), true)
-      .expect("the pool owners insert once");
-    let config_home = dir.path().to_path_buf();
-    let config_registry = Arc::clone(&registry);
-    let credential_home = dir.path().to_path_buf();
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(HotReload::new(
-        dir.path().join("config.yaml"),
-        "explain_config_reload_failed",
-        Box::new(move || config_registry.load_config(&config_home)),
-      )),
-      credentials: Arc::new(HotReload::new(
-        dir.path().join("credentials.yaml"),
-        "explain_credentials_reload_failed",
-        Box::new(move || load_credentials(&credential_home)),
-      )),
-      store: Arc::new(store),
-      registry,
-      startup: Arc::new(startup),
-    });
-    Self { dir, features, factory }
+    let agent_env = charliebot_agents::gh_wrapper::stub_environment(dir.path(), "/bin:/usr/bin");
+    let features = test_home::features_at(dir.path(), dir.path(), agent_env, Arc::clone(&registry));
+    let pool = build_pool(dir.path(), registry, true);
+    Self { dir, features, factory, pool }
   }
 
   /// The creation of the session's metadata and its `data/` directory, as the server does for a new session.
   pub fn create_session(&self, session_id: &str) {
     let meta = SessionMetadata::new(session_id, "Explain", TaskProfile::Manager);
-    let slots = self.features.registry.metadata_slots();
+    let slots = self.features.hooks.metadata_slots();
     let path = self.features.store.metadata_path(session_id);
     fs::create_dir_all(path.parent().expect("a session directory")).expect("the session directory");
     fs::create_dir_all(self.features.store.session_dir(session_id).join("data")).expect("the data directory");
@@ -259,14 +232,14 @@ thread_local! {
   static PENDING_FACTORY: RefCell<Option<Arc<Scripted>>> = const { RefCell::new(None) };
 }
 
-fn scripted_registry(factory: Arc<Scripted>) -> Arc<Registry> {
+fn scripted_registry(factory: Arc<Scripted>) -> Arc<RuntimeHooks> {
   PENDING_FACTORY.with(|slot| *slot.borrow_mut() = Some(factory));
-  let mut registry = Registry::new();
-  registry.register_package("scripted-test", register_scripted).expect("the scripted type registers");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("scripted-test", register_scripted).expect("the scripted type registers");
   Arc::new(registry)
 }
 
-fn register_scripted(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_scripted(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let factory = PENDING_FACTORY.with(|slot| slot.borrow_mut().take()).expect("a factory is pending");
   let traits = BackendTraits {
     resume: ResumeStyle::NativeId,

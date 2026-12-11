@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::SessionStatus;
 use serde_json::{Value, json};
@@ -25,20 +25,21 @@ use crate::thread_message::ThreadMessage;
 /// duplicate).
 pub async fn take_mention(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   target: &Target,
   origin: &Value,
   mention: &ThreadMessage,
   role: SenderRole,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
   let request_id = format!("{}-mention:{}", platform.name, mention.id);
-  let stored = if reopen_if_archived(features, session_id, &request_id).await? {
+  let stored = if reopen_if_archived(handles, session_id, &request_id).await? {
     // The reopened session takes the unread messages above its read points first. The mention moves a read point, so a
     // message left below it would never be read. The catch-up lands the mention too when the place holds it, so the
     // mention is then read from the log, whichever of the two stored it.
-    catch_up_reopened(features, platform, session_id).await?;
+    catch_up_reopened(handles, platform, session_id).await?;
     arrival::stored_arrival(features, platform, session_id, &mention.id)?
   } else {
     if !archive_policy::record_inbound(features, session_id).await? {
@@ -51,10 +52,10 @@ pub async fn take_mention(
   };
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
   if !role.admitted() {
-    arm_follow_trigger(platform, features, session_id, &log_fields).await?;
+    arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
     return Ok(Some(stored));
   }
-  let cancelled = cancel_armed_follow_triggers(platform, features, session_id).await?;
+  let cancelled = cancel_armed_follow_triggers(platform, handles, session_id).await?;
   if cancelled > 0 {
     let event = format!("{}_follow_trigger_cancelled_for_mention", platform.name);
     tracing::info!(%event, session = session_id, cancelled);
@@ -62,7 +63,7 @@ pub async fn take_mention(
   let event_id = stored.get("id").and_then(|id| id.as_str()).unwrap_or_default().to_string();
   let content = stored.get("content").and_then(|content| content.as_str()).unwrap_or_default().to_string();
   thread_entry::spawn_master_wake(
-    features,
+    handles,
     format!("{}-mention-round-{session_id}", platform.name),
     session_id,
     &content,
@@ -79,12 +80,13 @@ pub async fn take_mention(
 /// The reopened session's catch-up of its listened places, run before the mention moves a read point: the platform's
 /// reopen hook (`ListenerPlatform::session_reopened`), the same catch-up the reopen starts in the background.
 async fn catch_up_reopened(
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   platform: &ThreadPlatform,
   session_id: &str,
 ) -> Result<(), ThreadReplyError> {
+  let features = &handles.features;
   let hook = features
-    .registry
+    .hooks
     .listener_platforms()
     .find(|(name, _)| *name == platform.name)
     .map(|(_, hook)| hook)
@@ -96,10 +98,11 @@ async fn catch_up_reopened(
 /// archived itself is unarchived, and the chain of the input reopens, an archived ancestor's included. Returns whether
 /// the session was archived. A session whose chain is open is left as it is.
 async fn reopen_if_archived(
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   request_id: &str,
 ) -> Result<bool, ThreadReplyError> {
+  let features = &handles.features;
   let Some(meta) = features.store.get_session(session_id).await? else {
     return Ok(false);
   };
@@ -111,7 +114,7 @@ async fn reopen_if_archived(
     features.store.broadcast_task_tree_changed(session_id).await?;
   }
   archive_policy::write_binding_policy(features, session_id).await?;
-  let dispatcher = features.startup.require::<charliebot_tasks::dispatch::Dispatcher>()?;
+  let dispatcher = &handles.tasks.dispatch;
   dispatcher.reopen_chain_for_input(session_id, request_id, "listened place mention").await?;
   Ok(true)
 }

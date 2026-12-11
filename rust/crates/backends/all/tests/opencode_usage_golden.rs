@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use charliebot_backends::drivers::opencode::usage_logs::read;
-use charliebot_registry::usage::UsageRecord;
+use charliebot_services::usage::UsageRecord;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tempfile::TempDir;

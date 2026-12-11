@@ -1,6 +1,6 @@
 use std::fs;
 
-use charliebot_registry::backend::{FinalStdoutOutcome, RemoteLaunch};
+use charliebot_services::backend::{FinalStdoutOutcome, RemoteLaunch};
 use serde_json::json;
 
 mod gated_final_stdout;
@@ -822,7 +822,7 @@ fn test_request(prompt: String, cwd: PathBuf, values: Env, cgroup_base: PathBuf)
     enable_cpu_weight: false,
     enable_io_weight: false,
   };
-  RunRequest::new(prompt, cwd, AgentBaseEnvironment { values }, cgroup_config, Arc::new(Registry::new()))
+  RunRequest::new(prompt, cwd, AgentBaseEnvironment { values }, cgroup_config, Arc::new(RuntimeHooks::new()))
 }
 
 /// A directory with one executable stub file, as the gh wrapper check resolves it.
@@ -1091,7 +1091,7 @@ impl AgentBackend for FinalStdoutShell {
   fn stdin_prompt(&self, _: &str) -> Option<String> {
     None
   }
-  fn translator(&self) -> Box<dyn charliebot_registry::backend::Translate> {
+  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
     unreachable!("a final-stdout run reads no translator")
   }
   fn transport(&self) -> TransportKind {
@@ -1143,9 +1143,9 @@ impl AgentBackend for ShellBackend {
   fn stdin_prompt(&self, _: &str) -> Option<String> {
     None
   }
-  fn translator(&self) -> Box<dyn charliebot_registry::backend::Translate> {
+  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
     struct Identity;
-    impl charliebot_registry::backend::Translate for Identity {
+    impl charliebot_services::backend::Translate for Identity {
       fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
         Ok(vec![raw])
       }

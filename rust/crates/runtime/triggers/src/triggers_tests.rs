@@ -33,22 +33,16 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_core::config::CREDENTIALS_FILENAME;
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::context::StartupState;
-use charliebot_registry::route_claims::RouteClaims;
-use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
-use charliebot_registry::store_hooks;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::route_claims::RouteClaims;
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
-use charliebot_store::{ControlGuard, CreateTask, RunKind, RunRecord, Store, StoreError, StoreResult, TaskCaller};
+use charliebot_store::{CreateTask, RunKind, RunRecord, StoreResult, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
-use charliebot_tasks::completion::TaskCompletion;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -112,40 +106,66 @@ fn sacct_availability_searches_once_per_program_for_the_process() {
 }
 
 fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  feature_context_built(None, None)
+}
+
+/// The feature context over an isolated home, with the colleague gate and the wake gate the test names installed.
+fn feature_context_built(
+  colleague: Option<Arc<dyn charliebot_services::hooks::ColleagueGate>>,
+  wake: Option<Arc<dyn charliebot_services::hooks::WakeGate>>,
+) -> (tempfile::TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("credentials file");
-  let registry = Arc::new(Registry::new());
-  let config_value = registry.load_config(home.path()).expect("test config");
-  let store = Arc::new(
-    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-      .expect("test store"),
-  );
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.path().to_path_buf();
-  let config = Arc::new(HotReload::new(
-    config_value.config_file(),
-    "trigger_test_config_reload_failed",
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join(CREDENTIALS_FILENAME),
-    "trigger_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let features =
-    Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
-  features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("one completion enters startup state");
+  let mut hooks = RuntimeHooks::new();
+  if let Some(gate) = colleague {
+    hooks.set_colleague_gate(gate).expect("the colleague gate registers once");
+  }
+  if let Some(gate) = wake {
+    hooks.set_wake_gate(gate).expect("the wake gate registers once");
+  }
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
   (home, features)
+}
+
+/// The task objects over `features`, built as the server builds them.
+fn tasks_over(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::task_runtime::TaskRuntime> {
+  charliebot_tasks::test_support::task_runtime_over(Arc::clone(features))
+}
+
+/// The dispatcher of the task objects built over `features`, with no executor: an admitted input queues and no run
+/// starts, so a fired trigger reads as delivered to the queue.
+fn queueing_dispatch(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
+  let dispatch = Arc::clone(&tasks_over(features).dispatch);
+  dispatch.set_executor(None);
+  dispatch
+}
+
+/// A trigger manager over `features`, dispatching through the task objects built over them.
+fn manager_over(features: &Arc<FeatureContext>) -> Arc<TriggerManager> {
+  Arc::new(TriggerManager::new(Arc::clone(features), queueing_dispatch(features)))
+}
+
+/// The pending-trigger owner the task objects read through. The manager dispatches through those objects, so the server
+/// sets it after they are built; the test sets it the same way.
+struct LateCancel(std::sync::OnceLock<Arc<TriggerManager>>);
+
+impl PendingTriggerCancel for LateCancel {
+  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+    Box::pin(async move {
+      self.0.get().expect("the trigger manager is set before a completion runs").cancel_pending(session_id).await
+    })
+  }
+}
+
+/// The value form of `manager_over`, for the tests that hold the manager by value.
+fn manager_value_over(features: &Arc<FeatureContext>) -> TriggerManager {
+  TriggerManager::new(Arc::clone(features), queueing_dispatch(features))
 }
 
 /// Archive one task through the completion owner, as the operator's archive route does.
 async fn archive_task(features: &Arc<FeatureContext>, session_id: &str) {
-  if features.startup.get::<charliebot_tasks::dispatch::Dispatcher>().is_none() {
-    install_dispatcher(features);
-  }
-  let completion = features.startup.require::<TaskCompletion>().expect("the completion is installed by the fixture");
+  let completion = Arc::clone(&tasks_over(features).completion);
   completion
     .archive_subtree(
       session_id,
@@ -163,7 +183,7 @@ fn add_session(features: &FeatureContext, session_id: &str) {
   let metadata = SessionMetadata::new(session_id, "Synthetic trigger session", TaskProfile::Manager);
   let directory = features.store.session_dir(session_id);
   std::fs::create_dir_all(directory.join("data")).expect("session data directory");
-  std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.registry.metadata_slots(), true))
+  std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.hooks.metadata_slots(), true))
     .expect("session metadata");
   std::fs::write(directory.join("data").join("chat_events.jsonl"), "").expect("empty event stream");
   features.store.invalidate_cache(session_id);
@@ -258,7 +278,7 @@ fn fake_probe_manager(
   });
   std::fs::write(bin.join("probe.json"), serde_json::to_vec(&behavior).expect("serialize probe behavior"))
     .expect("write probe behavior");
-  TriggerManager::new(features).test_probe_setup(
+  manager_value_over(&features).test_probe_setup(
     &bin.join("fake-ssh"),
     &bin.join("fake-sacct"),
     &root.join("synthetic-home/.ssh/controlmasters"),
@@ -353,7 +373,7 @@ fn pending_trigger(id: &str, session_id: &str, fire_at: UtcDateTime, targets: Ve
 #[tokio::test]
 async fn saved_trigger_file_holds_pretty_json_without_a_trailing_newline() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(features));
+  let manager = manager_over(&features);
   let trigger = pending_trigger("synthetic-bytes-trigger", SESSION_ID, near_future(3600), Vec::new());
   manager.save_trigger(&trigger).await.expect("save trigger");
   let bytes = std::fs::read(manager.trigger_path(SESSION_ID, &trigger.id)).expect("read trigger file");
@@ -397,7 +417,7 @@ fn open_pidfd_opens_a_live_process_and_reports_a_reaped_one_as_esrch() {
 #[ignore = "integration"]
 async fn sixth_registration_returns_limit_detail() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(features));
+  let manager = manager_over(&features);
   for index in 0..MAX_PENDING_TRIGGERS {
     manager
       .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
@@ -421,7 +441,7 @@ async fn sixth_registration_returns_limit_detail() {
 #[ignore = "integration"]
 async fn concurrent_registrations_hold_one_create_slot() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(features));
+  let manager = manager_over(&features);
   for index in 0..MAX_PENDING_TRIGGERS - 1 {
     manager
       .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
@@ -440,7 +460,7 @@ async fn concurrent_registrations_hold_one_create_slot() {
 #[ignore = "integration"]
 async fn replacement_trigger_can_bypass_the_pending_limit() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(features));
+  let manager = manager_over(&features);
   for index in 0..MAX_PENDING_TRIGGERS {
     manager
       .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
@@ -458,7 +478,7 @@ async fn replacement_trigger_can_bypass_the_pending_limit() {
 #[ignore = "integration"]
 async fn fired_and_cancelled_records_do_not_count_toward_the_limit() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(features));
+  let manager = manager_over(&features);
   for (id, status) in [("fired", TriggerStatus::Fired), ("cancelled", TriggerStatus::Cancelled)] {
     let mut trigger = pending_trigger(id, SESSION_ID, near_future(3600), Vec::new());
     trigger.status = status;
@@ -477,7 +497,7 @@ async fn fired_and_cancelled_records_do_not_count_toward_the_limit() {
 #[ignore = "integration"]
 async fn recovery_starts_only_pending_trigger_waiters() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   for (id, status) in [
     ("synthetic-recovery-pending", TriggerStatus::Pending),
     ("synthetic-recovery-fired", TriggerStatus::Fired),
@@ -503,7 +523,7 @@ async fn recovery_starts_only_pending_trigger_waiters() {
 #[ignore = "integration"]
 async fn recovery_keeps_a_wait_longer_than_the_registration_cap() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let registered =
     pending_trigger("synthetic-registered-long", SESSION_ID, near_future(2 * MAX_TRIGGER_DELAY_SECONDS), Vec::new());
   manager.save_trigger(&registered).await.expect("save the registered trigger");
@@ -524,7 +544,7 @@ async fn recovery_keeps_a_wait_longer_than_the_registration_cap() {
 #[ignore = "integration"]
 async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
   let (home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let mut filed = pending_trigger("synthetic-index-filed", SESSION_ID, near_future(3600), Vec::new());
   filed.status = TriggerStatus::Fired;
   manager.save_trigger(&filed).await.expect("save the filed trigger");
@@ -560,7 +580,7 @@ async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
 #[tokio::test]
 async fn missing_local_pid_gets_the_gone_at_start_label() {
   let (_home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let trigger = pending_trigger("synthetic-gone", SESSION_ID, near_future(10), Vec::new());
   let target = LocalPid { kind: "local_pid".to_string(), pid: 1_000_000_000, exit_file: None, log: None };
   let WaitGroupOutcome { finished, still_alive, .. } =
@@ -572,7 +592,7 @@ async fn missing_local_pid_gets_the_gone_at_start_label() {
 #[tokio::test]
 async fn local_pid_timeout_keeps_the_live_process() {
   let (_home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let trigger = pending_trigger("synthetic-live", SESSION_ID, near_future(0), Vec::new());
   let target = LocalPid { kind: "local_pid".to_string(), pid: std::process::id() as i64, exit_file: None, log: None };
   let WaitGroupOutcome { finished, still_alive, .. } =
@@ -584,7 +604,7 @@ async fn local_pid_timeout_keeps_the_live_process() {
 #[tokio::test]
 async fn local_finished_label_reads_the_exit_file() {
   let (home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let exit_file = home.path().join("launch-exit");
   std::fs::write(&exit_file, "0\n").expect("exit code");
   let target = LocalPid {
@@ -599,7 +619,7 @@ async fn local_finished_label_reads_the_exit_file() {
 #[tokio::test]
 async fn missing_local_exit_file_states_no_exit_code() {
   let (_home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let target = LocalPid {
     kind: "local_pid".to_string(),
     pid: 42,
@@ -612,7 +632,7 @@ async fn missing_local_exit_file_states_no_exit_code() {
 #[tokio::test]
 async fn local_finished_label_without_exit_metadata_is_bare() {
   let (_home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let target = LocalPid { kind: "local_pid".to_string(), pid: 42, exit_file: None, log: None };
   assert_eq!(manager.local_finished_label(&target, false).await.label, "42");
 }
@@ -639,7 +659,6 @@ async fn schedule_route_accepts_mixed_watch_target_kinds() {
     probe_behavior("789|PENDING|0:0|\n@@charliebot-squeue@@\n@@charliebot-squeue-exit 0@@\n", "", 0),
   ] });
   let manager = fake_manager(Arc::clone(&features), home.path(), ssh, probe_behavior("", "", 0));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
   let body = json!({
     "session_id": SESSION_ID,
     "delay_seconds": 30,
@@ -651,7 +670,7 @@ async fn schedule_route_accepts_mixed_watch_target_kinds() {
     ],
   })
   .to_string();
-  let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", &body).await;
+  let response = send(&routes(&manager), Method::POST, "/api/internal/schedule-trigger", &body).await;
   assert_eq!(response.status(), StatusCode::OK, "{}", response_json(response).await);
   let stored = manager.list_triggers(SESSION_ID).await.expect("trigger list");
   assert_eq!(stored.len(), 1);
@@ -745,7 +764,7 @@ async fn remote_finished_label_names_a_missing_exit_file() {
 #[ignore = "integration"]
 async fn remote_finished_label_without_exit_metadata_is_bare() {
   let (_home, features) = feature_context();
-  let manager = TriggerManager::new(features);
+  let manager = manager_value_over(&features);
   let target = RemotePid {
     kind: "remote_pid".to_string(),
     host: "synthetic-host".to_string(),
@@ -1390,7 +1409,7 @@ async fn local_slurm_creation_fails_when_sacct_is_missing() {
   let behavior = json!({ "fake-ssh": probe_behavior("", "", 0) });
   std::fs::write(bin.join("probe.json"), serde_json::to_vec(&behavior).expect("serialize probe behavior"))
     .expect("write probe behavior");
-  let manager = Arc::new(TriggerManager::new(features).test_probe_setup(
+  let manager = Arc::new(manager_value_over(&features).test_probe_setup(
     &bin.join("fake-ssh"),
     &home.path().join("missing-sacct"),
     &home.path().join("synthetic-home/.ssh/controlmasters"),
@@ -1423,8 +1442,8 @@ fn fire_suffix_matches_outcomes() {
   );
   assert_eq!(format_suffix(WaitReason::Timeout, &[], &[], &["42".to_string()]), " (still alive: 42)");
   assert_eq!(
-    format_suffix(WaitReason::Held, &[], &["host2:slurm:537333: PENDING (JobLaunchFailure)".to_string()], &[]),
-    " (held: host2:slurm:537333: PENDING (JobLaunchFailure))"
+    format_suffix(WaitReason::Held, &[], &["remote-host-b:slurm:537333: PENDING (JobLaunchFailure)".to_string()], &[]),
+    " (held: remote-host-b:slurm:537333: PENDING (JobLaunchFailure))"
   );
   assert_eq!(
     format_suffix(
@@ -1437,78 +1456,10 @@ fn fire_suffix_matches_outcomes() {
   );
 }
 
-struct NoopCompletion;
-
-impl SequenceCompletion for NoopCompletion {
-  fn evaluate_automatic_completion<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _run_id: &'a str,
-    _summary: Option<&'a str>,
-    _result_refs: Option<&'a [String]>,
-    _request_id: Option<&'a str>,
-  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn close_sequence_child<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _outcome: &'a str,
-    _evidence: &'a Value,
-  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn restore_chain<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _reason: &'a str,
-  ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn restore_chain_locked<'a>(
-    &'a self,
-    _guard: &'a ControlGuard,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _reason: &'a str,
-  ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn archive_unsuccessful_worker<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _run_id: &'a str,
-    _outcome: &'a str,
-  ) -> BoxFuture<'a, StoreResult<bool>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-}
-
-impl charliebot_tasks::dispatch::RunFinishedCompletion for NoopCompletion {
-  fn after_run_finished<'a>(&'a self, _session_id: &'a str, _run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
-    Box::pin(async { Err(StoreError::new("unused run completion")) })
-  }
-}
-
 fn install_dispatcher(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
-  let completion: Arc<dyn SequenceCompletion> = Arc::new(NoopCompletion);
-  let run_completion: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = Arc::new(NoopCompletion);
-  features
-    .startup
-    .insert(charliebot_tasks::dispatch::Dispatcher::new(
-      Arc::clone(&features.store),
-      Arc::clone(features),
-      completion,
-      run_completion,
-    ))
-    .expect("insert dispatcher");
-  charliebot_tasks::dispatch::dispatcher(features).expect("dispatcher is in startup state")
+  let dispatch = Arc::clone(&tasks_over(features).dispatch);
+  dispatch.set_executor(None);
+  dispatch
 }
 
 #[tokio::test]
@@ -1517,7 +1468,7 @@ async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let trigger = pending_trigger("synthetic-durable-trigger", SESSION_ID, near_future(-1), Vec::new());
   manager.save_trigger(&trigger).await.expect("save trigger");
   manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");
@@ -1542,7 +1493,7 @@ async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
 /// A wake gate that refuses every wake, so the fire path's check is the only one the test reaches.
 struct RefusingWakeGate;
 
-impl charliebot_registry::colleague_gate::WakeGate for RefusingWakeGate {
+impl charliebot_services::hooks::WakeGate for RefusingWakeGate {
   fn admits_wake<'a>(
     &'a self,
     _features: &'a FeatureContext,
@@ -1555,12 +1506,10 @@ impl charliebot_registry::colleague_gate::WakeGate for RefusingWakeGate {
 
 #[tokio::test]
 async fn a_wake_the_colleague_gate_refuses_is_cancelled_before_input_is_admitted() {
-  let (_home, features) = feature_context();
+  let (_home, features) = feature_context_built(None, Some(Arc::new(RefusingWakeGate)));
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let gate: Arc<dyn charliebot_registry::colleague_gate::WakeGate> = Arc::new(RefusingWakeGate);
-  features.startup.insert(gate).expect("insert the wake gate");
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let mut trigger = pending_trigger("synthetic-follow-trigger", SESSION_ID, near_future(-1), Vec::new());
   trigger.message = "slack-thread-follow".to_string();
   manager.save_trigger(&trigger).await.expect("save trigger");
@@ -1580,10 +1529,10 @@ async fn a_wake_the_colleague_gate_refuses_is_cancelled_before_input_is_admitted
 /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides the entry.
 struct RefuseAgentWork;
 
-impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
+impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
   fn run_read_only<'a>(
     &'a self,
-    _features: &'a charliebot_registry::FeatureContext,
+    _features: &'a charliebot_services::FeatureContext,
     _session_id: &'a str,
     _run_id: &'a str,
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
@@ -1601,7 +1550,8 @@ impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
 
 #[tokio::test]
 async fn schedule_trigger_refuses_a_colleague_run_with_403() {
-  let (home, features) = feature_context();
+  let (home, features) = feature_context_built(Some(Arc::new(RefuseAgentWork)), None);
+  let manager = manager_over(&features);
   add_task_node(&features, "synthetic-caller").await;
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
     .expect("credentials file");
@@ -1615,8 +1565,6 @@ async fn schedule_trigger_refuses_a_colleague_run_with_403() {
     agent: "synthetic".to_string(),
   };
   let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
-  let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
-  features.startup.insert(gate).expect("the colleague gate inserts once");
   let request = Request::builder()
     .method(Method::POST)
     .uri(SCHEDULE_TRIGGER_PATH)
@@ -1627,7 +1575,7 @@ async fn schedule_trigger_refuses_a_colleague_run_with_403() {
     ))
     .expect("request builds");
 
-  let response = routes(&features).oneshot(request).await.expect("router handles request");
+  let response = routes(&manager).oneshot(request).await.expect("router handles request");
 
   assert_eq!(response.status(), StatusCode::FORBIDDEN);
   let refusal = response_json(response).await;
@@ -1654,7 +1602,10 @@ async fn master_wake_reuses_an_existing_stable_input() {
   request.input_id = Some("synthetic-existing-wake");
   request.from_session = Some(SESSION_ID);
   request.from_session_name = Some("Synthetic");
-  charliebot_tasks::master_trigger::trigger_master(&features, request).await.expect("dispatch existing wake");
+  let dispatch = install_dispatcher(&features);
+  charliebot_tasks::master_trigger::trigger_master(&features, &dispatch, request)
+    .await
+    .expect("dispatch existing wake");
   let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
   assert_eq!(
     events
@@ -1671,7 +1622,7 @@ async fn archived_session_refuses_trigger_creation_without_writing_a_record() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   archive_task(&features, SESSION_ID).await;
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let error = manager
     .create_trigger(SESSION_ID, 60, "wake", None, None, None, true)
     .await
@@ -1691,10 +1642,9 @@ async fn archived_task_with_a_session_successor_still_refuses_trigger_creation()
     features.store.get_session(SESSION_ID).await.expect("read archived target").expect("target exists");
   metadata.successor_session_id = Some("synthetic-trigger-successor".to_string());
   let path = features.store.session_dir(SESSION_ID).join("metadata.json");
-  std::fs::write(&path, metadata.to_json_string(&features.registry.metadata_slots(), true))
-    .expect("write successor link");
+  std::fs::write(&path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).expect("write successor link");
   features.store.invalidate_cache(SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let error = manager
     .create_trigger(SESSION_ID, 60, "wake", None, None, None, true)
     .await
@@ -1708,7 +1658,7 @@ async fn archived_task_with_a_session_successor_still_refuses_trigger_creation()
 async fn fire_time_backstop_cancels_an_archived_target() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let trigger = pending_trigger("synthetic-archived-trigger", SESSION_ID, near_future(0), Vec::new());
   manager.save_trigger(&trigger).await.expect("save trigger");
   archive_task(&features, SESSION_ID).await;
@@ -1730,7 +1680,7 @@ async fn dormancy_watchdog_carries_its_reason_to_the_cancel_record() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   archive_task(&features, SESSION_ID).await;
-  let mut manager_value = TriggerManager::new(Arc::clone(&features));
+  let mut manager_value = manager_value_over(&features);
   manager_value.timing.dormancy_interval = Duration::from_millis(2);
   let manager = Arc::new(manager_value);
   let trigger = pending_trigger("synthetic-watchdog-trigger", SESSION_ID, near_future(3600), Vec::new());
@@ -1747,9 +1697,10 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  let pending_cancel: Arc<dyn PendingTriggerCancel> = manager.clone();
-  features.startup.insert(pending_cancel).expect("the pending-trigger owner enters startup state");
+  let late = Arc::new(LateCancel(std::sync::OnceLock::new()));
+  let tasks = charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features), Arc::clone(&tasks.dispatch)));
+  assert!(late.0.set(Arc::clone(&manager)).is_ok(), "the trigger manager is set once");
   let worker = features
     .store
     .create_task(
@@ -1778,8 +1729,8 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
     .expect("register the manager's trigger");
   let other_before = manager.load_trigger(SESSION_ID, &other_trigger.id).await.expect("read manager trigger");
 
-  let completion = features.startup.require::<TaskCompletion>().expect("the completion is installed by the fixture");
-  let answer = completion
+  let answer = tasks
+    .completion
     .cancel_task(&worker.id, "cancel-worker", "stop", &CallerIdentity::Operator { session_id: None })
     .await
     .expect("cancel the worker");
@@ -1806,16 +1757,15 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
 async fn schedule_route_maps_the_pending_limit_to_422() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   for index in 0..MAX_PENDING_TRIGGERS {
     manager
       .create_trigger(SESSION_ID, 3600, &format!("pending {index}"), None, None, None, true)
       .await
       .expect("pending trigger fits");
   }
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"one too many"}}"#),
@@ -1837,7 +1787,7 @@ async fn fire_cmd_watch(exit_code: &str, trigger_id: &str) -> (PendingTrigger, S
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = manager_over(&features);
   let exit_file = home.path().join("cmd-exit");
   std::fs::write(&exit_file, format!("{exit_code}\n")).expect("exit code");
   let target = WatchTarget::LocalPid {
@@ -1884,10 +1834,9 @@ async fn schedule_route_maps_archived_target_to_422() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   archive_task(&features, SESSION_ID).await;
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":60,"message":"wake"}}"#),
@@ -1907,9 +1856,8 @@ async fn schedule_route_maps_remote_verification_refusal_to_422() {
   add_session(&features, SESSION_ID);
   let manager =
     fake_manager(Arc::clone(&features), home.path(), probe_behavior("DEAD\n", "", 0), probe_behavior("", "", 0));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(
@@ -1928,10 +1876,9 @@ async fn schedule_route_maps_remote_verification_refusal_to_422() {
 async fn schedule_route_returns_trigger_id_and_fire_at() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"scheduled wake"}}"#),
@@ -1949,10 +1896,9 @@ async fn schedule_route_returns_trigger_id_and_fire_at() {
 #[ignore = "integration"]
 async fn schedule_route_returns_404_for_a_missing_session() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-missing-session","delay_seconds":60,"message":"wake"}"#,
@@ -1967,9 +1913,8 @@ async fn schedule_route_returns_404_for_a_missing_session() {
 async fn schedule_route_returns_400_for_empty_targets_and_nonpositive_ids() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let cases = [
     (json!([]), "watch_targets must be non-empty when provided"),
     (json!([{ "kind": "local_pid", "pid": 0 }]), "watch_targets pids must be positive integers"),
@@ -1992,10 +1937,9 @@ async fn schedule_route_returns_400_for_empty_targets_and_nonpositive_ids() {
 #[ignore = "integration"]
 async fn schedule_route_keeps_422_validation_type_and_location() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":"tomorrow","message":"wake"}"#,
@@ -2024,11 +1968,10 @@ async fn assert_validation_detail(response: Response, expected: &[(&str, Value)]
 #[ignore = "integration"]
 async fn schedule_route_reports_the_first_field_error_in_field_order() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   // serde stops at the first failing key of the body, so the message error is the only one reported.
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":123,"watch_targets":[{}]}"#,
@@ -2036,7 +1979,7 @@ async fn schedule_route_reports_the_first_field_error_in_field_order() {
   .await;
   assert_validation_detail(response, &[("value_error", json!(["body", "message"]))]).await;
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{}]}"#,
@@ -2049,8 +1992,7 @@ async fn schedule_route_reports_the_first_field_error_in_field_order() {
 #[ignore = "integration"]
 async fn schedule_route_locates_a_bad_watch_target_member() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let cases = [
     (r#"{"kind":"local_pid","pid":"x"}"#, [("value_error", json!(["body", "watch_targets", 0]))]),
     (r#"{"kind":"synthetic-unknown"}"#, [("value_error", json!(["body", "watch_targets", 0, "kind"]))]),
@@ -2060,12 +2002,12 @@ async fn schedule_route_locates_a_bad_watch_target_member() {
     let body = format!(
       r#"{{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{member}]}}"#
     );
-    let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", &body).await;
+    let response = send(&routes(&manager), Method::POST, "/api/internal/schedule-trigger", &body).await;
     let expected = expected.iter().map(|(kind, loc)| (*kind, loc.clone())).collect::<Vec<_>>();
     assert_validation_detail(response, &expected).await;
   }
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":"nope"}"#,
@@ -2079,10 +2021,9 @@ async fn schedule_route_locates_a_bad_watch_target_member() {
 async fn schedule_route_drops_an_undeclared_member_key_from_the_trigger_file() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":7,"synthetic_extra":1}]}"#,
@@ -2102,11 +2043,10 @@ async fn schedule_route_drops_an_undeclared_member_key_from_the_trigger_file() {
 #[ignore = "integration"]
 async fn schedule_route_answers_422_for_an_integer_past_the_64_bit_range() {
   let (_home, features) = feature_context();
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
+  let manager = manager_over(&features);
   // The body is refused before the session lookup, so a missing session answers 422, not 404.
   let missing = r#"{"session_id":"synthetic-missing-session","delay_seconds":9223372036854775808,"message":"wake"}"#;
-  let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", missing).await;
+  let response = send(&routes(&manager), Method::POST, "/api/internal/schedule-trigger", missing).await;
   assert_validation(response, "value_error", json!(["body", "delay_seconds"])).await;
   add_session(&features, SESSION_ID);
   let bodies = [
@@ -2120,7 +2060,7 @@ async fn schedule_route_answers_422_for_an_integer_past_the_64_bit_range() {
     ),
   ];
   for (body, location) in bodies {
-    let response = send(&routes(&features), Method::POST, "/api/internal/schedule-trigger", body).await;
+    let response = send(&routes(&manager), Method::POST, "/api/internal/schedule-trigger", body).await;
     assert_validation(response, "value_error", location).await;
   }
 }
@@ -2130,9 +2070,8 @@ async fn schedule_route_answers_422_for_an_integer_past_the_64_bit_range() {
 async fn cancel_route_returns_not_found_and_success_answers() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let missing =
     send(&router, Method::POST, &format!("/api/internal/triggers/{SESSION_ID}/synthetic-missing-trigger/cancel"), "{}")
       .await;
@@ -2212,9 +2151,8 @@ async fn register_agent_run(features: &FeatureContext, session_id: &str) -> Stri
 async fn cancel_route_refuses_a_trigger_that_is_no_longer_pending() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let cancelled =
     manager.create_trigger(SESSION_ID, 3600, "cancel me", None, None, None, true).await.expect("create trigger");
   let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", cancelled.id);
@@ -2246,9 +2184,8 @@ async fn cancel_route_refuses_an_agent_for_another_sessions_trigger() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
   add_session(&features, OTHER_SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let token = register_agent_run(&features, SESSION_ID).await;
   let other = manager
     .create_trigger(OTHER_SESSION_ID, 3600, "other session", None, None, None, true)
@@ -2294,9 +2231,8 @@ async fn schedule_route_returns_observed_remote_slurm_state() {
     probe_behavior(&format!("123|RUNNING|0:0|\n{SQUEUE_EMPTY_TRAILER}"), "", 0),
     probe_behavior("", "", 0),
   );
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
   let response = send(
-    &routes(&features),
+    &routes(&manager),
     Method::POST,
     "/api/internal/schedule-trigger",
     &format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"wake","watch_targets":[{{"kind":"slurm_job","host":"synthetic-host","job_id":123}}]}}"#),
@@ -2312,9 +2248,8 @@ async fn schedule_route_returns_observed_remote_slurm_state() {
 async fn schedule_trigger_model_accepts_utf16_and_forbids_extra_fields() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-  features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let path = "/api/internal/schedule-trigger";
   let valid = format!(r#"{{"session_id":"{SESSION_ID}","delay_seconds":3600,"message":"synthetic wake"}}"#);
   assert_eq!(send(&router, Method::POST, path, &valid).await.status(), StatusCode::OK);
@@ -2340,7 +2275,8 @@ async fn schedule_trigger_model_accepts_utf16_and_forbids_extra_fields() {
 #[ignore = "integration"]
 async fn schedule_trigger_body_errors_precede_session_lookup() {
   let (_home, features) = feature_context();
-  let router = routes(&features);
+  let manager = manager_over(&features);
+  let router = routes(&manager);
   let path = "/api/internal/schedule-trigger";
   assert_validation(
     send_body(&router, Method::POST, path, Vec::new(), Some("application/json")).await,

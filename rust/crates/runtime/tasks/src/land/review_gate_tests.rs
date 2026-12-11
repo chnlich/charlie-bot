@@ -7,7 +7,7 @@ use std::process::Command;
 
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_token::{self, RunTokenClaims};
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::{layout, run_records};
 
@@ -261,7 +261,7 @@ fn home_with_app_token_command(command: Option<&str>) -> tempfile::TempDir {
 #[test]
 fn a_github_origin_with_the_token_command_writes_the_status() {
   let home = home_with_app_token_command(Some("/synthetic/app-token"));
-  let route = status_route(true, &Registry::new(), home.path()).expect("the config loads");
+  let route = status_route(true, &RuntimeHooks::new(), home.path()).expect("the config loads");
   let app = "/synthetic/app-token".to_string();
   assert_eq!(route, StatusRoute::Write(TokenCommands { app, host: None }));
 }
@@ -271,7 +271,7 @@ fn a_github_origin_with_the_token_command_writes_the_status() {
 #[test]
 fn a_github_origin_without_the_token_command_prints_the_unset_line() {
   let home = home_with_app_token_command(None);
-  let route = status_route(true, &Registry::new(), home.path()).expect("the config loads");
+  let route = status_route(true, &RuntimeHooks::new(), home.path()).expect("the config loads");
   assert_eq!(route, StatusRoute::Unset);
   let line = status_post::unset_line(&"d".repeat(40));
   assert!(line.contains("github.app_token_command"), "{line}");
@@ -281,6 +281,6 @@ fn a_github_origin_without_the_token_command_prints_the_unset_line() {
 #[test]
 fn a_non_github_origin_writes_no_status_and_prints_no_line() {
   let home = home_with_app_token_command(None);
-  let route = status_route(false, &Registry::new(), home.path()).expect("the config loads");
+  let route = status_route(false, &RuntimeHooks::new(), home.path()).expect("the config loads");
   assert_eq!(route, StatusRoute::NoGithub);
 }

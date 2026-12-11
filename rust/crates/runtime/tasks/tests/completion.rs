@@ -15,9 +15,9 @@ use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
 use charliebot_core::proc_identity;
 use charliebot_core::run_token::{self, RunTokenClaims};
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::SequenceCompletion;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::SequenceCompletion;
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, terminal_outcome};
@@ -27,10 +27,11 @@ use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::{
   CompletionEvidence, LandingEvidence, PendingTriggerCancel, SequenceCloseOutcome, TaskCompletion,
 };
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
+use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
 use charliebot_tasks::routes;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
-use charliebot_tasks::test_support::{FailingPendingTriggers, NoPendingTriggers};
+use charliebot_tasks::test_support::{FailingPendingTriggers, NoPendingTriggers, task_runtime_with_triggers};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -76,6 +77,7 @@ impl DispatchExecutor for WakeCountingExecutor {
 struct CompletionHarness {
   base: Harness,
   features: Arc<FeatureContext>,
+  tasks: Arc<TaskRuntime>,
   completion: Arc<TaskCompletion>,
   dispatcher: Arc<Dispatcher>,
 }
@@ -87,24 +89,10 @@ impl CompletionHarness {
 
   fn with_pending_triggers(pending_triggers: Arc<dyn PendingTriggerCancel>) -> Self {
     let base = Harness::new();
-    let startup = Arc::new(StartupState::default());
-    let features = Arc::new(FeatureContext {
-      config: Arc::clone(&base.features.config),
-      credentials: Arc::clone(&base.features.credentials),
-      store: Arc::clone(&base.store),
-      registry: Arc::clone(&base.registry),
-      startup: Arc::clone(&startup),
-    });
-    startup.insert(pending_triggers).expect("pending-trigger owner enters startup state once");
-    startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("completion enters startup state once");
-    let completion = startup.require::<TaskCompletion>().expect("completion is registered");
-    let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
-    let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
-    startup
-      .insert(Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence_completion, run_completion))
-      .expect("dispatcher enters startup state once");
-    let dispatcher = startup.require::<Dispatcher>().expect("dispatcher is registered");
-    Self { base, features, completion, dispatcher }
+    let features = Arc::clone(&base.features);
+    let tasks = task_runtime_with_triggers(Arc::clone(&features), pending_triggers);
+    tasks.dispatch.set_executor(None);
+    Self { base, features, completion: Arc::clone(&tasks.completion), dispatcher: Arc::clone(&tasks.dispatch), tasks }
   }
 
   async fn create_with_task(
@@ -147,7 +135,7 @@ impl CompletionHarness {
   }
 
   async fn post(&self, path: &str, payload: Value) -> (StatusCode, Value) {
-    let response = routes::routes(&Arc::clone(&self.features))
+    let response = routes::routes(&self.tasks)
       .oneshot(
         Request::builder()
           .method(Method::POST)
@@ -1931,7 +1919,7 @@ async fn user_message_to_a_finished_worker_is_refused_over_the_chat_route() {
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(json!({"content":"after the finish","request_id":"finished-user-send"}).to_string()))
     .unwrap();
-  let response = routes::routes(&Arc::clone(&h.features)).oneshot(request).await.unwrap();
+  let response = routes::routes(&h.tasks).oneshot(request).await.unwrap();
   assert_eq!(response.status(), StatusCode::FORBIDDEN);
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
@@ -2015,7 +2003,7 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
     ACCESS_KEY,
   )
   .unwrap();
-  let app = routes::routes(&Arc::clone(&h.features));
+  let app = routes::routes(&h.tasks);
   let agent_request = Request::builder()
     .method(Method::POST)
     .uri(format!("/api/chat/{}/message", leaf.id))
@@ -2085,7 +2073,7 @@ async fn archive_cancel_reopen_routes_and_scope() {
     ACCESS_KEY,
   )
   .unwrap();
-  let app = routes::routes(&Arc::clone(&h.features));
+  let app = routes::routes(&h.tasks);
   let call = |path: String, auth: Option<String>, body: Option<Value>| {
     let app = app.clone();
     async move {
@@ -2226,7 +2214,7 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
     )
     .unwrap()
   };
-  let app = routes::routes(&Arc::clone(&h.features));
+  let app = routes::routes(&h.tasks);
   let call_agent = |path: String, auth: String, body: Value| {
     let app = app.clone();
     async move {
@@ -2295,7 +2283,7 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
     ACCESS_KEY,
   )
   .unwrap();
-  let response = routes::routes(&Arc::clone(&h.features))
+  let response = routes::routes(&h.tasks)
     .oneshot(
       Request::builder()
         .method(Method::POST)
@@ -2658,7 +2646,7 @@ async fn create_slack_thread(h: &CompletionHarness, root_id: &str, request_id: &
 
 #[tokio::test]
 async fn parent_approved_and_clean_thread_sessions_close_at_run_end_without_a_view() {
-  charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+  charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let parent_approved = h
@@ -2694,7 +2682,7 @@ async fn parent_approved_and_clean_thread_sessions_close_at_run_end_without_a_vi
 
 #[tokio::test]
 async fn an_unread_thread_session_waits_for_the_user_view() {
-  charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+  charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let thread = create_slack_thread(&h, &root.id, "slack-thread-unread").await;

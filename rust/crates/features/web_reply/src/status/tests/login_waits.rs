@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::test_support::{StubCheck, check_runs, set_derived_waiting, set_login_rows, set_stub_check};
-use charliebot_registry::host_row::{Finding, HostLoginRow, ProbeStatus, RowState};
-use charliebot_registry::registry::OpenWaitingRow;
+use charliebot_services::hooks::OpenWaitingRow;
+use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, RowState};
 
 const RANCHER_LINK: &str = "/host-auth#login:rancher";
 

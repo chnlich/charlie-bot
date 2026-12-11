@@ -13,10 +13,11 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::Request;
 use axum::response::Response;
-use charliebot_agents::slot_selector::{Choice, SelectionContext, SlotSelector};
+use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_selector::{Choice, SelectionContext};
 use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
 use serde::Deserialize;
@@ -27,6 +28,7 @@ use crate::explain;
 /// `POST /api/sessions/{session_id}/explain`: 202 with the new pending entry, or 200 with the live one.
 pub async fn post_explain(
   State(features): State<Arc<FeatureContext>>,
+  State(pool): State<Arc<BackendPool>>,
   Path(session_id): Path<String>,
   request: Request<Body>,
 ) -> Response {
@@ -46,7 +48,7 @@ pub async fn post_explain(
     Ok(model) => model,
     Err(response) => return *response,
   };
-  let choice = match explain_backend(&features, &config, &model.backend) {
+  let choice = match explain_backend(&pool, &config, &model.backend) {
     Ok(choice) => choice,
     Err(response) => return *response,
   };
@@ -61,7 +63,7 @@ pub async fn post_explain(
 
 /// The slot one explain request runs on. A model id uses the same selection filters as a one-member pool.
 fn explain_backend(
-  features: &FeatureContext,
+  pool: &BackendPool,
   cfg: &charliebot_core::config::CharlieBotConfig,
   backend_id: &str,
 ) -> Result<Choice, Box<Response>> {
@@ -69,7 +71,7 @@ fn explain_backend(
     .backends
     .check_backend_id(backend_id)
     .map_err(|error| Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": error}))))?;
-  let selector = SlotSelector::from_features(features, cfg).map_err(|error| Box::new(failure(error)))?;
+  let selector = pool.selector(cfg);
   let ctx = SelectionContext::new(UtcDateTime::now());
   match selector.select(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?.choice {
     Some(choice) => Ok(choice),
@@ -150,7 +152,6 @@ mod tests {
   use std::fs;
   use std::time::{Duration, SystemTime};
 
-  use charliebot_agents::backend_pool;
   use charliebot_agents::quota_ledger::CooldownReason;
   use charliebot_core::timefmt;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
@@ -160,14 +161,14 @@ mod tests {
   use crate::test_support::{Home, OPTION_ID, Start, answer_script, delayed_answer_script};
 
   /// The response's status and its body as JSON; the 500 body is plain text, so it reads as a string.
-  async fn send(features: &Arc<FeatureContext>, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, Value) {
+  async fn send(home: &Home, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, Value) {
     let request = Request::builder()
       .method(method)
       .uri(uri)
       .header(http::header::CONTENT_TYPE, "application/json")
       .body(Body::from(body.unwrap_or_default().to_string()))
       .unwrap();
-    let response = crate::entry::routes(features).oneshot(request).await.unwrap();
+    let response = crate::entry::routes(&home.features, &home.pool).oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value =
@@ -187,9 +188,9 @@ mod tests {
   async fn a_missing_session_answers_404_on_every_route_once_the_body_reads() {
     let home = Home::new(vec![]);
 
-    let (post, _) = send(&home.features, "POST", "/api/sessions/nope/explain", Some(&post_body(2))).await;
-    let (get, _) = send(&home.features, "GET", "/api/sessions/nope/explain", None).await;
-    let (status, body) = send(&home.features, "GET", "/api/sessions/nope/explain/status", None).await;
+    let (post, _) = send(&home, "POST", "/api/sessions/nope/explain", Some(&post_body(2))).await;
+    let (get, _) = send(&home, "GET", "/api/sessions/nope/explain", None).await;
+    let (status, body) = send(&home, "GET", "/api/sessions/nope/explain/status", None).await;
 
     assert_eq!((post, get, status), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
     assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
@@ -199,7 +200,7 @@ mod tests {
   async fn malformed_json_for_a_missing_session_answers_422_json_invalid_before_the_session_check() {
     let home = Home::new(vec![]);
 
-    let (status, detail) = send(&home.features, "POST", "/api/sessions/nope/explain", Some("{not json")).await;
+    let (status, detail) = send(&home, "POST", "/api/sessions/nope/explain", Some("{not json")).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "json_invalid");
@@ -213,8 +214,8 @@ mod tests {
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
 
-    let (created, entry) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
-    let (live, again) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
+    let (created, entry) = send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
+    let (live, again) = send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
 
     assert_eq!(created, StatusCode::ACCEPTED);
     assert_eq!(entry["state"], "pending");
@@ -234,8 +235,8 @@ mod tests {
     let home = Home::with_pool(vec![Start::Script(answer_script("Explained."))]);
     let cfg = home.features.config.get().unwrap();
     assert_eq!(
-      explain_backend(&home.features, &cfg, OPTION_ID).unwrap().option.id,
-      explain_backend(&home.features, &cfg, "auto").unwrap().option.id,
+      explain_backend(&home.pool, &cfg, OPTION_ID).unwrap().option.id,
+      explain_backend(&home.pool, &cfg, "auto").unwrap().option.id,
       "a model and its one-member pool select the same explain backend"
     );
     home.create_session("s1");
@@ -243,13 +244,13 @@ mod tests {
     let mut frames = crate::test_support::subscribe(&home.features.store, "s1");
 
     let body = json!({"event_index": 2, "backend": "auto"}).to_string();
-    let (status, entry) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&body)).await;
+    let (status, entry) = send(&home, "POST", "/api/sessions/s1/explain", Some(&body)).await;
     frames.recv().await.expect("the generation finishes");
 
     assert_eq!(status, StatusCode::ACCEPTED, "the explain route accepts a pool id");
     assert_eq!(entry["backend"], OPTION_ID, "the pending entry names the member the pool selected");
     assert_eq!(home.factory.builds(), 1, "the one-shot launches on the member");
-    let (status, entry) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=2", None).await;
+    let (status, entry) = send(&home, "GET", "/api/sessions/s1/explain?upto=2", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["state"], "ready");
     assert_eq!(entry["backend"], OPTION_ID);
@@ -262,7 +263,7 @@ mod tests {
     home.create_session("s1");
     let body = json!({"event_index": 2, "backend": "no-such-backend"}).to_string();
 
-    let (status, detail) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&body)).await;
+    let (status, detail) = send(&home, "POST", "/api/sessions/s1/explain", Some(&body)).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -279,8 +280,8 @@ mod tests {
     let home = Home::with_pool(vec![]);
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
-    backend_pool::backend_pool(&home.features)
-      .unwrap()
+    home
+      .pool
       .record_member_failure(
         &home.features.config.get().unwrap(),
         OPTION_ID,
@@ -291,7 +292,7 @@ mod tests {
       .unwrap();
     for backend_id in [OPTION_ID, "auto"] {
       let body = json!({"event_index": 2, "backend": backend_id}).to_string();
-      let (status, detail) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&body)).await;
+      let (status, detail) = send(&home, "POST", "/api/sessions/s1/explain", Some(&body)).await;
       assert_eq!(status, StatusCode::BAD_REQUEST, "{backend_id}");
       assert!(
         detail["detail"]
@@ -309,7 +310,7 @@ mod tests {
     home.create_session("s1");
 
     let (status, detail) =
-      send(&home.features, "POST", "/api/sessions/s1/explain", Some(&json!({"backend": OPTION_ID}).to_string())).await;
+      send(&home, "POST", "/api/sessions/s1/explain", Some(&json!({"backend": OPTION_ID}).to_string())).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
@@ -322,7 +323,7 @@ mod tests {
     let home = Home::new(vec![]);
     home.create_session("s1");
 
-    let (status, detail) = send(&home.features, "POST", "/api/sessions/s1/explain", Some("{not json")).await;
+    let (status, detail) = send(&home, "POST", "/api/sessions/s1/explain", Some("{not json")).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "json_invalid");
@@ -334,8 +335,8 @@ mod tests {
     let home = Home::new(vec![]);
     home.create_session("s1");
 
-    let (missing, detail) = send(&home.features, "GET", "/api/sessions/s1/explain", None).await;
-    let (absent, body) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=7", None).await;
+    let (missing, detail) = send(&home, "GET", "/api/sessions/s1/explain", None).await;
+    let (absent, body) = send(&home, "GET", "/api/sessions/s1/explain?upto=7", None).await;
 
     assert_eq!(missing, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail, json!({"detail": [{"type": "missing", "loc": ["query", "upto"], "msg": "Field required"}]}));
@@ -350,11 +351,11 @@ mod tests {
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
     let mut frames = crate::test_support::subscribe(&home.features.store, "s1");
-    send(&home.features, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
+    send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
     frames.recv().await.expect("the generation finishes");
 
-    let (status, entry) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=2", None).await;
-    let (_, summary) = send(&home.features, "GET", "/api/sessions/s1/explain/status", None).await;
+    let (status, entry) = send(&home, "GET", "/api/sessions/s1/explain?upto=2", None).await;
+    let (_, summary) = send(&home, "GET", "/api/sessions/s1/explain/status", None).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["state"], "ready");
@@ -371,7 +372,7 @@ mod tests {
     let home = Home::new(vec![]);
     home.create_session("s1");
 
-    let (status, body) = send(&home.features, "GET", "/api/sessions/s1/explain/status", None).await;
+    let (status, body) = send(&home, "GET", "/api/sessions/s1/explain/status", None).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({}));
@@ -388,7 +389,7 @@ mod tests {
     }});
     fs::write(&path, serde_json::to_string_pretty(&stale).unwrap()).unwrap();
 
-    let (status, entry) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=4", None).await;
+    let (status, entry) = send(&home, "GET", "/api/sessions/s1/explain?upto=4", None).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["state"], "error");
@@ -402,9 +403,9 @@ mod tests {
     home.create_session("s1");
     fs::write(crate::explain::results_path(&home.features.store, "s1"), "{not json").unwrap();
 
-    let (post, _) = send(&home.features, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
-    let (get, _) = send(&home.features, "GET", "/api/sessions/s1/explain?upto=2", None).await;
-    let (status, _) = send(&home.features, "GET", "/api/sessions/s1/explain/status", None).await;
+    let (post, _) = send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
+    let (get, _) = send(&home, "GET", "/api/sessions/s1/explain?upto=2", None).await;
+    let (status, _) = send(&home, "GET", "/api/sessions/s1/explain/status", None).await;
 
     assert_eq!(
       (post, get, status),

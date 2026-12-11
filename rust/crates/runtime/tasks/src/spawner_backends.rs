@@ -287,8 +287,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_delegation_request_naming_a_pool_selects_a_member_and_keeps_the_pool_id() {
-    use charliebot_registry::Registry;
-    use charliebot_registry::store_hooks::store_hooks;
+    use charliebot_services::RuntimeHooks;
     use charliebot_store::metadata::TaskProfile;
     use charliebot_store::{CreateTask, Store, TaskCaller};
     use serde_json::Map;
@@ -297,8 +296,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let mut cfg = pool_config();
     cfg.charliebot_home = home.path().to_path_buf();
-    let registry = Arc::new(Registry::new());
-    let store = Store::new(cfg.clone(), registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
+    let registry = Arc::new(RuntimeHooks::new());
+    let store = Store::new(cfg.clone(), registry.metadata_slots(), registry.store_hooks()).unwrap();
     let pool = BackendPool::new(
       Arc::clone(&registry),
       Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),

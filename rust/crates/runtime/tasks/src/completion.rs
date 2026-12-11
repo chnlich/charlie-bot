@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use charliebot_core::event_types;
 use charliebot_core::run_token::RunTokenClaims;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::context::{FeatureContext, StartupStop, StateError};
-use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
+use charliebot_services::StartupStop;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
@@ -85,7 +86,7 @@ struct CloseAppend<'a> {
 }
 
 /// The trigger owner that a worker's cancel stops. The trigger crate depends on this crate, so the cancel reaches the
-/// owner through startup state as this trait. The owner registers its value there at startup.
+/// owner through this trait. The wiring sets the owner once, after the trigger owner is built.
 pub trait PendingTriggerCancel: Send + Sync {
   /// Cancel every pending trigger of the session, and return the ids of the triggers this call cancelled.
   fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>>;
@@ -94,20 +95,46 @@ pub trait PendingTriggerCancel: Send + Sync {
 /// The owner of close, cancel, reopen, acknowledgement, and close evidence for one server.
 pub struct TaskCompletion {
   features: Arc<FeatureContext>,
+  /// The dispatcher that holds this owner as its completion. It is set once, after the dispatcher is built.
+  dispatcher: OnceLock<Arc<Dispatcher>>,
+  /// The trigger owner the cancel stops. It is set once, after the trigger owner is built.
+  triggers: OnceLock<Arc<dyn PendingTriggerCancel>>,
 }
 
 impl TaskCompletion {
-  /// Build the completion owner over the server's shared feature context.
+  /// Build the completion owner over the server's shared feature context. Its dispatcher and trigger owner are set
+  /// once they exist.
   pub fn new(features: Arc<FeatureContext>) -> Self {
-    Self { features }
+    Self { features, dispatcher: OnceLock::new(), triggers: OnceLock::new() }
+  }
+
+  /// Set the dispatcher the completion reads. Called once, by the builder that creates both.
+  pub fn set_dispatcher(&self, dispatcher: Arc<Dispatcher>) {
+    assert!(self.dispatcher.set(dispatcher).is_ok(), "the completion owner takes its dispatcher once");
+  }
+
+  /// The completion owner and the dispatcher that serves it, linked: the completion takes that dispatcher once.
+  pub fn with_dispatcher(features: Arc<FeatureContext>) -> (Arc<Self>, Arc<Dispatcher>) {
+    let completion = Arc::new(Self::new(Arc::clone(&features)));
+    let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
+    let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
+    let dispatcher =
+      Arc::new(Dispatcher::new(Arc::clone(&features.store), features, sequence_completion, run_completion));
+    completion.set_dispatcher(Arc::clone(&dispatcher));
+    (completion, dispatcher)
+  }
+
+  /// Set the trigger owner the cancel stops. Called once, by the wiring that builds the trigger owner.
+  pub fn set_trigger_owner(&self, triggers: Arc<dyn PendingTriggerCancel>) {
+    assert!(self.triggers.set(triggers).is_ok(), "the completion owner takes its trigger owner once");
   }
 
   fn store(&self) -> &charliebot_store::Store {
     &self.features.store
   }
 
-  fn dispatcher(&self) -> StoreResult<Arc<Dispatcher>> {
-    dispatch::dispatcher(&self.features).map_err(|error| StoreError::new(error.to_string()))
+  pub(crate) fn dispatcher(&self) -> StoreResult<Arc<Dispatcher>> {
+    Ok(Arc::clone(self.dispatcher.get().expect("the completion owner is built with its dispatcher")))
   }
 
   fn execution_blockers(&self, session_id: &str, exclude_run_ids: &HashSet<String>) -> StoreResult<Vec<String>> {
@@ -1356,11 +1383,7 @@ impl TaskCompletion {
 
   /// Cancel the worker's pending triggers through the trigger owner, and return the ids this call cancelled.
   async fn cancel_worker_triggers(&self, session_id: &str) -> StoreResult<Vec<String>> {
-    let triggers = self
-      .features
-      .startup
-      .require::<Arc<dyn PendingTriggerCancel>>()
-      .map_err(|error| StoreError::new(error.to_string()))?;
+    let triggers = self.triggers.get().expect("the completion owner is built with its trigger owner");
     triggers.cancel_pending(session_id).await
   }
 
@@ -1920,7 +1943,18 @@ impl TaskCompletion {
     consumed: &[String],
     closing: &str,
   ) -> StoreResult<()> {
-    initiator_notice::notify_run_error(&self.features, session_id, run_id, error, consumed, closing, |_| {}).await
+    let dispatcher = self.dispatcher()?;
+    initiator_notice::notify_run_error(
+      &self.features,
+      &dispatcher,
+      session_id,
+      run_id,
+      error,
+      consumed,
+      closing,
+      |_| {},
+    )
+    .await
   }
 
   /// Tell the initiator of a child session that one of the child's turn-end checks left a notice on a turn with no
@@ -1934,8 +1968,10 @@ impl TaskCompletion {
     notice: &str,
   ) -> StoreResult<()> {
     let notice_id = control_events::stable_turn_notice_id(session_id, notice_event_id);
+    let dispatcher = self.dispatcher()?;
     initiator_notice::notify(
       &self.features,
+      &dispatcher,
       session_id,
       &notice_id,
       |name| format!("Session {name} ({session_id}) left a notice from turn-end check {check}:\n{notice}"),
@@ -2150,36 +2186,6 @@ impl SequenceCompletion for TaskCompletion {
   ) -> BoxFuture<'a, StoreResult<bool>> {
     Box::pin(async move { TaskCompletion::archive_unsuccessful_worker(self, session_id, run_id, outcome).await })
   }
-}
-
-/// Return the completion owner installed in startup state.
-pub fn task_completion(features: &FeatureContext) -> Result<Arc<TaskCompletion>, StateError> {
-  features.startup.require::<TaskCompletion>()
-}
-
-/// Recheck saved close requests for one successfully finished run.
-pub async fn recheck_close_requests(
-  features: &FeatureContext,
-  session_id: &str,
-  run_id: &str,
-) -> StoreResult<Vec<String>> {
-  task_completion(features)
-    .map_err(|error| StoreError::new(error.to_string()))?
-    .recheck_close_requests(session_id, run_id)
-    .await
-}
-
-/// Apply completion follow-ups for one finished run.
-pub async fn after_run_finished(features: &FeatureContext, session_id: &str, run_id: &str) -> StoreResult<()> {
-  task_completion(features)
-    .map_err(|error| StoreError::new(error.to_string()))?
-    .after_run_finished(session_id, run_id)
-    .await
-}
-
-/// Return the pending-trigger or pending-input pause reason for one task.
-pub fn pause_reason(features: &FeatureContext, session_id: &str) -> StoreResult<Option<String>> {
-  task_completion(features).map_err(|error| StoreError::new(error.to_string()))?.pause_reason(session_id)
 }
 
 fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidence> {

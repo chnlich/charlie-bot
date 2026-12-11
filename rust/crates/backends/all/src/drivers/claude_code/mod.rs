@@ -51,16 +51,16 @@ pub use usage_logs::USAGE_SOURCE;
 mod tests {
   use std::path::PathBuf;
 
-  use charliebot_registry::Registry;
-  use charliebot_registry::usage::UsageOps;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::usage::UsageOps;
 
   use super::test_support::{register_synthetic, synthetic_host};
   use super::*;
 
   #[test]
   fn registration_matches_the_usage_source_and_attribution() {
-    let mut registry = Registry::new();
-    registry.register_package(PACKAGE, register_synthetic).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package(PACKAGE, register_synthetic).unwrap();
 
     let source = registry.usage_source_for("cc-claude").unwrap().unwrap();
     assert_eq!(source.name, "Claude Code");

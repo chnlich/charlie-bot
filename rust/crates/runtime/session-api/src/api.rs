@@ -75,7 +75,3 @@ pub const CATCHUP_COMPLETE_FRAME: &str = "catchup_complete";
 /// that changes what an already-loaded page cannot work with raises it by one. The chat page renders it, and its socket
 /// handshake names it; a page on another protocol reloads to the current code, and a page on this one keeps its code.
 pub const WEB_PROTOCOL: u32 = 1;
-
-/// The instant the server became ready. `catchup_complete` reports the uptime from it, which places a watched restart's
-/// return point on the page's clock.
-pub struct ReadyClock(pub std::time::Instant);

@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use charliebot_registry::{FeatureContext, WebSocketRequest};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{FeatureContext, WebSocketRequest};
+use charliebot_services::{HookError, RuntimeHooks};
 use futures_util::future::BoxFuture;
 
 use crate::{pty, terminal};
 
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.websocket("/ws/terminal", terminal_websocket)
 }
 

@@ -24,8 +24,8 @@ use charliebot_compat::routing::get_only;
 use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
-use charliebot_registry::Registry;
-use charliebot_registry::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal};
 use charliebot_session_api::api as session_routes;
 use charliebot_session_api::{detail, listing};
 use charliebot_store::StoreError;
@@ -522,7 +522,7 @@ fn chat_page(
   } else if shell {
     Ok(Arc::new(NO_INITIAL_SESSIONS.to_string()))
   } else {
-    listing::active_page_rows(&state.features.store, &state.features.registry).and_then(|page| {
+    listing::active_page_rows(&state.features.store, &state.features.hooks).and_then(|page| {
       listing::active_page_json_text(
         &state.features.store,
         &page,
@@ -561,8 +561,7 @@ fn chat_page(
   };
   let (body, compressed) = match (meta.as_ref(), bootstrap.as_ref()) {
     (Some(meta), Some(bootstrap)) => {
-      let templating =
-        state.features.startup.require::<Templating>().expect("run() inserts the Templating before the server binds");
+      let templating = Arc::clone(&state.features.services.templating);
       let globals = templating.render_globals(&state.features).map_err(|error| failure(error.kind(), error))?;
       let key = IndexAnswerKey {
         revision: templating.revision(),
@@ -644,7 +643,7 @@ fn index_answer(
   let session_backend = active_session.get("backend").and_then(Value::as_str).unwrap_or_default();
   let active_pool_member = active_session.get(POOL_MEMBER_FIELD).cloned().unwrap_or(Value::Null);
   let active_native_model = active_session.get(NATIVE_MODEL).cloned().unwrap_or(Value::Null);
-  let backend_compact = compact_facts(cfg, &state.features.registry)?;
+  let backend_compact = compact_facts(cfg, &state.features.hooks)?;
   let context = json!({
     "initial_sessions_json": INITIAL_SESSIONS_PLACEHOLDER,
     "session_bootstrap_json": SESSION_BOOTSTRAP_PLACEHOLDER,
@@ -690,13 +689,12 @@ async fn offline_shell_worker(State(state): State<Arc<AppState>>, request: Parts
 
 fn worker_script(state: &Arc<AppState>, request: &Parts) -> Result<Response, Failure> {
   let cfg = state.config().map_err(|error| failure("ValueError", error))?;
-  let templating =
-    state.features.startup.require::<Templating>().expect("run() inserts the Templating before the server binds");
+  let templating = Arc::clone(&state.features.services.templating);
   let version = templating.static_asset_version().map_err(|error| failure("OSError", error))?;
   let worker_config = json!({"version": version, "enabled": cfg.server.enable_offline_shell});
   let context = json!({"worker_config_json": worker_config.to_string()});
   let body = templating
-    .render_page_template(&state.features, charliebot_inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME, &context, request)
+    .render_page_template(&state.features, crate::inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME, &context, request)
     .map_err(|error| failure(error.kind(), error))?;
   let mut response = Response::new(Body::from((*body).clone()));
   response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
@@ -726,12 +724,12 @@ async fn home_page(State(state): State<Arc<AppState>>, request: Parts) -> Respon
     "description": "The CharlieBot chat and session UI."
   })];
   // The host-auth card badges the count of cached rows that need the user and the open sudo requests. It reads no probe.
-  let readers = state.features.registry.sudo_request_readers();
+  let readers = state.features.hooks.sudo_request_readers();
   let host_auth_pending = match readers.and_then(|readers| (readers.home_pending_count)(&state.features)) {
     Ok(count) => count,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
-  destinations.extend(state.features.registry.home_cards().iter().map(|card| {
+  destinations.extend(state.features.hooks.home_cards().iter().map(|card| {
     let pending = if card.url == charliebot_compat::host_auth_page::PAGE_PATH { host_auth_pending } else { 0 };
     json!({"name": card.name, "url": card.url, "description": card.description, "pending": pending})
   }));
@@ -851,8 +849,7 @@ fn events_page(
   session_id: &str,
   session: &SessionMetadata,
 ) -> Result<Response, Failure> {
-  let templating =
-    state.features.startup.require::<Templating>().expect("run() inserts the Templating before the server binds");
+  let templating = Arc::clone(&state.features.services.templating);
   let encoding = PageEncoding::for_request(&request.headers);
   let hostname = hostname()?;
   let asset_version = templating.static_asset_version().map_err(|error| failure("OSError", error))?;
@@ -964,8 +961,7 @@ fn page_answer(
   encoding: PageEncoding,
   hostname: &str,
 ) -> Result<(Bytes, Option<PageCompressed>), Failure> {
-  let templating =
-    state.features.startup.require::<Templating>().expect("run() inserts the Templating before the server binds");
+  let templating = Arc::clone(&state.features.services.templating);
   let object = context.as_object_mut().expect("a page context is a JSON object");
   object.insert("hostname".to_string(), Value::String(hostname.to_string()));
   match runtime {
@@ -1099,7 +1095,7 @@ fn active_backend_id<'a>(cfg: &CharlieBotConfig, session: &'a Value, default_bac
 }
 
 /// `_compact_facts`: per configured backend type, whether manual compaction runs and the hint.
-fn compact_facts(cfg: &CharlieBotConfig, registry: &Registry) -> Result<Map<String, Value>, Failure> {
+fn compact_facts(cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<Map<String, Value>, Failure> {
   let mut facts = Map::new();
   for option in &cfg.backends.options {
     let registration = registry
@@ -1115,7 +1111,7 @@ fn compact_facts(cfg: &CharlieBotConfig, registry: &Registry) -> Result<Map<Stri
 mod tests {
   use super::*;
   use crate::auth::ACCESS_KEY_COOKIE;
-  use crate::packages::composed_app;
+  use crate::composition::composed_app;
   use axum::body::to_bytes;
   use axum::http::{Method, Request};
   use charliebot_compat::compression::gzip_level_one;
@@ -1304,7 +1300,7 @@ mod tests {
     assert_eq!(builds, 3, "a moved sidebar renders again");
 
     let globals = || {
-      vec![("voice_backends", charliebot_registry::templating::TemplateValue::from_serialize(json!(["code-server"])))]
+      vec![("voice_backends", charliebot_services::templating::TemplateValue::from_serialize(json!(["code-server"])))]
     };
     assert_eq!(
       answer(&mut memo, &key(&sidebar, PageEncoding::Gzip, globals()), &mut builds),

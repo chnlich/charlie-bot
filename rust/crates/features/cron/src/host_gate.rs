@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_compat::host_auth_page::{PAGE_PATH, login_row_link};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::host_row::HostLoginRow;
-use charliebot_registry::registry::{HostLogin, OpenWaitingRow};
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::{HostLogin, OpenWaitingRow};
+use charliebot_services::host_row::HostLoginRow;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 
@@ -32,7 +32,7 @@ pub(crate) async fn hold_reason(
   let Some(alias) = task_host(task) else {
     return Ok(None);
   };
-  let probe = features.registry.host_probe_reader()?;
+  let probe = features.hooks.host_probe_reader()?;
   let login = probe(features, alias).await?;
   Ok(login.awaits_approval.then(|| format!("host {} is {}: {}", login.alias, login.status, login.detail)))
 }
@@ -70,9 +70,9 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
   if hosted.is_empty() {
     return Ok(Vec::new());
   }
-  let read_logins = features.registry.host_logins_reader()?;
+  let read_logins = features.hooks.host_logins_reader()?;
   let logins = read_logins(features)?;
-  let read_rows = features.registry.host_row_readers()?.rows;
+  let read_rows = features.hooks.host_row_readers()?.rows;
   let catalog = read_rows(features)?;
   let mut seen = HashSet::new();
   let mut rows = Vec::new();
@@ -133,7 +133,9 @@ fn wait_row(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::registry::HostLogin;
+  use std::sync::Arc;
+
+  use charliebot_services::hooks::HostLogin;
   use charliebot_store::metadata::UtcDateTime;
   use serde_json::json;
 
@@ -165,7 +167,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_host_wait_derives_one_item_per_holder_and_host_and_clears_when_the_host_answers_ok() {
-    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host", "synthetic-other-host"]);
+    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host", "synthetic-other-host"]);
+    let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "derive-root").await.unwrap();
     let node_a = child_manager(&features, &root.id, "derive-node-a").await.unwrap();
@@ -202,7 +205,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_bound_session_without_an_open_parent_holds_its_own_item() {
-    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "orphan-root").await.unwrap();
     let node = child_manager(&features, &root.id, "orphan-node").await.unwrap();
@@ -219,7 +223,8 @@ mod tests {
 
   #[tokio::test]
   async fn an_open_parent_without_its_session_record_still_errors() {
-    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "missing-parent-record-root").await.unwrap();
     let node = child_manager(&features, &root.id, "missing-parent-record-node").await.unwrap();
@@ -235,7 +240,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_router_rejected_host_holds_every_fire_until_it_answers_ok() {
-    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "router-root").await.unwrap();
     let node = child_manager(&features, &root.id, "router-node").await.unwrap();
@@ -258,7 +264,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_host_wait_over_archived_history_reads_no_full_fold() {
-    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "archived-root").await.unwrap();
     let node = child_manager(&features, &root.id, "archived-node").await.unwrap();

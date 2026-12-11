@@ -6,11 +6,11 @@ use std::sync::Arc;
 use charliebot_core::backend_types;
 use charliebot_core::config::ConfigSection;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
 };
-use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource};
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::usage::{CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use serde_json::{Map, Value};
 
 use crate::drivers::claude_code::account_provider::{self, ClaudeAccounts};
@@ -31,25 +31,30 @@ pub const PACKAGE: &str = "backends.claude_code";
 
 /// Register cc-claude, its Claude Code usage source, config section, metadata fields, child environment edit, and
 /// reading limits.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  let host = registration_step(PACKAGE, ClaudeHost::from_process())?;
-  let http = registration_step(PACKAGE, QuotaHttp::from_process())?;
+pub fn register(registry: &mut RuntimeHooks) -> Result<Arc<ClaudeCodeLifecycle>, HookError> {
+  let host = registration_step(ClaudeHost::from_process())?;
+  let http = registration_step(QuotaHttp::from_process())?;
   register_with_host(registry, host, http)
 }
 
 /// The registration `register` performs, with the host and HTTP client supplied by the caller.
-pub fn register_with_host(registry: &mut Registry, host: ClaudeHost, http: QuotaHttp) -> Result<(), RegistryError> {
+pub fn register_with_host(
+  registry: &mut RuntimeHooks,
+  host: ClaudeHost,
+  http: QuotaHttp,
+) -> Result<Arc<ClaudeCodeLifecycle>, HookError> {
   register_with_state(registry, host, http, Arc::new(ClaudeAccountState::new()))
 }
 
 /// The registration `register_with_host` performs over the caller's observation state. The lifecycle, the quota accounts
 /// and the log source share that state: the pool's readings and the panel's readings are the same observations.
 pub fn register_with_state(
-  registry: &mut Registry,
+  registry: &mut RuntimeHooks,
   host: ClaudeHost,
   http: QuotaHttp,
   state: Arc<ClaudeAccountState>,
-) -> Result<(), RegistryError> {
+) -> Result<Arc<ClaudeCodeLifecycle>, HookError> {
+  let lifecycle = Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
   register_type(
     registry,
     TypeRegistration {
@@ -63,7 +68,7 @@ pub fn register_with_state(
       option_model,
       schema: options::SCHEMA,
       factory: Arc::new(ClaudeCodeFactory),
-      lifecycle: Some(Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state))) as Arc<dyn BackendLifecycle>),
+      lifecycle: Some(Arc::clone(&lifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: true,
       account_provider: Some(Arc::new(ClaudeAccounts::new(Arc::clone(&state)))),
       usage_resolver: None,
@@ -102,7 +107,8 @@ pub fn register_with_state(
   })?;
   registry.child_env("claude_child_env", claude_child_env)?;
   registry.reading_limits(CLAUDE_READING_KIND, claude_reading_limits)?;
-  registry.turn_contribution("claude_code", Arc::new(ClaudeCodeTurnContribution))
+  registry.turn_contribution("claude_code", Arc::new(ClaudeCodeTurnContribution))?;
+  Ok(lifecycle)
 }
 
 fn validate_claude_session_fields(values: &mut Map<String, Value>) -> Option<String> {

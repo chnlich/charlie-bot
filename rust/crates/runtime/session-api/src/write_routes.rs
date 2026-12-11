@@ -4,6 +4,8 @@
 // Each step answers a refused request with the response itself, so its error is the response (as `caller::resolve_caller`).
 #![allow(clippy::result_large_err)]
 
+use crate::Handles;
+use crate::SessionRouteState;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -18,10 +20,11 @@ use charliebot_compat::responses;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::metadata_slot::MetadataFile;
 use charliebot_core::{event_types, text_repr};
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::colleague_gate::refuse_colleague_work;
-use charliebot_registry::task_errors::task_http_error;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::refuse_colleague_work;
+use charliebot_services::task_errors::task_http_error;
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{
   APPROVER_FIELD, COLD_READ_FIELD, PROMPT_RULES_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
   TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
@@ -30,7 +33,6 @@ use charliebot_store::{
   AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreResult,
   TASK_CREATE_REQUEST_ID_REQUIRED,
 };
-use charliebot_tasks::dispatch;
 use charliebot_tasks::routes::ColdReadSpecBody;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -208,6 +210,7 @@ pub(crate) async fn switch_backend(
 /// `PATCH /api/sessions/{session_id}`: a name-only PATCH renames. Any other field runs the task metadata mutation.
 pub(crate) async fn patch_session(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   headers: HeaderMap,
   body: Body,
@@ -220,7 +223,7 @@ pub(crate) async fn patch_session(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  match patch(&features, &session_id, &caller, json).await {
+  match patch(&handles.0, &session_id, &caller, json).await {
     Ok(detail) => responses::json(StatusCode::OK, &detail),
     Err(response) => response,
   }
@@ -246,7 +249,7 @@ async fn create(
       return Err(store_error(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED)));
     };
     if let Some(requested) = fields.backend.as_deref() {
-      resolve_requested_backend(Some(requested), &cfg, &features.registry, None).map_err(store_error)?;
+      resolve_requested_backend(Some(requested), &cfg, &features.hooks, None).map_err(store_error)?;
     }
     let profile = match fields.profile {
       Some(profile) => profile,
@@ -281,7 +284,7 @@ async fn create(
   let backend = resolve_requested_backend(
     fields.backend.as_deref(),
     &cfg,
-    &features.registry,
+    &features.hooks,
     cfg.backends.new_session_backend().as_deref(),
   )
   .map_err(store_error)?;
@@ -313,7 +316,7 @@ fn create_fields(
     .filter(|(key, _)| !CREATE_FIELD_NAMES.contains(&key.as_str()))
     .map(|(key, value)| (key.clone(), value.clone()))
     .collect();
-  let slots = features.registry.metadata_slots();
+  let slots = features.hooks.metadata_slots();
   let registered: HashSet<String> = slots
     .iter()
     .filter(|slot| slot.on == MetadataFile::Session)
@@ -333,7 +336,7 @@ fn create_fields(
       .iter()
       .filter_map(|field| slot_values.get(field.name).map(|value| (field.name.to_string(), value.clone())))
       .collect();
-    let Some(validate) = features.registry.metadata_slot_validator(slot.owner, MetadataFile::Session) else {
+    let Some(validate) = features.hooks.metadata_slot_validator(slot.owner, MetadataFile::Session) else {
       return Err(responses::internal_error(
         "RuntimeError",
         format!("metadata slot owner {:?} has no session request validator", slot.owner),
@@ -359,7 +362,7 @@ async fn switch(
   let cfg = config(features)?;
   cfg.backends.check_backend_id(&target).map_err(StoreError::invalid).map_err(store_error)?;
   let binding = features
-    .registry
+    .hooks
     .binding_for(session_id)
     .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
   if let Some(binding) = binding.as_ref()
@@ -414,11 +417,13 @@ async fn switch(
 }
 
 async fn patch(
-  features: &FeatureContext,
+  handles: &Handles,
   session_id: &str,
   caller: &CallerIdentity,
   json: Option<Value>,
 ) -> Result<Value, Response> {
+  let features = &handles.features;
+  let dispatcher = &handles.tasks.dispatch;
   let name_only = json.as_ref().and_then(Value::as_object).is_some_and(|values| values.keys().all(|key| key == "name"));
   let ValidatedJson(fields) = ValidatedJson::<PatchFields>::from_json(json).map_err(|response| *response)?;
   if name_only {
@@ -433,10 +438,8 @@ async fn patch(
     node_prompt: fields.node_prompt,
     approver: fields.approver,
   };
-  let guards =
-    dispatch::dispatcher(features).map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
   let meta =
-    features.store.patch_task(session_id, patch, caller.task_caller(), &*guards).await.map_err(task_http_error)?;
+    features.store.patch_task(session_id, patch, caller.task_caller(), &**dispatcher).await.map_err(task_http_error)?;
   session_detail_shown(&features.store, &meta.id).map_err(task_http_error)
 }
 
@@ -482,7 +485,7 @@ pub(crate) fn config(features: &FeatureContext) -> Result<Arc<CharlieBotConfig>,
 pub(crate) fn resolve_requested_backend(
   requested: Option<&str>,
   cfg: &CharlieBotConfig,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   fallback_backend: Option<&str>,
 ) -> StoreResult<String> {
   if let Some(requested) = requested {
@@ -527,707 +530,4 @@ pub(crate) fn model_response(store: &Store, meta: &SessionMetadata) -> Response 
 }
 
 #[cfg(test)]
-mod tests {
-  use std::sync::{Arc, Mutex};
-
-  use axum::http::header::{AUTHORIZATION, HeaderValue};
-  use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_core::test_support::EventSink;
-  use charliebot_store::{AGENT_REPARENT_SCOPE_REFUSAL, SIDEBAR_CHANNEL, session_channel};
-  use tracing::Event;
-  use tracing::field::{Field, Visit};
-
-  use super::*;
-  use crate::test_support::{
-    RefuseAgentWork, answer, create_node, feature_context, feature_context_with_auto, feature_context_with_config,
-    install_dispatcher, json_request, launched_agent_token,
-  };
-
-  struct LogMessage(Arc<Mutex<Vec<String>>>);
-
-  impl EventSink for LogMessage {
-    fn event(&self, event: &Event<'_>) {
-      let mut message = MessageField(String::new());
-      event.record(&mut message);
-      self.0.lock().expect("captured logs mutex").push(format!("{} {}", event.metadata().target(), message.0));
-    }
-  }
-
-  struct MessageField(String);
-
-  impl Visit for MessageField {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-      if field.name() == "message" {
-        self.0 = format!("{value:?}");
-      }
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-      if field.name() == "message" {
-        self.0 = value.to_string();
-      }
-    }
-  }
-
-  /// Captures this thread's events into the returned buffer through the shared test capture, which keeps a callsite
-  /// another thread reached first enabled for this thread.
-  fn capture_logs() -> (Arc<Mutex<Vec<String>>>, charliebot_core::test_support::CaptureGuard) {
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let guard = charliebot_core::test_support::install_events(Arc::new(LogMessage(Arc::clone(&logs))));
-    (logs, guard)
-  }
-
-  #[tokio::test]
-  async fn create_refuses_a_task_field_without_a_request_id() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"task_parent_id": "manager"}));
-
-    let (status, detail) = answer(create_session(State(features), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(detail, json!({"detail": "request_id is required for task creation"}));
-  }
-
-  #[tokio::test(flavor = "current_thread")]
-  async fn legacy_create_returns_the_model_logs_and_notifies_after_publishing() {
-    let (_home, features) = feature_context();
-    let (logs, _subscriber) = capture_logs();
-    let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-    let (headers, body) = json_request(json!({"name": "Synthetic root", "group": "Synthetic group"}));
-
-    let (status, result) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["name"], "Synthetic root");
-    assert_eq!(result["group"], "Synthetic group");
-    assert_eq!(result["backend"], "synthetic-a");
-    assert_eq!(result["profile"], "manager");
-    let session_id = result["id"].as_str().expect("created session id");
-    let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
-    assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": session_id}));
-    let events = features.store.load_chat_events_sync(session_id).expect("created chat events");
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["type"].as_str(), Some("task_created"));
-    assert_eq!(events[0]["actor"].as_str(), Some("user"));
-    assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("creating_session")));
-  }
-
-  #[tokio::test(flavor = "current_thread")]
-  async fn v2_create_returns_the_task_and_logs_its_creation() {
-    let (_home, features) = feature_context();
-    let (logs, _subscriber) = capture_logs();
-    let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-    let (headers, body) = json_request(json!({"request_id": "api-v2-root", "profile": "manager", "name": "V2 root"}));
-
-    let (status, result) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["name"], "V2 root");
-    assert_eq!(result["profile"], "manager");
-    assert_eq!(result["backend"], "synthetic-a");
-    let session_id = result["id"].as_str().expect("created task id");
-    let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
-    assert_eq!(frame["type"], "task_tree_changed");
-    assert_eq!(frame["session_id"], session_id);
-    let events = features.store.load_chat_events_sync(session_id).expect("created chat events");
-    assert_eq!(events[0]["type"].as_str(), Some("task_created"));
-    assert_eq!(events[0]["request_id"].as_str(), Some("api-v2-root"));
-    assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("task_created")));
-  }
-
-  #[tokio::test]
-  async fn create_refuses_a_key_no_slot_registered_as_a_model_error() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"name": "Atlas", "presentation": "wide"}));
-
-    let (status, detail) = answer(create_session(State(features), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail["detail"][0]["loc"], json!(["body"]));
-    assert_eq!(detail["detail"][0]["type"], "value_error");
-    assert_eq!(detail["detail"][0]["msg"], "Value error, unknown keys ['presentation']");
-  }
-
-  #[tokio::test]
-  async fn create_refuses_a_registered_slot_value_with_a_wrong_type() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"test_session_value": 4}));
-
-    let (status, detail) = answer(create_session(State(features), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail["detail"][0]["loc"], json!(["body"]));
-    assert_eq!(detail["detail"][0]["type"], "value_error");
-  }
-
-  #[tokio::test]
-  async fn create_profile_literal_errors_answer_a_value_error_at_profile() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"request_id": "bad-profile", "profile": "reviewer"}));
-
-    let (status, detail) = answer(create_session(State(features), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail["detail"][0]["loc"], json!(["body", "profile"]));
-    assert_eq!(detail["detail"][0]["type"], "value_error");
-  }
-
-  #[tokio::test]
-  async fn create_refuses_an_unknown_backend_before_it_creates_a_node() {
-    let (_home, features) = feature_context();
-    let sessions_dir = features.config.get().expect("test config").sessions_dir();
-    let (headers, body) = json_request(json!({"backend": "missing"}));
-
-    let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-      detail["detail"],
-      "backend 'missing' is not a backends.options or backends.pools id; valid ids: ['synthetic-a', 'synthetic-b']"
-    );
-    assert!(!sessions_dir.exists(), "a refused create writes no session");
-  }
-
-  #[tokio::test]
-  async fn switch_answers_404_for_a_missing_session() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"backend": "claude"}));
-
-    let response = switch_backend(State(features), AxumPath("ghost".to_string()), headers, body).await;
-    let (status, detail) = answer(response).await;
-
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(detail, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
-  }
-
-  #[tokio::test]
-  async fn switch_refuses_an_unknown_backend_and_a_body_without_one() {
-    let (_home, features) = feature_context();
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-
-    let (headers, body) = json_request(json!({"backend": "missing"}));
-    let (status, detail) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-      detail,
-      json!({"detail": "backend 'missing' is not a backends.options or backends.pools id; valid ids: ['synthetic-a', 'synthetic-b']"})
-    );
-
-    let (headers, body) = json_request(json!({}));
-    let (status, detail) = answer(switch_backend(State(features), AxumPath(node.id), headers, body).await).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail["detail"][0]["loc"], json!(["body", "backend"]));
-    assert_eq!(detail["detail"][0]["type"], "missing");
-  }
-
-  #[tokio::test(flavor = "current_thread")]
-  async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audits() {
-    let (_home, features) = feature_context();
-    let (logs, _subscriber) = capture_logs();
-    let node = create_node(&features.store, "switch-node", None, TaskProfile::Manager).await;
-    // The socket's live frames come from the session's open aggregator, which a turn primes before it appends.
-    features.store.prime_aggregator(&node.id).await.unwrap();
-    let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-    let mut session = features.store.subscribe(&session_channel(&node.id));
-
-    let (headers, body) = json_request(json!({"backend": "synthetic-a"}));
-    let (status, result) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["backend"], "synthetic-a");
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(10), sidebar.recv()).await.is_err());
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(10), session.recv()).await.is_err());
-
-    let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
-    let (status, result) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["backend"], "synthetic-b");
-    let sidebar_frame: Value = serde_json::from_str(&sidebar.recv().await.expect("backend sidebar broadcast")).unwrap();
-    assert_eq!(sidebar_frame, json!({"type": "backend_switched", "session_id": node.id, "backend": "synthetic-b"}));
-    let message_frame: Value =
-      serde_json::from_str(&session.recv().await.expect("backend switch message delta")).unwrap();
-    assert_eq!(message_frame["type"], "message");
-    let audit_frame: Value = serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
-    assert_eq!(audit_frame["type"], "backend_switched");
-    assert_eq!(audit_frame["from"], "synthetic-a");
-    assert_eq!(audit_frame["to"], "synthetic-b");
-    let events = features.store.load_chat_events_sync(&node.id).expect("backend audit event");
-    let audit =
-      events.iter().find(|event| event["type"].as_str() == Some("backend_switched")).expect("audit event written");
-    assert_eq!(audit["from"].as_str(), Some("synthetic-a"));
-    assert_eq!(audit["to"].as_str(), Some("synthetic-b"));
-    assert!(audit["previous_native_backend"].is_null());
-    assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("session_backend_switched")));
-  }
-
-  #[tokio::test]
-  async fn backend_switch_backfills_the_native_backend_before_auditing() {
-    let (_home, features) = feature_context();
-    let node = create_node(&features.store, "native-switch-node", None, TaskProfile::Manager).await;
-    features.store.prime_aggregator(&node.id).await.unwrap();
-    features.store.persist_cc_session_id(&node.id, "native-conversation", None).await.unwrap();
-    let mut session = features.store.subscribe(&session_channel(&node.id));
-    let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
-
-    let (status, result) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["backend"], "synthetic-b");
-    let message_frame: Value =
-      serde_json::from_str(&session.recv().await.expect("backend switch message delta")).unwrap();
-    assert_eq!(message_frame["type"], "message");
-    let event: Value = serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
-    assert_eq!(event["type"], "backend_switched");
-    assert_eq!(event["previous_native_backend"], "synthetic-a");
-    assert_eq!(event["previous_native_session_id"], "native-conversation");
-    let metadata = features.store.read_metadata_fresh(&node.id).unwrap().unwrap();
-    assert_eq!(metadata.native_backend.as_deref(), Some("synthetic-a"));
-  }
-
-  #[tokio::test]
-  async fn a_backend_switch_reads_back_at_once_through_the_session_detail_route() {
-    let (_home, features) = feature_context();
-    let node = create_node(&features.store, "read-back-node", None, TaskProfile::Manager).await;
-    // The first read builds the task-tree index while the session still holds its first backend.
-    let (status, before) =
-      answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(before["backend"], "synthetic-a");
-
-    let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
-    let (status, _) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, after) =
-      answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(after["backend"], "synthetic-b");
-  }
-
-  #[tokio::test]
-  async fn rename_answers_the_session_detail_form() {
-    let (_home, features) = feature_context();
-    let (logs, _subscriber) = capture_logs();
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-    let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-    let (headers, body) = json_request(json!({"name": "Renamed"}));
-
-    let (status, detail) =
-      answer(patch_session(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["name"], "Renamed");
-    assert_eq!(detail["work_state"], "idle");
-    assert_eq!(detail["task_state"], "open");
-    assert_eq!(detail["prompt_rules"], json!({}));
-    assert_eq!(detail["run_backend"], Value::Null);
-    assert_eq!(detail["ancestors"], json!([]));
-    assert_eq!(features.store.read_metadata_fresh(&node.id).expect("node read").expect("node").name, "Renamed");
-    let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("rename tree notification")).unwrap();
-    assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": node.id}));
-    assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("session_renamed")));
-  }
-
-  #[tokio::test]
-  async fn rename_refuses_an_empty_name_and_an_empty_body() {
-    let (_home, features) = feature_context();
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-
-    for payload in [json!({"name": ""}), json!({"name": null}), json!({})] {
-      let (headers, body) = json_request(payload);
-      let response = patch_session(State(features.clone()), AxumPath(node.id.clone()), headers, body).await;
-      let (status, detail) = answer(response).await;
-      assert_eq!(status, StatusCode::BAD_REQUEST);
-      assert_eq!(detail, json!({"detail": "rename requires a non-empty name"}));
-    }
-  }
-
-  #[tokio::test]
-  async fn patch_refuses_an_undeclared_key_as_a_model_error() {
-    let (_home, features) = feature_context();
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({"name": "Renamed", "presentation": "wide"}));
-
-    let (status, detail) = answer(patch_session(State(features), AxumPath(node.id), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail["detail"][0]["loc"], json!(["body", "presentation"]));
-    assert_eq!(detail["detail"][0]["type"], "extra_forbidden");
-  }
-
-  #[tokio::test]
-  async fn patch_moves_a_task_under_a_missing_parent_as_404() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({"task_parent_id": "ghost"}));
-
-    let (status, detail) = answer(patch_session(State(features), AxumPath(node.id), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(detail, json!({"detail": "task ghost not found"}));
-  }
-
-  #[tokio::test]
-  async fn demoting_a_manager_with_a_child_is_a_conflict_with_its_blocker() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let root = create_node(&features.store, "root", None, TaskProfile::Manager).await;
-    create_node(&features.store, "child", Some(&root.id), TaskProfile::Worker).await;
-    let (headers, body) = json_request(json!({"profile": "worker"}));
-
-    let (status, detail) = answer(patch_session(State(features), AxumPath(root.id), headers, body).await).await;
-
-    let blocker = "demotion to worker requires a task with no child tasks";
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(detail, json!({"detail": {"message": blocker, "blockers": [blocker]}}));
-  }
-
-  #[tokio::test]
-  async fn a_prompt_edit_answers_the_detail_with_its_rule_reference() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
-    let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-    let (headers, body) = json_request(json!({"subtree_prompt": "synthetic rule\n"}));
-
-    let (status, detail) =
-      answer(patch_session(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-
-    let expected = features.store.store_prompt_body("synthetic rule\n").expect("prompt body");
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["prompt_rules"]["subtree"]["ref"], expected);
-    assert_eq!(detail["task_state"], "open");
-    assert_eq!(detail["name"], "node");
-    let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("prompt change tree notification")).unwrap();
-    assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": node.id}));
-    let events = features.store.load_chat_events_sync(&node.id).expect("prompt change events");
-    assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::PROMPT_CHANGED)));
-  }
-
-  #[tokio::test]
-  async fn task_field_patch_refuses_an_agent_caller() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let body = Some(json!({"task": {"goal": "Synthetic task"}}));
-    let caller = CallerIdentity::Agent {
-      claims: RunTokenClaims {
-        session_id: "agent-task".to_string(),
-        run_id: "agent-run".to_string(),
-        agent: "synthetic".to_string(),
-      },
-    };
-
-    let response = patch(&features, "agent-task", &caller, body).await.unwrap_err();
-    let (status, detail) = answer(response).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(detail, json!({"detail": "task metadata mutations require operator credentials"}));
-  }
-
-  /// A child task created by a colleague-started run is refused with 403 before the task exists.
-  #[tokio::test]
-  async fn a_child_task_create_refuses_a_colleague_run_with_403() {
-    let (home, features) = feature_context();
-    install_dispatcher(&features);
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let token = launched_agent_token(&home, &features, &manager.id, "manager-run");
-    let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
-    features.startup.insert(gate).expect("the colleague gate inserts once");
-    let (mut headers, body) =
-      json_request(json!({"request_id": "colleague-child", "task_parent_id": manager.id, "profile": "manager"}));
-    headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"));
-
-    let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(detail["detail"], "refused: synthetic colleague thread");
-    assert!(features.store.get_session("colleague-child").await.expect("read").is_none());
-  }
-
-  /// A run token resolves through `resolve_caller` to the agent path. A move inside the caller's subtree lands with
-  /// the caller on its fact. A move of the caller's own task is the scope refusal, and a name-only body stays the
-  /// rename.
-  #[tokio::test]
-  async fn a_run_token_reparents_only_inside_its_own_subtree() {
-    let (home, features) = feature_context();
-    install_dispatcher(&features);
-    let access_key = "synthetic-access-key";
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {access_key}\n"))
-      .expect("credentials file");
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let child = create_node(&features.store, "child", Some(&manager.id), TaskProfile::Manager).await;
-    let grandchild = create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
-    let sibling = create_node(&features.store, "sibling", Some(&manager.id), TaskProfile::Manager).await;
-    let run_path = features.store.run_metadata_path(&manager.id, "manager-run");
-    std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-    let run =
-      json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
-    std::fs::write(&run_path, run.to_string()).expect("launched run record");
-    let claims = RunTokenClaims {
-      session_id: manager.id.clone(),
-      run_id: "manager-run".to_string(),
-      agent: "synthetic".to_string(),
-    };
-    let bearer = format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
-    let agent_request = |payload: Value| {
-      let (mut headers, body) = json_request(payload);
-      headers.insert(AUTHORIZATION, HeaderValue::from_str(&bearer).expect("bearer header"));
-      (headers, body)
-    };
-
-    let (headers, body) = agent_request(json!({"task_parent_id": sibling.id}));
-    let response = patch_session(State(features.clone()), AxumPath(grandchild.id.clone()), headers, body).await;
-    let (status, detail) = answer(response).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["task_parent_id"], json!(sibling.id));
-    let events = features.store.load_chat_events_sync(&grandchild.id).expect("moved task events");
-    let fact = events.iter().find(|event| event["type"].as_str() == Some(event_types::TASK_REPARENTED)).unwrap();
-    assert_eq!(fact["actor"].as_str(), Some("agent"));
-    assert_eq!(fact["caller_session_id"].as_str(), Some(manager.id.as_str()));
-
-    let (headers, body) = agent_request(json!({"task_parent_id": sibling.id}));
-    let response = patch_session(State(features.clone()), AxumPath(manager.id.clone()), headers, body).await;
-    assert_eq!(answer(response).await, (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL})));
-
-    let (headers, body) = agent_request(json!({"name": "Renamed"}));
-    let response = patch_session(State(features.clone()), AxumPath(grandchild.id.clone()), headers, body).await;
-    let (status, detail) = answer(response).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["name"], "Renamed");
-  }
-
-  #[tokio::test]
-  async fn a_run_token_sets_the_approver_only_inside_its_own_subtree() {
-    let (home, features) = feature_context();
-    install_dispatcher(&features);
-    let access_key = "synthetic-access-key";
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {access_key}\n"))
-      .expect("credentials file");
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let child = create_node(&features.store, "child", Some(&manager.id), TaskProfile::Manager).await;
-    let grandchild = create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
-    let outside = create_node(&features.store, "outside", None, TaskProfile::Manager).await;
-    let run_path = features.store.run_metadata_path(&manager.id, "manager-run");
-    std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-    let run =
-      json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
-    std::fs::write(&run_path, run.to_string()).expect("launched run record");
-    let claims = RunTokenClaims {
-      session_id: manager.id.clone(),
-      run_id: "manager-run".to_string(),
-      agent: "synthetic".to_string(),
-    };
-    let bearer = format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
-    let agent_request = |payload: Value| {
-      let (mut headers, body) = json_request(payload);
-      headers.insert(AUTHORIZATION, HeaderValue::from_str(&bearer).expect("bearer header"));
-      (headers, body)
-    };
-    let approver_of = |session_id: &str| {
-      features
-        .store
-        .read_metadata_fresh(session_id)
-        .expect("task metadata reads")
-        .expect("task exists")
-        .task
-        .map_or(TaskApprover::User, |task| task.approver)
-    };
-
-    let (headers, body) = agent_request(json!({"approver": "parent"}));
-    let response = patch_session(State(features.clone()), AxumPath(grandchild.id.clone()), headers, body).await;
-    assert_eq!(answer(response).await.0, StatusCode::OK);
-    assert_eq!(approver_of(&grandchild.id), TaskApprover::Parent);
-
-    let (headers, body) = agent_request(json!({"approver": "user"}));
-    let response = patch_session(State(features.clone()), AxumPath(child.id.clone()), headers, body).await;
-    assert_eq!(answer(response).await.0, StatusCode::OK);
-    assert_eq!(approver_of(&child.id), TaskApprover::User);
-
-    for target in [&manager.id, &outside.id] {
-      let (headers, body) = agent_request(json!({"approver": "parent"}));
-      let response = patch_session(State(features.clone()), AxumPath(target.clone()), headers, body).await;
-      assert_eq!(answer(response).await, (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL})));
-    }
-    assert_eq!(approver_of(&manager.id), TaskApprover::User);
-
-    let (headers, body) = agent_request(json!({"approver": "parent", "name": "Renamed"}));
-    let response = patch_session(State(features.clone()), AxumPath(grandchild.id.clone()), headers, body).await;
-    assert_eq!(answer(response).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(approver_of(&grandchild.id), TaskApprover::Parent);
-  }
-
-  #[tokio::test]
-  async fn create_writes_the_approver_from_the_task_object_into_the_task_record() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({
-      "request_id": "parent-approved-child",
-      "task_parent_id": manager.id,
-      "profile": "manager",
-      "task": {"goal": "deliver the page", "approver": "parent"},
-    }));
-    let response = create_session(State(features.clone()), headers, body).await;
-    let (status, created) = answer(response).await;
-    assert_eq!(status, StatusCode::OK);
-    let approver = features
-      .store
-      .read_metadata_fresh(created["id"].as_str().expect("created id"))
-      .expect("created task reads")
-      .expect("created task exists")
-      .task
-      .expect("created task record exists")
-      .approver;
-    assert_eq!(approver, TaskApprover::Parent);
-
-    let (headers, body) = json_request(json!({
-      "request_id": "approver-outside-task",
-      "task_parent_id": manager.id,
-      "profile": "manager",
-      "task": {"goal": "deliver the page"},
-      "approver": "parent",
-    }));
-    let (status, _) = answer(create_session(State(features.clone()), headers, body).await).await;
-    assert!(status.is_client_error(), "the approver travels only inside the task object: {status}");
-  }
-
-  #[tokio::test]
-  async fn patch_refuses_an_approver_inside_the_task_object() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({"task": {"goal": "deliver the page", "approver": "parent"}}));
-    let response = patch_session(State(features.clone()), AxumPath(manager.id.clone()), headers, body).await;
-    let (status, _) = answer(response).await;
-    assert!(status.is_client_error(), "a PATCH sets the approver at its top level: {status}");
-  }
-
-  /// A create request that still names the retired acceptance and context-refs lists is accepted. The record keeps the
-  /// goal, and the saved metadata holds neither list.
-  #[tokio::test]
-  async fn a_create_request_with_the_retired_task_lists_stores_the_goal_alone() {
-    let (_home, features) = feature_context();
-    install_dispatcher(&features);
-    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({
-      "request_id": "retired-lists-child",
-      "task_parent_id": manager.id,
-      "profile": "manager",
-      "task": {"goal": "deliver the page", "acceptance": ["the page renders"], "context_refs": ["docs/page.md"]},
-    }));
-    let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK);
-
-    let id = created["id"].as_str().expect("created id");
-    let task = features.store.read_metadata_fresh(id).expect("created task reads").expect("created task exists").task;
-    assert_eq!(task.expect("created task record exists").goal, "deliver the page");
-    let saved = std::fs::read_to_string(features.store.metadata_path(id)).expect("metadata is saved");
-    assert!(!saved.contains("acceptance") && !saved.contains("context_refs"), "{saved}");
-  }
-
-  #[tokio::test]
-  async fn an_agent_create_outside_its_own_task_is_forbidden() {
-    let (_home, features) = feature_context();
-    let body = Some(json!({
-      "request_id": "agent-outside",
-      "task_parent_id": "foreign-task",
-      "profile": "worker",
-    }));
-    let caller = CallerIdentity::Agent {
-      claims: RunTokenClaims {
-        session_id: "agent-task".to_string(),
-        run_id: "agent-run".to_string(),
-        agent: "synthetic".to_string(),
-      },
-    };
-
-    let response = create(&features, &caller, body).await.unwrap_err();
-    let (status, detail) = answer(response).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(detail, json!({"detail": AGENT_CREATE_SCOPE_REFUSAL}));
-  }
-
-  const AUTO_CONFIG: &str = "\
-backends:
-  options:
-    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a, billing: subscription}
-    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b, billing: payg}
-  pools:
-    - id: auto
-      label: Auto
-      rule: priority
-      members:
-        - synthetic-a
-        - synthetic-b
-";
-
-  #[tokio::test]
-  async fn create_and_switch_accept_auto_only_when_the_config_lists_it() {
-    let (_home, features) = feature_context_with_auto(AUTO_CONFIG);
-    let (headers, body) = json_request(json!({"request_id": "auto-root", "profile": "manager", "backend": "auto"}));
-    let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["backend"], "auto");
-
-    let node = create_node(&features.store, "auto-switch-node", None, TaskProfile::Manager).await;
-    let (headers, body) = json_request(json!({"backend": "auto"}));
-    let (status, switched) =
-      answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(switched["backend"], "auto");
-    assert_eq!(features.store.read_metadata_fresh(&node.id).unwrap().unwrap().backend, "auto");
-  }
-
-  /// A config whose `backends.calls.new_session` names the second option.
-  const NEW_SESSION_CONFIG: &str = "\
-backends:
-  options:
-    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a, billing: subscription}
-    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b, billing: payg}
-  calls:
-    new_session: synthetic-b
-";
-
-  #[tokio::test]
-  async fn create_takes_the_new_session_target_when_the_request_names_no_backend() {
-    let (_home, features) = feature_context_with_config(NEW_SESSION_CONFIG);
-    let (headers, body) = json_request(json!({"request_id": "new-session-root", "profile": "manager"}));
-
-    let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["backend"], "synthetic-b");
-  }
-
-  #[tokio::test]
-  async fn create_without_a_new_session_target_is_refused_with_missing_backend_option() {
-    let (_home, features) = feature_context_with_config(
-      "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n",
-    );
-    let (headers, body) = json_request(json!({"name": "Synthetic root"}));
-
-    let (status, refused) = answer(create_session(State(features.clone()), headers, body).await).await;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["detail"], MISSING_BACKEND_OPTION);
-  }
-
-  #[tokio::test]
-  async fn the_backend_id_auto_is_refused_when_no_pool_names_it() {
-    let (_home, features) = feature_context();
-    let (headers, body) = json_request(json!({"request_id": "auto-root", "backend": "auto"}));
-    let (status, detail) = answer(create_session(State(features), headers, body).await).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-      detail["detail"].as_str().expect("detail text").contains("valid ids: ['synthetic-a', 'synthetic-b']"),
-      "{detail}"
-    );
-  }
-}
+mod tests;

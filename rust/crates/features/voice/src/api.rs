@@ -26,8 +26,8 @@ use charliebot_core::credentials::Credentials;
 use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -606,8 +606,7 @@ async fn recordings_page(State(features): State<Arc<FeatureContext>>, parts: Par
   let rendered = tokio::task::spawn_blocking(move || {
     let rows = recordings::list_recordings(&cfg, recordings::DEFAULT_LIST_LIMIT)
       .map_err(|error| ("OSError".to_string(), error.to_string()))?;
-    let templating =
-      features.startup.require::<Templating>().map_err(|error| ("RuntimeError".to_string(), error.to_string()))?;
+    let templating = Arc::clone(&features.services.templating);
     let asset_version =
       templating.static_asset_version().map_err(|error| ("OSError".to_string(), error.to_string()))?;
     templating
@@ -686,11 +685,9 @@ mod tests {
 
   use axum::body::to_bytes;
   use charliebot_core::credentials::Credentials;
-  use charliebot_core::hot_reload::HotReload;
+
   use charliebot_core::test_support::EventSink;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::store_hooks;
-  use charliebot_store::Store;
+
   use futures_util::future::BoxFuture;
 
   use super::*;
@@ -792,8 +789,8 @@ mod tests {
 
   fn synthetic_config(home: &tempfile::TempDir) -> (Arc<CharlieBotConfig>, Arc<Credentials>) {
     std::fs::write(home.path().join("config.yaml"), SYNTHETIC_VOICE_CONFIG).expect("write the synthetic config");
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("features.voice", crate::register).expect("register the voice config section");
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.install_package("features.voice", crate::register).expect("register the voice config section");
     let cfg = Arc::new(registry.load_config(home.path()).expect("load the synthetic config"));
     let credentials = Arc::new(charliebot_core::credentials::load_credentials(home.path()).expect("load credentials"));
     (cfg, credentials)
@@ -824,29 +821,9 @@ mod tests {
   fn test_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("features.voice", crate::register).expect("register the voice config section");
-    let registry = Arc::new(registry);
-    let config_home = home.path().to_path_buf();
-    let config_registry = Arc::clone(&registry);
-    let config = Arc::new(HotReload::new(
-      home.path().join("config.yaml"),
-      "voice_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credentials_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(charliebot_core::config::CREDENTIALS_FILENAME),
-      "voice_test_credentials_reload_failed",
-      Box::new(move || charliebot_core::credentials::load_credentials(&credentials_home)),
-    ));
-    let cfg = registry.load_config(home.path()).expect("load the synthetic config");
-    let store = Arc::new(
-      Store::new(cfg, registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-        .expect("the store opens over the temporary home"),
-    );
-    let features =
-      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.install_package("features.voice", crate::register).expect("register the voice config section");
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
     (home, features)
   }
 

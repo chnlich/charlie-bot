@@ -4,8 +4,8 @@
 //! moment it reads at. [`crate::slot_selector`] calls them for each slot and does the filtering and the pool rules.
 
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::account_usage::{AccountUsageReading, QuotaWindowReading};
-use charliebot_registry::usage::{FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
+use charliebot_services::account_usage::{AccountUsageReading, QuotaWindowReading};
+use charliebot_services::usage::{FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
 use time::Duration;
 
 /// The remaining share at or below which a login is near full: the 90% warning line.

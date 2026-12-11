@@ -1,19 +1,32 @@
-//! The tasks package's registration: the task routes, the delegation and ssh GPU guard config, the execution and
-//! recovery steps and the worktree removal hook.
+//! The tasks package's contributions: the task routes, the delegation and ssh GPU guard config, the recovery and
+//! let-go steps over the task objects, the worktree removal hook, the session archive metadata and the TTL scanner.
 
-use charliebot_registry::{Registry, RegistryError};
+use std::sync::Arc;
 
-use crate::{archive_scanner, delegate_origin, execution, git, recovery, routes, session_archive, ssh_gpu_guard};
+use charliebot_services::{HookError, Late, RuntimeHooks};
 
-/// Register task orchestration routes, the delegation config and the execution startup step.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.router_patterns(routes::routes, routes::ROUTE_PATTERNS)?;
-  registry.config_section(delegate_origin::section())?;
-  registry.config_section(ssh_gpu_guard::section())?;
-  registry.pre_recovery_step("task_execution", execution::pre_recovery_step)?;
-  registry.recovery_step("task_recovery", recovery::recovery_step)?;
-  registry.worktree_removal(git::remove_worktree_hook)?;
-  session_archive::register(registry)?;
-  archive_scanner::register(registry)?;
-  registry.let_go_step("task_execution", recovery::let_go_step)
+use crate::archive_scanner::SessionArchiveScanner;
+use crate::task_runtime::TaskRuntime;
+use crate::{delegate_origin, git, recovery, routes, session_archive, ssh_gpu_guard};
+
+/// Register the task routes, the config sections, the recovery and let-go steps, the worktree removal hook, the session
+/// archive metadata and the TTL scanner. Each contribution reads the task objects the server built.
+pub fn register(hooks: &mut RuntimeHooks, runtime: &Late<TaskRuntime>) -> Result<(), HookError> {
+  let router_runtime = runtime.clone();
+  hooks.router_patterns(move |_| routes::routes(&router_runtime.get()), routes::ROUTE_PATTERNS)?;
+  hooks.config_section(delegate_origin::section())?;
+  hooks.config_section(ssh_gpu_guard::section())?;
+  let recovery_runtime = runtime.clone();
+  hooks.recovery_step(
+    "task_recovery",
+    Arc::new(move |_features| recovery::recovery_step(Arc::clone(&recovery_runtime.get().adapter))),
+  )?;
+  hooks.worktree_removal(git::remove_worktree_hook)?;
+  session_archive::register(hooks)?;
+  hooks.service(Arc::new(SessionArchiveScanner::new(runtime.clone())))?;
+  let let_go_runtime = runtime.clone();
+  hooks.let_go_step(
+    "task_execution",
+    Arc::new(move |_features| recovery::let_go_step(Arc::clone(&let_go_runtime.get().adapter))),
+  )
 }

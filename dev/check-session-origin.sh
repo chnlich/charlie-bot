@@ -27,7 +27,7 @@ BINDING_PATTERN='is_thread_session|require_thread_session|thread_read_session|TH
 # Each entry is a channel binding: it defines the thread origin, loads or reads the thread session for a reply, or
 # filters the Threads view on it. The Threads view is a view over the binding, not a core capability.
 BINDING_ALLOWLIST=(
-  'rust/crates/runtime/registry/src/thread_origin.rs' # defines the thread origin that the bindings read
+  'rust/crates/runtime/services/src/thread_origin.rs' # defines the thread origin that the bindings read
   'rust/crates/features/chat_threads/src/thread_entry.rs' # loads the thread session on the platform reply path
   'rust/crates/features/chat_threads/src/platforms/discord/discord_commands.rs' # the Discord reply command loads the thread session
   'rust/crates/features/chat_threads/src/platforms/feishu/commands.rs' # the Feishu reply commands load the thread session

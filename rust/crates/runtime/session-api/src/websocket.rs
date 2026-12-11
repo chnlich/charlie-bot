@@ -4,8 +4,7 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::response::Response;
 use charliebot_core::event_types;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, WebSocketRequest};
+use charliebot_services::{FeatureContext, WebSocketRequest};
 use charliebot_store::aggregator::MessageAggregator;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::streaming::{
@@ -17,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time;
 
-use crate::api::{CATCHUP_COMPLETE_FRAME, ReadyClock, WEB_PROTOCOL};
+use crate::api::{CATCHUP_COMPLETE_FRAME, WEB_PROTOCOL};
 use crate::route_support::blocking_store;
 
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -152,7 +151,7 @@ fn raw_cursor(query: &str) -> Option<String> {
 /// the blocking pool (`Templating::static_asset_version`). A missing `Templating` startup state and a
 /// failing walk both come back as the error text.
 async fn current_asset_version(features: &FeatureContext) -> Result<String, String> {
-  let templating = features.startup.require::<Templating>().map_err(|error| error.to_string())?;
+  let templating = Arc::clone(&features.services.templating);
   let version =
     blocking_store(move || templating.static_asset_version().map_err(|error| StoreError::new(error.to_string())))
       .await
@@ -395,9 +394,8 @@ fn catchup_complete_frame(
 
 /// The server's uptime in milliseconds since its readiness. The server marks readiness before it accepts a socket.
 fn uptime_ms(features: &FeatureContext) -> u64 {
-  let ready =
-    features.startup.require::<ReadyClock>().expect("the server marks its readiness before it accepts sockets");
-  ready.0.elapsed().as_millis() as u64
+  let ready = features.services.ready_at.get().expect("the server marks its readiness before it accepts sockets");
+  ready.elapsed().as_millis() as u64
 }
 
 /// One `subscribe` frame handled in the handshake's order: subscribe the new session before the
@@ -641,10 +639,8 @@ mod tests {
   use axum::extract::{Path, RawQuery, State};
   use axum::routing::get;
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry, StartupState, WebSocketRequest};
+
+  use charliebot_services::{FeatureContext, RuntimeHooks, WebSocketRequest};
   use charliebot_store::metadata::{HAS_RUNNING_TASKS, SessionMetadata, TaskProfile};
   use charliebot_store::run_records::RunRecord;
   use futures_util::FutureExt;
@@ -653,40 +649,16 @@ mod tests {
   use tokio::time::{self, Duration};
 
   use super::*;
+  use crate::Handles;
 
-  fn test_context() -> (crate::test_support::GatedHome, Arc<FeatureContext>) {
+  fn test_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
-    let registry = Arc::new(Registry::new());
-    let config_value = registry.load_config(home.path()).expect("test config");
-    let store = Arc::new(
-      Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-        .expect("test store"),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      config_value.config_file(),
-      "session_ws_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "session_ws_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let startup = StartupState::default();
-    startup.insert(ReadyClock(std::time::Instant::now())).expect("the ready clock is the startup state's first entry");
-    // The handshake reads the static asset version from the templating. The home has no static tree, so the version
-    // is the git-less empty digest, the same on every read.
-    startup.insert(Templating::new(home.path(), &[])).expect("the test context's templating is its first");
-    let startup = Arc::new(startup);
-    (
-      crate::test_support::GatedHome::hold(home, permit),
-      Arc::new(FeatureContext { config, credentials, store, registry, startup }),
-    )
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    // The server marks its readiness before it accepts sockets; the handshake reads the uptime from that mark.
+    features.services.ready_at.set(std::time::Instant::now()).expect("the test context is ready once");
+    (crate::test_support::GatedHome::hold(home, permit), crate::test_support::handles_over(features))
   }
 
   fn write_session(features: &FeatureContext, session_id: &str, profile: TaskProfile, archive_offset: i64) {
@@ -694,7 +666,7 @@ mod tests {
     metadata.archive_offset = archive_offset;
     let path = features.store.metadata_path(session_id);
     std::fs::create_dir_all(path.parent().expect("metadata path has a parent")).expect("session directory");
-    std::fs::write(path, metadata.to_json_string(&features.registry.metadata_slots(), true)).expect("session metadata");
+    std::fs::write(path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).expect("session metadata");
   }
 
   async fn seed_manager_session(features: &FeatureContext, session_id: &str, archive_offset: i64) {
@@ -742,7 +714,8 @@ mod tests {
 
   #[tokio::test]
   async fn cursors_at_and_past_the_total_send_no_catchup_frames() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
     let at_total =
@@ -756,7 +729,8 @@ mod tests {
 
   #[tokio::test]
   async fn catchup_replays_cursor_zero_and_drops_frames_before_a_middle_cursor() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
     let from_zero =
@@ -771,7 +745,8 @@ mod tests {
 
   #[tokio::test]
   async fn archived_catchup_uses_global_event_indexes() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 7).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
     let catchup = prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 8, meta).await.unwrap();
@@ -785,7 +760,8 @@ mod tests {
 
   #[tokio::test]
   async fn worker_catchup_replays_the_projected_run_transcript_from_zero() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "worker-synthetic", TaskProfile::Worker, 500);
     let run: RunRecord = serde_json::from_value(json!({
       "id": "run-synthetic",
@@ -821,7 +797,8 @@ mod tests {
 
   #[tokio::test]
   async fn the_pending_draft_goes_out_as_one_whole_draft_reset_frame() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     let events: Vec<SharedChatEvent> = vec![json!({
       "type": "assistant",
       "message": {"content": [
@@ -880,7 +857,8 @@ mod tests {
 
   #[tokio::test]
   async fn live_appends_and_the_catchup_draft_render_the_same_turns() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     let values: Vec<Value> = vec![
       json!({"type": "user", "content": "question"}),
       json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "first "}]}}),
@@ -903,7 +881,8 @@ mod tests {
 
   #[tokio::test]
   async fn live_and_catchup_send_a_round_end_with_the_same_page_fields() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     let values: Vec<Value> = vec![
       json!({"type": "user", "content": "question", "id": "u1", "timestamp": "t1", "uploaded_files": [], "input_mode": null}),
       json!({"type": "master_done", "still_thinking": false, "run_id": "r1", "backend": "b", "total_ms": 5, "id": "m1", "timestamp": "t2"}),
@@ -950,7 +929,8 @@ mod tests {
 
   #[tokio::test]
   async fn subscriptions_exist_before_the_catchup_read_starts() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     let store = Arc::clone(&features.store);
     let mut sidebar = store.subscribe(streaming::SIDEBAR_CHANNEL);
@@ -1092,7 +1072,8 @@ mod tests {
 
   #[tokio::test]
   async fn keepalive_pings_at_thirty_seconds_and_binary_client_frames_end_the_socket() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=0").await;
@@ -1120,7 +1101,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_trigger_turn_reaches_the_socket_as_a_committed_message() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     features.store.prime_aggregator("synthetic").await.unwrap();
     let (address, server) = start_server(Arc::clone(&features)).await;
@@ -1198,7 +1180,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_sidebar_frame_reaches_the_socket() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=999999").await;
@@ -1221,7 +1204,8 @@ mod tests {
 
   #[tokio::test]
   async fn shutdown_drops_pending_frames_and_closes_every_session_socket_with_code_1000() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     write_session(&features, "synthetic-second", TaskProfile::Manager, 0);
     let (address, server) = start_server(Arc::clone(&features)).await;
@@ -1251,7 +1235,8 @@ mod tests {
   async fn invalid_handshake_cursor_closes_before_subscription() {
     let invalid_queries = ["", "cursor=-1", "cursor=abc", &format!("cursor={}", "9".repeat(20))];
     for query in invalid_queries {
-      let (_home, features) = test_context();
+      let (_home, handles) = test_context();
+      let features = Arc::clone(&handles.features);
       seed_manager_session(&features, "synthetic", 0).await;
       let (address, server) = start_server(Arc::clone(&features)).await;
       let mut client = connect(address, "synthetic", query).await;
@@ -1269,7 +1254,8 @@ mod tests {
   /// nothing and `catchup_complete` is the first frame.
   #[tokio::test]
   async fn handshake_cursor_controls_replay_after_delayed_accept() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=9").await;
@@ -1289,7 +1275,8 @@ mod tests {
   /// subscription 0 and the read's event total.
   #[tokio::test]
   async fn the_handshake_catchup_complete_carries_the_session_subscription_and_event_total() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=999999").await;
@@ -1307,7 +1294,8 @@ mod tests {
   /// session it left reaches it no more.
   #[tokio::test]
   async fn a_subscribe_answers_subscribed_before_the_replay_and_completes_with_its_fields() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "left", 0).await;
     seed_manager_session(&features, "target", 0).await;
     features.store.prime_aggregator("target").await.unwrap();
@@ -1352,7 +1340,8 @@ mod tests {
   /// leaves the previous subscription serving the socket.
   #[tokio::test]
   async fn an_unknown_sessions_subscribe_answers_error_and_keeps_the_old_subscription() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=999999").await;
@@ -1383,7 +1372,8 @@ mod tests {
   /// socket, like an unknown session. A frame that names no parseable subscription answers `null`.
   #[tokio::test]
   async fn a_malformed_subscribe_answers_error_and_keeps_the_old_subscription() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=999999").await;
@@ -1415,7 +1405,8 @@ mod tests {
   /// subscriber and delivered once.
   #[tokio::test]
   async fn an_event_appended_before_the_subscription_reaches_the_replay_alone() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     features
       .store
@@ -1441,7 +1432,8 @@ mod tests {
   /// absent from the read's snapshot.
   #[tokio::test]
   async fn an_event_appended_while_the_catchup_read_runs_reaches_the_subscription_alone() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
     features.store.prime_aggregator("synthetic").await.unwrap();
     let store = Arc::clone(&features.store);
@@ -1476,7 +1468,8 @@ mod tests {
   /// starts, so the close frame is the first and only frame.
   #[tokio::test]
   async fn a_stale_protocol_closes_with_4409_before_any_frame() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect_raw(address, "synthetic", &format!("cursor=0&protocol={}", WEB_PROTOCOL + 1)).await;
@@ -1492,7 +1485,8 @@ mod tests {
   /// this server's answers no longer fit.
   #[tokio::test]
   async fn a_handshake_without_a_protocol_closes_with_4409() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect_raw(address, "synthetic", "cursor=0&asset_version=old-page-version").await;
@@ -1509,9 +1503,10 @@ mod tests {
   /// asset version and its uptime in milliseconds.
   #[tokio::test]
   async fn a_matching_protocol_is_served_the_catchup_with_the_server_version_and_uptime() {
-    let (_home, features) = test_context();
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
-    let current = features.startup.require::<Templating>().unwrap().static_asset_version().unwrap();
+    let current = features.services.templating.static_asset_version().unwrap();
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=0&asset_version=stale-page-version").await;
     let complete = receive_catchup_complete(&mut client).await;

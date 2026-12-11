@@ -127,7 +127,7 @@ pub fn report(hits: &[Hit], repo: Option<&Path>) -> String {
 mod tests {
   use super::*;
   use crate::rules::Class;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   /// Scans two files that each hold a model id, one in `list_price.rs` and one in `scripts/run.sh`. Only
   /// `scripts/run.sh` stays an open hit because the exemption table keeps the price table entry.
@@ -142,7 +142,7 @@ mod tests {
     fs::write(repo.join("scripts/run.sh"), "model=claude-opus-5-5\n").unwrap();
 
     let paths = [repo.join("rust/crates/infra/core/src"), repo.join("scripts/run.sh")];
-    let vocab = Vocabulary::load(&Registry::new(), &repo.join("home"), None).unwrap();
+    let vocab = Vocabulary::load(&RuntimeHooks::new(), &repo.join("home"), None).unwrap();
     let hits = open_hits(&vocab, &roots(Some(&repo), &repo.join("home")).unwrap(), &paths).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].path, repo.join("scripts/run.sh"));
@@ -193,7 +193,7 @@ mod tests {
     fs::write(&helmfile, three_names).unwrap();
     fs::write(&other_file, three_names).unwrap();
 
-    let vocab = Vocabulary::load(&Registry::new(), &repo.join("home"), None).unwrap();
+    let vocab = Vocabulary::load(&RuntimeHooks::new(), &repo.join("home"), None).unwrap();
     let scan_roots = roots(Some(&repo), &repo.join("home")).unwrap();
 
     let pass = open_hits(&vocab, &scan_roots, std::slice::from_ref(&helmfile)).unwrap();
@@ -256,7 +256,7 @@ mod tests {
     let host_file = home.join("improve/run.sh");
     fs::write(&host_file, "echo ok\n").unwrap();
 
-    let vocab = Vocabulary::load(&Registry::new(), &home, None).unwrap();
+    let vocab = Vocabulary::load(&RuntimeHooks::new(), &home, None).unwrap();
     let scan_roots = roots(Some(&repo), &home).unwrap();
     let paths = [repo.clone(), home.join("improve")];
     let hits = open_hits(&vocab, &scan_roots, &paths).unwrap();

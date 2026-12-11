@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::event_types::{TURN_HOOKS, WEB_STATUS};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_services::FeatureContext;
+use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_triggers::triggers::{list_session_triggers, list_session_triggers_sync};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -135,7 +135,7 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   if steps.timed("metadata", || dir_wake(features, &input.session_id))? {
     return Ok(true);
   }
-  let reader = features.registry.bound_next_fire_reader()?;
+  let reader = features.hooks.bound_next_fire_reader()?;
   let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
   if scheduled.contains(&input.session_id)
     || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0
@@ -177,7 +177,7 @@ fn wake_found_direct(
   if steps.timed("metadata", || dir_wake(features, session_id))? {
     return Ok(true);
   }
-  let reader = features.registry.bound_next_fire_reader()?;
+  let reader = features.hooks.bound_next_fire_reader()?;
   let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
   if scheduled.contains(session_id)
     || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0
@@ -215,15 +215,13 @@ fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool>
 
 /// The number of a session's pending delayed triggers.
 async fn pending_trigger_count(features: &FeatureContext, session_id: &str) -> anyhow::Result<usize> {
-  let manager = features.startup.require::<Arc<TriggerManager>>()?;
-  let triggers = manager.list_triggers(session_id).await?;
+  let triggers = list_session_triggers(features, session_id).await?;
   Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
 }
 
 /// The number of a session's pending delayed triggers, read through the trigger list's blocking form.
 fn pending_trigger_count_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<usize> {
-  let manager = features.startup.require::<Arc<TriggerManager>>()?;
-  let triggers = manager.list_triggers_sync(session_id)?;
+  let triggers = list_session_triggers_sync(features, session_id)?;
   Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
 }
 
@@ -419,19 +417,8 @@ mod tests {
   async fn update_metadata(home: &Home, session_id: &str, update: impl FnOnce(&mut SessionMetadata)) {
     let mut meta = home.meta(session_id).await;
     update(&mut meta);
-    let text = meta.to_json_string(&home.features.registry.metadata_slots(), true);
+    let text = meta.to_json_string(&home.features.hooks.metadata_slots(), true);
     fs::write(home.features.store.metadata_path(session_id), text).expect("the metadata writes");
-  }
-
-  /// A home whose startup state holds the trigger manager, as the server's does.
-  fn new_home() -> Home {
-    let home = Home::new();
-    home
-      .features
-      .startup
-      .insert(Arc::new(charliebot_triggers::triggers::TriggerManager::new(Arc::clone(&home.features))))
-      .expect("the trigger manager registers");
-    home
   }
 
   /// Records a run of `session_id` whose process is this test's own, so the run reads as running.
@@ -467,7 +454,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_turn_that_leaves_no_wake_is_blocked_with_the_check_text() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
   }
@@ -476,7 +463,7 @@ mod tests {
   /// nothing: the turn blocks without a wake and passes with one.
   #[tokio::test]
   async fn a_turn_that_claimed_a_no_wake_message_is_judged_as_any_other_turn() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let mut events = vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
     events.extend(user_turn());
@@ -488,7 +475,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_miss_after_a_block_in_the_same_turn_passes_with_the_notice_only() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let mut events = user_turn();
     events.push(block_record());
@@ -498,7 +485,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_pending_trigger_of_the_session_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     add_pending_trigger(&home, &root, "t0");
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
@@ -506,7 +493,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_running_worker_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let worker = home.worker(&root, "worker").await;
     running_run(&home, &worker);
@@ -515,7 +502,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_worker_holding_a_trigger_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let worker = home.worker(&root, "worker").await;
     add_pending_trigger(&home, &worker, "t0");
@@ -524,7 +511,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_worker_listing_waiting_on_you_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let worker = home.worker(&root, "worker").await;
     update_metadata(&home, &worker, |meta| {
@@ -536,7 +523,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_reparented_child_wake_is_visible_to_tree_page_and_pending_wake() {
-    let home = new_home();
+    let home = Home::new();
     let old_parent = home.manager("old-parent", None).await;
     let new_parent = home.manager("new-parent", None).await;
     let child = home.worker(&old_parent, "moving-child").await;
@@ -570,7 +557,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_open_child_manager_holding_a_running_worker_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let manager = home.child(&root, "manager").await;
     let grandchild = home.worker(&manager, "grandchild").await;
@@ -580,7 +567,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_waiting_on_you_item_of_the_turn_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": [{"text": "an answer"}]}), user_turn());
     assert_eq!(answer(&home, &input).await, CheckResult::Pass);
@@ -588,7 +575,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_close_request_a_thread_and_a_turn_that_exited_1_pass() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let mut close = user_turn();
     close.push(json!({"type": TASK_CLOSE_REQUESTED, "id": "c1"}));
@@ -604,7 +591,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_failed_continuation_that_leaves_no_wake_gets_the_second_miss_notice() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let mut events = user_turn();
     events.push(json!({
@@ -619,7 +606,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_running_101st_child_on_the_last_page_passes() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     for index in 0..101 {
       home.seed_worker(&format!("child-{index:03}"), Some(&root));
@@ -630,7 +617,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_open_idle_101st_child_on_the_last_page_blocks() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     for index in 0..101 {
       home.seed_worker(&format!("child-{index:03}"), Some(&root));
@@ -644,7 +631,7 @@ mod tests {
 
   /// A closed root, its open child and the child's closed but running worker: the child is archived only by inheritance.
   async fn archived_open_child_case() -> (Home, String, String) {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     let grandchild = home.worker(&child, "grandchild").await;
@@ -685,7 +672,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_archived_open_child_without_running_descendant_is_skipped() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     update_metadata(&home, &child, |meta| {
@@ -707,7 +694,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_unarchived_parent_pays_for_no_descendant_activity_scan() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     let grandchild = home.worker(&child, "grandchild").await;
@@ -719,7 +706,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_direct_check_returns_while_the_tree_rows_lock_is_held() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let store = std::sync::Arc::clone(&home.features.store);
     let (acquired_send, acquired) = std::sync::mpsc::channel();
@@ -742,7 +729,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_trigger_record_without_a_status_reads_as_pending() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let directory = home.features.store.session_dir(&root).join("triggers");
     fs::create_dir_all(&directory).expect("the triggers directory");
@@ -758,7 +745,7 @@ mod tests {
 
   #[tokio::test]
   async fn an_unreadable_triggers_directory_fails_the_check() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     fs::write(home.features.store.session_dir(&root).join("triggers"), "not a directory").expect("the trigger path");
     assert!(check_pending_wake(&home.features, &web_turn(&root)).await.is_err());
@@ -766,7 +753,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_legacy_page_path_still_finds_a_wake() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     add_pending_trigger(&home, &root, "t0");
     assert!(
@@ -791,7 +778,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_slow_check_logs_its_total_and_each_step_it_ran() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let recorded = RecordedEvents::default();
     let _capture = install_events(Arc::new(recorded.clone()));
@@ -822,7 +809,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_check_under_the_slow_threshold_logs_no_step() {
-    let home = new_home();
+    let home = Home::new();
     let root = home.manager("root", None).await;
     let recorded = RecordedEvents::default();
     let _capture = install_events(Arc::new(recorded.clone()));

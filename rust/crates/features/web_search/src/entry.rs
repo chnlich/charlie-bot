@@ -5,13 +5,13 @@ use std::sync::Arc;
 use axum::Router;
 use charliebot_compat::routing::post_only;
 use charliebot_core::web_search::MCP_PATH;
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 
 use crate::endpoint::WebSearch;
 use crate::mcp;
 
 /// `register`: the MCP endpoint under the server's access gate.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(routes, matches)
 }
 

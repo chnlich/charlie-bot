@@ -10,9 +10,9 @@ use anyhow::Context;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
-use charliebot_registry::usage::SNAPSHOT_READING_KIND;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
+use charliebot_services::usage::SNAPSHOT_READING_KIND;
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
 use serde_json::{Map, Value, json};
@@ -25,12 +25,12 @@ use super::server;
 use super::server::{OpenCodeHost, OpenCodeServer, OpenCodeServerPool, ServerTimeouts};
 use super::{OpenCodeBackend, OpenCodeOption, OpenCodeTranslator};
 use crate::shared::test_support::backend_option;
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, read_pid_stat, try_read_pid_stat};
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::{cursor, follow, recovery};
+use charliebot_services::child_env::AgentBaseEnvironment;
 
 type TestRun = (Arc<AgentRunner>, Arc<Mutex<Vec<Value>>>, JoinHandle<anyhow::Result<RunOutcome>>);
 
@@ -313,8 +313,8 @@ impl Harness {
     let mut values = charliebot_agents::gh_wrapper::stub_environment(self.root.path(), &agent_path);
     values.extend(additions);
     // The runner finds the serve transport through the registry, so the run's registry holds the opencode type.
-    let mut registry = Registry::new();
-    registry.register_package("backends.opencode", super::tests::register_synthetic).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("backends.opencode", super::tests::register_synthetic).unwrap();
     let mut request = RunRequest::new(
       prompt.to_string(),
       self.root.path().join("work"),
@@ -968,7 +968,7 @@ fn image_attachments_become_data_urls_and_other_files_are_skipped() {
 fn snapshot_reading_limits_keep_the_opencode_reserve() {
   assert_eq!(
     opencode_limits::snapshot_reading_limits(charliebot_store::run_records::RunKind::Work),
-    charliebot_registry::backend::ContextLimits { declared_window: None, compact_reserve: Some(20_000) }
+    charliebot_services::backend::ContextLimits { declared_window: None, compact_reserve: Some(20_000) }
   );
 }
 
@@ -1978,7 +1978,7 @@ fn opencode_option(id: &str, model: &str, type_fields: &str) -> BackendOption {
 
 /// The synthetic config of `root` with `options` as its `backends.options`.
 fn config_with(root: &std::path::Path, options: Vec<BackendOption>) -> CharlieBotConfig {
-  let mut cfg = Registry::new().load_config(root).unwrap();
+  let mut cfg = RuntimeHooks::new().load_config(root).unwrap();
   cfg.backends.options = options;
   cfg
 }
@@ -2228,11 +2228,11 @@ fn option_model_accepts_proxy_url_and_rejects_other_fields() {
 
 #[test]
 fn registration_keeps_traits_attribution_and_snapshot_limits() {
-  let mut registry = Registry::new();
-  registry.register_package("backends.opencode", super::tests::register_synthetic).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.opencode", super::tests::register_synthetic).unwrap();
   let backend_type = registry.backend_type_of("opencode").unwrap();
   assert!(registry.backend_type_has_tool_less_one_shot("opencode"));
-  assert_eq!(backend_type.traits.resume, charliebot_registry::backend::ResumeStyle::NativeId);
+  assert_eq!(backend_type.traits.resume, charliebot_services::backend::ResumeStyle::NativeId);
   assert!(backend_type.traits.restart_reattach);
   assert!(!backend_type.traits.preassigned_session_id);
   assert!(!backend_type.traits.manual_compact);

@@ -1008,7 +1008,7 @@ fn a_week_before_with_no_priced_total_reads_its_change_as_n_a() {
 
 #[test]
 fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
-  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under 未计入,
+  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under not-counted,
   // so the week's total is zero, and a change from zero has no percent.
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
@@ -1019,7 +1019,7 @@ fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
   add_records(home.path(), "/logs/last.jsonl", "sig-last", &last);
   add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &[previous]);
   let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
-  let context = token_usage_context(&read, &features.registry).expect("the context builds");
+  let context = token_usage_context(&read, &features.hooks).expect("the context builds");
   let week = &context["ctx"]["week"];
 
   assert_eq!(week["usd_previous"], "$0.00");

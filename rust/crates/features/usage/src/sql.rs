@@ -307,3 +307,6 @@ pub const CAPTURED_FILE_UPSERT_SQL: &str = "INSERT INTO captured_files (host, pa
 
 pub const LEDGER_META_UPSERT_SQL: &str =
   "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+/// The ledger_meta key prefix of a run that stays whole: `keep_whole:<run id>`.
+pub(crate) const KEEP_WHOLE_PREFIX: &str = "keep_whole:";

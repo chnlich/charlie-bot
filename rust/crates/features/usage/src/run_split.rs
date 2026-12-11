@@ -14,19 +14,16 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
 
-use crate::capture::{
-  RUN_MARKERS, backend_source, last_result, run_id, run_metadata, run_session_ids, sorted_ids, text_value,
-  thread_row_model, usage_counts, usage_object,
-};
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
 use crate::ndjson;
 use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
+use crate::run_fields::{
+  backend_source, last_result, run_id, run_markers, run_metadata, run_session_ids, sorted_ids, text_value,
+  thread_row_model, usage_counts, usage_object,
+};
 use crate::run_parts;
-use crate::sql;
-
-/// The prefix of the ledger key that marks a run kept whole. The key is `keep_whole:<run id>`.
-pub(crate) const KEEP_WHOLE_PREFIX: &str = "keep_whole:";
+use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
 /// The ledger key that marks a run kept whole.
 fn keep_key(run_id: &str) -> String {
@@ -160,7 +157,7 @@ pub(crate) fn claude_call_records(
   registry: &RuntimeHooks,
 ) -> anyhow::Result<Option<Vec<StoredRecord>>> {
   let keep = KeepWhole { ledger, named: &[] };
-  let whole = run_parts::whole_run(path, objects, &*RUN_MARKERS)?;
+  let whole = run_parts::whole_run(path, objects, &run_markers())?;
   Ok(match claude_run_records(&keep, path, &whole, metadata, backend, config, registry)? {
     RunSplit::Calls(records) => Some(records),
     RunSplit::KeptWhole | RunSplit::NoCalls | RunSplit::Other => None,
@@ -315,8 +312,8 @@ fn read_run(
   registry: &RuntimeHooks,
 ) -> anyhow::Result<RunSplit> {
   let path = PathBuf::from(origin);
-  let live = ndjson::parse_marker_lines(&path, &*RUN_MARKERS).with_context(|| format!("reading {origin}"))?;
-  let objects = run_parts::whole_run(&path, &live, &*RUN_MARKERS)?.into_owned();
+  let live = ndjson::parse_marker_lines(&path, &run_markers()).with_context(|| format!("reading {origin}"))?;
+  let objects = run_parts::whole_run(&path, &live, &run_markers())?.into_owned();
   let metadata = run_metadata(&path)?;
   claude_run_records(keep, &path, &objects, &metadata, account, config, registry)
 }

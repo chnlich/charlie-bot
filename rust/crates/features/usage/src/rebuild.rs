@@ -8,8 +8,9 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::run_logs as run_log_files;
 
-use crate::capture::{ConversationRuns, LiveSessions, run_file_records};
+use crate::capture::{ConversationRuns, run_file_records};
 use crate::ledger::{StoredRecord, UsageLedger};
+use crate::run_fields::LiveSessions;
 use crate::run_split::{self, SplitReport};
 
 /// What a rebuild did: the native run rows it rewrote, and the Claude Code runs it split into per-call rows.

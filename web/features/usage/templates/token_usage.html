@@ -1,6 +1,6 @@
 {% include 'partials/prologue.html' %}
 {% macro unlisted_line(u, id, window) -%}
-<p class="foot unlisted" id="{{ id }}">未计入 &middot; not counted in the total, {{ window }}:
+<p class="foot unlisted" id="{{ id }}">Not counted in the total, {{ window }}:
   {{ u.rows }} rows, {{ u.usd }}.
   Split unknown, transcript gone: {{ u.unknown_split.rows }} rows, {{ u.unknown_split.usd }};
   OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
@@ -313,7 +313,7 @@
       write together) is over its long-prompt threshold pays the long-prompt rates, and the 1-hour part of a Claude
       cache write pays the 1-hour rate. A Claude Code run whose transcript the ledger does not hold is priced per
       assistant message from its run log; the output the log did not stream is shared among its messages.
-      Rows kept out of the total are listed on the <i>未计入</i> line with their count and USD: a per-call row whose
+      Rows kept out of the total are listed on the <i>Not counted</i> line with their count and USD: a per-call row whose
       1-hour split is unknown, a whole-run row of an OpenAI model with a long-prompt tier, and a run kept whole.</li>
     <li><b>Dedupe:</b> Claude Code replays history verbatim on resume / fork, so responses are deduped on <code>message.id</code>.</li>
     <li><b>Codex cumulative totals are not additive:</b> subagent threads inherit the parent&rsquo;s

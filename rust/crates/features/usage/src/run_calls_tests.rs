@@ -3,7 +3,7 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
 use super::{CALL_PREFIX, RunFacts, RunTotals, split_calls};
-use crate::capture::CHARLIE_BOT_SOURCE;
+use crate::run_fields::CHARLIE_BOT_SOURCE;
 
 const STARTED: &str = "2026-01-10T08:00:00+00:00";
 

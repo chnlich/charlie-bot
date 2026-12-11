@@ -23,13 +23,14 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
-use crate::capture::{CHARLIE_BOT_SOURCE, host_name};
+use crate::capture::host_name;
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
 use crate::pacific::{self, Week};
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
+use crate::run_fields::CHARLIE_BOT_SOURCE;
 use crate::usd::{self, UsdWeeks};
 
 const TEMPLATE: &str = "token_usage.html";
@@ -312,7 +313,7 @@ fn week_row_json(row: &PageRow) -> Value {
   value
 }
 
-/// The rows a window keeps out of its total, as the page's 未计入 lines read them: the count and USD of the whole, then
+/// The rows a window keeps out of its total, as the page's not-counted lines read them: the count and USD of the whole, then
 /// of each kind.
 fn unlisted_json(unlisted: &Unlisted) -> Value {
   let total = unlisted.total();

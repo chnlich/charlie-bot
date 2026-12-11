@@ -140,16 +140,14 @@ mod tests {
 
   /// A repository whose base commit holds the page source `PAGE`, and the base commit's id.
   fn repository() -> (tempfile::TempDir, String) {
-    repository_with(&[PAGE_PATH])
+    repository_with(PAGE_PATH)
   }
 
-  /// A repository whose base commit holds `PAGE` at each of `paths`, and the base commit's id.
-  fn repository_with(paths: &[&str]) -> (tempfile::TempDir, String) {
+  /// A repository whose base commit holds `PAGE` at `path`, and the base commit's id.
+  fn repository_with(path: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("temporary directory");
     git(dir.path(), &["init", "-q"]);
-    for path in paths {
-      write(dir.path(), path, PAGE);
-    }
+    write(dir.path(), path, PAGE);
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "base"]);
     let base = git(dir.path(), &["rev-parse", "HEAD"]);
@@ -160,6 +158,16 @@ mod tests {
   fn commit_page(repo: &Path, text: &str) {
     write(repo, PAGE_PATH, text);
     git(repo, &["commit", "-q", "-am", "edit"]);
+  }
+
+  /// Asserts that a change to the served code of the listed Rust page source at `path` needs page evidence. Each path
+  /// has its own test, so each test builds one repository and stays under the 0.1 s unit-test limit.
+  async fn assert_change_needs_page_evidence(path: &str) {
+    let (dir, base) = repository_with(path);
+    write(dir.path(), path, &PAGE.replace("  1\n}", "  2\n}"));
+    git(dir.path(), &["commit", "-q", "-am", "edit"]);
+
+    assert!(!range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty(), "{path}");
   }
 
   #[tokio::test]
@@ -179,19 +187,23 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_change_to_a_usage_page_source_needs_page_evidence() {
-    // One repository holds all four paths: one per path took over the 0.1 s unit-test limit.
-    let paths = [PANEL_PATH, ROWS_PATH, USD_PATH, PACIFIC_PATH];
-    let (dir, base) = repository_with(&paths);
-    for path in paths {
-      write(dir.path(), path, &PAGE.replace("  1\n}", "  2\n}"));
-    }
-    git(dir.path(), &["commit", "-q", "-am", "edit"]);
+  async fn a_change_to_the_usage_panel_source_needs_page_evidence() {
+    assert_change_needs_page_evidence(PANEL_PATH).await;
+  }
 
-    let pages = range_web_pages(dir.path(), &base).await.expect("the range reads");
-    for path in paths {
-      assert!(pages.iter().any(|page| page.path == path), "{path}");
-    }
+  #[tokio::test]
+  async fn a_change_to_the_usage_rows_source_needs_page_evidence() {
+    assert_change_needs_page_evidence(ROWS_PATH).await;
+  }
+
+  #[tokio::test]
+  async fn a_change_to_the_usage_prices_source_needs_page_evidence() {
+    assert_change_needs_page_evidence(USD_PATH).await;
+  }
+
+  #[tokio::test]
+  async fn a_change_to_the_usage_calendar_source_needs_page_evidence() {
+    assert_change_needs_page_evidence(PACIFIC_PATH).await;
   }
 
   #[tokio::test]

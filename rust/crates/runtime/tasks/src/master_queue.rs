@@ -865,6 +865,7 @@ mod tests {
   use crate::master_state::{TaskFinishCallback, TaskRunBinding};
   use crate::test_fixtures;
 
+  mod turn_end_spy;
   mod turn_end_tests;
 
   struct SyntheticUsageResolver;
@@ -898,7 +899,7 @@ mod tests {
   fn context_features(home: &Path) -> Arc<FeatureContext> {
     let mut registry = Registry::new();
     registry.register_package("tests.synthetic_usage", register_synthetic_usage).unwrap();
-    registry.register_package("tests.turn_end_spy", turn_end_tests::register_turn_end_spy).unwrap();
+    registry.register_package("tests.turn_end_spy", turn_end_spy::register_turn_end_spy).unwrap();
     let registry = Arc::new(registry);
     let mut config = registry.load_config(home).unwrap();
     config.backends.options.push(BackendOption {

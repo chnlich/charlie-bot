@@ -1,38 +1,8 @@
 //! The turn-end wiring of the master queue: a finished turn reaches each applicable contribution's `after_turn_end` once,
 //! before its run's `master_done` is written.
 
+use super::turn_end_spy::TURN_END_CALLS;
 use super::*;
-
-/// Each `after_turn_end` call the spy saw: the session, and whether its `master_done` was already written.
-static TURN_END_CALLS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-
-struct TurnEndSpy;
-
-impl charliebot_registry::turn::TurnContribution for TurnEndSpy {
-  fn applies_to_turn(&self, _meta: &SessionMetadata) -> bool {
-    true
-  }
-
-  fn after_turn_end<'a>(
-    &'a self,
-    features: &'a Arc<FeatureContext>,
-    session_id: &'a str,
-  ) -> futures_util::future::BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let events = features.store.load_chat_events_shared_sync(session_id)?;
-      let written = events.iter().any(|event| {
-        event.get("type").and_then(charliebot_store::CompactValue::as_str)
-          == Some(charliebot_core::event_types::MASTER_DONE)
-      });
-      TURN_END_CALLS.lock().unwrap().push((session_id.to_string(), written));
-      Ok(())
-    })
-  }
-}
-
-pub(super) fn register_turn_end_spy(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.turn_contribution("turn-end-spy", Arc::new(TurnEndSpy))
-}
 
 /// A turn that ends settles each applicable contribution once, before its run's `master_done` is written: the turn's
 /// inputs are still the events after the last `master_done`.

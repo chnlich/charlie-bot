@@ -30,6 +30,7 @@ use toml::ser::ValueSerializer;
 use uuid::Uuid;
 
 use super::options::CodexOptions;
+use super::project_doc;
 use super::text::is_truthy;
 use super::translate::{CodexTranslator, FILE_WRITE};
 use crate::shared::cli_driver::{CliBackend, CliDriver};
@@ -116,6 +117,11 @@ impl CodexBackend {
       .into_string()
       .map_err(|path| anyhow::anyhow!("the codex binary path is not valid Unicode: {}", Path::new(&path).display()))?;
     let manager_turn = launch.manager_turn;
+    if launch.instructions_file.is_none()
+      && let Some(instructions) = &launch.instructions_content
+    {
+      project_doc::require_within_budget(instructions)?;
+    }
     let instructions_profile_name = launch
       .instructions_file
       .as_ref()
@@ -173,6 +179,7 @@ impl CodexBackend {
 
   /// The argv shared by streaming, resume and one-shot `codex exec` runs. Disable sub-agents so each run's tool calls
   /// stay in its record; the v2 feature override must also be off for `agents.enabled` to override model presets.
+  /// The project-instruction budget lets Codex read a manager turn's whole AGENTS.md.
   fn exec_args(&self) -> Vec<String> {
     let mut args: Vec<String> = [
       "--json",
@@ -188,6 +195,7 @@ impl CodexBackend {
     .map(|flag| flag.to_string())
     .collect();
     args.push(self.model.clone());
+    args.extend(project_doc::config_args());
     args.extend(self.model_config_args());
     args
   }
@@ -676,6 +684,48 @@ mod tests {
     assert!(command.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{command:?}");
     assert!(command.iter().all(|argument| !argument.contains(&instructions)), "{command:?}");
     assert_eq!(profile["developer_instructions"].as_str(), Some(instructions.as_str()));
+  }
+
+  /// A manager turn's instructions reach Codex as the session cwd's AGENTS.md. Each launch, fresh or resumed, sets a
+  /// project-instruction budget that holds a text over Codex's 32 KiB default, so Codex reads it whole. A text over that
+  /// budget fails the launch with an error that names the budget.
+  #[test]
+  fn a_manager_agents_md_over_32_kib_fits_the_codex_budget_and_one_over_the_budget_fails() {
+    let instructions = format!("{}MARK-PAST-100000", "rule line\n".repeat(12 * 1024));
+    let resume =
+      LaunchArgs { resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()), ..Default::default() };
+    for launch in [LaunchArgs::default(), resume] {
+      let launch = LaunchArgs { instructions_content: Some(instructions.clone()), manager_turn: true, ..launch };
+      let backend =
+        backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
+      assert_eq!(CliDriver::instructions_target(&backend).map(|(name, _)| name), Some(AGENTS_INSTRUCTIONS_FILE_NAME));
+      let command = backend.build_command().unwrap();
+      let budget: usize = command
+        .windows(2)
+        .find_map(|args| (args[0] == "--config").then(|| args[1].strip_prefix("project_doc_max_bytes=")).flatten())
+        .unwrap_or_else(|| panic!("no project_doc_max_bytes flag: {command:?}"))
+        .parse()
+        .unwrap();
+      assert!(budget >= instructions.len(), "budget {budget} cuts a {}-byte text", instructions.len());
+    }
+
+    let over_budget = LaunchArgs {
+      instructions_content: Some("x".repeat(project_doc::PROJECT_DOC_MAX_BYTES + 1)),
+      manager_turn: true,
+      ..Default::default()
+    };
+    let error = match CodexBackend::from_launch(
+      PathBuf::from("/synthetic/bin/codex"),
+      Path::new("/synthetic/home/.local/bin"),
+      "gpt-5.5",
+      &CodexOptions::default(),
+      over_budget,
+      SessionCgroupConfig::disabled(),
+    ) {
+      Ok(_) => panic!("a manager text over the budget built a backend"),
+      Err(error) => error.to_string(),
+    };
+    assert!(error.contains("project_doc_max_bytes"), "{error}");
   }
 
   /// `codex exec resume` rejects `--profile` after `resume`, so a resumed run with developer instructions emits

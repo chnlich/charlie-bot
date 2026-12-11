@@ -8,6 +8,7 @@ pub mod factory;
 mod host;
 mod options;
 pub mod pricing;
+mod project_doc;
 pub mod resolver;
 mod rollout;
 #[cfg(test)]

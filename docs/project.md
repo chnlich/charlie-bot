@@ -258,14 +258,17 @@ including a resumed run and a pool relay:
 
 - Claude Code: `--append-system-prompt-file <run dir>/harness_instructions.md`.
 - charlie-code: `--instructions-file <run dir>/harness_instructions.md`.
-- Codex: `-c developer_instructions=<file text as a TOML string>` and `-c project_doc_fallback_filenames=["CLAUDE.md"]`.
+- Codex: `--profile <name>`, whose per-run `$CODEX_HOME/<name>.config.toml` sets `developer_instructions` to the
+  text, and `-c project_doc_fallback_filenames=["CLAUDE.md"]`.
 - OpenCode: the base class frames the text into the prompt.
 - Devin: the framed text goes into the prompt file that `--prompt-file` names, in the run's log directory.
 
 A run on a repository starts in its worktree root, so its CLI can read that repository's guide and skills from there;
 a run without a repository starts in its Run directory. A manager turn is the one path that writes an instructions
 file into a working directory: the backend writes it into the session cwd (CLAUDE.md for Claude Code, AGENTS.md
-for the other backends) and passes no flag.
+for the other backends). Codex reads at most `project_doc_max_bytes` of project AGENTS.md text (32 KiB by default)
+and cuts the rest, so every Codex launch passes `-c project_doc_max_bytes=1048576` (`PROJECT_DOC_MAX_BYTES`,
+`rust/crates/backends/all/src/drivers/codex/project_doc.rs`), and a manager text over that budget fails the launch.
 
 ---
 

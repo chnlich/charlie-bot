@@ -318,3 +318,38 @@ async fn a_receiver_archived_with_an_unread_no_wake_message_keeps_it_in_its_log(
   assert_eq!(kept[event_types::NO_WAKE], json!(true));
   Ok(())
 }
+
+/// An operator's archive of a child writes the child's report into the parent's log as a deferred input. The archive
+/// starts no parent turn. The parent's next turn, started by another input, claims the report, and the prompt marks it
+/// with its send time.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_operator_archive_report_waits_for_the_parents_next_turn() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("read the report")]);
+  let stack = stack_with(&scripts).await?;
+  let parent = node(&stack, "parent", None, TaskProfile::Manager).await?;
+  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager).await?;
+
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .await?;
+  stack.boot().await?;
+  assert!(stack.run_records(&parent.id)?.is_empty(), "the operator's archive starts no parent turn");
+  assert!(stack.dispatch.pending_inputs(&parent.id)?.is_empty(), "the report asks for no turn");
+  let held = stack.dispatch.all_pending_inputs(&parent.id)?;
+  assert_eq!(held.len(), 1, "the report waits in the parent's log");
+  assert_eq!(held[0].to_value()["type"], event_types::CHILD_REPORT);
+  assert!(deferred_delivery::is_deferred(&held[0]));
+
+  stack.dispatch.admit_input(&parent.id, event_types::USER, "what changed?", "user", json!({})).await?;
+  stack.dispatch.dispatch_pending(&parent.id).await?;
+  settle_turns(&stack, &parent.id, 1).await?;
+  let turns = turns(&stack, &parent.id)?;
+  assert_eq!(turns.len(), 1, "the next input starts one turn");
+  assert!(turns[0].input_event_ids.contains(&id_of(&held[0])), "the turn claims the report");
+  let sent = held[0].to_value()["timestamp"].as_str().expect("a report has a timestamp").to_string();
+  let marked = format!("sent --no-wake at {sent} | outcome archived] archived by the user");
+  assert!(scripts.builds()[0].prompt_contains(&marked), "the prompt marks the deferred report: {marked}");
+  Ok(())
+}

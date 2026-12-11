@@ -13,12 +13,15 @@ use serde_json::{Map, Value};
 
 use crate::dispatch::deferred_delivery;
 
-/// The parent's typed task input for a child report: a header naming the task, its provenance and outcome, then the
-/// summary.
+/// The parent's typed task input for a child report: a header naming the task, its provenance, its send time when it is
+/// deferred, and its outcome, then the summary.
 pub fn child_report_text(report: &Value, provenance: Option<&str>) -> String {
   let mut header = format!("[Report from task {}", field_text(report.get(event_types::CHILD_SESSION_ID)));
   if let Some(provenance) = provenance {
     header.push_str(&format!(" ({provenance})"));
+  }
+  if let Some(note) = deferred_delivery::delivery_note(&ChatEvent::from(report.clone())) {
+    header.push_str(&format!(", {note}"));
   }
   format!("{header} | outcome {}] {}", field_text(report.get("outcome")), truthy_field_text(report.get("summary")))
 }

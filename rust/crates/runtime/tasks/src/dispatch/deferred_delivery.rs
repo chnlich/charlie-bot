@@ -8,9 +8,13 @@
 //!
 //! A deferred input does not keep its session open. When the session closes first, no turn reads the input; the event
 //! stays in the closed session's event log.
+//!
+//! A child report of a close that the user's own action wrote is deferred too (`close_report_is_deferred`). The parent
+//! reads it at its next turn, and `Dispatcher::wake_parent` starts no turn for it.
 
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
+use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
 use charliebot_store::{ChatEvent, StoreError, StoreResult};
 use serde_json::{Value, json};
 
@@ -20,6 +24,18 @@ pub fn mark_deferred(fields: &mut Value) -> StoreResult<()> {
   let object = fields.as_object_mut().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
   object.insert("fields".to_string(), json!({ (event_types::NO_WAKE): true }));
   Ok(())
+}
+
+/// The payload entry that marks a control fact deferred, the same key `mark_deferred` sets on an admitted input.
+pub fn deferred_field() -> (String, Value) {
+  (event_types::NO_WAKE.to_string(), json!(true))
+}
+
+/// Whether the parent report of `close` is deferred. The user's own action (archive or cancel from the UI) writes a
+/// close whose actor is the user, so its report waits for the parent's next turn. A close that an agent, the server or
+/// a sequence writes keeps its wake.
+pub fn close_report_is_deferred(close: &ChatEvent) -> bool {
+  close.get(ACTOR_FIELD).and_then(CompactValue::as_str) == Some(ACTOR_USER)
 }
 
 /// Whether the input was admitted deferred.

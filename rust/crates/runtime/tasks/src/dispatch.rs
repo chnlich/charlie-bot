@@ -481,8 +481,12 @@ impl Dispatcher {
     self.sequence_completion.restore_chain(session_id, request_id, reason).await
   }
 
-  /// Dispatch the parent's newly delivered report through its durable input queue.
-  pub async fn wake_parent(&self, parent_id: &str, _report: &ChatEvent) -> StoreResult<bool> {
+  /// Dispatch the parent's newly delivered report through its durable input queue. A deferred report starts no turn:
+  /// the parent's next turn claims it with its other inputs.
+  pub async fn wake_parent(&self, parent_id: &str, report: &ChatEvent) -> StoreResult<bool> {
+    if deferred_delivery::is_deferred(report) {
+      return Ok(false);
+    }
     self.dispatch_pending(parent_id).await?;
     Ok(false)
   }
@@ -593,6 +597,7 @@ impl Dispatcher {
         result_refs,
         recipient,
         actor: ACTOR_AGENT,
+        deferred: false,
       })
       .await
   }
@@ -619,11 +624,13 @@ impl Dispatcher {
         result_refs,
         recipient,
         ACTOR_AGENT,
+        false,
       )
       .await
   }
 
-  /// Persist a report with an explicit actor while the caller holds the shared control lock.
+  /// Persist a report with an explicit actor while the caller holds the shared control lock. A `deferred` report is
+  /// stored with the no-wake mark, so its parent reads it at the parent's next turn and no wake starts.
   #[allow(clippy::too_many_arguments)]
   pub async fn deliver_child_report_locked_as_actor(
     &self,
@@ -635,6 +642,7 @@ impl Dispatcher {
     result_refs: Option<&[String]>,
     recipient: Option<&str>,
     actor: &str,
+    deferred: bool,
   ) -> StoreResult<(ChatEvent, bool)> {
     if recipient.is_none() {
       return Ok((ChatEvent::Object(Box::new([])), false));
@@ -642,7 +650,7 @@ impl Dispatcher {
     self
       .deliver_child_report_locked_as(
         guard,
-        ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor },
+        ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor, deferred },
       )
       .await
   }
@@ -679,7 +687,7 @@ impl Dispatcher {
     guard: &ControlGuard,
     report_input: ChildReportInput<'_>,
   ) -> StoreResult<(ChatEvent, bool)> {
-    let ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor } =
+    let ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor, deferred } =
       report_input;
     let Some(recipient) = recipient else { return Ok((ChatEvent::Null, false)) };
     if self.store.load_meta(recipient).await?.is_none() {
@@ -707,7 +715,9 @@ impl Dispatcher {
         ("outcome".to_string(), Value::String(outcome.to_string())),
         ("summary".to_string(), Value::String(summary.to_string())),
         (event_types::RESULT_REFS.to_string(), json!(result_refs.unwrap_or(&[]))),
-      ],
+      ]
+      .into_iter()
+      .chain(deferred.then(deferred_delivery::deferred_field)),
     );
     let report = self.store.append_control_fact(guard, recipient, report).await?;
     Ok((report, true))
@@ -730,6 +740,7 @@ impl Dispatcher {
           result_refs: Some(&result_refs),
           recipient: Some(&recipient),
           actor: ACTOR_SYSTEM,
+          deferred: deferred_delivery::close_report_is_deferred(close.as_ref()),
         })
         .await?;
       if created {
@@ -762,6 +773,7 @@ impl Dispatcher {
             result_refs: Some(&result_refs),
             recipient: Some(&recipient),
             actor: ACTOR_SYSTEM,
+            deferred: deferred_delivery::close_report_is_deferred(close.as_ref()),
           },
         )
         .await?;
@@ -1042,6 +1054,8 @@ struct ChildReportInput<'a> {
   result_refs: Option<&'a [String]>,
   recipient: Option<&'a str>,
   actor: &'a str,
+  /// Whether the report is a deferred input that starts no parent turn (`deferred_delivery`).
+  deferred: bool,
 }
 
 fn admit_fields(fields: &Value) -> StoreResult<AdmitFields> {

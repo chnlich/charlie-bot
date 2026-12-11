@@ -547,7 +547,7 @@ async fn automatic_close_refuses_an_output_line_with_a_note_and_names_it() {
 }
 
 #[tokio::test]
-async fn operator_archive_of_child_delivers_one_report_and_wakes_parent() {
+async fn operator_archive_of_child_delivers_one_deferred_report_without_waking_parent() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let child = h.base.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
@@ -594,7 +594,79 @@ async fn operator_archive_of_child_delivers_one_report_and_wakes_parent() {
   assert_eq!(reports[0]["child_event_id"], child_close["id"]);
   assert_eq!(reports[0]["outcome"], "archived");
   assert_eq!(reports[0]["summary"], "archived by the user");
-  assert_eq!(wakes.load(Ordering::SeqCst), 1, "the parent is woken once for the one report");
+  assert_eq!(
+    reports[0][event_types::NO_WAKE].to_value(),
+    json!(true),
+    "the operator's report waits for the parent's next turn"
+  );
+  assert_eq!(wakes.load(Ordering::SeqCst), 0, "the operator's archive starts no parent turn");
+  assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty(), "the deferred report asks for no turn");
+  assert_eq!(h.dispatcher.all_pending_inputs(&root.id).unwrap().len(), 1, "the report stays in the parent's inputs");
+}
+
+#[tokio::test]
+async fn agent_archive_of_child_still_wakes_the_parent() {
+  let h = CompletionHarness::new();
+  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let child = h.base.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
+  let wakes = Arc::new(AtomicUsize::new(0));
+  h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
+
+  h.completion
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the agent",
+      &[],
+      &[],
+      &ArchiveAuthority::Agent { caller_task_id: root.id.clone() },
+    )
+    .await
+    .unwrap();
+
+  let report = h
+    .base
+    .store
+    .load_all_facts(&root.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| event["type"] == event_types::CHILD_REPORT)
+    .unwrap();
+  assert_eq!(report["outcome"], "archived");
+  assert_eq!(report[event_types::NO_WAKE].to_value(), Value::Null, "an agent's archive report is not deferred");
+  assert_eq!(wakes.load(Ordering::SeqCst), 1, "the parent is woken once for the agent's archive");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_worker() {
+  let h = CompletionHarness::new();
+  let caller = CallerIdentity::Operator { session_id: None };
+  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager child").await;
+  let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker child").await;
+  let wakes = Arc::new(AtomicUsize::new(0));
+  h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
+
+  h.completion.cancel_task(&manager.id, "cancel-manager-child", "stop", &caller).await.unwrap();
+  h.completion.cancel_task(&worker.id, "cancel-worker-child", "stop", &caller).await.unwrap();
+
+  let reports: Vec<Value> = h
+    .base
+    .store
+    .load_all_facts(&root.id)
+    .unwrap()
+    .into_iter()
+    .map(|event| event.to_value())
+    .filter(|event| event["type"] == event_types::CHILD_REPORT)
+    .collect();
+  assert_eq!(reports.len(), 2, "each cancelled child reports once");
+  for report in &reports {
+    assert_eq!(report["outcome"], "cancelled");
+    assert_eq!(report[event_types::NO_WAKE], json!(true), "the operator's cancel report waits for the next turn");
+  }
+  assert_eq!(wakes.load(Ordering::SeqCst), 0, "the operator's cancels start no parent turn");
+  assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2594,8 +2666,9 @@ async fn a_newer_run_that_finishes_first_voids_the_pending_close_at_the_owner_ru
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_child_report_before_the_view_keeps_the_session_open() {
-  // The child's report wakes the manager, which starts a run. The manager's close then waits for a view that found a
-  // newer turn: the request stays voided after the user opens the session.
+  // The operator's archive of the child writes a report that waits for the manager's next turn, so no run follows it.
+  // The next user message starts that turn. The manager's close then waits for a view that found a newer turn: the
+  // request stays voided after the user opens the session.
   let h = CompletionHarness::new();
   use_run_starting_executor(&h);
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
@@ -2611,7 +2684,12 @@ async fn a_child_report_before_the_view_keeps_the_session_open() {
     .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
     .await
     .unwrap();
-  let wake = h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the report starts a run");
+  h.dispatcher
+    .admit_input(&manager.id, event_types::USER, "what changed?", ACTOR_USER, json!({"input_id": "next-input"}))
+    .await
+    .unwrap();
+  h.dispatcher.dispatch_pending(&manager.id).await.unwrap();
+  let wake = h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the next input starts a run");
   assert_ne!(wake.id, "owner-run");
   h.finish(&manager.id, &wake.id, RunOutcomeKind::Success).await;
 

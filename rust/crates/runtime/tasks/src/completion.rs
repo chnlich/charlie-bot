@@ -1118,6 +1118,7 @@ impl TaskCompletion {
         Some(result_refs),
         report_to,
         ACTOR_SYSTEM,
+        dispatch::deferred_delivery::close_report_is_deferred(&close_event),
       )
       .await?;
     Ok((close_event, report, report_created))

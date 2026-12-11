@@ -12,6 +12,7 @@ use charliebot_services::task_errors::store_error;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, TaskCaller};
 use serde_json::Map;
+use uuid::Uuid;
 
 use crate::config::ScheduledTaskConfig;
 
@@ -66,7 +67,7 @@ pub(crate) async fn create_bound_session(
     .store
     .create_task(
       CreateTask {
-        request_id: format!("cron-create:{}", uuid::Uuid::new_v4()),
+        request_id: format!("cron-create:{}", Uuid::new_v4()),
         task_parent_id: Some(caller_session.to_string()),
         profile: TaskProfile::Manager,
         task: None,

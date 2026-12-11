@@ -8,7 +8,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck};
 use charliebot_store::reply_order::{self, RunningReceiptHistory};
-use charliebot_store::{CompactValue, RunRecord, Store, StoreError};
+use charliebot_store::{ChatEvent, CompactValue, RunRecord, Store, StoreError};
 use http::StatusCode;
 use serde_json::Value;
 
@@ -127,7 +127,7 @@ pub(super) async fn facts_of_types(
   features: &FeatureContext,
   session_id: &str,
   types: &[&str],
-) -> anyhow::Result<Vec<charliebot_store::ChatEvent>> {
+) -> anyhow::Result<Vec<ChatEvent>> {
   let store = Arc::clone(&features.store);
   let session_id = session_id.to_string();
   let types = types.iter().map(|event_type| event_type.to_string()).collect::<Vec<_>>();

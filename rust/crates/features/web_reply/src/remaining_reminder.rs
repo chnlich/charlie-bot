@@ -3,6 +3,8 @@
 //! list was stored after that read, or the stored list is the list the read judged. It reads the cold-read record and
 //! the stored history, never a tool's output, and it neither blocks a turn nor refuses a set.
 
+use std::env::VarError;
+
 use anyhow::anyhow;
 use charliebot_core::event_types::{COLD_READ_CHECK, MASTER_DONE, WEB_STATUS};
 use charliebot_core::text_repr::sha256_bytes_hex;
@@ -119,13 +121,13 @@ fn enabled_from_env() -> bool {
   enabled_from_value(std::env::var(ENABLE_REMAINING_REMINDER))
 }
 
-fn enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+fn enabled_from_value(value: Result<String, VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 

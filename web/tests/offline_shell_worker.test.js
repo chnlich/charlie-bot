@@ -119,7 +119,7 @@ function harness({version = 'v1', enabled = true, cacheStorage = makeCaches()} =
   };
   const context = vm.createContext({
     self, fetch, caches: cachesFake.api, URL, Response, Headers, Error, Promise, Date, Set, Map, JSON, Object, Array,
-    String, Number, RegExp, console, setTimeout, clearTimeout, AbortController,
+    String, Number, RegExp, console, setTimeout, clearTimeout, AbortController, TextDecoder,
   });
   vm.runInContext(`const WORKER_CONFIG = ${JSON.stringify({version, enabled})};\n${SOURCE}`, context);
   return {
@@ -275,9 +275,9 @@ test('a navigation that misses the shell while a warm is in flight waits for the
         return nav;
       });
       await flush();
-      t.mock.timers.tick(60000);
+      t.mock.timers.tick(STALE_NETWORK_CAP_MS - 1);
       await flush();
-      assert.equal(answered, false, 'the navigation waits for the warm, with no timeout');
+      assert.equal(answered, false, 'the navigation waits for the warm until its fetch has been silent for the window');
       assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
           'the navigation sends no fetch while the warm is in flight');
       network.release();
@@ -287,6 +287,138 @@ test('a navigation that misses the shell while a warm is in flight waits for the
       assert.equal(channel.replies[0].stored, true);
       assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1,
           'the warm\'s fetch is the only one');
+    });
+
+// The network page a navigation takes when the warm's shell fetch has stalled, and the shell a warm stores.
+function networkPage() {
+  return new Response('<html>network page</html>', {status: 200, headers: {ETag: '"page"'}});
+}
+function warmedShell() {
+  return new Response('<html>warmed</html>', {status: 200, headers: {ETag: '"shell"'}});
+}
+
+// A response whose body arrives in parts: the first at once, each later one gapMs after the one before. The body stays
+// open until finish() closes it, so a test sets when the body ends.
+function partedResponse(parts, gapMs, headers = {}) {
+  const encoder = new TextEncoder();
+  let controller;
+  const stream = new ReadableStream({start(c) { controller = c; }});
+  let next = 0;
+  const push = () => {
+    controller.enqueue(encoder.encode(parts[next]));
+    next += 1;
+    if (next < parts.length) setTimeout(push, gapMs);
+  };
+  push();
+  return {response: new Response(stream, {status: 200, headers}), finish: () => controller.close()};
+}
+
+test('a navigation that misses the shell while a warm sends no headers answers from the network at the window',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const stalled = deferred();
+      let shellFetches = 0;
+      h.state.network = (req) => {
+        if (req.url !== SHELL_URL) return new Response('unexpected', {status: 500});
+        shellFetches += 1;
+        if (shellFetches > 1) return networkPage();
+        return stalled.promise.then(() => warmedShell());
+      };
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      let answered = false;
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'})).then((nav) => {
+        answered = true;
+        return nav;
+      });
+      await flush();
+      t.mock.timers.tick(STALE_NETWORK_CAP_MS - 1);
+      await flush();
+      assert.equal(answered, false, 'the navigation waits while the warm\'s fetch is inside the window');
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(answered, true, 'the navigation answers at the window, while the warm is still stalled');
+      const nav = await pending;
+      assert.equal(await nav.response.text(), '<html>network page</html>', 'the navigation takes the network page');
+      assert.equal(shellFetches, 2, 'the navigation fetches the page once, beside the warm\'s own fetch');
+      stalled.release();
+      await warming;
+      assert.equal(channel.replies[0].stored, true, 'the warm still stores its shell when its fetch ends');
+    });
+
+test('a navigation that misses the shell while a warm\'s body stops after one chunk takes the network at the window',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const body = partedResponse(['<html>'], 0);
+      let shellFetches = 0;
+      h.state.network = (req) => {
+        if (req.url !== SHELL_URL) return new Response('unexpected', {status: 500});
+        shellFetches += 1;
+        if (shellFetches > 1) return networkPage();
+        return body.response;
+      };
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      let answered = false;
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'})).then((nav) => {
+        answered = true;
+        return nav;
+      });
+      await flush();
+      t.mock.timers.tick(STALE_NETWORK_CAP_MS - 1);
+      await flush();
+      assert.equal(answered, false, 'the navigation waits while the first chunk is inside the window');
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(answered, true, 'the window runs from the last chunk, and the navigation answers at its end');
+      const nav = await pending;
+      assert.equal(await nav.response.text(), '<html>network page</html>', 'the navigation takes the network page');
+      assert.equal(shellFetches, 2, 'the navigation fetches the page once, beside the warm\'s own fetch');
+      body.finish();
+      await warming;
+      assert.equal(channel.replies[0].stored, true, 'the warm still stores its shell when its body ends');
+    });
+
+test('a navigation that misses the shell while a warm trickles its body waits for the warm, past the window',
+    async (t) => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const h = harness();
+      const body = partedResponse(['<html>', '<body>', 'warmed', '</body>', '</html>'], 4000, {ETag: '"shell"'});
+      let shellFetches = 0;
+      h.state.network = (req) => {
+        if (req.url !== SHELL_URL) return new Response('unexpected', {status: 500});
+        shellFetches += 1;
+        if (shellFetches > 1) return networkPage();
+        return body.response;
+      };
+      const channel = messageChannel();
+      const warming = Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+      await flush();
+      let answered = false;
+      const pending = answer(h, request(SHELL_URL, {mode: 'navigate'})).then((nav) => {
+        answered = true;
+        return nav;
+      });
+      await flush();
+      // Four gaps of 4 s: 16 s in all, more than the window, with no gap that reaches it.
+      for (let gap = 0; gap < 4; gap++) {
+        t.mock.timers.tick(4000);
+        await flush();
+        assert.equal(shellFetches, 1, 'the navigation sends no fetch while the warm\'s body keeps arriving');
+      }
+      assert.equal(answered, false, 'the navigation waits on the warm while it makes progress');
+      body.finish();
+      await flush();
+      await warming;
+      const nav = await pending;
+      assert.equal(await nav.response.text(), '<html><body>warmed</body></html>',
+          'the navigation answers from the warm\'s shell');
+      assert.equal(shellFetches, 1, 'the warm\'s fetch is the only one');
+      assert.equal(channel.replies[0].stored, true);
     });
 
 test('a navigation that misses the shell while a warm fails takes the warm\'s error and makes no fetch of its own',

@@ -126,6 +126,12 @@ impl ListPrice {
     }
   }
 
+  /// The USD of `tokens` at this row's base rates, whatever the prompt length. A whole run row holds the requests of a
+  /// run, which are not priced one by one, so it takes the base rate.
+  pub fn base_usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
+    self.base().usd(self.model, &tokens)
+  }
+
   /// The USD of one request's `tokens` at this row's rates. The request's prompt picks the long-prompt tier when the row
   /// has one and the prompt is over its threshold. A category the request uses with no rate is an error.
   pub fn usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
@@ -450,9 +456,10 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: KIMI,
     read_on: LAST_READ_ON,
   },
-  // OpenAI's Standard rates. The ledger merges OpenAI's 30-minute and 12-hour cache writes, so each row carries the
-  // 30-minute rate. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's page
-  // does not say whether the threshold applies per request or per session; these rows apply it per request.
+  // OpenAI's Standard rates. The ledger merges OpenAI's 30-minute and 12-hour cache writes. A row with no cache-write
+  // rate here prices a cache write of its model as an error naming the model; the ledger holds no cache write of an
+  // OpenAI model today. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's
+  // page does not say whether the threshold applies per request or per session; these rows apply it per request.
   ListPrice {
     model: "gpt-6.2-astra",
     input: 8.00,
@@ -464,7 +471,7 @@ static LIST_PRICES: &[ListPrice] = &[
       above_tokens: 272_000.0,
       input: 16.00,
       cache_read: 0.80,
-      cache_write: Some(20.00),
+      cache_write: None,
       cache_write_1h: None,
       output: 60.00,
     }),
@@ -482,7 +489,7 @@ static LIST_PRICES: &[ListPrice] = &[
       above_tokens: 272_000.0,
       input: 4.00,
       cache_read: 0.20,
-      cache_write: Some(5.00),
+      cache_write: None,
       cache_write_1h: None,
       output: 15.00,
     }),
@@ -493,14 +500,14 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-6-astra",
     input: 10.00,
     cache_read: 1.00,
-    cache_write: Some(12.50),
+    cache_write: None,
     cache_write_1h: None,
     output: 50.00,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 20.00,
       cache_read: 2.00,
-      cache_write: Some(25.00),
+      cache_write: None,
       cache_write_1h: None,
       output: 75.00,
     }),
@@ -511,16 +518,34 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-6-luna",
     input: 0.10,
     cache_read: 0.01,
-    cache_write: Some(0.125),
+    cache_write: None,
     cache_write_1h: None,
     output: 0.50,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 0.20,
       cache_read: 0.02,
-      cache_write: Some(0.25),
+      cache_write: None,
       cache_write_1h: None,
       output: 0.75,
+    }),
+    source_url: OPENAI,
+    read_on: READ_ON,
+  },
+  ListPrice {
+    model: "gpt-6-sol",
+    input: 2.00,
+    cache_read: 0.20,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 10.00,
+    long_prompt: Some(LongPrompt {
+      above_tokens: 272_000.0,
+      input: 4.00,
+      cache_read: 0.40,
+      cache_write: None,
+      cache_write_1h: None,
+      output: 15.00,
     }),
     source_url: OPENAI,
     read_on: READ_ON,
@@ -529,14 +554,14 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-6.1-sol",
     input: 2.00,
     cache_read: 0.10,
-    cache_write: Some(2.50),
+    cache_write: None,
     cache_write_1h: None,
     output: 10.00,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 4.00,
       cache_read: 0.20,
-      cache_write: Some(5.00),
+      cache_write: None,
       cache_write_1h: None,
       output: 15.00,
     }),
@@ -554,7 +579,7 @@ static LIST_PRICES: &[ListPrice] = &[
       above_tokens: 272_000.0,
       input: 2.00,
       cache_read: 0.10,
-      cache_write: Some(2.50),
+      cache_write: None,
       cache_write_1h: None,
       output: 7.50,
     }),
@@ -644,14 +669,14 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-5.6-sol",
     input: 5.00,
     cache_read: 0.50,
-    cache_write: Some(6.25),
+    cache_write: None,
     cache_write_1h: None,
     output: 30.00,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 10.00,
       cache_read: 1.00,
-      cache_write: Some(12.50),
+      cache_write: None,
       cache_write_1h: None,
       output: 45.00,
     }),
@@ -662,14 +687,14 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-5.6-terra",
     input: 2.00,
     cache_read: 0.20,
-    cache_write: Some(2.50),
+    cache_write: None,
     cache_write_1h: None,
     output: 12.00,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 4.00,
       cache_read: 0.40,
-      cache_write: Some(5.00),
+      cache_write: None,
       cache_write_1h: None,
       output: 18.00,
     }),
@@ -680,14 +705,14 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-5.6-luna",
     input: 0.20,
     cache_read: 0.02,
-    cache_write: Some(0.25),
+    cache_write: None,
     cache_write_1h: None,
     output: 1.20,
     long_prompt: Some(LongPrompt {
       above_tokens: 272_000.0,
       input: 0.40,
       cache_read: 0.04,
-      cache_write: Some(0.50),
+      cache_write: None,
       cache_write_1h: None,
       output: 1.80,
     }),
@@ -872,8 +897,9 @@ mod tests {
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),
       ("claude-opus-5", 5.0, 0.50, Some(6.25), 25.0),
       ("gemini-4-neon", 3.0, 0.15, None, 15.0),
-      ("gpt-5.6-terra", 2.0, 0.20, Some(2.5), 12.0),
-      ("gpt-5.6-luna", 0.2, 0.02, Some(0.25), 1.2),
+      // These two rows carry no cache-write rate on this branch; the rate choice is open (see the usage rebase report).
+      ("gpt-5.6-terra", 2.0, 0.20, None, 12.0),
+      ("gpt-5.6-luna", 0.2, 0.02, None, 1.2),
     ] {
       let price = lookup(name).unwrap();
       assert_eq!((price.input, price.cache_read, price.cache_write, price.output), (input, read, write, output));

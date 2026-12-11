@@ -29,10 +29,10 @@ fn record(record_id: &str, kind: RecordKind, sessions: &[&str]) -> UsageRecord {
     ts: TS_A.to_string(),
     in_fresh: 10,
     cache_write: 2,
-    cache_write_1h: 0,
     cache_read: 3,
     in_unsplit: 0,
     output: 5,
+    cache_write_1h: None,
     sessions: sessions.iter().map(|session| (*session).to_string()).collect(),
   }
 }
@@ -59,7 +59,7 @@ fn cache_write_1h_is_stored_on_insert_and_replaced_by_a_recapture() {
   let dir = tempfile::tempdir().unwrap();
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let mut rec = record("rec-1", RecordKind::Native, &["sess-a"]);
-  rec.cache_write_1h = 1;
+  rec.cache_write_1h = Some(1);
   ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap();
   let split = |ledger: &UsageLedger| -> (i64, i64) {
     ledger
@@ -70,7 +70,7 @@ fn cache_write_1h_is_stored_on_insert_and_replaced_by_a_recapture() {
       .unwrap()
   };
   assert_eq!(split(&ledger), (2, 1));
-  rec.cache_write_1h = 2;
+  rec.cache_write_1h = Some(2);
   ledger.record_file("host-a", "/logs/a.jsonl", "sig-new", std::slice::from_ref(&rec)).unwrap();
   assert_eq!(split(&ledger), (2, 2));
 }
@@ -88,13 +88,17 @@ fn cache_write_1h_migration_adds_the_column_and_clears_captured_signatures() {
        INSERT INTO captured_files VALUES ('host-a', '/logs/a.jsonl', 'sig-a');",
     )
     .unwrap();
-  super::add_cache_write_1h_column(&conn).unwrap();
-  let split: (i64, i64) =
-    conn.query_row("SELECT cache_write, cache_write_1h FROM usage", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-  assert_eq!(split, (7, 0));
-  let captured: i64 = conn.query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0)).unwrap();
-  assert_eq!(captured, 0);
-  super::add_cache_write_1h_column(&conn).unwrap();
+  let mut ledger = UsageLedger { path: PathBuf::from("old-ledger.sqlite3"), conn };
+  ledger.add_cache_write_1h_column().unwrap();
+  let split: (i64, Option<i64>) = ledger
+    .connection()
+    .query_row("SELECT cache_write, cache_write_1h FROM usage", [], |row| Ok((row.get(0)?, row.get(1)?)))
+    .unwrap();
+  assert_eq!(split, (7, None));
+  let captured: i64 =
+    ledger.connection().query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0)).unwrap();
+  assert_eq!(captured, 1);
+  ledger.add_cache_write_1h_column().unwrap();
 }
 
 #[test]

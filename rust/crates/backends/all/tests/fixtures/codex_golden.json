@@ -3848,7 +3848,7 @@
           },
           "spend": {
             "last_24h_usd": 0.0349,
-            "last_7d_usd": 14.5349
+            "last_7d_usd": 8.0349
           }
         },
         "marked": {
@@ -3874,7 +3874,7 @@
           },
           "spend": {
             "last_24h_usd": 0.0349,
-            "last_7d_usd": 14.5349
+            "last_7d_usd": 8.0349
           }
         },
         "last_error": "no sessions found"
@@ -3973,7 +3973,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 511.60492439999996
+        "cost": 258.7654242
       },
       {
         "model": "gpt-5.6-luna",
@@ -4005,7 +4005,7 @@
           "cached_input_tokens": 10,
           "output_tokens": 0
         },
-        "cost": 2.0000000000000002e-07
+        "cost": 2e-07
       },
       {
         "model": "gpt-5.6-luna",
@@ -4014,7 +4014,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 51.160492440000006
+        "cost": 25.87654242
       },
       {
         "model": "gpt-5.5",

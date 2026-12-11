@@ -117,10 +117,10 @@ fn fill_ledger(path: &Path) -> anyhow::Result<()> {
       ts: "2026-10-18T10:00:00+00:00".to_string(),
       in_fresh: 11,
       cache_write: 0,
-      cache_write_1h: 0,
       cache_read: 2,
       in_unsplit: 0,
       output: 5,
+      cache_write_1h: Some(0),
       sessions: vec!["fixture-session".to_string()],
     }],
   )?;
@@ -137,10 +137,10 @@ fn fill_ledger(path: &Path) -> anyhow::Result<()> {
       ts: "2026-10-17T10:00:00+00:00".to_string(),
       in_fresh: 7,
       cache_write: 3,
-      cache_write_1h: 0,
       cache_read: 1,
       in_unsplit: 0,
       output: 4,
+      cache_write_1h: None,
       sessions: vec!["fallback-session".to_string()],
     }],
   )?;

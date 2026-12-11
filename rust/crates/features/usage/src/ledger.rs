@@ -73,7 +73,8 @@ pub struct StoredRecord {
   pub ts: Value,
   pub in_fresh: Count,
   pub cache_write: Count,
-  pub cache_write_1h: Count,
+  /// The 1-hour part of `cache_write`; `None` when the split is unknown or the model has no 1-hour rate.
+  pub cache_write_1h: Option<i64>,
   pub cache_read: Count,
   pub output: Count,
   pub in_unsplit: Count,
@@ -91,7 +92,7 @@ impl From<&UsageRecord> for StoredRecord {
       ts: Value::Text(record.ts.clone()),
       in_fresh: Count::Int(record.in_fresh),
       cache_write: Count::Int(record.cache_write),
-      cache_write_1h: Count::Int(record.cache_write_1h),
+      cache_write_1h: record.cache_write_1h,
       cache_read: Count::Int(record.cache_read),
       output: Count::Int(record.output),
       in_unsplit: Count::Int(record.in_unsplit),
@@ -248,10 +249,21 @@ impl UsageLedger {
     // The lock wait the ledger gives its writers, set on the connection.
     conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
     conn.execute_batch(sql::SCHEMA).with_context(|| format!("creating ledger schema at {}", path.display()))?;
-    add_cache_write_1h_column(&conn).with_context(|| format!("migrating ledger at {}", path.display()))?;
     let mut ledger = Self { path, conn };
+    ledger.add_cache_write_1h_column()?;
     ledger.refresh_agg_triggers()?;
     Ok(ledger)
+  }
+
+  /// Adds the `cache_write_1h` column to a ledger created before it. Existing rows keep NULL: their 1-hour split is
+  /// unknown until `usage backfill-1h` reads their transcripts.
+  fn add_cache_write_1h_column(&mut self) -> anyhow::Result<()> {
+    let has_column =
+      self.conn.prepare("SELECT 1 FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'")?.exists([])?;
+    if !has_column {
+      self.conn.execute_batch("ALTER TABLE usage ADD COLUMN cache_write_1h INTEGER")?;
+    }
+    Ok(())
   }
 
   pub fn path(&self) -> &Path {
@@ -290,29 +302,6 @@ impl UsageLedger {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
   }
 
-  /// Rewrites the token counts of the row a record names. The row's identity columns and its captured signature are
-  /// left as they are, so a rebuild changes only the split.
-  pub(crate) fn rewrite_split(&mut self, record: &StoredRecord) -> anyhow::Result<()> {
-    let captured_at = charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc());
-    let changed = self.conn.execute(
-      "UPDATE usage SET in_fresh = ?, cache_write = ?, cache_write_1h = ?, cache_read = ?, in_unsplit = ?, output = ?, captured_at = ? WHERE record_id = ?",
-      params![
-        record.in_fresh,
-        record.cache_write,
-        record.cache_write_1h,
-        record.cache_read,
-        record.in_unsplit,
-        record.output,
-        captured_at,
-        record.record_id,
-      ],
-    )?;
-    if changed != 1 {
-      bail!("record {} names {changed} ledger rows, not one", record.record_id);
-    }
-    Ok(())
-  }
-
   /// Records `records` from one file of `host`, stamping each row's `captured_at` with the clock.
   pub fn record_file(&mut self, host: &str, path: &str, sig: &str, records: &[UsageRecord]) -> anyhow::Result<usize> {
     self.record_file_at(host, path, sig, records, &clock_stamp())
@@ -342,46 +331,7 @@ impl UsageLedger {
   ) -> anyhow::Result<usize> {
     self.conn.execute_batch("SAVEPOINT record_file")?;
     let write_result = (|| -> anyhow::Result<()> {
-      for record in records {
-        match record.kind {
-          RecordKind::Native => {
-            for session in &record.sessions {
-              self.conn.execute(
-                "INSERT OR IGNORE INTO native_sessions (session, source) VALUES (?, ?)",
-                params![session, record.source],
-              )?;
-            }
-          }
-          RecordKind::Fallback => {
-            for session in &record.sessions {
-              self.conn.execute(
-                "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
-                params![record.record_id, session],
-              )?;
-            }
-          }
-        }
-        self.conn.execute(
-          sql::UPSERT_USAGE_SQL,
-          params![
-            record.record_id,
-            kind_value(record.kind),
-            record.source,
-            record.model,
-            record.account,
-            host,
-            record.ts,
-            record.in_fresh,
-            record.cache_write,
-            record.cache_write_1h,
-            record.cache_read,
-            record.in_unsplit,
-            record.output,
-            path,
-            captured_at,
-          ],
-        )?;
-      }
+      self.write_records(host, path, records, captured_at)?;
       self.conn.execute(sql::CAPTURED_FILE_UPSERT_SQL, params![host, path, sig])?;
       Ok(())
     })();
@@ -392,6 +342,81 @@ impl UsageLedger {
     }
     self.conn.execute_batch("RELEASE record_file")?;
     Ok(records.len())
+  }
+
+  /// Rewrites the token counts of the row a record names. The row's identity columns and its captured signature are
+  /// left as they are, so a rebuild changes only the split.
+  pub(crate) fn rewrite_split(&mut self, record: &StoredRecord) -> anyhow::Result<()> {
+    let captured_at = charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc());
+    let changed = self.conn.execute(
+      "UPDATE usage SET in_fresh = ?, cache_write = ?, cache_write_1h = ?, cache_read = ?, in_unsplit = ?, output = ?, captured_at = ? WHERE record_id = ?",
+      params![
+        record.in_fresh,
+        record.cache_write,
+        record.cache_write_1h,
+        record.cache_read,
+        record.in_unsplit,
+        record.output,
+        captured_at,
+        record.record_id,
+      ],
+    )?;
+    if changed != 1 {
+      bail!("record {} names {changed} ledger rows, not one", record.record_id);
+    }
+    Ok(())
+  }
+
+  /// Writes each record's sessions and then its usage row, in record order. Sessions come first, so the usage row's
+  /// insert trigger sees the sessions that decide whether the row counts. The caller holds the transaction.
+  pub(crate) fn write_records(
+    &self,
+    host: &str,
+    path: &str,
+    records: &[StoredRecord],
+    captured_at: &str,
+  ) -> anyhow::Result<()> {
+    for record in records {
+      match record.kind {
+        RecordKind::Native => {
+          for session in &record.sessions {
+            self.conn.execute(
+              "INSERT OR IGNORE INTO native_sessions (session, source) VALUES (?, ?)",
+              params![session, record.source],
+            )?;
+          }
+        }
+        RecordKind::Fallback => {
+          for session in &record.sessions {
+            self.conn.execute(
+              "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
+              params![record.record_id, session],
+            )?;
+          }
+        }
+      }
+      self.conn.execute(
+        sql::UPSERT_USAGE_SQL,
+        params![
+          record.record_id,
+          kind_value(record.kind),
+          record.source,
+          record.model,
+          record.account,
+          host,
+          record.ts,
+          record.in_fresh,
+          record.cache_write,
+          record.cache_write_1h,
+          record.cache_read,
+          record.in_unsplit,
+          record.output,
+          path,
+          captured_at,
+        ],
+      )?;
+    }
+    Ok(())
   }
 
   pub fn batch<T>(&mut self, capture: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -637,7 +662,7 @@ impl UsageLedger {
     Ok(())
   }
 
-  #[cfg(test)]
+  /// The connection this ledger reads and writes. The run split and the tests read through it.
   pub(crate) fn connection(&self) -> &Connection {
     &self.conn
   }
@@ -645,24 +670,6 @@ impl UsageLedger {
 
 fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
   OffsetDateTime::parse(value, &Rfc3339).map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
-}
-
-/// Adds the one-hour cache-write column to a ledger that predates it. Existing rows read 0 until a capture reads the
-/// file that holds them again, so the migration clears every captured signature: the next capture reads each file
-/// that still exists, and its upsert sets the split. A record whose file is gone keeps 0.
-fn add_cache_write_1h_column(conn: &Connection) -> anyhow::Result<()> {
-  let columns = conn
-    .prepare("PRAGMA table_info(usage)")?
-    .query_map([], |row| row.get::<_, String>(1))?
-    .collect::<rusqlite::Result<Vec<String>>>()?;
-  if columns.iter().any(|column| column == "cache_write_1h") {
-    return Ok(());
-  }
-  conn.execute_batch(
-    "BEGIN;\nALTER TABLE usage ADD COLUMN cache_write_1h INTEGER NOT NULL DEFAULT 0;\nDELETE FROM captured_files;\nCOMMIT;",
-  )?;
-  tracing::info!("usage_ledger_cache_write_1h_added");
-  Ok(())
 }
 
 fn kind_value(kind: RecordKind) -> &'static str {

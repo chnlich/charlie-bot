@@ -233,6 +233,18 @@ function stackOf(body) {
   return findChildByClass(dockOf(body), '__cbc-stack');
 }
 
+// The page's shortcut buttons in the order the tray shows them: the two rows top to bottom, each left to right.
+function shortcutButtons(body) {
+  const shortcuts = findChildByClass(stackOf(body), '__cbc-shortcuts');
+  return shortcuts.children.flatMap((row) => row.children.filter((child) => child.className === '__cbc-shortcut'));
+}
+
+function shortcutButton(body, label) {
+  const button = shortcutButtons(body).find((node) => node.textContent === label);
+  if (!button) throw new Error(`the tray shows no ${label} button`);
+  return button;
+}
+
 function clickElement(el) {
   assert.ok(el && el._listeners.click && el._listeners.click.length > 0, 'click listener exists');
   return el._listeners.click[0]({preventDefault() {}, stopPropagation() {}});
@@ -257,4 +269,7 @@ async function flushPromises(times) {
   for (let i = 0; i < times; i++) await waitForPromises();
 }
 
-module.exports = {makeElement, findChildByClass, dockOf, stackOf, clickElement, addBlockComment, waitForPromises, flushPromises};
+module.exports = {
+  makeElement, findChildByClass, dockOf, stackOf, shortcutButtons, shortcutButton, clickElement, addBlockComment,
+  waitForPromises, flushPromises,
+};

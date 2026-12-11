@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {dockOf, stackOf, findChildByClass, makeElement, clickElement, addBlockComment, flushPromises} =
-  require('./artifact_comments_dom_stub');
+const {
+  dockOf, stackOf, findChildByClass, shortcutButton, makeElement, clickElement, addBlockComment, flushPromises,
+} = require('./artifact_comments_dom_stub');
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
 const {HEADING_11_12, REC_TEXT, Q1_TEXT, Q2_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
@@ -206,8 +207,7 @@ function sessionFetch(ok) {
 
 async function addShortcutAndSend(fetch, storage) {
   const res = loadScript({storage, fetch, console: silentConsole()});
-  const shortcuts = findChildByClass(stackOf(res.body), '__cbc-shortcuts');
-  const shortcutBtn = findChildByClass(shortcuts, '__cbc-shortcut');
+  const shortcutBtn = shortcutButton(res.body, 'Improve');
   clickElement(shortcutBtn);
   assert.equal(res.storage.items.has(DRAFT_KEY), true, 'add persisted the draft');
 
@@ -317,19 +317,34 @@ test('draft round-trip preserves every shortcut kind and coerces unknown kinds t
     {kind: 'improve', el: null, quote: '', context: 'Improve', comment: 'a'},
     {kind: 'shorten', el: null, quote: '', context: 'Shorten', comment: 'b'},
     {kind: 'verify', el: null, quote: '', context: 'Verify', comment: 'c'},
+    {kind: 'rewrite', el: null, quote: '', context: 'Rewrite', comment: 'e'},
+    {kind: 'consolidate', el: null, quote: '', context: 'Consolidate', comment: 'f'},
+    {kind: 'explain', el: null, quote: '', context: 'Explain', comment: 'g'},
     {kind: 'nope', el: makeElement(), quote: 'q', context: 'ctx', comment: 'd'},
   ]);
   assert.equal(
     stored.map((entry) => entry.kind).join(','),
-    'improve,shorten,verify,block'
+    'improve,shorten,verify,rewrite,consolidate,explain,block'
   );
 
   const restored = deserialize(JSON.stringify(stored));
   assert.equal(
     restored.map((entry) => entry.kind).join(','),
-    'improve,shorten,verify,block'
+    'improve,shorten,verify,rewrite,consolidate,explain,block'
   );
-  assert.equal(restored.map((entry) => entry.comment).join(','), 'a,b,c,d');
+  assert.equal(restored.map((entry) => entry.comment).join(','), 'a,b,c,e,f,g,d');
+});
+
+test('a queued Rewrite is still pending after a refresh', () => {
+  const storage = createStorage();
+  clickElement(shortcutButton(loadScript({storage, fetch: sessionFetch(true)}).body, 'Rewrite'));
+
+  const refreshed = loadScript({storage, fetch: sessionFetch(true)});
+  const tray = findChildByClass(stackOf(refreshed.body), '__cbc-tray');
+  const list = findChildByClass(tray, '__cbc-tray-list');
+  const cards = list.children.filter((child) => child.className === '__cbc-tray-item');
+  assert.equal(cards.length, 1, 'the restored tray holds the Rewrite entry');
+  assert.equal(refreshed.window.__cbcLoadDraft(ARTIFACT_PATH).map((entry) => entry.kind).join(','), 'rewrite');
 });
 
 test('send puts shortcut entries ahead of block comments and keeps their order', async () => {

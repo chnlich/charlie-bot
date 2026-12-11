@@ -476,33 +476,48 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         el: null,
         quote: '',
         context: shortcut.label,
-        comment: shortcut.prompt,
+        comment: shortcut.page,
         occurrence: 0,
       });
       saveDraft(commentState.pending, artifactPath);
       refreshTray();
     }
+    // The two rows of page buttons, top row first. The shortcut table owns each button's label and sentence; this
+    // lists only where each button goes.
+    var SHORTCUT_ROWS = [['rewrite', 'consolidate', 'explain'], ['improve', 'shorten', 'verify']];
+    function shortcutOf(kind) {
+      for (var i = 0; i < SHORTCUTS.length; i++) {
+        if (SHORTCUTS[i].kind === kind) return SHORTCUTS[i];
+      }
+      throw new Error('the shortcut table has no page button of kind ' + kind);
+    }
+    function shortcutButton(shortcut) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = GLOBAL_PREFIX + '-shortcut';
+      button.textContent = shortcut.label;
+      button.title = shortcut.page;
+      button.setAttribute('aria-label', shortcut.page);
+      if (!resolveTargetSessionId()) {
+        button.disabled = true;
+      } else {
+        button.addEventListener('click', function() {
+          addShortcutComment(shortcut);
+        });
+      }
+      return button;
+    }
     function installShortcuts() {
       var container = document.createElement('div');
       container.className = GLOBAL_PREFIX + '-shortcuts';
 
-      for (var i = 0; i < SHORTCUTS.length; i++) {
-        (function(shortcut) {
-          var button = document.createElement('button');
-          button.type = 'button';
-          button.className = GLOBAL_PREFIX + '-shortcut';
-          button.textContent = shortcut.label;
-          button.title = shortcut.prompt;
-          button.setAttribute('aria-label', shortcut.prompt);
-          if (!resolveTargetSessionId()) {
-            button.disabled = true;
-          } else {
-            button.addEventListener('click', function() {
-              addShortcutComment(shortcut);
-            });
-          }
-          container.appendChild(button);
-        })(SHORTCUTS[i]);
+      for (var i = 0; i < SHORTCUT_ROWS.length; i++) {
+        var row = document.createElement('div');
+        row.className = GLOBAL_PREFIX + '-shortcut-row';
+        for (var j = 0; j < SHORTCUT_ROWS[i].length; j++) {
+          row.appendChild(shortcutButton(shortcutOf(SHORTCUT_ROWS[i][j])));
+        }
+        container.appendChild(row);
       }
 
       if (!resolveTargetSessionId()) {

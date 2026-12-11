@@ -19,8 +19,9 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
-const {iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
+const {iconTableScript, readStatic, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {assertControlsReceivePointer, pointerClick} = require('./lib/hit_test');
 
@@ -77,6 +78,7 @@ function serve(sent) {
     `<script>${iconTableScript()}</script>`,
     '<script src="/static/js/icons.js"></script>',
     '<script src="/static/js/comment_post.js"></script>',
+    '<script src="/static/js/reply_shortcuts.js"></script>',
     '<script src="/static/features/artifacts/fork-counts.js"></script>',
     ...ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`),
   ].join('\n');
@@ -84,6 +86,7 @@ function serve(sent) {
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
+    '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
     '/static/features/artifacts/fork-counts.js':
       path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
     ...Object.fromEntries(ARTIFACT_COMMENTS_PARTS.map((name) => [
@@ -142,9 +145,9 @@ async function openPage(cdp, url, size) {
   return page;
 }
 
-// Runs one check against the served plan page at a window size, then tears everything down. The check must send no
-// comment: nothing in these tests presses Send.
-async function withPlanPage(size, check) {
+// Runs one check against the served plan page at a window size, then tears everything down. The check gets the list of
+// posted messages; unless `sends` names how many the check's Send posts, no message may be posted.
+async function withPlanPage(size, check, {sends = 0} = {}) {
   const sent = [];
   const {server, base} = await serve(sent);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-tray-chrome-'));
@@ -152,8 +155,8 @@ async function withPlanPage(size, check) {
   try {
     chrome = await launchChrome(profileDir, null);
     const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`, size);
-    await check(page);
-    assert.deepEqual(sent, [], 'no step sends a comment');
+    await check(page, sent);
+    assert.equal(sent.length, sends, sends === 0 ? 'no step sends a comment' : 'the steps send the expected messages');
   } finally {
     if (chrome) stopChrome(chrome);
     server.closeAllConnections();
@@ -291,6 +294,9 @@ const ANCHOR_VISIBLE = (mark) => `(() => {
   return r.top >= 0 && r.bottom <= innerHeight;
 })()`;
 
+// The middle of the page's visible body. A bottom sheet ends the body above it, so the body's middle is not the
+// window's middle; scrollIntoView centres an element in the body.
+const BODY_MIDDLE_Y = 'document.body.getBoundingClientRect().top + document.body.clientHeight / 2';
 // The vertical centre of anchor `mark`'s paragraph in the viewport.
 const ANCHOR_CENTRE_Y = (mark) => `(() => {
   const r = document.querySelector('[data-test-anchor="${mark}"]').getBoundingClientRect();
@@ -304,7 +310,73 @@ function assertNamed(checked, fragments, label) {
   }
 }
 
-const SHORTCUT_BUTTONS = ['"Improve"', '"Shorten"', '"Verify"'];
+const SHORTCUT_BUTTONS = ['"Rewrite"', '"Consolidate"', '"Explain"', '"Improve"', '"Shorten"', '"Verify"'];
+
+// The Rewrite sentence the page's button queues, read from the table file the page loads.
+const REWRITE_PAGE_SENTENCE = (() => {
+  const context = {};
+  vm.runInNewContext(readStatic('reply_shortcuts.js'), context, {filename: 'reply_shortcuts.js'});
+  return context.REPLY_SHORTCUTS.find((row) => row.kind === 'rewrite').page;
+})();
+// The tray's two rows of shortcut buttons, top row first, each row's labels left to right.
+const SHORTCUT_ROW_LABELS = `Array.from(document.querySelectorAll(".__cbc-shortcut-row")).map((row) =>
+  Array.from(row.children).map((button) => button.textContent).join(","))`;
+// Marks the Rewrite button so a press can name it.
+const MARK_REWRITE = `(() => {
+  const button = Array.from(document.querySelectorAll(".__cbc-shortcut"))
+    .find((node) => node.textContent === "Rewrite");
+  if (!button) return false;
+  button.setAttribute("data-test-rewrite", "");
+  return true;
+})()`;
+
+async function waitForSent(sent, count) {
+  const deadline = Date.now() + WAIT_MS;
+  while (sent.length < count) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${count} posted messages`);
+    await sleep(POLL_MS);
+  }
+}
+
+// Rewrite: a press queues one entry, a second press adds none, a refresh keeps the entry pending, and Send posts it
+// with a comment as two numbered entries, the Rewrite entry first.
+for (const size of WINDOW_SIZES) {
+  const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+  test(`Rewrite queues once, survives a refresh, and Send posts it with a comment at ${label}`, async () => {
+    await withPlanPage(size, async (page, sent) => {
+      const touch = Boolean(size.touch);
+      const side = size.width >= RAIL_SIDE_MIN_WIDTH;
+      assert.deepEqual(await page.evaluate(SHORTCUT_ROW_LABELS),
+        ['Rewrite,Consolidate,Explain', 'Improve,Shorten,Verify'], `the tray shows the two rows at ${label}`);
+
+      assert.equal(await page.evaluate(MARK_REWRITE), true, 'the tray has a Rewrite button');
+      await pointerClick(page, '[data-test-rewrite]', {touch});
+      await waitForPendingCount(page, 1);
+      await pointerClick(page, '[data-test-rewrite]', {touch});
+      await sleep(FRAME_WAIT_MS);
+      assert.equal(await page.evaluate(CARD_COUNT), 1, 'a second Rewrite press adds no entry');
+
+      await page.send('Page.reload', {});
+      await waitFor(page, PAGE_READY, 'the tray after the refresh');
+      await waitForPendingCount(page, 1);
+      assert.equal(await page.evaluate(`${DRAFT_ENTRIES}[0].kind`), 'rewrite',
+        'the refreshed draft still holds the queued Rewrite');
+
+      assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+      await addComment(page, 'A', FIRST, touch);
+      if (!side) await openTrayList(page, touch);
+      await waitFor(page, '!document.querySelector(".__cbc-tray-send").disabled', 'Send to be ready');
+      await pointerClick(page, '.__cbc-tray-send', {touch});
+      await waitForSent(sent, 1);
+
+      const lines = sent[0].content.split('\n');
+      assert.match(lines[0], /\] \(2\)$/, 'the message counts two entries');
+      assert.deepEqual(lines.slice(2, 4), ['1. ▸ Rewrite', `   ↳ ${REWRITE_PAGE_SENTENCE}`],
+        'the first entry is the Rewrite name with its full sentence');
+      assert.ok(lines.some((line) => line.includes(FIRST)), 'the second entry carries the typed comment');
+    }, {sends: 1});
+  });
+}
 
 for (const size of WINDOW_SIZES) {
   const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
@@ -387,7 +459,7 @@ for (const size of WINDOW_SIZES) {
       const cardB = await markCard(page, 'B', SECOND_EDITED);
       await pointerClick(page, `${cardB} .__cbc-tray-item-quote`, {touch});
       await waitFor(page, 'document.body.scrollTop === 0 || ' +
-        `Math.abs((${ANCHOR_CENTRE_Y('B')}) - innerHeight / 2) < innerHeight / 4`,
+        `Math.abs((${ANCHOR_CENTRE_Y('B')}) - (${BODY_MIDDLE_Y})) < document.body.clientHeight / 4`,
       'quote B to come to the middle of the viewport, or the page to reach its top');
       assert.ok(await page.evaluate('document.body.scrollTop') < scrollBefore, 'the press scrolled the page up');
       await assertControlsReceivePointer(page, `${label}, after the card press`, {roots: COMMENT_UI});

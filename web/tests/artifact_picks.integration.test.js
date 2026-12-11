@@ -97,6 +97,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     `<script>${iconTableScript()}</script>\n` +
     '<script src="/static/js/icons.js"></script>\n' +
     '<script src="/static/js/comment_post.js"></script>\n' +
+    '<script src="/static/js/reply_shortcuts.js"></script>\n' +
     '<script src="/static/features/artifacts/fork-counts.js"></script>\n' +
     ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`).join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
@@ -116,6 +117,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     const statics = {
       '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
       '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
+      '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
       '/static/features/artifacts/fork-counts.js':
         path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
       ...Object.fromEntries(ARTIFACT_COMMENTS_PARTS.map((name) => [

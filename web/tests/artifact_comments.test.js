@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {dockOf, stackOf, findChildByClass, makeElement, clickElement, addBlockComment, flushPromises} =
-  require('./artifact_comments_dom_stub');
+const {
+  dockOf, stackOf, findChildByClass, shortcutButtons, shortcutButton, makeElement, clickElement, addBlockComment,
+  flushPromises,
+} = require('./artifact_comments_dom_stub');
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
 const {createStorage} = require('./lib/dom_vm');
@@ -31,7 +33,7 @@ function makeBlock(text, {display = 'block', childNodes = []} = {}) {
 }
 
 function loadArtifactCommentsScript(pathname, framed = false, opts = {}) {
-  const {window, head, body, documentElement, listeners} = loadArtifactCommentsContext({
+  const {context, window, head, body, documentElement, listeners} = loadArtifactCommentsContext({
     pathname,
     hash: opts.hash,
     innerWidth: opts.innerWidth,
@@ -47,7 +49,7 @@ function loadArtifactCommentsScript(pathname, framed = false, opts = {}) {
     fetch: opts.fetch,
     syncRaf: true,
   });
-  return {window, head, body, documentElement, listeners};
+  return {context, window, head, body, documentElement, listeners};
 }
 
 // Records every fetch and answers that session's two endpoints: the name
@@ -131,8 +133,7 @@ test('batch tray labels and POST target use the hash session when it resolves', 
     fetch: sessionFetchStub(calls, 'view-session', 'Viewing Session'),
   });
 
-  const shortcuts = findChildByClass(stackOf(body), '__cbc-shortcuts');
-  const shortcutBtn = findChildByClass(shortcuts, '__cbc-shortcut');
+  const shortcutBtn = shortcutButton(body, 'Improve');
   clickElement(shortcutBtn);
   await flushPromises(3);
 
@@ -170,8 +171,7 @@ test('hash session name 404 falls back to the injected server session id', async
     },
   });
 
-  const shortcuts = findChildByClass(stackOf(body), '__cbc-shortcuts');
-  const shortcutBtn = findChildByClass(shortcuts, '__cbc-shortcut');
+  const shortcutBtn = shortcutButton(body, 'Improve');
   clickElement(shortcutBtn);
   await flushPromises(5);
 
@@ -514,8 +514,7 @@ test('resolveSessionId still extracts the session from a plain cbsession fragmen
 // ---------------------------------------------------------------------------
 
 function pendingTrayParts(body) {
-  const shortcuts = findChildByClass(stackOf(body), '__cbc-shortcuts');
-  const shortcutBtn = findChildByClass(shortcuts, '__cbc-shortcut');
+  const shortcutBtn = shortcutButton(body, 'Improve');
   clickElement(shortcutBtn);
   const tray = findChildByClass(stackOf(body), '__cbc-tray');
   return {
@@ -595,21 +594,16 @@ test('framed tray falls back to the artifact session when currentSessionId retur
 });
 
 // ---------------------------------------------------------------------------
-// Shortcut buttons: one per SHORTCUTS entry, each deduped on its own kind
+// Shortcut buttons: one per page row of the shortcut table, in two rows; each deduped on its own kind
 // ---------------------------------------------------------------------------
 
-function loadWithShortcuts(width = 1024) {
+function loadWithShortcuts(width = 1024, fetch = FETCH_OK) {
   return loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     innerWidth: width,
     serverSessionId: 'session-270',
     console: {warn() {}, error() {}},
-    fetch: FETCH_OK,
+    fetch,
   });
-}
-
-function shortcutButtons(body) {
-  const shortcuts = findChildByClass(stackOf(body), '__cbc-shortcuts');
-  return shortcuts.children.filter((child) => child.className === '__cbc-shortcut');
 }
 
 function trayItemCount(body) {
@@ -618,20 +612,32 @@ function trayItemCount(body) {
   return list.children.filter((child) => child.className === '__cbc-tray-item').length;
 }
 
-test('shortcut tray renders one button per shortcut: Improve, Shorten, Verify', () => {
+test('shortcut tray shows two rows: Rewrite, Consolidate, Explain above Improve, Shorten, Verify', () => {
   const {body} = loadWithShortcuts();
-  const buttons = shortcutButtons(body);
+  const rows = findChildByClass(stackOf(body), '__cbc-shortcuts').children;
 
-  assert.equal(buttons.map((button) => button.textContent).join(','), 'Improve,Shorten,Verify');
-  for (const button of buttons) {
-    assert.ok(button.title.length > 0, 'button carries its prompt as the tooltip');
+  assert.deepEqual(rows.map((row) => row.children.map((button) => button.textContent).join(',')),
+    ['Rewrite,Consolidate,Explain', 'Improve,Shorten,Verify']);
+  for (const button of shortcutButtons(body)) {
+    assert.ok(button.title.length > 0, 'button carries its sentence as the tooltip');
     assert.equal(button.attributes['aria-label'], button.title);
   }
 });
 
+test('the tray shows every page row of the shortcut table, and no row that names no page', () => {
+  const {body, context} = loadWithShortcuts();
+  // A plain copy: the table's arrays come from the vm context's realm, which deepEqual would reject.
+  const onPage = JSON.parse(JSON.stringify(
+    context.REPLY_SHORTCUTS.filter((row) => row.page !== undefined).map((row) => row.label)));
+
+  assert.deepEqual(shortcutButtons(body).map((button) => button.textContent).sort(), onPage.sort());
+});
+
 test('each shortcut dedups on its own kind without blocking the other shortcuts', () => {
   const {body} = loadWithShortcuts(800);
-  const [improve, shorten, verify] = shortcutButtons(body);
+  const improve = shortcutButton(body, 'Improve');
+  const shorten = shortcutButton(body, 'Shorten');
+  const verify = shortcutButton(body, 'Verify');
 
   clickElement(shorten);
   clickElement(shorten);
@@ -644,6 +650,32 @@ test('each shortcut dedups on its own kind without blocking the other shortcuts'
   clickElement(verify);
   clickElement(improve);
   assert.equal(trayItemCount(body), 3, 'repeat clicks stay deduped per kind');
+});
+
+test('a Rewrite click queues one entry, and Send posts it as the sentence beneath the name Rewrite', async () => {
+  const posted = [];
+  const fetch = async (url, options = {}) => {
+    if (url === '/api/chat/session-270/message') {
+      posted.push(JSON.parse(options.body).content);
+      return jsonResponse({}, 202);
+    }
+    return jsonResponse({name: 'S'});
+  };
+  const {body, context} = loadWithShortcuts(1024, fetch);
+  const rewrite = shortcutButton(body, 'Rewrite');
+
+  clickElement(rewrite);
+  clickElement(rewrite);
+  assert.equal(trayItemCount(body), 1, 'a second Rewrite click adds nothing');
+
+  const tray = findChildByClass(stackOf(body), '__cbc-tray');
+  await flushPromises(5);
+  clickElement(findChildByClass(findChildByClass(tray, '__cbc-tray-actions'), '__cbc-tray-send'));
+  await flushPromises(5);
+
+  const sentence = context.REPLY_SHORTCUTS.find((row) => row.kind === 'rewrite').page;
+  assert.equal(posted.length, 1, 'one message');
+  assert.equal(posted[0].split('\n').slice(2).join('\n'), `1. ▸ Rewrite\n   ↳ ${sentence}`);
 });
 
 // ---------------------------------------------------------------------------

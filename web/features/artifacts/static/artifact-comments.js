@@ -41,35 +41,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var BEFORE_CHARS = 32;
     // The kind of one pending entry, which doubles as its dedup key and as the
     // persisted draft discriminator. A manual block comment has the BLOCK kind;
-    // each shortcut below has its own; an option pick on a question has the PICK kind.
+    // each shortcut has its kind from the shortcut table (reply_shortcuts.js); an
+    // option pick on a question has the PICK kind.
     var ENTRY_KIND = {
       BLOCK: 'block',
-      IMPROVE: 'improve',
-      SHORTEN: 'shorten',
-      VERIFY: 'verify',
       PICK: 'pick',
     };
-    // Adding a button here needs no other change: the entry's kind is its own.
-    var SHORTCUTS = [
-      {
-        kind: ENTRY_KIND.IMPROVE,
-        label: 'Improve',
-        prompt: 'Keep this page\'s goal and resolved choices fixed; raise doubts about them as ' +
-          'questions. Think from scratch for a better implementation: compare each candidate ' +
-          'with the current design, adopt one that wins, otherwise keep the current design.',
-      },
-      {
-        kind: ENTRY_KIND.SHORTEN,
-        label: 'Shorten',
-        prompt: 'This plan is too long. Rewrite it to state the key points concretely; ' +
-          'delete anything that is not a key point or demote it into the Other Details list.',
-      },
-      {
-        kind: ENTRY_KIND.VERIFY,
-        label: 'Verify',
-        prompt: 'Delegate a fresh verify worker for this plan and report its findings.',
-      },
-    ];
+    // The shortcut buttons of the page's comment tray, in table order. The table owns their labels and sentences.
+    var SHORTCUTS = replyShortcutsFor('page');
     // Session identity has exactly one owner: the server injects the resolved id into
     // the page, and the URL path is never consulted. Only the #cbsession= hash (a
     // deliberate cross-session viewing link) overrides it.
@@ -359,14 +338,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-stack{display:flex;flex-direction:column-reverse;gap:8px;min-width:0;margin-top:auto;' +
           'pointer-events:none}' +
         '.' + GLOBAL_PREFIX + '-stack>*{width:100%;box-sizing:border-box;pointer-events:auto}' +
-        '.' + GLOBAL_PREFIX + '-shortcuts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;' +
+        // The two rows of shortcut buttons stack in a column, each row right-aligned and wrapping within itself.
+        '.' + GLOBAL_PREFIX + '-shortcuts{display:flex;flex-direction:column;align-items:flex-end;gap:6px;' +
           'pointer-events:none;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
           'sans-serif}' +
-        '.' + GLOBAL_PREFIX + '-shortcuts>*{pointer-events:auto}' +
+        '.' + GLOBAL_PREFIX + '-shortcut-row{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;' +
+          'pointer-events:none}' +
+        '.' + GLOBAL_PREFIX + '-shortcut-row>*,.' + GLOBAL_PREFIX + '-shortcut-reason{pointer-events:auto}' +
         '.' + GLOBAL_PREFIX + '-shortcut{border:1px solid #2ea043;border-radius:7px;padding:7px 10px;background:#238636;color:#fff;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-shortcut:hover:not(:disabled){background:#2ea043}' +
         '.' + GLOBAL_PREFIX + '-shortcut:disabled{cursor:not-allowed;opacity:.64;background:#30363d;border-color:#484f58;color:#c9d1d9}' +
-        '.' + GLOBAL_PREFIX + '-shortcut-reason{flex-basis:100%;max-width:220px;background:#5f2120;color:#ffe2df;border:1px solid rgba(248,81,73,.7);border-radius:6px;padding:5px 7px;line-height:1.3;box-shadow:0 10px 30px rgba(0,0,0,.35)}' +
+        '.' + GLOBAL_PREFIX + '-shortcut-reason{align-self:flex-end;max-width:220px;background:#5f2120;color:#ffe2df;border:1px solid rgba(248,81,73,.7);border-radius:6px;padding:5px 7px;line-height:1.3;box-shadow:0 10px 30px rgba(0,0,0,.35)}' +
         '.' + GLOBAL_PREFIX + '-marked{outline:2px solid rgba(88,166,255,.45)!important;outline-offset:2px!important;box-shadow:0 0 0 4px rgba(88,166,255,.08)!important}' +
         '.' + GLOBAL_PREFIX + '-card-hover{outline:3px solid rgba(255,196,0,.9)!important;outline-offset:3px!important;box-shadow:0 0 0 5px rgba(255,196,0,.18)!important}' +
         '.' + GLOBAL_PREFIX + '-tray{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:none;flex-direction:column;gap:8px}' +
@@ -402,6 +384,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-header{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-picks,.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-list,.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-status{flex:1 1 100%;min-width:0}' +
+        // The bottom sheet is at most 60vh tall and holds the two shortcut rows under the tray. A long list yields
+        // first: it scrolls within 30vh, so the rows stay inside the sheet's visible part.
+        '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-list{max-height:min(320px,30vh)}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-actions{display:contents}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-send{flex:none;white-space:nowrap;order:2}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="collapsed"] .' + GLOBAL_PREFIX + '-tray-picks,.' +

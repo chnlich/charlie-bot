@@ -109,7 +109,7 @@ function loadArtifactCommentsContext(opts = {}) {
   }
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['comment_post.js']);
+  loadScripts(context, ['comment_post.js', 'reply_shortcuts.js']);
   vm.runInContext(FORK_COUNTS_JS, context, {filename: 'fork-counts.js'});
   for (const part of ARTIFACT_COMMENTS_PARTS) vm.runInContext(part.source, context, {filename: part.name});
   return {context, window, head, body, documentElement, listeners};

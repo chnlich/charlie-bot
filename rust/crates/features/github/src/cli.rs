@@ -11,7 +11,7 @@ use charliebot_cli_common::{draft as draft_register, files};
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 
-use crate::target;
+use crate::target::Target;
 
 #[derive(Parser)]
 #[command(name = "github", about = "CharlieBot GitHub verbs")]
@@ -70,12 +70,12 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
     if args.title.is_some() || args.head.is_some() || args.base.is_some() {
       return Err(CliExit::usage("--number names a comment; --title, --head and --base belong to a pull request"));
     }
-    target::Target::comment(&args.repo, number)
+    Target::comment(&args.repo, number)
   } else {
     let (Some(title), Some(head), Some(base)) = (&args.title, &args.head, &args.base) else {
       return Err(CliExit::usage("a pull request needs --title, --head and --base, or use --number for a comment"));
     };
-    target::Target::draft_pull_request(&args.repo, title, head, base)
+    Target::draft_pull_request(&args.repo, title, head, base)
   };
   let target = target.map(|target| target.to_value()).map_err(CliExit::usage)?;
   let body = files::read_exact_text(&args.file)?;

@@ -7,7 +7,7 @@
 //! same page bytes, genre and trigger, and records it without a cold read. A record that lands removes the kept read.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::client;
@@ -151,7 +151,7 @@ fn read_page(artifact: &Path) -> Result<Vec<u8>, CliExit> {
 fn load(path: &Path, genre: &str, trigger: &str) -> Result<Option<KeptRead>, CliExit> {
   let text = match fs::read_to_string(path) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(CliExit::error(format!("cannot read the kept read {}: {error}", paths::display(path)))),
   };
   let kept: KeptRead = serde_json::from_str(&text)
@@ -171,7 +171,7 @@ fn save(path: &Path, kept: &KeptRead) -> Result<(), CliExit> {
 fn remove(path: &Path) -> Result<(), CliExit> {
   match fs::remove_file(path) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(CliExit::error(format!("cannot remove the kept read {}: {error}", paths::display(path)))),
   }
 }

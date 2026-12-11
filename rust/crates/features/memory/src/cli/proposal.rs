@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
@@ -8,6 +9,7 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{ancestry_args, worktree_add_existing_branch_args};
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
 use clap::{Args, Parser, Subcommand};
+use tar::Archive;
 
 use super::proposal_check;
 use super::store;
@@ -533,9 +535,9 @@ fn lint_tree(memory_dir: &Path, commit_sha: &str) -> ProposalResult<()> {
     .to_str()
     .ok_or_else(|| ProposalError::Cli(CliExit::error("the proposal lint archive path is not UTF-8")))?;
   git(memory_dir, &["archive", "--format=tar", "--output", archive_path, commit_sha])?;
-  let archive_file = fs::File::open(&archive)
+  let archive_file = File::open(&archive)
     .map_err(|error| ProposalError::Cli(CliExit::error(format!("open {}: {error}", archive.display()))))?;
-  tar::Archive::new(archive_file)
+  Archive::new(archive_file)
     .unpack(&tree)
     .map_err(|error| ProposalError::Cli(CliExit::error(format!("extract {}: {error}", archive.display()))))?;
   let (violations, _warnings) = super::store::lint_store(&tree).map_err(ProposalError::Cli)?;

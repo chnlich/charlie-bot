@@ -87,16 +87,16 @@ impl ListPrice {
   /// The USD of `tokens` at the base rates, with every cache write at the 5-minute rate, or `None` when cache writes
   /// are counted and the row has no cache-write rate. Codex sessions price through this, at the base tier.
   pub fn usd(&self, tokens: TokenCounts) -> Option<f64> {
-    let cache_write_rate = match self.cache_write {
-      Some(rate) => rate,
-      None if tokens.cache_write == 0.0 => 0.0,
-      None => return None,
-    };
-    let dollars = tokens.input * self.input
-      + tokens.cache_read * self.cache_read
-      + tokens.cache_write * cache_write_rate
-      + tokens.output * self.output;
-    Some(dollars / 1_000_000.0)
+    self.usd_at(
+      false,
+      &CallTokens {
+        input: tokens.input,
+        cache_read: tokens.cache_read,
+        cache_write: tokens.cache_write,
+        cache_write_1h: 0.0,
+        output: tokens.output,
+      },
+    )
   }
 
   /// The USD of one call, at the tier its prompt length selects, with its 1-hour cache writes at the 1-hour rate.
@@ -256,6 +256,18 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "claude-sonnet-5-5",
     input: 2.00,
     cache_read: 0.10,
+    cache_write: Some(2.50),
+    cache_write_1h: Some(4.00),
+    output: 10.00,
+    long_prompt: None,
+    source_url: ANTHROPIC,
+    read_on: READ_ON,
+  },
+  // Claude Sonnet 5 is a separate model from Sonnet 5.5: its cache hits are 0.1 times the input rate, not 0.05.
+  ListPrice {
+    model: "claude-sonnet-5",
+    input: 2.00,
+    cache_read: 0.20,
     cache_write: Some(2.50),
     cache_write_1h: Some(4.00),
     output: 10.00,
@@ -694,5 +706,29 @@ mod tests {
     let mini = lookup("gpt-5.4-mini").unwrap();
     let call = CallTokens { input: 1_000_000.0, cache_read: 0.0, cache_write: 0.0, cache_write_1h: 0.0, output: 0.0 };
     assert_eq!(mini.call_usd(&call), Some(0.75));
+  }
+
+  #[test]
+  fn claude_sonnet_5_cache_hits_pay_its_own_rate_not_sonnet_5_5s() {
+    // Vendor page, read 2026-12-10: Claude Sonnet 5 cache hits $0.20 per million, Sonnet 5.5 $0.10.
+    let sonnet_5 = lookup("claude-sonnet-5").unwrap();
+    let sonnet_5_5 = lookup("claude-sonnet-5-5").unwrap();
+    assert_eq!(sonnet_5.cache_read, 0.20);
+    assert_eq!(sonnet_5_5.cache_read, 0.10);
+    let hits = CallTokens { input: 0.0, cache_read: 1_000_000.0, cache_write: 0.0, cache_write_1h: 0.0, output: 0.0 };
+    assert_eq!(sonnet_5.call_usd(&hits), Some(0.20));
+    assert_eq!(sonnet_5_5.call_usd(&hits), Some(0.10));
+  }
+
+  #[test]
+  fn an_openai_request_pays_the_long_tier_only_over_272000_prompt_tokens() {
+    // Vendor page, read 2026-12-10: gpt-5.5 input $5 per million at up to 272K, $10 over 272K.
+    let gpt_5_5 = lookup("gpt-5.5").unwrap();
+    let at =
+      |prompt: f64| CallTokens { input: prompt, cache_read: 0.0, cache_write: 0.0, cache_write_1h: 0.0, output: 0.0 };
+    assert!(!gpt_5_5.is_long_prompt(272_000.0));
+    assert!(gpt_5_5.is_long_prompt(272_001.0));
+    assert_eq!(gpt_5_5.call_usd(&at(272_000.0)), Some(272_000.0 * 5.00 / 1_000_000.0));
+    assert_eq!(gpt_5_5.call_usd(&at(272_001.0)), Some(272_001.0 * 10.00 / 1_000_000.0));
   }
 }

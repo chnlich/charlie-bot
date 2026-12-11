@@ -5,6 +5,7 @@ use std::path::Path;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::ConfigError;
 use charliebot_core::credentials;
+use reqwest::Url;
 
 use crate::platforms::slack::config;
 use crate::platforms::slack::slack_client::{
@@ -48,7 +49,7 @@ pub const FILE_HOST: &str = "files.slack.com";
 /// Admit one `charliebot slack download` URL. A Slack-hosted file is a read, so either token may GET a
 /// URL on [`FILE_HOST`]. Every other URL is refused before any network call.
 pub fn admit_download(kind: TokenKind, url: &str) -> Result<(), CliExit> {
-  let Ok(parsed) = reqwest::Url::parse(url) else {
+  let Ok(parsed) = Url::parse(url) else {
     return Err(CliExit::usage("URL must be an absolute http or https URL"));
   };
   if parsed.scheme() == "https" && parsed.host_str() == Some(FILE_HOST) {
@@ -82,7 +83,7 @@ pub fn admit(kind: TokenKind, url: &str) -> Result<(), CliExit> {
 
 /// The Slack Web API method a request URL addresses: the path segment after `/api/`.
 fn slack_api_method(url: &str) -> Option<String> {
-  let parsed = reqwest::Url::parse(url).ok()?;
+  let parsed = Url::parse(url).ok()?;
   let segments: Vec<&str> = parsed.path().split('/').filter(|segment| !segment.is_empty()).collect();
   match segments.as_slice() {
     ["api", method] => Some((*method).to_string()),

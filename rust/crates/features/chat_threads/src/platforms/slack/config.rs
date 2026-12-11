@@ -1,6 +1,8 @@
 //! The `slack:` section: the allow-list for Slack summons and the colleague list. The `slack` section of
 //! `credentials.yaml` has the same name, and its readers are here too.
 
+use std::collections::HashSet;
+
 use charliebot_core::config::{ConfigError, ConfigSection, SectionModel};
 use charliebot_core::credentials::{CredentialValue, Credentials};
 use serde::{Deserialize, Serialize};
@@ -56,7 +58,7 @@ impl TryFrom<RawSlackConfig> for SlackConfig {
   type Error = String;
 
   fn try_from(raw: RawSlackConfig) -> Result<Self, Self::Error> {
-    let mut colleagues = std::collections::HashSet::new();
+    let mut colleagues = HashSet::new();
     for id in &raw.colleague_user_ids {
       if !colleagues.insert(id.as_str()) {
         return Err(format!("colleague_user_ids lists {id} more than once"));

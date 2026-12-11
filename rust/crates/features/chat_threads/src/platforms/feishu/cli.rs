@@ -13,8 +13,9 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::resolve;
+use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 use crate::platforms::feishu::api::{CHECK_PATH, DOWNLOAD_PATH, READ_PATH, REPLY_PATH};
 use crate::platforms::feishu::fields::{
@@ -84,7 +85,7 @@ struct DownloadArgs {
   /// The image key or file key the message's content names
   file_key: String,
   /// Whether the resource is an image or a file
-  #[arg(long = "type", value_parser = clap::builder::PossibleValuesParser::new(DOWNLOAD_KINDS), value_name = "KIND")]
+  #[arg(long = "type", value_parser = PossibleValuesParser::new(DOWNLOAD_KINDS), value_name = "KIND")]
   kind: String,
   /// Where to write the bytes. It must resolve inside the session directory
   #[arg(long)]
@@ -149,7 +150,7 @@ fn read(args: &ReadArgs) -> Result<(), CliExit> {
   post_read(READ_PATH, args.session.as_deref(), args.limit, extra)
 }
 
-fn read_mode_fields(args: &ReadArgs) -> Result<Option<Map<String, serde_json::Value>>, CliExit> {
+fn read_mode_fields(args: &ReadArgs) -> Result<Option<Map<String, Value>>, CliExit> {
   if args.page.is_some() && !args.chat && args.topic.is_none() {
     return Err(CliExit::usage("--page requires --chat or --topic"));
   }

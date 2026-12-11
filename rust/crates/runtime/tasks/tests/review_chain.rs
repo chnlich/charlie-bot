@@ -1964,7 +1964,7 @@ async fn an_empty_work_branch_reports_blocked_with_the_no_commit_reason() -> any
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
   let (head, verdict) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
   assert!(head.starts_with("review run review-run ended without landing work run run-work on main: "), "{head}");
-  assert!(head.contains("the work branch task/review-empty adds no commit to main"), "{head}");
+  assert!(head.contains("the work run made no commit on task/review-empty"), "{head}");
   assert!(!head.contains("landed"), "{head}");
   assert_eq!(verdict, "review ok");
   Ok(())

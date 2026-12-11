@@ -237,7 +237,7 @@ fn run_token_header(session_id: &str, run_id: &str, agent: &str) -> anyhow::Resu
 #[ignore = "integration"]
 async fn authorized_ancestor_delegates_without_a_local_user_message() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![result_script("leaf done")]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -274,7 +274,7 @@ async fn authorized_ancestor_delegates_without_a_local_user_message() -> anyhow:
 #[ignore = "integration"]
 async fn user_questions_admit_root_and_child_delegations() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new((0..4).map(|n| result_script(&format!("done {n}"))).collect());
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -299,7 +299,7 @@ async fn user_questions_admit_root_and_child_delegations() -> anyhow::Result<()>
 #[ignore = "integration"]
 async fn root_manager_without_user_message_delegates_worker() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![result_script("leaf done")]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -335,7 +335,7 @@ async fn root_manager_without_user_message_delegates_worker() -> anyhow::Result<
 #[ignore = "integration"]
 async fn closed_ancestor_refuses_delegation() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -371,7 +371,7 @@ async fn closed_ancestor_refuses_delegation() -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn worker_caller_cannot_delegate() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -392,7 +392,7 @@ async fn worker_caller_cannot_delegate() -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn foreign_run_token_cannot_delegate() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -417,7 +417,7 @@ async fn foreign_run_token_cannot_delegate() -> anyhow::Result<()> {
 async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_root_blocks_both() -> anyhow::Result<()>
 {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![result_script("verdict: no"), result_script("leaf done")]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -490,7 +490,7 @@ async fn agent_run_token_delegates_verify_without_a_takeoff() -> anyhow::Result<
 #[ignore = "integration"]
 async fn delegate_task_returns_403_when_manager_is_closed() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -523,7 +523,7 @@ async fn delegate_task_returns_403_when_manager_is_closed() -> anyhow::Result<()
 #[ignore = "integration"]
 async fn delegate_task_verify_rejects_repo_path() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -548,7 +548,7 @@ async fn delegate_task_verify_rejects_repo_path() -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn repo_scoped_types_take_repo_and_base_together() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -604,7 +604,7 @@ async fn repo_less_request_passes_the_schema_gate() -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn delegate_task_returns_400_for_invalid_backend() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -704,7 +704,7 @@ async fn verify_unknown_explicit_backend_returns_400() -> anyhow::Result<()> {
 async fn delegate_child_and_its_later_runs_keep_the_requested_backend() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string()]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
@@ -754,7 +754,7 @@ async fn verify_delegate_child_records_the_cross_model_backend() -> anyhow::Resu
 async fn implement_delegate_without_backend_resolves_to_the_parent_backend() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string()]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
@@ -774,7 +774,7 @@ async fn implement_delegate_without_backend_resolves_to_the_parent_backend() -> 
 async fn pool_runs_unnamed_workers_and_leaves_named_and_verify_routing() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string(), HANG.to_string()]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3", "kimi-k2.5"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
@@ -803,7 +803,7 @@ async fn pool_runs_unnamed_workers_and_leaves_named_and_verify_routing() -> anyh
 async fn an_unpinned_implement_takes_the_routers_answer() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string()]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   install_router(&stack, r#"{"routed":true,"backends":["kimi-k2.5"],"reason":"context p=0.9"}"#)?;
@@ -1121,7 +1121,7 @@ async fn session_message_refuses_an_over_limit_ascii_message() -> anyhow::Result
 async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string()]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -1193,7 +1193,7 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
 async fn delegate_repeat_of_finished_child_returns_409_and_starts_no_run() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string()]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -1240,7 +1240,7 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
 
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string()]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
@@ -1310,7 +1310,7 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
 async fn delegate_task_completes_when_future_dropped_under_control_lock() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
-  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![HANG.to_string()]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;

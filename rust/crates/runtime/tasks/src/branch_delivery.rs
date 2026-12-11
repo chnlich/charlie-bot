@@ -27,6 +27,7 @@ use crate::delivery_mode::{self, Delivery};
 use crate::git;
 use crate::land::{self, LandOptions, LandingRecord, TaskLanding};
 use crate::review_text;
+use crate::work_branch;
 
 /// The prefix of the completion evidence ref that names an approved commit on a published task branch.
 pub const APPROVED_REF_PREFIX: &str = "approved:";
@@ -101,10 +102,29 @@ pub(crate) async fn approved_branch(
   work_run: &RunRecord,
   session_dir: &Path,
 ) -> anyhow::Result<(Option<(String, String, String)>, String)> {
-  let (Some(repo_path), Some(branch_name)) = (work_run.repo_path.as_deref(), work_run.branch_name.as_deref()) else {
-    return Ok((None, format!("work run {} records no repo and branch to verify", work_run.id)));
+  let (Some(repo_path), Some(branch_name), Some(worktree_path)) =
+    (work_run.repo_path.as_deref(), work_run.branch_name.as_deref(), work_run.worktree_path.as_deref())
+  else {
+    return Ok((None, format!("work run {} records no repo, branch and worktree to verify", work_run.id)));
   };
   let refuse = |reason: String| Ok((None, format!("the task spec declares branch delivery, and {reason}")));
+  let repo = Path::new(repo_path);
+  let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
+    return refuse(format!("branch {branch_name} does not resolve in {repo_path}"));
+  };
+  let creation = match git::git_branch_creation_point(repo, branch_name).await {
+    Ok(creation) => creation,
+    Err(error) => return refuse(format!("the creation point of branch {branch_name} cannot be read: {error:#}")),
+  };
+  // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first.
+  match git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await {
+    Ok(0) => {
+      let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
+      return refuse(reason);
+    }
+    Ok(_) => {}
+    Err(error) => return refuse(format!("counting the commits of branch {branch_name} failed: {error:#}")),
+  }
   let record = match land::read_landing_record(session_dir)? {
     Some(record) if record.state == land::STATE_APPROVED_NOT_LANDED => record,
     Some(record) => return refuse(format!("the landing record holds state {}", record.state)),
@@ -112,21 +132,8 @@ pub(crate) async fn approved_branch(
       return refuse("the task holds no approval record: the review run did not run `charliebot land`".to_string());
     }
   };
-  let repo = Path::new(repo_path);
-  let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
-    return refuse(format!("branch {branch_name} does not resolve in {repo_path}"));
-  };
   if tip != record.sha {
     return refuse(format!("branch {branch_name} moved to {tip} after the review approved {}", record.sha));
-  }
-  let creation = match git::git_branch_creation_point(repo, branch_name).await {
-    Ok(creation) => creation,
-    Err(error) => return refuse(format!("the creation point of branch {branch_name} cannot be read: {error:#}")),
-  };
-  match git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await {
-    Ok(0) => return refuse(format!("branch {branch_name} adds no commit past its creation point {creation}")),
-    Ok(_) => {}
-    Err(error) => return refuse(format!("counting the commits of branch {branch_name} failed: {error:#}")),
   }
   let target = remote_ref(branch_name);
   let (published, reason) = git::git_verify_commit_landed(repo, &target, &record.sha).await;

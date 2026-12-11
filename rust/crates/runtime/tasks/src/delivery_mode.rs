@@ -15,6 +15,8 @@
 //! branch. The section is part of the spec, so the worker, the reviewer and the server read one statement, and a later
 //! message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
 //! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
+//! The work run's start checks that an implement task's base is a branch origin holds (`require_published_base`),
+//! because every landing fetches `origin/<base>` before it can publish or land anything.
 
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -82,6 +84,19 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch
        branch; this {} task{} has no review run that delivers a branch",
       task_type.as_str(),
       if repo.is_none() { " without --repo" } else { "" }
+    ));
+  }
+  Ok(())
+}
+
+/// The start check of a work run: an implement task's base must be a branch that origin holds. Its review run's
+/// `charliebot land` fetches `origin/<base>` before it publishes or lands anything, so a base that only the local
+/// repository holds cannot be delivered, whatever the work does. A task that never lands has no fetch to fail.
+pub fn require_published_base(task_type: Option<TaskType>, base: &str, published: bool) -> Result<(), String> {
+  if task_type == Some(TaskType::Implement) && !published {
+    return Err(format!(
+      "base branch {base} is not a branch of origin: an implement task's review run lands on origin/{base}, and origin \
+       has no such branch to fetch. Publish {base} to origin, or start the task from a branch origin holds"
     ));
   }
   Ok(())
@@ -188,5 +203,18 @@ mod tests {
       of_task(Some(&task(&spec("## Delivery\n- push\n"), TaskType::Implement, Some("/repo")))),
       Delivery::Land
     );
+  }
+
+  #[test]
+  fn an_implement_task_on_a_base_origin_lacks_is_refused_before_its_work_starts() {
+    // INC-351, INC-464, INC-478: the base was a task branch that only the local repository held, so every review's
+    // `charliebot land` failed on its first fetch of `origin/<base>`.
+    let base = "charliebot/task-1796754400-b35386f7";
+    let refusal = require_published_base(Some(TaskType::Implement), base, false).expect_err("origin lacks the base");
+    assert!(refusal.contains(base) && refusal.contains("origin"), "{refusal}");
+    assert_eq!(require_published_base(Some(TaskType::Implement), base, true), Ok(()));
+    // A task that never lands starts on any base it can check out.
+    assert_eq!(require_published_base(Some(TaskType::QuickEdit), base, false), Ok(()));
+    assert_eq!(require_published_base(None, base, false), Ok(()));
   }
 }

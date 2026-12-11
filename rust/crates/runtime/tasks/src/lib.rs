@@ -73,6 +73,7 @@ pub mod upload;
 pub mod verify_trailer;
 mod waiting_block;
 pub mod web_screenshots;
+mod work_branch;
 mod work_commits;
 mod work_landing;
 pub mod worker;

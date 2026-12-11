@@ -5,6 +5,7 @@ use super::manager_continuation;
 use super::model::*;
 use super::support::*;
 use super::wake::*;
+use crate::delivery_mode;
 use crate::dispatch::note_run_liveness;
 use crate::git;
 use crate::master_run;
@@ -603,8 +604,15 @@ impl TaskExecutionAdapter {
     fs::create_dir_all(&worktree_root)
       .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
-    let resolution =
-      git::git_create_worktree(repo_path, &base_branch, &branch_name, &worktree_path, remote_tip.as_deref()).await?;
+    let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
+    // Judged before the worktree exists: a base that origin lacks would fail the review's landing after the whole work.
+    delivery_mode::require_published_base(
+      meta.task.as_ref().and_then(|task| task.task_type),
+      &resolution.canonical,
+      resolution.published,
+    )
+    .map_err(anyhow::Error::msg)?;
+    git::git_add_worktree(repo_path, &resolution, &branch_name, &worktree_path).await?;
     let worktree_path =
       worktree_path.canonicalize().with_context(|| format!("resolving worktree {}", worktree_path.display()))?;
     self

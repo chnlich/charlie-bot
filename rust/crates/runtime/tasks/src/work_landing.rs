@@ -11,6 +11,7 @@ use charliebot_store::run_records::RunRecord;
 use crate::git;
 use crate::land::{self, LandingRecord};
 use crate::review_text;
+use crate::work_branch;
 
 /// The landing a work run delivers, or the reason it delivers none.
 ///
@@ -25,10 +26,13 @@ pub(crate) async fn landing_for_work(
   work_run: &RunRecord,
   session_dir: &Path,
 ) -> anyhow::Result<(Option<(String, String, String)>, String)> {
-  let (Some(repo_path), Some(branch_name), Some(base_branch)) =
-    (work_run.repo_path.as_deref(), work_run.branch_name.as_deref(), work_run.base_branch.as_deref())
-  else {
-    return Ok((None, format!("work run {} records no repo, branch and base to verify", work_run.id)));
+  let (Some(repo_path), Some(branch_name), Some(base_branch), Some(worktree_path)) = (
+    work_run.repo_path.as_deref(),
+    work_run.branch_name.as_deref(),
+    work_run.base_branch.as_deref(),
+    work_run.worktree_path.as_deref(),
+  ) else {
+    return Ok((None, format!("work run {} records no repo, branch, base and worktree to verify", work_run.id)));
   };
   let repo = Path::new(repo_path);
   let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
@@ -42,13 +46,7 @@ pub(crate) async fn landing_for_work(
   };
   match git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await {
     Ok(0) => {
-      return Ok((
-        None,
-        format!(
-          "the work branch {branch_name} adds no commit to {base_branch}: its tip {tip} is already reachable \
-           from its creation point {creation}"
-        ),
-      ));
+      return Ok((None, work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?));
     }
     Ok(_) => {}
     Err(error) => {
@@ -92,3 +90,6 @@ fn record_fact(record: Option<&LandingRecord>) -> String {
     None => "the task holds no landing record".to_string(),
   }
 }
+
+#[cfg(test)]
+mod tests;

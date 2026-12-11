@@ -85,6 +85,7 @@ impl Venue {
       "repo_path": self.repo.display().to_string(),
       "base_branch": "origin/main",
       "branch_name": BRANCH,
+      "worktree_path": self.repo.display().to_string(),
     }))
     .expect("the run record parses")
   }
@@ -220,4 +221,21 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
     unpublished.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")),
     "{unpublished}"
   );
+}
+
+/// A review of a work run that made no commit (INC-344, INC-345): the assigned branch sits at `main` with nothing past
+/// it, so the check reports that no commit was made, not that the review lacks an approval record.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_delivery_whose_work_made_no_commit_names_the_missing_commit() {
+  let venue = Venue::new("fake-branch-delivery-value-0007");
+  git(&venue.repo, &["switch", "-q", "-c", "empty", "main"]);
+  let mut work = venue.work_run();
+  work.branch_name = Some("empty".to_string());
+
+  let (approved, reason) = approved_branch(&work, &venue.session_dir).await.expect("the check runs");
+
+  assert_eq!(approved, None);
+  assert!(reason.contains("made no commit on empty"), "the reason names the missing commit: {reason}");
+  assert!(!reason.contains("holds no approval record"), "a no-commit run is not an approval gap: {reason}");
 }

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use charliebot_tasks::git::{
   BaseBranchResolutionError, BaseResolution, git_create_worktree, git_current_branch,
   git_remote_default_branch_and_tip, git_verify_commit_landed, git_worktree_dir_name, git_worktree_remove,
+  resolve_base_branch,
 };
 use charliebot_tasks::land_queue::merge::claim_of_entry;
 use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
@@ -384,8 +385,23 @@ async fn local_equals_origin_uses_origin_tip() {
       canonical: "feature".to_string(),
       start_point: "origin/feature".to_string(),
       detail: format!("branch feature at origin tip {}", &expected[..12]),
+      published: true,
     }
   );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_base_only_the_local_repository_holds_resolves_unpublished() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  git(&repo.main_checkout, &["branch", "local-only"]);
+
+  let published = resolve_base_branch(&repo.main_checkout, "feature", None).await.expect("feature resolves");
+  let local = resolve_base_branch(&repo.main_checkout, "local-only", None).await.expect("local-only resolves");
+
+  assert!(published.published, "origin holds feature: {published:?}");
+  assert!(!local.published, "origin lacks local-only, so its landing cannot fetch it: {local:?}");
 }
 
 #[tokio::test]

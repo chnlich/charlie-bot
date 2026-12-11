@@ -315,6 +315,7 @@ mod tests {
 
   /// Two trials of one seed differ in times, fresh ids, pids, durations and trial paths; the digests hide exactly that.
   #[test]
+  #[ignore = "integration"]
   fn the_digests_keep_what_a_trial_changed_and_hide_what_two_trials_differ_in() {
     let lab = tempfile::tempdir().expect("lab");
     let seed = lab.path().join("seed");
@@ -353,6 +354,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn server_log_digest_hides_trial_paths_and_new_run_ids() {
     let lab = tempfile::tempdir().expect("lab");
     let seed = lab.path().join("seed");

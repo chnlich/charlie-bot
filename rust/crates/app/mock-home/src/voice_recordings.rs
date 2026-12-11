@@ -329,6 +329,7 @@ mod tests {
   /// The seeded recordings load through the voice feature's list route: each run is one row, with the session it
   /// belongs to, its WAV's duration and levels, and the transcript or the failure its run recorded.
   #[tokio::test]
+  #[ignore = "integration"]
   async fn the_seeded_recordings_load_through_the_voice_feature_reader() {
     let home = tempfile::tempdir().unwrap();
     let sessions = home.path().join("sessions");

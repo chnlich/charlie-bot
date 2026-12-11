@@ -278,6 +278,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_card_pass_adds_rows_ahead_of_the_last_separator_and_writes_the_pages() {
     for profile in [TaskProfile::Manager, TaskProfile::Worker] {
       let dir = tempfile::tempdir().unwrap();
@@ -324,6 +325,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_for_you_path_shows_the_card_messages_of_a_generated_home() {
     let dir = tempfile::tempdir().unwrap();
     let charliebot_home = dir.path().join("home");

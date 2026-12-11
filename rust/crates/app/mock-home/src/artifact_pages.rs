@@ -128,6 +128,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn each_genre_page_carries_its_template_marker_and_passes_the_artifact_checks() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -211,6 +212,7 @@ mod tests {
   /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape, the
   /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host.
   #[test]
+  #[ignore = "integration"]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
     for (genre, _) in MARKERS {

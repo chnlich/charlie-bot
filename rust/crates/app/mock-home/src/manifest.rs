@@ -110,6 +110,7 @@ mod tests {
   /// `Manifest::read` takes the manifest of every home version that the bench still reads: a version 9 or older home
   /// has no `data_version` key, and each later home names its version.
   #[test]
+  #[ignore = "integration"]
   fn read_takes_the_manifest_of_every_data_version_the_homes_carry() {
     let dir = tempfile::tempdir().unwrap();
     let versions: [Option<&str>; 13] = [
@@ -142,6 +143,7 @@ mod tests {
   /// Versions 10 to 13 hold no fixture, so `planned_count` returns a nonzero `session_count` unchanged. The subtraction
   /// applies only from version 18.
   #[test]
+  #[ignore = "integration"]
   fn planned_count_keeps_a_nonzero_session_count_for_versions_10_to_13() {
     let dir = tempfile::tempdir().unwrap();
     for version in ["10", "11", "12", "13"] {

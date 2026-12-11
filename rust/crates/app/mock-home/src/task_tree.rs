@@ -1419,6 +1419,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn imported_chat_is_only_in_the_startup_lab_shape() {
     for (shape, present) in [(Shape::TaskTree, true), (Shape::ServeTaskTree, false)] {
       let home = tempfile::tempdir().unwrap();

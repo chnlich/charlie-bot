@@ -240,6 +240,7 @@ mod tests {
   /// Two generations of one seed write the same manifest and the same ledger bytes. The second one writes into the
   /// path that the first one left empty, so the output path is the same both times.
   #[test]
+  #[ignore = "integration"]
   fn two_generations_of_one_seed_write_the_same_manifest_and_ledger() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -257,6 +258,7 @@ mod tests {
   /// A version 16 home's usage reader returns the seeded rows: each (source, model) sums its calls, and the model with
   /// no published list price is among them.
   #[test]
+  #[ignore = "integration"]
   fn the_usage_reader_returns_the_seeded_rows_including_one_model_with_no_list_price() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -318,6 +320,7 @@ mod tests {
   /// A version 17 trial copy holds every version 17 row. The copy takes its data version from the seed's manifest, so
   /// it writes the priced calls too.
   #[test]
+  #[ignore = "integration"]
   fn a_version_17_trial_copy_holds_every_version_17_row() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");

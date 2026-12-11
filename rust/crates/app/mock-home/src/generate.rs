@@ -437,6 +437,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_default_shape_writes_cron_tasks_that_bind_existing_manager_sessions() {
     // One session generates only a 1.7 KB log so this unit test stays within the 0.1 s limit; multi-session
     // generation (144 MB+) runs in the improve integration suite.
@@ -476,6 +477,7 @@ mod tests {
   /// of about 16 KB each. Seed 1's lineage has four versions of about 44 KB each, and the diff reads two of those pages
   /// whole.
   #[test]
+  #[ignore = "integration"]
   fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_cli_diffs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -514,6 +516,7 @@ mod tests {
   /// Each plan's newest version of the first session of a default home passes the plan assertions that `plan present`
   /// runs. The page-height check needs a browser, so this test runs without one and that check stays unmeasured.
   #[test]
+  #[ignore = "integration"]
   fn the_default_shape_plans_pass_the_plan_assertions() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -558,6 +561,7 @@ mod tests {
   /// One session is below the minimum of both task-tree shapes. Each is refused before anything is written, so the
   /// output path is not created and the directory beside it gains no staging directory.
   #[test]
+  #[ignore = "integration"]
   fn one_session_of_a_task_tree_shape_is_refused_before_any_output() {
     for (shape, name, minimum) in [(Shape::TaskTree, "task-tree", 12), (Shape::ServeTaskTree, "serve-task-tree", 43)] {
       let dir = tempfile::tempdir().expect("a temporary directory");

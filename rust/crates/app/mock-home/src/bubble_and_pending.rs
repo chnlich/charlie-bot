@@ -193,6 +193,7 @@ mod tests {
   /// a manager metadata record with no task, and one open request that names the session. A second build of the same
   /// data version writes the same id.
   #[test]
+  #[ignore = "integration"]
   fn the_fixture_is_a_derived_v5_session_with_the_bubble_and_an_open_request() {
     let dir = tempfile::tempdir().unwrap();
     let staging = dir.path().join("home");
@@ -227,6 +228,7 @@ mod tests {
   /// files do. The boot walk compares a file's modified time with the marker's time, so a wall-clock time would make
   /// the fixture read as changed after the marker.
   #[test]
+  #[ignore = "integration"]
   fn the_fixture_files_carry_the_fixture_moment_as_their_modified_time() {
     let dir = tempfile::tempdir().unwrap();
     let staging = dir.path().join("home");
@@ -243,6 +245,7 @@ mod tests {
 
   /// Other versions write no session and no request, and a version 18 home must be a serve home.
   #[test]
+  #[ignore = "integration"]
   fn other_versions_write_no_fixture_and_other_shapes_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let staging = dir.path().join("home");

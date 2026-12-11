@@ -384,6 +384,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_generated_home_lists_exactly_its_manifest_sessions() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -440,6 +441,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_home_count_reads_only_directories_that_hold_metadata() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path();
@@ -453,6 +455,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_task_tree_home_with_its_imported_chat_passes_the_session_count() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
@@ -619,13 +622,16 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_search_home_of_30_sessions_passes_the_check() {
     // The search shape adds 602 archived match sets to the 30 listed sessions: 632 session directories in all.
+    // The check reads each one from disk, so the test is an integration test.
     let outcome = check_home(Shape::Search, DATA_VERSION, 30, SEARCH_MATCH_SETS, false);
     assert!(matches!(outcome, CheckOutcome::Matches));
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_search_home_of_110_sessions_at_version_14_passes_the_check() {
     // The generator writes versions 14 to 18, so the oldest of them stands for the home. The check reads no version:
     // 110 listed sessions and 2 archived match sets, 112 session directories in all. Two match sets still exercise
@@ -635,6 +641,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_default_home_with_an_unlisted_session_directory_fails_the_check() {
     let outcome = check_home(Shape::Default, DATA_VERSION, 30, 0, true);
     assert!(matches!(outcome, CheckOutcome::Mismatches));

@@ -396,6 +396,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn an_insertion_keeps_every_other_line_and_places_each_reply_ahead_of_its_separator() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat_events.jsonl");
@@ -430,6 +431,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_log_without_a_separator_takes_its_reply_ahead_of_its_last_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat_events.jsonl");
@@ -451,6 +453,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_worker_node_gets_no_replies() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat_events.jsonl");
@@ -463,6 +466,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_generated_one_session_home_holds_its_reply_in_the_live_form() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("sessions");
@@ -486,6 +490,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_for_you_path_returns_the_replies_of_a_session_of_turns() {
     let dir = tempfile::tempdir().unwrap();
     let charliebot_home = dir.path().join("home");

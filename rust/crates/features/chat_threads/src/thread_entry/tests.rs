@@ -1209,6 +1209,7 @@ fn fakechat_turn(turn: Vec<Value>, exit_code: i64) -> TurnInput {
     continuation_failed: false,
     status: Value::Null,
     status_checked_at: None,
+    status_checks: true,
     last_input_provenance: None,
     turn,
   }

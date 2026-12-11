@@ -1,5 +1,5 @@
-//! The age rule of the turn-end status checks: a turn owes a status command only when the session's status is a day
-//! old.
+//! The age rule of the turn-end status checks: a turn owes a status command only when the session's status checks apply
+//! and its status is a day old.
 //!
 //! The age runs from the newest `web status set` or `web status confirm` recorded before the turn began
 //! (`TurnInput::status_checked_at`) to the moment the check runs. Both commands record an event, so each one starts a
@@ -12,10 +12,13 @@ use time::Duration;
 /// The age at which a stored status owes a set or confirm again.
 pub const STATUS_COMMAND_INTERVAL: Duration = Duration::hours(24);
 
-/// Whether the turn owes a status command at `now`: the session stores no status, no set or confirm was recorded
-/// before the turn, or the newest one is `STATUS_COMMAND_INTERVAL` old or older. A time that does not parse reads as
-/// no time.
+/// Whether the turn owes a status command at `now`: the session's status checks apply, and the session stores no
+/// status, no set or confirm was recorded before the turn, or the newest one is `STATUS_COMMAND_INTERVAL` old or older.
+/// A time that does not parse reads as no time.
 pub fn status_command_due(input: &TurnInput, now: UtcDateTime) -> bool {
+  if !input.status_checks {
+    return false;
+  }
   if input.status.is_null() {
     return true;
   }
@@ -38,6 +41,7 @@ mod tests {
       continuation_failed: false,
       status,
       status_checked_at: status_checked_at.map(str::to_string),
+      status_checks: true,
       last_input_provenance: None,
       turn: Vec::new(),
     }
@@ -74,5 +78,13 @@ mod tests {
     assert!(status_command_due(&input(Value::Null, Some("2026-03-02T11:59:59Z")), now));
     assert!(status_command_due(&input(stored.clone(), None), now));
     assert!(status_command_due(&input(stored, Some("not a time")), now));
+  }
+
+  #[test]
+  fn a_session_whose_status_checks_are_off_owes_no_command() {
+    let now = at("2026-03-02T12:00:00Z");
+    let off = |status: Value, checked_at: Option<&str>| TurnInput { status_checks: false, ..input(status, checked_at) };
+    assert!(!status_command_due(&off(Value::Null, None), now));
+    assert!(!status_command_due(&off(json!({"goal": "g", "waiting": []}), Some("2026-03-01T12:00:00Z")), now));
   }
 }

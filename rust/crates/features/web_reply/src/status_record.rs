@@ -73,13 +73,17 @@ pub(crate) fn shown_since(item: &WaitingItem, confirmed_at: Option<UtcDateTime>)
   confirmed_at.map_or(since, |confirmed| confirmed.max(since))
 }
 
-/// The write gate of the `web_status` metadata field. A value that is neither null nor a stored status returns the
-/// refusal message; a passing value is normalized in place, so the store keeps the record's shape.
+/// The write gate of the web reply session fields. A `web_status` value that is neither null nor a stored status
+/// returns the refusal message; a passing value is normalized in place, so the store keeps the record's shape. A
+/// `status_checks` value must be a boolean.
 pub(crate) fn validate_session_fields(values: &mut Map<String, Value>) -> Option<String> {
   if let Some(status) = values.get_mut(event_types::WEB_STATUS)
     && !normalize_web_status(status)
   {
     return Some("web_status must be a WebStatus or null".to_string());
+  }
+  if values.get(event_types::STATUS_CHECKS).is_some_and(|value| !value.is_boolean()) {
+    return Some(format!("{} must be true or false", event_types::STATUS_CHECKS));
   }
   None
 }

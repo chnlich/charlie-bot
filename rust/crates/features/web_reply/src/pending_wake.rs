@@ -386,6 +386,7 @@ mod tests {
       continuation_failed: false,
       status,
       status_checked_at: None,
+      status_checks: true,
       last_input_provenance: None,
       turn,
     }

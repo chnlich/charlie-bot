@@ -126,6 +126,9 @@ pub const SLACK_ACK: &str = "slack_ack";
 pub const DISCORD_ACK: &str = "discord_ack";
 pub const FEISHU_ACK: &str = "feishu_ack";
 pub const WEB_STATUS: &str = "web_status";
+/// The session field that turns the status checks of a turn's end off when it is `false`. A session created with it
+/// false owes no status set or confirm; its web reply check still applies. Unset, the checks apply.
+pub const STATUS_CHECKS: &str = "status_checks";
 pub const WEB_STATUS_SUBTREE: &str = "web_status_subtree";
 /// The key on a `web_status` event that lists the status fields the write changed. The web reply package writes the
 /// list, and the turn text and the audit read it.

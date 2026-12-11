@@ -422,4 +422,14 @@ mod tests {
       "the old {{text, done}} list is refused, not kept"
     );
   }
+
+  #[test]
+  fn a_status_checks_write_takes_only_a_boolean() {
+    for value in [json!(false), json!(true)] {
+      let mut values = Map::from_iter([(event_types::STATUS_CHECKS.to_string(), value)]);
+      assert_eq!(validate_session_fields(&mut values), None);
+    }
+    let mut values = Map::from_iter([(event_types::STATUS_CHECKS.to_string(), json!("off"))]);
+    assert_eq!(validate_session_fields(&mut values), Some("status_checks must be true or false".to_string()));
+  }
 }

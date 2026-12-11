@@ -35,12 +35,21 @@ pub struct TurnInput {
   /// serialized input without this key reads as null.
   #[serde(default)]
   pub status_checked_at: Option<String>,
+  /// Whether the session's status checks apply (`status_checks` of the session). A session created with them off owes
+  /// no status command. A serialized input without this key reads as applying.
+  #[serde(default = "status_checks_apply")]
+  pub status_checks: bool,
   /// The provenance fragment of the last received input's child report (`clone of <id>`), or null when that input is
   /// not a report. The prompt names the report's source with it, so a check quotes the report as the prompt renders it.
   pub last_input_provenance: Option<String>,
   /// The events since the previous `master_done`, in order, up to the call. An input the running run received carries
   /// `received_at`, the moment of its receipt.
   pub turn: Vec<Value>,
+}
+
+/// The serialized default of `TurnInput::status_checks`: the checks apply.
+fn status_checks_apply() -> bool {
+  true
 }
 
 impl TurnInput {

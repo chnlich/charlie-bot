@@ -37,6 +37,47 @@ fn test_probe_passes_on_its_answer_when_the_run_ends_success_without_a_stop() {
 
 #[test]
 #[ignore = "integration"]
+fn test_probe_passes_the_measured_turn_end_under_the_default_wait() {
+  // The measured full turn answered within a second of its message and ended 30.4 s after it, with its web reply and
+  // its status work. The probe takes the production wait, which must cover that end.
+  let world = World::new();
+  let start = Instant::now();
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("running")),
+    ("output", json!("message")),
+    ("probe_run_ends_after_s", json!(30.4)),
+  ]);
+  let elapsed = start.elapsed();
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(elapsed >= Duration::from_secs_f64(30.4), "the replay ended before its run: {elapsed:?}");
+  assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
+  assert!(stage_line(&run, r"probe: run ended success, with 1 assistant message\(s\)"), "{}", run.describe());
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_fails_at_once_when_the_run_errors_after_its_answer() {
+  // A run that answered and then ended in error fails the probe on its first read, long before the production wait.
+  let world = World::new();
+  let start = Instant::now();
+  let (run, calls) = world.probe_turn(&[("run_state", json!("failed")), ("output", json!("message"))]);
+  let elapsed = start.elapsed();
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(elapsed < Duration::from_secs(30), "the probe waited on a run that had ended: {elapsed:?}");
+  assert_eq!(calls.iter().filter(|call| **call == PROBE_BOOTSTRAP).count(), 1, "{calls:?}");
+  assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert!(
+    stage_line(&run, r"probe: run ended failed before success, with 1 assistant message\(s\)"),
+    "{}",
+    run.describe()
+  );
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_probe_fails_and_stops_the_run_when_its_answer_does_not_end_within_the_wait() {
   // The run answers, then stays open. The probe fails at its wait's bound and the archive stops the run.
   let mut world = World::new();
@@ -258,7 +299,8 @@ fn test_probe_create_names_the_probe_backend_the_config_names() {
   assert_eq!(run.code, 0, "{}", run.describe());
   // The create request names the backend `backends.calls.probe` of the home's config, so the probe cannot run on the
   // server's new_session fallback.
-  assert_eq!(world.fake_server_bodies(), vec!["create claude-opus"], "{}", run.describe());
+  // The create request also turns the status checks off, since the probe session is archived after its reply.
+  assert_eq!(world.fake_server_bodies(), vec!["create claude-opus status_checks=false"], "{}", run.describe());
 }
 
 #[test]

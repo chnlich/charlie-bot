@@ -1043,6 +1043,7 @@ fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_seco
     continuation_failed: false,
     status: Value::Null,
     status_checked_at: None,
+    status_checks: true,
     last_input_provenance: None,
     turn: vec![summon],
   };

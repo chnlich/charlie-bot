@@ -345,6 +345,7 @@ mod tests {
       continuation_failed: false,
       status: Value::Null,
       status_checked_at: None,
+      status_checks: true,
       last_input_provenance: None,
       turn,
     }
@@ -426,6 +427,15 @@ mod tests {
     let mut second = bare;
     second.push(block_record(WEB_STATUS_ENTRY));
     assert_eq!(check_web_status(&input(false, 0, second)), CheckResult::Pass);
+  }
+
+  #[test]
+  fn a_session_with_status_checks_off_owes_no_status_and_still_owes_its_reply() {
+    let bare = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
+    let off = TurnInput { status_checks: false, ..input(false, 0, bare.clone()) };
+    assert_eq!(check_web_status(&off), CheckResult::Pass);
+    assert_eq!(check_status_reread(&off), CheckResult::Pass);
+    assert!(matches!(check_web_reply(&off).unwrap(), CheckResult::Block(_)));
   }
 
   #[test]

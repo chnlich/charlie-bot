@@ -52,6 +52,7 @@ fn input(status: Value, status_checked_at: Option<&str>, turn: Vec<Value>) -> Tu
     continuation_failed: false,
     status,
     status_checked_at: status_checked_at.map(str::to_string),
+    status_checks: true,
     last_input_provenance: None,
     turn,
   }

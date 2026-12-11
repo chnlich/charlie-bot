@@ -28,7 +28,10 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
       owner: event_types::WEB_REPLY,
       on: MetadataFile::Session,
       after: None,
-      fields: vec![SlotField { name: event_types::WEB_STATUS, default: serde_json::Value::Null }],
+      fields: vec![
+        SlotField { name: event_types::WEB_STATUS, default: serde_json::Value::Null },
+        SlotField { name: event_types::STATUS_CHECKS, default: serde_json::Value::Bool(true) },
+      ],
     },
     status_record::validate_session_fields,
   )

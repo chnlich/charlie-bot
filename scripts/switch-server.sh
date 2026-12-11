@@ -98,8 +98,9 @@
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
-# anything. The probe passes once its run ends success with an assistant message, within PROBE_WAIT_S of the message. A
-# run that records its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
+# anything. The probe session is created with `status_checks` false, so its turn owes no status command. The probe
+# passes once its run ends success with an assistant message, within PROBE_WAIT_S of the message. A run that records
+# its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
 # otherwise, that ends success with no assistant message, or that does not end within the wait, fails the probe. The
 # archive then stops every run of the session that has not ended, and repeats the stop and the archive while the server
 # answers 409: a follow-up run, such as the web reply nudge, can start after the turn. It reads run states and message
@@ -123,7 +124,7 @@
 # CHARLIEBOT_LOG_DIR (default /tmp/charliebot-logs), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
-# CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 30 s and 60 s probe waits.
+# CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits.
 # CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The tests shorten the stop, ready, probe and
 # delegation waits. CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
 # CHARLIEBOT_SWITCH_DISK_SAMPLE_S replace the disk preflight's 40 MB/s threshold, 15 min bound and 10 s sample window;
@@ -193,11 +194,12 @@ CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"
 STOP_WAIT_S="${CHARLIEBOT_SWITCH_STOP_WAIT_S:-60}"
 READY_WAIT_S="${CHARLIEBOT_SWITCH_READY_WAIT_S:-900}"
-# The probe turn's wait for its run to answer and end. It was 300 s, longer than any check the switch runs. The measured
-# turns since 2026-10-30 took 8.7 s at the median and 10.0 s at p90 to the first output (findings.md §1). The probe used
-# to stop each run at its first output, so no probe run has been measured to its end; 30 s is three times the p90 to
-# the answer, so a slow model call passes and a hung turn fails the check.
-PROBE_WAIT_S="${CHARLIEBOT_SWITCH_PROBE_WAIT_S:-30}"
+# The probe turn's wait for its run to end success, from its message. The probe session turns its status checks off, so
+# its turn ends after its reply. A full turn that still owes its status work ended 30.4 s after its message in a
+# measured probe run (replay: test_probe_passes_the_measured_turn_end_under_the_default_wait). The default is 90 s, about
+# three times that end, so a slow model call passes and a hung turn fails at the bound. A run that ends in error fails
+# at once.
+PROBE_WAIT_S="${CHARLIEBOT_SWITCH_PROBE_WAIT_S:-90}"
 PROBE_CANCEL_WAIT_S="${CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S:-60}"
 # Dispatch persists a failed run before it appends the assistant_error event to the session. Give that event one second
 # to land before classifying a failure whose run log is empty.
@@ -206,8 +208,8 @@ SESSION_ERROR_WAIT_S=1
 # The measured checks since 2026-10-30 took 9.3 s at the median, 13.4 s at p90 and 65.6 s at their longest, measured to
 # the first command (findings.md §1). The check now waits for the run to end, and the end is not in findings.md: runs of
 # this task that ended on their own took 7.7 s at the median, 16.3 s at p95, and one of 92 took 112 s. 150 s leaves that
-# longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 3 minutes
-# after server_ready: 30 s + 150 s of waits and the switch back's stop, start and readback.
+# longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 4 minutes
+# after server_ready: 90 s + 150 s of waits and the switch back's stop, start and readback.
 DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-150}"
 # The disk preflight. The threshold and bound are the values the switch runbook has used live; the sample window
 # follows one boot's cold-read burst, about 36 s, so a sample responds within it.
@@ -718,7 +720,7 @@ probe_wait_output() {
 
 # probe_run_stages: sends the message and waits for the run to end success. check_archive stops the run if it is open.
 probe_run_stages() {
-  api POST "/api/chat/$CHECK_SESSION/message" "{\"content\":\"Reply with the single word HELLO.\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
+  api POST "/api/chat/$CHECK_SESSION/message" "{\"content\":\"Reply with the single word HELLO. This turn ends after that one reply.\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
   [ "$API_STATUS" = 202 ] || {
     log "probe: the message answered $API_STATUS"
     return 1
@@ -855,7 +857,9 @@ probe_turn() {
   CHECK_RUN=""
   CHECK_STATE=""
   require_probe_backend || return 1
-  api POST /api/sessions/ "{\"name\":\"switch probe\",\"backend\":$(json_quote "$CHECK_BACKEND")}"
+  # The probe session turns its status checks off: the switch archives it after its one reply.
+  api POST /api/sessions/ \
+    "{\"name\":\"switch probe\",\"backend\":$(json_quote "$CHECK_BACKEND"),\"status_checks\":false}"
   [ "$API_STATUS" = 200 ] || {
     log "probe: creating a session answered $API_STATUS"
     return 1

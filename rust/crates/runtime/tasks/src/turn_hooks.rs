@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use charliebot_core::RepoRoot;
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, CHILD_REPORT, CHILD_SESSION_ID, INPUT_EVENT_ID, TURN_HOOKS, TURN_HOOKS_ID, WEB_REPLY_NOTICE,
-  WEB_STATUS,
+  AGENT_MESSAGE, CHILD_REPORT, CHILD_SESSION_ID, INPUT_EVENT_ID, STATUS_CHECKS, TURN_HOOKS, TURN_HOOKS_ID,
+  WEB_REPLY_NOTICE, WEB_STATUS,
 };
 use charliebot_core::text_repr::field_text;
 use charliebot_registry::FeatureContext;
@@ -140,6 +140,14 @@ fn read_log(features: &FeatureContext, session_id: &str) -> anyhow::Result<Sessi
   let turn = crate::session_turn::split_turn(features, session_id, loaded.as_slice())?;
   let status_checked_at = crate::session_turn::status_checked_before_turn(loaded.as_slice());
   Ok(SessionLog { turn, status, status_checked_at })
+}
+
+/// The session's `status_checks` field: the value it stores, or on for a session that stores none.
+fn status_checks_of(meta: &SessionMetadata) -> anyhow::Result<bool> {
+  match meta.extra(STATUS_CHECKS) {
+    None => Ok(true),
+    Some(value) => value.as_bool().with_context(|| format!("{STATUS_CHECKS} must be true or false")),
+  }
 }
 
 /// The index of the turn's last input that the running run received: the last event with a `received_at` stamp.
@@ -302,6 +310,7 @@ pub(crate) async fn checkpoint(
     continuation_failed: exit_code != 0 && log.turn.iter().any(is_block_record),
     status: log.status.clone(),
     status_checked_at: log.status_checked_at.clone(),
+    status_checks: status_checks_of(meta)?,
     last_input_provenance: last_input_provenance(features, &log.turn).await?,
     turn: log.turn.clone(),
   };
@@ -430,6 +439,7 @@ mod tests {
       continuation_failed: false,
       status: Value::Null,
       status_checked_at: None,
+      status_checks: true,
       last_input_provenance: None,
       turn,
     }
@@ -669,6 +679,16 @@ mod tests {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].input_event_id, "u1");
     assert_eq!(receipts[0].at, UtcDateTime::parse("2026-01-01T00:00:01Z").unwrap());
+  }
+
+  #[test]
+  fn status_checks_read_on_unless_the_session_stores_false() {
+    let mut meta = SessionMetadata::new("s", "S", charliebot_store::metadata::TaskProfile::Manager);
+    assert!(status_checks_of(&meta).unwrap());
+    meta.set_extra(STATUS_CHECKS, json!(false));
+    assert!(!status_checks_of(&meta).unwrap());
+    meta.set_extra(STATUS_CHECKS, json!("off"));
+    assert!(status_checks_of(&meta).is_err());
   }
 
   #[tokio::test]

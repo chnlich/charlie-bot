@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_cli_common::route;
@@ -115,6 +115,9 @@ struct Behavior {
   /// Whether the probe run ends success once its answer is out, as a chat turn ends after its reply. `false` leaves
   /// the run open until the probe's wait or a stop ends it.
   probe_run_settles: bool,
+  /// Seconds from the probe's message until the probe run ends success, as a turn ends once its reply and its follow-up
+  /// work are done. Zero ends the run as `probe_run_settles` says.
+  probe_run_ends_after_s: f64,
   /// Whether the delegated task ends success once its first command passed, as a script-run ends after its answer.
   /// `false` leaves the task open until a stop ends it.
   task_settles: bool,
@@ -143,6 +146,8 @@ struct State {
   task_reads: u64,
   /// Whether the probe's bootstrap has shown its answer. The probe run settles on the first listing after this.
   probe_answered: bool,
+  /// When the probe's message was accepted, which a timed probe run ends from.
+  probe_sent_at: Option<Instant>,
   task: Option<Value>,
   failover: Option<Value>,
   child_broken_answer: Option<(u16, Value)>,
@@ -379,7 +384,11 @@ impl Server {
       if self.behavior.message_status != ACCEPTED {
         return Ok((self.behavior.message_status, json!({"detail": "message refused"})));
       }
-      self.lock().runs.push(RunRecord { id: "probe-run".to_string(), state: self.behavior.run_state.clone() });
+      {
+        let mut state = self.lock();
+        state.runs.push(RunRecord { id: "probe-run".to_string(), state: self.behavior.run_state.clone() });
+        state.probe_sent_at = Some(Instant::now());
+      }
       self.write_probe_error()?;
       self.write_probe_chat_error()?;
       return Ok((ACCEPTED, json!({(event_types::INPUT_EVENT_ID): "probe-input"})));
@@ -432,12 +441,16 @@ impl Server {
     )
   }
 
-  /// The request's `backend` field, appended to `bodies.log` beside the program as "KIND BACKEND-OR-UNSET". The tests
-  /// read it to hold the switch to the backend each create and delegate request names.
+  /// The request's `backend` field, appended to `bodies.log` beside the program as "KIND BACKEND-OR-UNSET", with
+  /// " status_checks=VALUE" when the request sets that field. The tests read it to hold the switch to the backend each
+  /// create and delegate request names, and to the status checks each probe create turns off.
   fn log_body_field(&self, kind: &str, request: &Value) -> io::Result<()> {
     let backend = request.get("backend").and_then(Value::as_str).unwrap_or("unset");
+    let checks = request
+      .get(event_types::STATUS_CHECKS)
+      .map_or(String::new(), |value| format!(" {}={value}", event_types::STATUS_CHECKS));
     let mut log = OpenOptions::new().create(true).append(true).open(self.dir.join("bodies.log"))?;
-    writeln!(log, "{kind} {backend}")
+    writeln!(log, "{kind} {backend}{checks}")
   }
 
   fn log_call(&self, method: &str, path: &str) -> io::Result<()> {
@@ -499,10 +512,15 @@ impl Server {
     })
   }
 
-  /// The probe run ends success once its answer is out, as a chat turn ends after its reply. A run that already ended
-  /// keeps its state.
+  /// The probe run ends success once its answer is out, as a chat turn ends after its reply, or once its timed end has
+  /// passed when the behavior sets one. A run that already ended keeps its state.
   fn settle_probe_run(&self, state: &mut State) {
-    if !self.behavior.probe_run_settles {
+    let due = if self.behavior.probe_run_ends_after_s > 0.0 {
+      state.probe_sent_at.is_some_and(|sent| sent.elapsed().as_secs_f64() >= self.behavior.probe_run_ends_after_s)
+    } else {
+      self.behavior.probe_run_settles
+    };
+    if !due {
       return;
     }
     if let Some(run) = state.runs.iter_mut().find(|run| run.id == "probe-run")

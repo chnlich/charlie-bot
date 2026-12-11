@@ -133,6 +133,7 @@ fn web_turn(session_id: &str) -> TurnInput {
     continuation_failed: false,
     status: json!({"goal": "a goal", "waiting": []}),
     status_checked_at: None,
+    status_checks: true,
     last_input_provenance: None,
     turn: vec![json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"})],
   }

@@ -17,7 +17,7 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::usage::{
   CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource,
-  UsageSourceImpl, cache_write_1h_of, file_signature,
+  UsageSourceImpl, cache_write_1h_split, file_signature,
 };
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, read_metadata_object};
@@ -31,6 +31,7 @@ use serde_json::{Map, Number, Value};
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
+use crate::run_split;
 
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
 const CLC_MASTER_ACCOUNT: &str = "clc-master";
@@ -39,7 +40,7 @@ const CACHED_TOKENS: &str = "cached_tokens";
 const THREAD_MARKERS: [&[u8]; 2] = [b"\"type\": \"result\"", b"\"session_id\""];
 const MASTER_MARKERS: [&[u8]; 2] = [b"\"type\": \"context\"", b"\"type\": \"result\""];
 /// Markers for result events, session identifiers and ACP responses that can contribute to a run record.
-static RUN_MARKERS: LazyLock<[String; 6]> = LazyLock::new(|| {
+pub(crate) static RUN_MARKERS: LazyLock<[String; 6]> = LazyLock::new(|| {
   [
     "\"type\": \"result\"".to_string(),
     "\"type\":\"result\"".to_string(),
@@ -58,7 +59,7 @@ enum Verdict {
 }
 
 #[derive(Default)]
-struct LiveSessions {
+pub(crate) struct LiveSessions {
   by_source: HashMap<&'static str, HashSet<String>>,
 }
 
@@ -195,68 +196,37 @@ pub fn capture_runs(
         continue;
       }
     }
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
+    let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
-    written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
+    written += run_split::record_run_file(ledger, host, &path, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
 }
 
-/// The record a run's raw log holds: none when the run names no backend or has no result.
-fn run_file_records(
+/// The records a run's raw log holds: a Claude Code run that splits gives its per-call rows, and any other run gives
+/// its own row. A run names no backend or has no result gives none.
+pub(crate) fn run_file_records(
   path: &Path,
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
   live: &mut LiveSessions,
   conversations: &mut ConversationRuns,
+  ledger: &UsageLedger,
 ) -> anyhow::Result<Vec<StoredRecord>> {
   let objects = ndjson::parse_marker_lines(path, &*RUN_MARKERS)?;
   let metadata = run_metadata(path)?;
   let backend = truthy_string(&metadata, "backend")?;
+  if let Some(backend) = backend.as_deref()
+    && let Some(calls) = run_split::claude_call_records(ledger, path, &objects, &metadata, backend, config, registry)?
+  {
+    return Ok(calls);
+  }
   let record = backend
     .as_deref()
     .map(|backend| run_record(&objects, &metadata, config, registry, backend, path, (live, conversations)))
     .transpose()?
     .flatten();
   Ok(record.into_iter().collect())
-}
-
-/// Recomputes this host's native run records from their raw logs under the current capture rules and rewrites the
-/// token counts of each row. The row's identity columns and its captured signature stay as they are. Every origin is
-/// read before any row is written, so a missing or unreadable origin fails the rebuild and leaves the ledger as it was.
-/// Returns the number of rows rebuilt.
-pub fn rebuild_run_records(
-  ledger: &mut UsageLedger,
-  host: &str,
-  config: &CharlieBotConfig,
-  registry: &RuntimeHooks,
-) -> anyhow::Result<usize> {
-  let origins = ledger.native_run_origins(host)?;
-  let mut live = LiveSessions::default();
-  let mut rebuilt = Vec::with_capacity(origins.len());
-  let sessions_dir = config.sessions_dir();
-  let mut conversations = ConversationRuns::new(&sessions_dir);
-  for (record_id, origin) in origins {
-    let path = PathBuf::from(&origin);
-    run_log_files::stored_metadata(&path)
-      .with_context(|| format!("statting origin {origin} of {record_id}"))?
-      .ok_or_else(|| anyhow!("origin {origin} of {record_id} is missing"))?;
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
-      .with_context(|| format!("rebuilding {record_id} from {origin}"))?;
-    let [record] = <[StoredRecord; 1]>::try_from(records)
-      .map_err(|records| anyhow!("origin {origin} of {record_id} yields {} run records, not one", records.len()))?;
-    if record.record_id != record_id {
-      bail!("origin {origin} yields record {}, not {record_id}", record.record_id);
-    }
-    rebuilt.push(record);
-  }
-  ledger.batch(|ledger| {
-    for record in &rebuilt {
-      ledger.rewrite_split(record)?;
-    }
-    Ok(())
-  })?;
-  Ok(rebuilt.len())
 }
 
 fn capture_source(
@@ -424,11 +394,11 @@ fn thread_records(
   for (index, result) in indexed_results {
     let usage = usage_object(result.get("usage"))?;
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
-    let cache_write_1h =
-      if verdict == Verdict::Fallback { Count::Int(cache_write_1h_of(usage)?) } else { Count::Int(0) };
+    let record_id = format!("thread:{session}/{thread}/{index}");
+    let cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &record_id)?;
     let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
     records.push(StoredRecord {
-      record_id: format!("thread:{session}/{thread}/{index}"),
+      record_id,
       kind: if verdict == Verdict::Native { RecordKind::Native } else { RecordKind::Fallback },
       source: CHARLIE_BOT_SOURCE.to_string(),
       model: model.clone(),
@@ -506,7 +476,7 @@ fn master_records(
     ts: SqlValue::Text(started.clone()),
     in_fresh: input.sub(cached, "master cached tokens")?,
     cache_write: Count::Int(0),
-    cache_write_1h: Count::Int(0),
+    cache_write_1h: Some(0),
     cache_read: cached,
     output,
     in_unsplit: Count::Int(0),
@@ -514,7 +484,7 @@ fn master_records(
   }])
 }
 
-fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
+pub(crate) fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
   let metadata_path =
     path.parent().ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?.join(RUN_METADATA_NAME);
   match read_metadata_object(&metadata_path) {
@@ -549,7 +519,8 @@ fn run_record(
   let Some((verdict, source)) = backend_verdict(backend, config, registry)? else {
     return Ok(None);
   };
-  let mut cache_write_1h = Count::Int(0);
+  // Only a fallback run writes cache tokens; the other verdicts carry a zero cache-write count.
+  let mut cache_write_1h: Option<i64> = Some(0);
   let (in_fresh, cache_write, cache_read, output, kind, sessions) =
     if let Some((input, write, read, output)) = crate::acp_capture::run_counts(path, objects)? {
       let ids = run_session_ids(objects, metadata)?;
@@ -599,7 +570,7 @@ fn run_record(
           };
           let usage = usage_object(result.get("usage"))?;
           let (in_fresh, cache_write, cache_read, output) = usage_counts(usage)?;
-          cache_write_1h = Count::Int(cache_write_1h_of(usage)?);
+          cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &format!("run:{id}"))?;
           let ids = run_session_ids(objects, metadata)?;
           if !admitted(verdict, source, &ids, live)? {
             return Ok(None);
@@ -644,13 +615,13 @@ fn native_counts(usage: &Map<String, Value>, source: &UsageSource) -> anyhow::Re
 type ConversationIndex = HashMap<(String, String), Vec<(String, String, PathBuf)>>;
 
 /// Indexes native conversations from run metadata, retaining paths even when their raw logs are missing.
-struct ConversationRuns<'a> {
+pub(crate) struct ConversationRuns<'a> {
   sessions_dir: &'a Path,
   entries: Option<ConversationIndex>,
 }
 
 impl<'a> ConversationRuns<'a> {
-  fn new(sessions_dir: &'a Path) -> Self {
+  pub(crate) fn new(sessions_dir: &'a Path) -> Self {
     Self { sessions_dir, entries: None }
   }
 
@@ -727,7 +698,7 @@ impl<'a> ConversationRuns<'a> {
   }
 }
 
-fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<String, Value>>> {
+pub(crate) fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<String, Value>>> {
   let values = objects.iter().rev();
   for value in values {
     let object = as_object(value, "run event")?;
@@ -757,7 +728,7 @@ fn turn_sums(objects: &[Value]) -> anyhow::Result<Option<(Count, Count, Count)>>
   Ok(seen.then_some(totals))
 }
 
-fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::Result<HashSet<String>> {
+pub(crate) fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::Result<HashSet<String>> {
   let mut ids = HashSet::new();
   ids.extend(session_text(metadata, NATIVE_SESSION_ID_FIELD));
   for value in objects {
@@ -818,7 +789,7 @@ fn run_logs_only(option: &BackendOption, registry: &RuntimeHooks) -> anyhow::Res
   Ok(registry.usage_source_for(&option.backend_type)?.is_some_and(|source| source.run_logs_only))
 }
 
-fn thread_row_model(
+pub(crate) fn thread_row_model(
   metadata: &Map<String, Value>,
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
@@ -845,6 +816,19 @@ fn thread_row_model(
 /// A thread result's (in_fresh, cache_write, cache_read, output, in_unsplit), split by the backend's verdict. The
 /// capture reads all four keys but adds or binds only the ones the verdict keeps, so a value under a dropped key cannot
 /// fail the capture. Only the kept keys are read here.
+/// The 1-hour part of the cache writes a record counts, from the usage object they came from (see
+/// `cache_write_1h_split`). A count that is not whole tokens has no split, so its 1-hour part is unknown.
+fn cache_write_1h_of_counts(
+  usage: &Map<String, Value>,
+  cache_write: Count,
+  record_id: &str,
+) -> anyhow::Result<Option<i64>> {
+  match cache_write {
+    Count::Int(cache_write) => cache_write_1h_split(usage, cache_write, record_id),
+    Count::Real(_) => Ok(None),
+  }
+}
+
 fn verdict_counts(usage: &Map<String, Value>, verdict: Verdict) -> anyhow::Result<(Count, Count, Count, Count, Count)> {
   match verdict {
     Verdict::CodexRule => {
@@ -865,7 +849,7 @@ fn verdict_counts(usage: &Map<String, Value>, verdict: Verdict) -> anyhow::Resul
   }
 }
 
-fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Count, Count)> {
+pub(crate) fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Count, Count)> {
   Ok((
     count(usage, USAGE_INPUT_TOKENS)?,
     count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?,
@@ -874,7 +858,7 @@ fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Cou
   ))
 }
 
-fn usage_object(value: Option<&Value>) -> anyhow::Result<&Map<String, Value>> {
+pub(crate) fn usage_object(value: Option<&Value>) -> anyhow::Result<&Map<String, Value>> {
   match value {
     None => Ok(empty_object()),
     Some(value) if !is_truthy(value) => Ok(empty_object()),
@@ -915,7 +899,7 @@ fn number_count(number: &Number) -> anyhow::Result<Count> {
 
 /// The TEXT column's value under `key`. A falsy value is "", a string is itself,
 /// and `true` or a number binds as the INTEGER or REAL that the column stores as text. A list or map fails the bind.
-fn text_value(object: &Map<String, Value>, key: &str) -> anyhow::Result<SqlValue> {
+pub(crate) fn text_value(object: &Map<String, Value>, key: &str) -> anyhow::Result<SqlValue> {
   match object.get(key) {
     None => Ok(SqlValue::Text(String::new())),
     Some(value) if !is_truthy(value) => Ok(SqlValue::Text(String::new())),
@@ -955,13 +939,13 @@ fn bare_model(model: &str) -> String {
   model.rsplit('/').next().unwrap_or(model).to_string()
 }
 
-fn sorted_ids(ids: &HashSet<String>) -> Vec<String> {
+pub(crate) fn sorted_ids(ids: &HashSet<String>) -> Vec<String> {
   let mut ids = ids.iter().cloned().collect::<Vec<_>>();
   ids.sort();
   ids
 }
 
-fn run_id(path: &Path) -> anyhow::Result<&str> {
+pub(crate) fn run_id(path: &Path) -> anyhow::Result<&str> {
   path
     .parent()
     .and_then(Path::file_name)

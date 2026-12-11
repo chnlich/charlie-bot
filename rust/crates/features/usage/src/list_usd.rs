@@ -1,39 +1,102 @@
-//! The list-price USD of the usage ledger's counted rows, priced one row at a time. A Claude transcript row, a thread
-//! result and a Codex request are one API request each, so a long-prompt tier applies to that request's own prompt, and
-//! each cache write costs the rate of its own duration. A charlie-bot `run:` row holds one run's usage, which can span
-//! several requests. It is priced as one request, so a long-prompt tier applies to the run's total prompt. Every tier
-//! rate is at least its base rate, so that price is an upper bound on the run's requests priced one by one. An ACP
-//! run record carries one cache-write total with no duration, so its cache writes are priced at the five-minute rate.
-//! A page figure is a sum over rows, so the windows are priced here, record by record, and not from the tokens a group
-//! sums to.
+//! The list-price USD of the usage ledger's counted rows, priced one request at a time. A per-call row (a Claude
+//! transcript row, a thread result, a Codex request, a `call:` row of a split run) is one request, so a long-prompt tier
+//! applies to its own prompt, and each cache write costs the rate of its own duration. A whole row holds several
+//! requests: a charlie-bot `run:` row or a `thread:` row. Its requests are not priced one by one, so it takes the base
+//! rate. Three kinds of row are listed apart from the total, with their count and USD: a whole row of an OpenAI tiered
+//! model, a run that `--keep-whole` keeps whole, and a per-call Claude row whose 1-hour split the ledger does not hold
+//! (it is listed at the five-minute rate). An ACP run record carries one cache-write total with no duration, so its
+//! cache writes are priced at the five-minute rate. A page figure is a sum over rows, so the windows are priced here,
+//! row by row, and not from the tokens a group sums to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use anyhow::Context;
 use charliebot_core::list_price::{self, PriceError, TokenCounts};
 use rusqlite::Connection;
 
 use crate::pacific::Week;
+use crate::run_split::KEEP_WHOLE_PREFIX;
 use crate::sql;
 
 /// One account's list-price figure in one window: the sum over its requests, or the first request's error.
 pub(crate) type UsdFigure = Result<f64, PriceError>;
 
-/// The figures of one window, keyed by source, then model, then account.
+/// Rows kept out of a window's total: how many, and their USD at the rate that prices them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Listed {
+  pub rows: i64,
+  pub usd: f64,
+}
+
+impl Listed {
+  fn add(&mut self, rows: i64, usd: f64) {
+    self.rows += rows;
+    self.usd += usd;
+  }
+
+  pub(crate) fn absorb(&mut self, other: Listed) {
+    self.add(other.rows, other.usd);
+  }
+}
+
+/// Why a row is listed apart from its window's total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+  /// A per-call Claude row whose 1-hour split the ledger does not hold.
+  UnknownSplit,
+  /// A whole row of an OpenAI tiered model.
+  TieredWhole,
+  /// A run that `--keep-whole` keeps whole.
+  KeptWhole,
+}
+
+/// The rows one window keeps out of its total, by why.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Unlisted {
+  pub unknown_split: Listed,
+  pub tiered_whole: Listed,
+  pub kept_whole: Listed,
+}
+
+impl Unlisted {
+  /// The rows of every kind, for the page's 未计入 line.
+  pub(crate) fn total(&self) -> Listed {
+    let mut total = Listed::default();
+    total.absorb(self.unknown_split);
+    total.absorb(self.tiered_whole);
+    total.absorb(self.kept_whole);
+    total
+  }
+
+  fn add(&mut self, why: Why, usd: f64) {
+    let listed = match why {
+      Why::UnknownSplit => &mut self.unknown_split,
+      Why::TieredWhole => &mut self.tiered_whole,
+      Why::KeptWhole => &mut self.kept_whole,
+    };
+    listed.add(1, usd);
+  }
+}
+
+/// The figures of one window, keyed by source, then model, then account, and the rows listed apart from its total.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct UsdMap(HashMap<String, HashMap<String, HashMap<String, UsdFigure>>>);
+pub(crate) struct UsdMap {
+  models: HashMap<String, HashMap<String, HashMap<String, UsdFigure>>>,
+  pub(crate) unlisted: Unlisted,
+}
 
 impl UsdMap {
   /// The figure of `source`, `model` and `account` in this window, or `None` when the window holds no row of them.
   pub(crate) fn figure(&self, source: &str, model: &str, account: &str) -> Option<&UsdFigure> {
-    self.0.get(source)?.get(model)?.get(account)
+    self.models.get(source)?.get(model)?.get(account)
   }
 
   /// The slot of `source`, `model` and `account`, created at zero dollars when it is new.
   pub(crate) fn slot(&mut self, source: &str, model: &str, account: &str) -> &mut UsdFigure {
-    if !self.0.contains_key(source) {
-      self.0.insert(source.to_string(), HashMap::new());
+    if !self.models.contains_key(source) {
+      self.models.insert(source.to_string(), HashMap::new());
     }
-    let models = self.0.get_mut(source).expect("the source was inserted above");
+    let models = self.models.get_mut(source).expect("the source was inserted above");
     if !models.contains_key(model) {
       models.insert(model.to_string(), HashMap::new());
     }
@@ -79,8 +142,94 @@ impl Bounds {
   }
 }
 
-/// Prices every counted row once and adds each row's figure to the windows it falls in. A row of an unsplit input
-/// adds zero: its row reads as unsplit on the page and its figure is never shown.
+/// One counted row, as the figures read it.
+struct CountedRow {
+  record_id: String,
+  source: String,
+  model: String,
+  account: String,
+  ts: String,
+  in_fresh: i64,
+  cache_write: i64,
+  cache_write_1h: Option<i64>,
+  cache_read: i64,
+  in_unsplit: i64,
+  output: i64,
+}
+
+impl CountedRow {
+  fn is_whole(&self) -> bool {
+    self.record_id.starts_with("run:") || self.record_id.starts_with("thread:")
+  }
+
+  /// The row's tokens. An unknown 1-hour split reads as zero here; `place` decides whether that is listed.
+  fn tokens(&self) -> TokenCounts {
+    TokenCounts {
+      input: self.in_fresh as f64,
+      cache_write: self.cache_write as f64,
+      cache_write_1h: self.cache_write_1h.unwrap_or(0) as f64,
+      cache_read: self.cache_read as f64,
+      output: self.output as f64,
+    }
+  }
+}
+
+/// Where a counted row's figure goes: into the window's total at its request's figure, or listed apart from it.
+enum Placed {
+  Total(UsdFigure),
+  Listed(Why, f64),
+}
+
+/// Places one counted row. A row whose input is unsplit adds zero. A row of a model with no list price is an error
+/// naming the model. A listed row whose rate is missing is an error too, so the page never shows a partial figure.
+fn place(row: &CountedRow, kept: &HashSet<String>) -> Placed {
+  if row.in_unsplit > 0 {
+    return Placed::Total(Ok(0.0));
+  }
+  let Some(price) = list_price::lookup(&row.model) else {
+    return Placed::Total(Err(PriceError::NoRow { model: row.model.clone() }));
+  };
+  let claude = price.cache_write_1h.is_some();
+  let tokens = row.tokens();
+  if row.is_whole() {
+    let base = price.base_usd(tokens);
+    if kept.contains(&row.record_id) {
+      return listed(Why::KeptWhole, base);
+    }
+    if price.long_prompt.is_some() && !claude {
+      return listed(Why::TieredWhole, base);
+    }
+    return Placed::Total(base);
+  }
+  if claude && row.cache_write > 0 && row.cache_write_1h.is_none() {
+    let five_minute = TokenCounts { cache_write_1h: 0.0, ..tokens };
+    return listed(Why::UnknownSplit, price.usd(five_minute));
+  }
+  Placed::Total(price.usd(tokens))
+}
+
+fn listed(why: Why, usd: UsdFigure) -> Placed {
+  match usd {
+    Ok(usd) => Placed::Listed(why, usd),
+    Err(error) => Placed::Total(Err(error)),
+  }
+}
+
+/// The records of runs that `--keep-whole` keeps whole, under their `run:` record ids.
+fn kept_whole_records(conn: &Connection) -> anyhow::Result<HashSet<String>> {
+  let mut statement = conn.prepare("SELECT key FROM ledger_meta WHERE key LIKE 'keep_whole:%'")?;
+  let keys = statement.query_map([], |row| row.get::<_, String>(0))?;
+  let mut kept = HashSet::new();
+  for key in keys {
+    let key = key?;
+    let run =
+      key.strip_prefix(KEEP_WHOLE_PREFIX).with_context(|| format!("ledger key {key:?} lacks the keep-whole prefix"))?;
+    kept.insert(format!("run:{run}"));
+  }
+  Ok(kept)
+}
+
+/// Prices every counted row once and adds each row's figure to the windows it falls in.
 pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_date: &Week) -> anyhow::Result<WindowUsd> {
   let windows = [
     Bounds { lo: None, hi: None },
@@ -88,32 +237,38 @@ pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_dat
     Bounds::of_week(previous),
     Bounds { lo: Some(Week::utc_text(to_date.start)), hi: Some(Week::utc_text(to_date.end)) },
   ];
+  let kept = kept_whole_records(conn)?;
   let mut maps = [UsdMap::default(), UsdMap::default(), UsdMap::default(), UsdMap::default()];
   let mut statement = conn.prepare(&sql::priced_rows_sql())?;
   let mut rows = statement.query([])?;
   while let Some(row) = rows.next()? {
-    let source: String = row.get(0)?;
-    let model: String = row.get(1)?;
-    let account: String = row.get(2)?;
-    let ts: String = row.get(3)?;
-    let in_unsplit: i64 = row.get(8)?;
-    let request = if in_unsplit > 0 {
-      Ok(0.0)
-    } else {
-      list_price::usd_of(
-        &model,
-        TokenCounts {
-          input: row.get::<_, i64>(4)? as f64,
-          cache_write: row.get::<_, i64>(5)? as f64,
-          cache_write_1h: row.get::<_, i64>(6)? as f64,
-          cache_read: row.get::<_, i64>(7)? as f64,
-          output: row.get::<_, i64>(9)? as f64,
-        },
-      )
+    let counted = CountedRow {
+      record_id: row.get(0)?,
+      source: row.get(1)?,
+      model: row.get(2)?,
+      account: row.get(3)?,
+      ts: row.get(4)?,
+      in_fresh: row.get(5)?,
+      cache_write: row.get(6)?,
+      cache_write_1h: row.get(7)?,
+      cache_read: row.get(8)?,
+      in_unsplit: row.get(9)?,
+      output: row.get(10)?,
     };
+    let placed = place(&counted, &kept);
     for (bounds, map) in windows.iter().zip(maps.iter_mut()) {
-      if bounds.holds(&ts) {
-        UsdMap::add(map.slot(&source, &model, &account), &request);
+      if !bounds.holds(&counted.ts) {
+        continue;
+      }
+      match &placed {
+        Placed::Total(request) => {
+          UsdMap::add(map.slot(&counted.source, &counted.model, &counted.account), request);
+        }
+        Placed::Listed(why, usd) => {
+          // The group exists in the window at zero, so its row reads a figure while the listed rows stay apart.
+          map.slot(&counted.source, &counted.model, &counted.account);
+          map.unlisted.add(*why, *usd);
+        }
       }
     }
   }
@@ -127,6 +282,40 @@ mod tests {
 
   fn error(model: &str) -> UsdFigure {
     Err(PriceError::NoRow { model: model.to_string() })
+  }
+
+  fn row(record_id: &str, model: &str) -> CountedRow {
+    CountedRow {
+      record_id: record_id.to_string(),
+      source: "Claude Code".to_string(),
+      model: model.to_string(),
+      account: "main".to_string(),
+      ts: "2026-11-30T12:00:00".to_string(),
+      in_fresh: 0,
+      cache_write: 0,
+      cache_write_1h: Some(0),
+      cache_read: 0,
+      in_unsplit: 0,
+      output: 0,
+    }
+  }
+
+  /// Haiku 5.5's list rates per million tokens: base 0.10 input and 0.50 output, long tier (prompt over 100,000 tokens)
+  /// 0.50 input and 2.50 output. Its 5-minute cache write is 0.125 and its 1-hour one 0.20 at the base tier.
+  fn priced(placed: Placed) -> Result<(), String> {
+    match placed {
+      Placed::Total(Ok(_)) => Ok(()),
+      Placed::Total(Err(error)) => Err(error.to_string()),
+      Placed::Listed(why, _) => Err(format!("listed as {why:?}")),
+    }
+  }
+
+  fn total_usd(placed: Placed) -> f64 {
+    match placed {
+      Placed::Total(Ok(usd)) => usd,
+      Placed::Total(Err(error)) => panic!("expected a figure, got {error}"),
+      Placed::Listed(why, _) => panic!("expected a total, got {why:?}"),
+    }
   }
 
   #[test]
@@ -155,5 +344,65 @@ mod tests {
     assert!(week.holds("2026-11-22T08:00:00"));
     assert!(!week.holds("2026-11-29T08:00:00"));
     assert!(Bounds { lo: None, hi: None }.holds(""));
+  }
+
+  #[test]
+  fn a_per_call_request_at_the_threshold_pays_the_base_tier_and_one_token_more_pays_the_long_tier() {
+    let mut at = row("claude:m1", "claude-haiku-5-5");
+    at.in_fresh = 100_000;
+    assert!((total_usd(place(&at, &HashSet::new())) - 100_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12);
+    let mut over = row("claude:m2", "claude-haiku-5-5");
+    over.in_fresh = 100_001;
+    assert!((total_usd(place(&over, &HashSet::new())) - 100_001.0 * 0.50 / 1_000_000.0).abs() < 1e-12);
+  }
+
+  #[test]
+  fn a_one_hour_write_prices_at_the_one_hour_rate_and_a_five_minute_write_at_its_own() {
+    // 100,000 tokens of cache write: the prompt is at the threshold, so the base tier applies.
+    let mut hour = row("claude:h", "claude-haiku-5-5");
+    hour.cache_write = 100_000;
+    hour.cache_write_1h = Some(100_000);
+    assert!((total_usd(place(&hour, &HashSet::new())) - 100_000.0 * 0.20 / 1_000_000.0).abs() < 1e-12);
+    let mut five = row("claude:f", "claude-haiku-5-5");
+    five.cache_write = 100_000;
+    five.cache_write_1h = Some(0);
+    assert!((total_usd(place(&five, &HashSet::new())) - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12);
+  }
+
+  #[test]
+  fn a_per_call_claude_row_whose_split_is_unknown_is_listed_at_the_five_minute_rate() {
+    let mut unknown = row("claude:u", "claude-haiku-5-5");
+    unknown.cache_write = 100_000;
+    unknown.cache_write_1h = None;
+    match place(&unknown, &HashSet::new()) {
+      Placed::Listed(Why::UnknownSplit, usd) => assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12),
+      other => panic!("expected an unknown-split listing, got {:?}", priced(other)),
+    }
+  }
+
+  #[test]
+  fn a_whole_claude_run_prices_at_base_and_a_kept_run_is_listed() {
+    let mut run = row("run:r1", "claude-haiku-5-5");
+    run.in_fresh = 200_000;
+    assert!((total_usd(place(&run, &HashSet::new())) - 200_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12);
+    let kept: HashSet<String> = ["run:r1".to_string()].into_iter().collect();
+    assert!(matches!(place(&run, &kept), Placed::Listed(Why::KeptWhole, _)));
+  }
+
+  #[test]
+  fn a_whole_openai_row_of_a_tiered_model_is_listed_apart_from_the_total() {
+    let mut turns = row("thread:s/t/1", "gpt-6-luna");
+    turns.in_fresh = 300_000;
+    turns.cache_write_1h = None;
+    assert!(matches!(place(&turns, &HashSet::new()), Placed::Listed(Why::TieredWhole, _)));
+  }
+
+  #[test]
+  fn a_model_with_no_list_price_fails_its_row_with_the_models_name() {
+    let unpriced = row("master:s/1", "no-such-model");
+    match place(&unpriced, &HashSet::new()) {
+      Placed::Total(Err(PriceError::NoRow { model })) => assert_eq!(model, "no-such-model"),
+      _ => panic!("expected the model's name as the row's error"),
+    }
   }
 }

@@ -3,8 +3,9 @@
 //! CLI and its lint live in this crate's `cli` module.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Display, Formatter};
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -55,8 +56,8 @@ pub(crate) const AUDIENCE_ELEMENTS: &[&str] = &["master", "worker"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryFormatError(pub String);
 
-impl std::fmt::Display for MemoryFormatError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for MemoryFormatError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(&self.0)
   }
 }
@@ -174,7 +175,7 @@ fn seed_if_missing(path: &Path, content: &str) -> anyhow::Result<()> {
 fn make_dir(path: &Path) -> anyhow::Result<()> {
   match fs::create_dir(path) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+    Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
     Err(error) => Err(error).with_context(|| format!("create {}", path.display())),
   }
 }

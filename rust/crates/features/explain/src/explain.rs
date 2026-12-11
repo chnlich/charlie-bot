@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -17,6 +18,7 @@ use charliebot_agents::slot_environment;
 use charliebot_agents::slot_selector::Choice;
 use charliebot_agents::{agent_one_shot_text, build_backend};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::tempdir::TempDir;
 use charliebot_core::{fsutil, tempdir, timefmt};
 use charliebot_services::FeatureContext;
 use charliebot_services::backend::LaunchArgs;
@@ -26,6 +28,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Mutex;
 use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::error::Elapsed;
 
 use crate::prompt;
 
@@ -173,7 +176,7 @@ fn extract_round_text(store: &Store, session_id: &str, upto: i64) -> anyhow::Res
 /// The read-only copy of `chat_events.jsonl` that a run reads. The copy lives in its own temporary directory, and
 /// dropping the copy removes that directory.
 struct HistoryCopy {
-  _dir: tempdir::TempDir,
+  _dir: TempDir,
   path: PathBuf,
 }
 
@@ -184,7 +187,7 @@ impl HistoryCopy {
     let dir = tempdir::mkdtemp("charliebot-explain-")?;
     let path = dir.path().join(source.file_name().context("the chat events path names no file")?);
     fs::copy(&source, &path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    fs::set_permissions(&path, Permissions::from_mode(0o444))?;
     Ok(Self { _dir: dir, path })
   }
 }
@@ -276,7 +279,7 @@ impl Generation {
 /// The error text an entry carries: the innermost message, the timeout's class name, or the error's own name when
 /// the message is empty.
 fn exception_text(error: &anyhow::Error) -> String {
-  if error.chain().any(|cause| cause.is::<tokio::time::error::Elapsed>()) {
+  if error.chain().any(|cause| cause.is::<Elapsed>()) {
     return TIMEOUT_ERROR.to_string();
   }
   let root = error.root_cause();

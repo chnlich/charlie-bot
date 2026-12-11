@@ -261,7 +261,7 @@ async fn register_iteration_run(
           &guard,
           spec.child_id,
           charliebot_agents::model_pool::OWNER,
-          serde_json::Map::from_iter([(
+          Map::from_iter([(
             charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(),
             Value::String(pin.backend.to_string()),
           )]),

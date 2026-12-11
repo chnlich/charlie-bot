@@ -12,7 +12,9 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_services::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
 use futures_util::future::BoxFuture;
 use http::header;
+use reqwest::Client;
 use serde_json::Value;
+use tokio::process::Command;
 
 use crate::target::{self, Target};
 
@@ -21,7 +23,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The GitHub platform: a fresh HTTP client per send request, and the host's token command.
 pub struct GithubDraftPlatform {
-  http: reqwest::Client,
+  http: Client,
   api_base: String,
   token_command: Option<String>,
 }
@@ -36,7 +38,7 @@ impl GithubDraftPlatform {
   }
 
   /// The platform built over an injected client and base URL.
-  pub fn with_client(http: reqwest::Client, api_base: String, token_command: Option<String>) -> Self {
+  pub fn with_client(http: Client, api_base: String, token_command: Option<String>) -> Self {
     Self { http, api_base, token_command }
   }
 
@@ -94,7 +96,7 @@ impl GithubDraftPlatform {
     let Some(parts) = shlex::split(command).filter(|parts| !parts.is_empty()) else {
       return Err(DraftSendFailure::rejected("github.user_token_command is not a valid command line"));
     };
-    let output = tokio::process::Command::new(&parts[0])
+    let output = Command::new(&parts[0])
       .args(&parts[1..])
       .output()
       .await

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -274,7 +274,7 @@ impl UsageLedger {
     rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().map_err(Into::into)
   }
 
-  pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<std::collections::HashSet<String>> {
+  pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<HashSet<String>> {
     let mut statement = self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;
     let rows = statement.query_map([host], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)

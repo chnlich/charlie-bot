@@ -7,13 +7,15 @@ target.
 
 ## Run
 
-The bench runs on the build host through the remote runner, because it builds the server and starts a trial:
+The bench runs on the first listed build host through the remote runner, because it builds the server and starts a trial.
+Its bench lock lives on that host, so each run sets `ENABLE_BUILD_HOST_FAILOVER=0`, which keeps it there; the module check
+refuses a run without it:
 
 ```sh
-dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir "$OUT" --build-dir "$BUILD"
-dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --before-rev "$REV" \
+ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir "$OUT" --build-dir "$BUILD"
+ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --before-rev "$REV" \
   --out-dir "$OUT" --build-dir "$BUILD"
-dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --change-patch "$PATCH" \
+ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --change-patch "$PATCH" \
   --scenarios auto --out-dir "$OUT" --build-dir "$BUILD"
 ```
 
@@ -821,7 +823,7 @@ The relay tests are integration tests because they start the relay as a child pr
 them when a change touches this directory. To reproduce them through the remote runner:
 
 ```sh
-dev/remote-run/run.sh env POOR_NETWORK_CHROME=/path/to/chrome node --test \
+ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh env POOR_NETWORK_CHROME=/path/to/chrome node --test \
   dev/poor-network/*.test.mjs
 ```
 

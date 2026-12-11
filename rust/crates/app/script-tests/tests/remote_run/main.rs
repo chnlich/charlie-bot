@@ -2373,6 +2373,45 @@ fn head_commit(project: &Path) -> String {
   String::from_utf8(output.stdout).expect("the commit id is UTF-8").trim().to_string()
 }
 
+/// The environment of a bench run: the bench holds the first listed host's bench lock, so the run is pinned to it.
+fn bench_run_env(sandbox: &Sandbox) -> Env {
+  let mut env = run_env(sandbox, CONFIG);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  env
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_poor_network_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
+    .expect("read the poor-network lock file of this checkout");
+  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
+  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_remote_wake_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = committed_project(&sandbox, &[("dev/remote-wake/run.sh", "exit 0\n")]);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["bash", "dev/remote-wake/run.sh", "--before", "a"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
+  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_before_any_remote_call() {
@@ -2381,7 +2420,7 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_before_any_remo
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
-  let env = run_env(&sandbox, CONFIG);
+  let env = bench_run_env(&sandbox);
   let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(&head_commit(&project)), "the refusal names the tree's commit: {}", run.describe());
@@ -2403,7 +2442,7 @@ fn a_poor_network_run_from_a_tree_with_the_run_lock_is_synced_and_run() {
   let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
     .expect("read the poor-network lock file of this checkout");
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
-  let env = run_env(&sandbox, CONFIG);
+  let env = bench_run_env(&sandbox);
   let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = ssh_log(&sandbox);
@@ -2421,7 +2460,7 @@ fn a_poor_network_run_whose_lock_file_cannot_be_read_stops_with_its_error() {
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = committed_project(&sandbox, &[("file.txt", "content\n")]);
-  let env = run_env(&sandbox, CONFIG);
+  let env = bench_run_env(&sandbox);
   let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("dev/poor-network/lock.sh"), "the error names the unreadable file: {}", run.describe());
@@ -2440,7 +2479,7 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_from_inside_its
   let script_path = project.join("dev/poor-network/run.sh");
   let absolute = script_path.to_str().expect("the project path is UTF-8");
   let head = head_commit(&project);
-  let env = run_env(&sandbox, CONFIG);
+  let env = bench_run_env(&sandbox);
   let spellings: [(&PathBuf, &str); 3] = [(&inside, "./run.sh"), (&inside, "run.sh"), (&project, absolute)];
   for (directory, script) in spellings {
     let run = run_runner(&env, directory, &[script, "--side", "after"]);

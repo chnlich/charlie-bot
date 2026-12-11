@@ -61,7 +61,7 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | Value | Where it comes from | Meaning |
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
-| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer. `0` or `false` keeps every run on the first listed host. Any other value stops every run with exit 2. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
@@ -114,9 +114,9 @@ command. A check that exits non-zero stops the run with exit 2,
 after it prints its message. The checks come from the runner's own checkout, not from the synced tree, so an older tree
 meets the current check.
 
-One check runs now, for poor-network. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
+Two checks run now, one for poor-network and one for remote-wake. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
-which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run.
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to the first listed host (see "Benches").
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
@@ -192,6 +192,13 @@ Stopping sends SIGTERM, then SIGKILL two seconds later; any process still alive 
 is named in the error output. Its pre-sync check and sweep both keep a tree whose activity lock or any process cwd,
 executable, open fd or command line uses it. Neither stops a process. Its TMPDIR directories under `/dev/shm`
 carry the owning process id and start time, and a later run reclaims the ones no process holds.
+
+## Benches
+
+The perf benches hold the bench lock of the first listed host, so their runs must not move to another host.
+`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` run with `ENABLE_BUILD_HOST_FAILOVER=0`, and their module checks
+refuse a run without it. The improve rounds run their checks on the improve host itself, without the runner, so this
+list does not reach them (`dev/improve/landing.md`, Step 4).
 
 ## The hourly sweep
 

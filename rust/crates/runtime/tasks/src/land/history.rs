@@ -1,5 +1,5 @@
-//! Branch-history reads of a landing: whether the branch holds a merge, whether it already holds the base's tip, and
-//! the commits whose `View:` lines the landing checks.
+//! Branch-history reads of a landing: whether the branch holds a merge, whether it already holds the base's tip,
+//! whether it holds commits the base lacks, and the commits whose `View:` lines the landing checks.
 
 use std::path::Path;
 
@@ -32,6 +32,16 @@ pub(super) async fn has_merge(worktree: &Path, base_ref: &str) -> anyhow::Result
     anyhow::bail!("git rev-list {range} failed in {}: {err}", worktree.display());
   }
   Ok(!out.trim().is_empty())
+}
+
+/// Whether `HEAD` holds a commit whose patch `base_ref` lacks. `git cherry` marks a commit whose patch the base already
+/// holds with `-`, so a commit that landed under another sha reads as landed.
+pub(super) async fn has_unlanded_commits(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
+  let (ok, out, err) = git::git_stdout(worktree, &["cherry", base_ref, "HEAD"], GIT_READ_TIMEOUT, "git cherry").await;
+  if !ok {
+    anyhow::bail!("git cherry {base_ref} HEAD failed in {}: {err}", worktree.display());
+  }
+  Ok(out.lines().any(|line| line.starts_with('+')))
 }
 
 /// Whether HEAD holds `base_ref`'s tip, so the base has not moved past the branch. Exit 1 without stderr means "not an

@@ -1191,6 +1191,19 @@ struct QueueRemote {
   pr_text: Option<(String, String)>,
   /// The message that every check-run read fails with once set: GitHub refuses the reads after the write.
   observe_error: Mutex<Option<String>>,
+  /// Whether an unscripted commit's checks are still running, so its observation waits until a stop ends it.
+  ci_pending: bool,
+}
+
+/// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
+fn pending_runs() -> Vec<ObservedRun> {
+  let mut runs = Vec::new();
+  for name in SYNTHETIC_CHECKS {
+    for event in SYNTHETIC_EVENTS {
+      runs.push(synthetic_run(name, event, None));
+    }
+  }
+  runs
 }
 
 impl QueueRemote {
@@ -1204,6 +1217,7 @@ impl QueueRemote {
       work: work.to_path_buf(),
       pr_text: None,
       observe_error: Mutex::new(None),
+      ci_pending: false,
     }
   }
 
@@ -1259,6 +1273,7 @@ impl LandRemote for QueueRemote {
       match scripts.get_mut(sha) {
         Some(reads) if reads.len() > 1 => reads.pop_front().expect("the script holds a read"),
         Some(reads) => reads.front().cloned().expect("the script holds a read"),
+        None if self.ci_pending => pending_runs(),
         None => synthetic_runs(&[]),
       }
     };
@@ -1484,6 +1499,8 @@ const SESSION_STOPPED_BEFORE_WRITE: &str = "00000000-0000-4000-8000-000000000023
 const SESSION_ERROR_EXIT: &str = "00000000-0000-4000-8000-000000000024";
 const SESSION_STALE_AHEAD: &str = "00000000-0000-4000-8000-000000000025";
 const SESSION_FIX_ROUNDS: &str = "00000000-0000-4000-8000-000000000026";
+const SESSION_OBSERVE_MOVED: &str = "00000000-0000-4000-8000-000000000027";
+const SESSION_DRIFTED_REPEAT: &str = "00000000-0000-4000-8000-000000000028";
 /// The environment that hands `queued_landing_child` its paths: the profile home, the queued sha, the remote's work
 /// clone, and the file the child writes its outcome to. A set `CHILD_ORIGIN_GITHUB_ENV` makes the child's origin
 /// GitHub, because the synthetic origin is a file URL.
@@ -1492,6 +1509,8 @@ const CHILD_SHA_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_SHA";
 const CHILD_REMOTE_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_REMOTE";
 const CHILD_RESULT_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_RESULT";
 const CHILD_ORIGIN_GITHUB_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_ORIGIN_GITHUB";
+/// A set `CHILD_CI_PENDING_ENV` makes the child's commits report checks that are still running.
+const CHILD_CI_PENDING_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_CI_PENDING";
 
 #[tokio::test]
 #[ignore = "integration"]
@@ -1844,6 +1863,8 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDED);
   assert_ne!(record.sha, sha, "the commit is published rebased onto the moved main");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored, record, "landing.json holds the verdict that the queued landing returned");
   let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "the landed commit is main's tip");
   let subjects = main_subjects(&work).await;
@@ -1866,6 +1887,14 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   assert_eq!(head(&work), session_head, "the session's worktree keeps its head");
   assert_eq!(git_async(&work, &["status", "--porcelain"]).await.expect("the status reads"), session_status);
   assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  // A repeat call on the head that main holds reads the landed record back, with no body arguments. The head is the
+  // queued commit, whose change main holds under the rebased sha. A head with a commit of its own is not read back.
+  if session_head == sha {
+    let repeat = land_in(&ctx, &registry, &home, &LandOptions::default(), &remote)
+      .await
+      .expect("the repeat call reads the landing back");
+    assert_eq!(repeat, record, "the repeat call returns the landed record");
+  }
   let reads = remote.worktrees.lock().expect("the worktrees lock").clone();
   assert!(!reads.is_empty(), "the CI read ran");
   for read in reads {
@@ -1993,6 +2022,34 @@ async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names
   assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "main holds the commit");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
+  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+}
+
+/// A queued command whose head main moved past writes the rebased commit, so its record names that commit, not the queued
+/// head. When the observation of the written commit fails, the record that the session holds ends in `landing-error`
+/// with the cause. A verdict written under the queued head would be refused, and the record would stay `waiting`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_observation_of_a_rebased_write_ends_in_a_stored_landing_error_that_names_its_cause() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_OBSERVE_MOVED).await;
+  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_MOVED).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  push_main_commit(&outside).await.expect("the other landing moves main");
+  let remote = QueueRemote::new(&outside);
+  remote.fail_observation("GitHub refused the check-run read");
+
+  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+
+  let record = landed_record(end, "the queued landing");
+  assert_ne!(record.sha, sha, "the write is rebased onto the moved main");
+  assert_eq!(record.state, STATE_LANDING_ERROR);
+  let cause = record.error.clone().unwrap_or_default();
+  assert!(cause.contains("GitHub refused the check-run read"), "the record names the cause: {cause}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored, record, "landing.json holds the record that the queued landing returned");
+  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "main holds the rebased commit");
   assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
 }
 
@@ -2151,7 +2208,8 @@ async fn queued_landing_child() {
   if std::env::var_os(CHILD_ORIGIN_GITHUB_ENV).is_some() {
     ctx.origin_on_github = true;
   }
-  let remote = QueueRemote::new(&remote_work);
+  let mut remote = QueueRemote::new(&remote_work);
+  remote.ci_pending = std::env::var_os(CHILD_CI_PENDING_ENV).is_some();
   let outcome = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
     Ok(QueueEnd::Record(record)) => format!("record {}", record.state),
     Ok(QueueEnd::Superseded) => "superseded".to_string(),
@@ -2266,6 +2324,62 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   holder.release().await.expect("the holder releases the turn");
 }
 
+/// A queued command that a SIGTERM stops while it observes the CI of a commit it rebased and wrote to main ends its record
+/// as `landing-error` naming the stop. The record names the written commit, which main holds, and not the queued head.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_observation_of_a_rebased_write_ends_in_a_stored_landing_error() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  let outside = task_clone(root.path(), "outside");
+  push_main_commit(&outside).await.expect("the other landing moves main");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+
+  // The child's checks never conclude, so its observation runs until the signal stops it.
+  let result = root.path().join("child-result.txt");
+  let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
+    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
+    .env(CHILD_HOME_ENV, &home)
+    .env(CHILD_SHA_ENV, &sha)
+    .env(CHILD_REMOTE_ENV, &outside)
+    .env(CHILD_RESULT_ENV, &result)
+    .env(CHILD_CI_PENDING_ENV, "1")
+    .spawn()
+    .expect("the child starts");
+  let written = tokio::time::timeout(Duration::from_secs(60), async {
+    loop {
+      let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+      if stored.pushed_at.is_some() {
+        return stored;
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the child writes main within 60 s");
+  assert_ne!(written.sha, sha, "the write is rebased onto the moved main");
+
+  let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+  // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
+  let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+  assert_eq!(sent, 0, "the stop signal is sent to the child");
+  let status =
+    tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait task ends").expect("the child exits");
+  assert!(status.success(), "the child writes its outcome and exits: {status}");
+  let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
+  assert_eq!(outcome, "record landing-error", "the child ends with its record: {outcome}");
+
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
+  assert_eq!(stored.sha, written.sha, "the record names the commit that main holds");
+  assert_eq!(stored.pushed_at, written.pushed_at, "the record keeps the write's time");
+  let cause = stored.error.unwrap_or_default();
+  assert!(cause.contains("stopped by SIGTERM"), "the record names the stop: {cause}");
+  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main.split_whitespace().next(), Some(written.sha.as_str()), "main holds the rebased commit");
+  assert!(scratch_worktrees(&home).is_empty(), "the stop removed the scratch worktree: {:?}", scratch_worktrees(&home));
+}
+
 /// A repeat `land` call after a landing returns the landed record. The queued command rebased the head onto a moved
 /// main, so the session's head still holds the landed patch under its old sha and must not start another landing.
 #[tokio::test]
@@ -2301,6 +2415,76 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   let registered =
     if program_log.exists() { fs::read_to_string(&program_log).expect("the program log reads") } else { String::new() };
   assert!(!registered.contains("session trigger"), "no second command was registered: {registered}");
+}
+
+/// A repeat `land` call reads back a landing whose main moved the change's diff context, so no patch of the head
+/// matches the commit that main holds. The base file holds twenty lines: the task changes line 10, and another landing
+/// moves line 12, which sits in that change's context. The queued command merged the head onto the moved main, so
+/// `git cherry` finds no landed patch, and the merge of the head onto the base that the write replaced is the write's
+/// tree.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_context() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_queue_repo(root.path(), "main");
+  let numbered: String = (1..=20).map(|line| format!("{line}\n")).collect();
+  commit(&repo, "shared.txt", &numbered);
+  git_ok(&repo, &["push", "-q", "origin", "main"]);
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root.path(), "task");
+  // The task's one commit changes line 10, so its head is one commit ahead of main and needs no squash text.
+  fs::write(work.join("shared.txt"), numbered.replace("10\n", "ten\n")).expect("the change is written");
+  git_ok(&work, &["commit", "-q", "--amend", "-a", "--no-edit"]);
+  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
+  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+  let remote_work = task_clone(root.path(), "remote-work");
+  // The profile home is the root, as in the repeat-call test above.
+  let home = root.path();
+  write_task_session(home, SESSION_DRIFTED_REPEAT, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(home, SESSION_DRIFTED_REPEAT).await.expect("the task session loads");
+  let sha = head(&work);
+  write_landing_record(&ctx.session_dir, &queue_record(802, &sha)).expect("the landing record is written");
+  let (owner, program_log) = stub_owner(root.path(), &work, SESSION_DRIFTED_REPEAT);
+  ctx.queue_program = owner.program.clone();
+  // Another landing moves main at line 12, which is in the task's change context.
+  let mover = root.path().join("mover");
+  git_ok(root.path(), &["clone", "-q", &origin_url, mover.to_str().expect("the mover path is UTF-8")]);
+  commit(&mover, "shared.txt", &numbered.replace("12\n", "twelve\n"));
+  git_ok(&mover, &["push", "-q", "origin", "main"]);
+  let remote = QueueRemote::new(&remote_work);
+  let registry = Registry::new();
+  let landed = landed_record(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await, "the queued landing");
+  assert_eq!(landed.state, STATE_LANDED_NO_CI);
+  assert_ne!(landed.sha, sha, "the write is the head merged onto the moved main");
+  git_ok(&work, &["fetch", "-q", "origin", "main"]);
+  let cherry = git_async(&work, &["cherry", landed.sha.as_str(), "HEAD"]).await.expect("git cherry reads");
+  assert!(cherry.starts_with('+'), "the moved context leaves the head's patch unmatched: {cherry}");
+
+  let repeated = land_in(&ctx, &registry, home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call reads the landing back, with no body arguments");
+  assert_eq!(repeated, landed, "the repeat call returns the landed record");
+  assert_eq!(head(&work), sha, "the session's worktree keeps its head");
+  let registered =
+    if program_log.exists() { fs::read_to_string(&program_log).expect("the program log reads") } else { String::new() };
+  assert!(!registered.contains("session trigger"), "no second command was registered: {registered}");
+}
+
+/// The tree check that a repeat call reads a landing back by: the head merged onto the base of a write has the write's
+/// tree, and stops having it once the head holds a commit of its own.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_merged_onto_its_write_base_has_the_write_tree_until_it_holds_a_commit_of_its_own() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  synthetic_queue_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let base = git_async(&work, &["rev-parse", "origin/main"]).await.expect("the base reads");
+  let written = head(&work);
+  assert!(squash::merges_to_tree_of(&work, &base, &written).await.expect("the check runs"));
+
+  commit(&work, "two.txt", "two\n");
+  assert!(!squash::merges_to_tree_of(&work, &base, &written).await.expect("the check runs"));
 }
 
 #[tokio::test]

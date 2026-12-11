@@ -708,17 +708,14 @@ async fn land_in<R: LandRemote>(
   fetch_base(&ctx.worktree, published).await?;
   let landed_head = head_sha(&ctx.worktree).await?;
   let prev = read_landing_record(&ctx.session_dir)?;
-  // A head that main holds keeps the verdict of its write. A repeat call reads that record back and writes nothing: a
-  // second write would name the head as its own parent, and that parent would inherit every failure of the head.
-  if let Some(record) = prev.as_ref().filter(|record| record.sha == landed_head && record.pushed_at.is_some()) {
-    return post_merge::written_verdict(remote, ctx, record).await;
-  }
-  // A queued landing rebases its head onto a moved main, so a landed head can hold the landed patch under its old sha:
-  // the head's commits that main lacks decide whether anything is left to land.
-  if let Some(record) = prev.as_ref().filter(|record| is_landed(&record.state))
-    && (record.sha == landed_head || !has_unlanded_commits(&ctx.worktree, &base_ref).await?)
+  // A head whose commits main already holds reads back the verdict of its write, and writes nothing: a second write
+  // would name the head as its own parent, and that parent would inherit every failure of the head. A queued landing
+  // squashes or rebases its head before it writes, so the record can name a commit that the local head does not:
+  // `main_holds_head` decides whether main holds the local head's change.
+  if let Some(record) = prev.as_ref().filter(|record| record.pushed_at.is_some())
+    && (record.sha == landed_head || main_holds_head(&ctx.worktree, &base_ref, record).await?)
   {
-    return Ok(record.clone());
+    return post_merge::written_verdict(remote, ctx, record, &landed_head).await;
   }
   if let Some(record) = prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING) {
     let wakes = ctx.queue_owner().pending().await?;
@@ -842,14 +839,16 @@ pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, 
   Ok((rounds, prior_write))
 }
 
-/// Whether `HEAD` holds a commit whose patch `base_ref` lacks. `git cherry` marks a commit whose patch the base already
-/// holds with `-`, so a commit that landed under another sha reads as landed.
-async fn has_unlanded_commits(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
-  let (ok, out, err) = git::git_stdout(worktree, &["cherry", base_ref, "HEAD"], GIT_READ_TIMEOUT, "git cherry").await;
-  if !ok {
-    anyhow::bail!("git cherry {base_ref} HEAD failed in {}: {err}", worktree.display());
+/// Whether `base_ref` holds the change of the head that `record` wrote. Either the head has no commit whose patch the
+/// base lacks, or the head merged onto the base that the write replaced is the write's tree. The patch alone can
+/// differ: its context holds the lines around the change, so a main that moved near the change gives the write another
+/// patch.
+async fn main_holds_head(worktree: &Path, base_ref: &str, record: &LandingRecord) -> anyhow::Result<bool> {
+  if !history::has_unlanded_commits(worktree, base_ref).await? {
+    return Ok(true);
   }
-  Ok(out.lines().any(|line| line.starts_with('+')))
+  let base = record.base_before.as_deref().context("a record written to main names no base before the write")?;
+  squash::merges_to_tree_of(worktree, base, &record.sha).await
 }
 
 /// The GitHub remote of production.
@@ -902,7 +901,7 @@ struct Lane<'a> {
   prev: &'a LandingRecord,
   gated: bool,
   cadence: Cadence,
-  /// The head sha the command was queued for, which the session's landing record must keep naming.
+  /// The head sha the command was queued for. The session's landing record names it until the command writes main.
   queued: &'a str,
 }
 
@@ -928,28 +927,37 @@ async fn queued_landing<R: LandRemote>(
   // The listeners exist before the worktree does, so a stop that arrives while it is made is still seen.
   let mut terminate = signal(SignalKind::terminate()).context("could not listen for SIGTERM")?;
   let mut interrupt = signal(SignalKind::interrupt()).context("could not listen for SIGINT")?;
+  // The claim and the sha that the record names live outside the body that a stop cancels, so both are there to end
+  // the command on every exit.
+  let mut held = Held { claim: None, sha: start_sha.to_string() };
   let scratch = match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
     Ok(scratch) => scratch,
-    Err(error) => return post_merge::end_queued(ctx, start_sha, Err(error)),
+    Err(error) => return post_merge::end_queued(ctx, &held.sha, Err(error)),
   };
   let scratch_ctx = TaskLanding { worktree: scratch.path().to_path_buf(), ..ctx.clone() };
-  // The claim lives outside the body that a stop cancels, so the claim is still there to release after the stop.
-  let mut claim = None;
   let end = tokio::select! {
-    end = queued_landing_in(&scratch_ctx, registry, home, start_sha, remote, cadence, &mut claim) => end,
+    end = queued_landing_in(&scratch_ctx, registry, home, start_sha, remote, cadence, &mut held) => end,
     _ = terminate.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGTERM")),
     _ = interrupt.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGINT")),
   };
-  let end = match claim.as_mut() {
+  let end = match held.claim.as_mut() {
     Some(claim) => claim.release_on_end(end).await,
     None => end,
   };
   drop(scratch);
-  post_merge::end_queued(ctx, start_sha, end)
+  post_merge::end_queued(ctx, &held.sha, end)
+}
+
+/// What a queued command holds until `queued_landing` ends it: the queue claim it entered, and the sha that its landing
+/// record names. That sha is the queued head until the command writes main; from then on it is the commit it wrote, so a
+/// stop or error after the write ends that record (`post_merge::end_queued`).
+struct Held {
+  claim: Option<land_queue::Claim>,
+  sha: String,
 }
 
 /// The body of a queued landing, which runs in `ctx.worktree`: the scratch worktree that `queued_landing` made.
-/// The claim it enters is left in `claim_slot`, which `queued_landing` releases on every end.
+/// The claim it enters and the sha its record names are left in `held`, which `queued_landing` ends on every end.
 async fn queued_landing_in<R: LandRemote>(
   ctx: &TaskLanding,
   registry: &Registry,
@@ -957,7 +965,7 @@ async fn queued_landing_in<R: LandRemote>(
   start_sha: &str,
   remote: &R,
   cadence: Cadence,
-  claim_slot: &mut Option<land_queue::Claim>,
+  held: &mut Held,
 ) -> anyhow::Result<QueueEnd> {
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
   let prev = read_landing_record(&ctx.session_dir)?.ok_or_else(|| {
@@ -982,7 +990,7 @@ async fn queued_landing_in<R: LandRemote>(
 
   let order_ms = u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
   let name = land_queue::EntryName::new(order_ms, pr, &owner.token()?);
-  let claim = claim_slot.insert(land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?);
+  let claim = held.claim.insert(land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?);
   let mut waiting = stopped_record(&lane, &round, STATE_WAITING);
   waiting.queue_ref = Some(claim.holder.clone());
   if !write_queued_record(&ctx.session_dir, start_sha, &waiting)? {
@@ -1005,7 +1013,7 @@ async fn queued_landing_in<R: LandRemote>(
     }
   }
 
-  hold_and_publish(&lane, remote, claim, &mut round).await
+  hold_and_publish(&lane, remote, claim, &mut round, &mut held.sha).await
 }
 
 /// The record of a landing that stops at `state` on the round's head before it writes main.
@@ -1038,6 +1046,7 @@ async fn hold_and_publish<R: LandRemote>(
   remote: &R,
   claim: &mut land_queue::Claim,
   round: &mut Round,
+  record_sha: &mut String,
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
@@ -1110,7 +1119,7 @@ async fn hold_and_publish<R: LandRemote>(
     match site.push(&publish, &[(review_gate::SCREENSHOTS_LANDING_ENV, landing_env.as_str())]).await? {
       land_queue::Pushed::Done => {
         claim.landed();
-        return settle_written(lane, remote, round, &tested_base).await;
+        return settle_written(lane, remote, round, &tested_base, record_sha).await;
       }
       land_queue::Pushed::Refused(err) => {
         if push_rejection_kind(&err) == PushRejection::RepositoryRules {
@@ -1141,11 +1150,14 @@ async fn hold_and_publish<R: LandRemote>(
 /// (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new failures, a not-started or timeout
 /// state, or `landing-error` with its cause when the observation itself fails. A newer call that replaced the record
 /// keeps the session's record, and this call still returns the verdict of the commit that main holds.
+/// `record_sha` names the sha the record holds: the queued head until this write, then the written commit. Every write
+/// after the `waiting` record names the written commit, because the rebase or squash may have changed the queued head.
 async fn settle_written<R: LandRemote>(
   lane: &Lane<'_>,
   remote: &R,
   round: &Round,
   tested_base: &str,
+  record_sha: &mut String,
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
@@ -1155,13 +1167,14 @@ async fn settle_written<R: LandRemote>(
     ..stopped_record(lane, round, STATE_WAITING)
   };
   let record = if lane.gated {
-    write_queued_record(&ctx.session_dir, lane.queued, &written)?;
+    write_queued_record(&ctx.session_dir, record_sha.as_str(), &written)?;
+    *record_sha = written.sha.clone();
     post_merge::observe_or_error(remote, ctx, written, lane.cadence).await
   } else {
     LandingRecord { state: STATE_LANDED_NO_CI.to_string(), ..written }
   };
   // main holds the commit whether or not a newer call replaced the record, which that call keeps.
-  if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
+  if !write_queued_record(&ctx.session_dir, record_sha.as_str(), &record)? {
     tracing::info!(
       target: "charliebot_tasks",
       sha = %record.sha,

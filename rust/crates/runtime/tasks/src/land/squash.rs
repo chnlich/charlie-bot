@@ -117,6 +117,33 @@ pub(crate) async fn pinned_base(worktree: &Path, published: &str) -> anyhow::Res
 /// The tree `git merge --squash` gives for the head merged onto `base`, computed without touching the worktree. A
 /// conflict refuses the landing and names each conflicting file.
 async fn merged_tree(worktree: &Path, base: &str) -> anyhow::Result<String> {
+  let (tree, files) = merge_head(worktree, base).await?;
+  if files.is_empty() {
+    return Ok(tree);
+  }
+  anyhow::bail!(
+    "merging the branch into {base} conflicts in {}; merge the base into the task branch, resolve the conflicts \
+     there, and run charliebot land again",
+    files.join(", ")
+  )
+}
+
+/// Whether the head merged onto `base` has the tree of `written`, a commit that a squash wrote onto `base`. A head that
+/// conflicts with `base` has no such tree.
+pub(crate) async fn merges_to_tree_of(worktree: &Path, base: &str, written: &str) -> anyhow::Result<bool> {
+  let (tree, files) = merge_head(worktree, base).await?;
+  if !files.is_empty() {
+    return Ok(false);
+  }
+  let Some(written_tree) = git::git_rev_parse_optional(worktree, &format!("{written}^{{tree}}")).await else {
+    anyhow::bail!("{written} holds no tree in {}", worktree.display());
+  };
+  Ok(tree == written_tree)
+}
+
+/// The tree that `git merge-tree` gives for the head merged onto `base`, and the files that conflict in that merge
+/// (none when it is clean), computed without touching the worktree.
+async fn merge_head(worktree: &Path, base: &str) -> anyhow::Result<(String, Vec<String>)> {
   let (ok, out, err) = git::git_stdout(
     worktree,
     &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, "HEAD"],
@@ -130,18 +157,14 @@ async fn merged_tree(worktree: &Path, base: &str) -> anyhow::Result<String> {
     anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
   }
   if ok {
-    return Ok(tree);
+    return Ok((tree, Vec::new()));
   }
   // A conflicting merge exits 1 and lists each conflicting file after the tree, one per line.
-  let files: Vec<&str> = lines.map(str::trim_end).filter(|file| !file.is_empty()).collect();
+  let files: Vec<String> = lines.map(|file| file.trim_end().to_string()).filter(|file| !file.is_empty()).collect();
   if files.is_empty() {
     anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
   }
-  anyhow::bail!(
-    "merging the branch into {base} conflicts in {}; merge the base into the task branch, resolve the conflicts \
-     there, and run charliebot land again",
-    files.join(", ")
-  )
+  Ok((tree, files))
 }
 
 /// Writes the squash commit of `squash` on `base` under `text` and moves the head to it. The worktree and its index move

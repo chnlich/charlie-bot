@@ -204,25 +204,26 @@ pub(crate) async fn observe_or_error<R: LandRemote>(
   }
 }
 
-/// The end of a queued command, once its claim is released. An error ends the command's `waiting` record of the queued
-/// sha as `landing-error` with its cause, so no record stays `waiting` once the command ends. A landing that failed
-/// before its write keeps its error as the command's end. One that failed after its write, while main holds the commit,
-/// ends as its record. A record that a newer call replaced, and an end that is not an error, keep their end.
-pub(crate) fn end_queued(ctx: &TaskLanding, queued: &str, end: anyhow::Result<QueueEnd>) -> anyhow::Result<QueueEnd> {
+/// The end of a queued command, once its claim is released. `named` is the sha that the command's record names: the
+/// queued head before the command writes main, the written commit after it. An error ends that `waiting` record as
+/// `landing-error` with its cause, so no record stays `waiting` once the command ends. A landing that failed before its
+/// write keeps its error as the command's end. One that failed after its write, while main holds the commit, ends as
+/// its record. A record that a newer call replaced, and an end that is not an error, keep their end.
+pub(crate) fn end_queued(ctx: &TaskLanding, named: &str, end: anyhow::Result<QueueEnd>) -> anyhow::Result<QueueEnd> {
   let Err(error) = &end else {
     return end;
   };
   let Some(record) = read_landing_record(&ctx.session_dir)? else {
     return end;
   };
-  if record.state != STATE_WAITING || record.sha != queued {
+  if record.state != STATE_WAITING || record.sha != named {
     return end;
   }
   let cause = format!("{error:#}");
-  tracing::error!(target: "charliebot_tasks", sha = %queued, cause = %cause, "land_queued_command_ended_in_error");
+  tracing::error!(target: "charliebot_tasks", sha = %named, cause = %cause, "land_queued_command_ended_in_error");
   let written = record.pushed_at.is_some();
   let record = errored(record, error);
-  if !write_queued_record(&ctx.session_dir, queued, &record)? {
+  if !write_queued_record(&ctx.session_dir, named, &record)? {
     return Ok(QueueEnd::Superseded);
   }
   if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
@@ -256,11 +257,14 @@ pub(crate) async fn new_failures_of<R: LandRemote>(
 
 /// The verdict a repeat `land` call returns for a head that main already holds: the record of its write. A `ci-failed`
 /// record also reads its new failures back. A `waiting` record stands while the queued command that observes the commit
-/// is pending; once that command has ended without a verdict, the call fails rather than write the head again.
+/// is pending; once that command has ended without a verdict, the call fails rather than write the head again. A queued
+/// command is registered under the head it was armed for, `armed` (the local head), which a squash replaced by the
+/// record's sha, so either sha names the command.
 pub(crate) async fn written_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: &LandingRecord,
+  armed: &str,
 ) -> anyhow::Result<LandingRecord> {
   match record.state.as_str() {
     STATE_CI_FAILED => {
@@ -269,7 +273,9 @@ pub(crate) async fn written_verdict<R: LandRemote>(
     }
     STATE_WAITING => {
       let wakes = ctx.queue_owner().pending().await?;
-      if !land_queue::queued_command_pending(&wakes, &record.sha) {
+      let live =
+        land_queue::queued_command_pending(&wakes, armed) || land_queue::queued_command_pending(&wakes, &record.sha);
+      if !live {
         anyhow::bail!(
           "{} is on the base branch, and the queued command that observes its CI ended without a verdict",
           record.sha

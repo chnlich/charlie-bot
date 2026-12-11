@@ -1,5 +1,6 @@
 //! The `backup:` config section: the restic repository a snapshot goes to and the file holding its password.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
@@ -43,7 +44,7 @@ impl ResticSettings {
   /// A check that the password file is readable: the file is opened and closed, and the error names its path when the
   /// open fails.
   pub fn check_password_file(&self) -> anyhow::Result<()> {
-    let file = std::fs::File::open(&self.password_file)
+    let file = File::open(&self.password_file)
       .with_context(|| format!("backup.password_file {} is not readable", self.password_file.display()))?;
     drop(file);
     Ok(())

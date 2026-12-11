@@ -18,7 +18,7 @@ use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME};
 use charliebot_services::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
 
-use crate::backup::config::ResticSettings;
+use crate::backup::config::{BackupConfig, ResticSettings};
 
 /// The retention policy every run applies after its snapshot: three daily snapshots plus the last snapshot of each
 /// week within 15 days, relative to the newest snapshot.
@@ -124,7 +124,7 @@ impl ResticSettings {
 
 pub(crate) fn run_snapshot(features: &FeatureContext) -> anyhow::Result<String> {
   let cfg = features.config.get()?;
-  let settings = cfg.section::<config::BackupConfig>(config::NAME).settings(&cfg.charliebot_home)?;
+  let settings = cfg.section::<BackupConfig>(config::NAME).settings(&cfg.charliebot_home)?;
   settings.backup(&cfg.charliebot_home)?;
   Ok(format!("restic backup of {} to {} completed", cfg.charliebot_home.display(), settings.repository))
 }

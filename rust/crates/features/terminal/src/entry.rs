@@ -6,14 +6,14 @@ use charliebot_services::{FeatureContext, WebSocketRequest};
 use charliebot_services::{HookError, RuntimeHooks};
 use futures_util::future::BoxFuture;
 
-use crate::{pty, terminal};
+use crate::{pty::Grid, terminal};
 
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.websocket("/ws/terminal", terminal_websocket)
 }
 
 fn terminal_websocket(_features: Arc<FeatureContext>, request: WebSocketRequest) -> BoxFuture<'static, Response> {
-  let grid = match pty::Grid::from_query(&request.query) {
+  let grid = match Grid::from_query(&request.query) {
     Ok(grid) => grid,
     Err(error) => {
       // The query carries the access token, so the log names only the refusal.

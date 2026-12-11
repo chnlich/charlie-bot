@@ -9,7 +9,7 @@ use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
 use anyhow::{Context, Result, bail};
-use charliebot_compat::ws_client::{self, Message, Receiver, Sender};
+use charliebot_compat::ws_client::{self, Message, Receiver, Sender, Settings};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_session_api::Handles;
 use serde_json::{Value, json};
@@ -148,14 +148,10 @@ pub async fn backfill_lost_summons(handles: &Arc<Handles>) -> Result<usize, Thre
 pub async fn run_listener(handles: Arc<Handles>) -> Result<()> {
   let _features = Arc::clone(&handles.features);
   let client = Arc::new(SlackClient::from_features(&handles.features)?);
-  run_listener_loop(handles, client, ws_client::Settings::from_env()).await
+  run_listener_loop(handles, client, Settings::from_env()).await
 }
 
-async fn run_listener_loop(
-  handles: Arc<Handles>,
-  client: Arc<SlackClient>,
-  ws_settings: ws_client::Settings,
-) -> Result<()> {
+async fn run_listener_loop(handles: Arc<Handles>, client: Arc<SlackClient>, ws_settings: Settings) -> Result<()> {
   let _features = Arc::clone(&handles.features);
   run_listener_loop_with_initial_backoff(handles, client, ws_settings, INITIAL_BACKOFF).await
 }
@@ -163,7 +159,7 @@ async fn run_listener_loop(
 async fn run_listener_loop_with_initial_backoff(
   handles: Arc<Handles>,
   client: Arc<SlackClient>,
-  ws_settings: ws_client::Settings,
+  ws_settings: Settings,
   initial_backoff: Duration,
 ) -> Result<()> {
   let _features = Arc::clone(&handles.features);

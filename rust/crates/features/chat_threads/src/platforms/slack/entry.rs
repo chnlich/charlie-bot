@@ -11,11 +11,15 @@ use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_session_api::Handles;
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 
 use crate::channel_service::ChannelService;
 use crate::listener::hook::ChannelListenerHook;
+use crate::platforms::slack::colleague::SlackWakeGate;
+use crate::platforms::slack::config::{self, SlackConfig};
 use crate::platforms::slack::driver::SlackDriver;
-use crate::platforms::slack::{api, colleague, config, draft, metadata, slack_client};
+use crate::platforms::slack::slack_client::SlackClient;
+use crate::platforms::slack::{api, draft, metadata};
 use crate::turn_contribution::ChannelTurn;
 
 /// The thread fields of a Slack session's metadata slot.
@@ -40,16 +44,13 @@ pub(crate) fn register_with_owner_dm(
   registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
   registry.draft_platform("slack", draft::platform_factory())?;
   registry.config_section(config::section())?;
-  registry.set_wake_gate(Arc::new(colleague::SlackWakeGate))?;
+  registry.set_wake_gate(Arc::new(SlackWakeGate))?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: "slack",
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
-      fields: [THREAD_SLOT.origin_field]
-        .into_iter()
-        .map(|name| SlotField { name, default: serde_json::Value::Null })
-        .collect(),
+      fields: [THREAD_SLOT.origin_field].into_iter().map(|name| SlotField { name, default: Value::Null }).collect(),
     },
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
@@ -66,7 +67,7 @@ fn post_user_dm<'a>(
   text: &'a str,
 ) -> BoxFuture<'a, anyhow::Result<String>> {
   Box::pin(async move {
-    let client = slack_client::SlackClient::from_features(features)?;
+    let client = SlackClient::from_features(features)?;
     client.post_dm(user, text).await
   })
 }
@@ -77,12 +78,12 @@ fn post_owner_dm<'a>(features: &'a FeatureContext, text: &'a str) -> BoxFuture<'
   Box::pin(async move {
     let cfg = features.config.get()?;
     let owner = cfg
-      .section::<config::SlackConfig>(config::NAME)
+      .section::<SlackConfig>(config::NAME)
       .allowed_user_ids
       .first()
       .cloned()
       .context("the slack section names no allowed user to DM")?;
-    let client = slack_client::SlackClient::from_features(features)?;
+    let client = SlackClient::from_features(features)?;
     client.post_dm(&owner, text).await
   })
 }

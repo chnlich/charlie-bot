@@ -4,6 +4,7 @@
 //! Every call authenticates with `slack.user_token`. A DM or group DM opens the conversation first. A thread reply
 //! carries `thread_ts`. The sender never retries and never falls back to the bot token.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
@@ -11,6 +12,7 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_services::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
 use futures_util::future::BoxFuture;
 use http::header;
+use reqwest::Client;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::draft_target;
@@ -23,7 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The Slack platform's sender, built for one send from the live credentials.
 pub struct SlackDraftSender {
-  http: reqwest::Client,
+  http: Client,
   api_base: String,
   token: String,
   timeout: Duration,
@@ -39,7 +41,7 @@ impl SlackDraftSender {
   }
 
   /// The sender built over an injected client and base URL.
-  pub fn with_client(http: reqwest::Client, api_base: String, token: String, timeout: Duration) -> Self {
+  pub fn with_client(http: Client, api_base: String, token: String, timeout: Duration) -> Self {
     Self { http, api_base, token, timeout }
   }
 
@@ -146,9 +148,9 @@ impl DraftPlatform for SlackDraftPlatform {
 
 /// The factory the Slack package registers under the platform name `slack`.
 pub fn platform_factory() -> DraftPlatformFactory {
-  std::sync::Arc::new(|context: &DraftContext| {
+  Arc::new(|context: &DraftContext| {
     let sender = SlackDraftSender::from_context(context)?;
-    Ok(std::sync::Arc::new(SlackDraftPlatform { sender }) as std::sync::Arc<dyn DraftPlatform>)
+    Ok(Arc::new(SlackDraftPlatform { sender }) as Arc<dyn DraftPlatform>)
   })
 }
 

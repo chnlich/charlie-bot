@@ -511,6 +511,139 @@ async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newes
 }
 
 #[tokio::test]
+async fn a_follow_up_at_in_a_listened_thread_stores_its_mention_ts_and_a_plain_reply_does_not() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let (plain, mention_ts) = (recent_ts(2), recent_ts(3));
+  let reply = json!({
+    "type": "message", "channel": CHANNEL, "user": "U_OTHER", "ts": plain, "thread_ts": thread_ts, "text": "plain reply",
+  });
+  let mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": mention_ts, "thread_ts": thread_ts,
+    "text": "<@U_BOT> follow-up",
+  });
+
+  assert_eq!(
+    handle_message(&reply, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-thread")
+  );
+  let answered = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  assert_eq!(answered.as_deref(), Some("s-thread"), "the listening session takes the @");
+
+  let stored_mention = arrival::stored_arrival(&home.features, &SLACK, "s-thread", &mention_ts)
+    .expect("the chat log reads")
+    .expect("the @ is stored")
+    .to_value();
+  assert_eq!(stored_mention["slack"]["listener_arrival"].as_str(), Some("mention"));
+  assert_eq!(stored_mention["slack"]["mention_ts"].as_str(), Some(mention_ts.as_str()), "a follow-up @ is a summons");
+  assert_eq!(stored_mention["slack"]["sender_role"].as_str(), Some("operator"), "the roster verdict travels with it");
+  let stored_reply = arrival::stored_arrival(&home.features, &SLACK, "s-thread", &plain)
+    .expect("the chat log reads")
+    .expect("the reply is stored")
+    .to_value();
+  assert!(stored_reply["slack"].get("mention_ts").is_none(), "a plain thread message is no summons");
+}
+
+#[tokio::test]
+async fn an_at_from_a_sender_off_the_roster_in_an_ungated_thread_lands_with_the_other_role() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  // The session took this thread without its own `@`, so its listener is not roster-gated: the sender's `@` lands.
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let mention = json!({
+    "type": "app_mention", "user": "U_OTHER", "channel": CHANNEL, "ts": mention_ts, "thread_ts": thread_ts,
+    "text": "<@U_BOT> hello",
+  });
+
+  let answered = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+
+  assert_eq!(answered.as_deref(), Some("s-thread"));
+  let stored = arrival::stored_arrival(&home.features, &SLACK, "s-thread", &mention_ts)
+    .expect("the chat log reads")
+    .expect("the @ is stored")
+    .to_value();
+  assert_eq!(stored["slack"]["sender_role"].as_str(), Some("other"));
+  assert_eq!(stored["slack"]["mention_ts"].as_str(), Some(mention_ts.as_str()));
+}
+
+/// The bot's own posts in a thread: one that predates the session record, and one the session marked as its own.
+fn bot_thread_reply(ts: &str, thread_ts: &str, text: &str, metadata: Option<Value>) -> Value {
+  let mut event = json!({
+    "type": "message", "channel": CHANNEL, "user": "U_BOT", "ts": ts, "thread_ts": thread_ts, "text": text,
+  });
+  if let Some(metadata) = metadata {
+    event["metadata"] = metadata;
+  }
+  event
+}
+
+#[tokio::test]
+async fn a_bot_post_in_a_roster_gated_thread_is_no_roster_refusal_with_or_without_the_session_record() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  let thread_ts = recent_ts(1);
+  let opening = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": thread_ts, "text": "<@U_BOT> open",
+  });
+  let session = handle_app_mention(&opening, Some(TEAM), &home.features, Arc::clone(&api.client))
+    .await
+    .unwrap()
+    .expect("the operator's @ opens the session that gates the thread");
+  let (old_post, marked_post, stranger_post) = (recent_ts(2), recent_ts(3), recent_ts(4));
+  let old_bot = bot_thread_reply(&old_post, &thread_ts, "reply before the record", None);
+  let marked_bot = bot_thread_reply(
+    &marked_post,
+    &thread_ts,
+    "reply with the record",
+    Some(json!({"event_type": "charliebot_post", "event_payload": {"key": "reply#1", "session_id": session}})),
+  );
+  let stranger = json!({
+    "type": "message", "channel": CHANNEL, "user": "U_OTHER", "ts": stranger_post, "thread_ts": thread_ts,
+    "text": "not on the roster",
+  });
+
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  for event in [&old_bot, &marked_bot, &stranger] {
+    handle_message(event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  }
+
+  let lines = decision_lines(&capture);
+  assert_eq!(lines.len(), 1, "only the stranger is refused for its sender: {lines:?}");
+  assert!(lines[0].contains("sender_not_on_roster") && lines[0].contains(&stranger_post), "{}", lines[0]);
+}
+
+#[tokio::test]
+async fn an_unmarked_bot_post_in_a_listened_thread_is_not_stored_and_a_stranger_post_is() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let (old_post, stranger_post) = (recent_ts(2), recent_ts(3));
+
+  let old_bot = bot_thread_reply(&old_post, &thread_ts, "reply before the record", None);
+  handle_message(&old_bot, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  let stranger = json!({
+    "type": "message", "channel": CHANNEL, "user": "U_OTHER", "ts": stranger_post, "thread_ts": thread_ts,
+    "text": "a person's reply",
+  });
+  handle_message(&stranger, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+
+  assert!(
+    arrival::stored_arrival(&home.features, &SLACK, "s-thread", &old_post).unwrap().is_none(),
+    "the bot's own post is not stored as an input"
+  );
+  assert!(arrival::stored_arrival(&home.features, &SLACK, "s-thread", &stranger_post).unwrap().is_some());
+}
+
+#[tokio::test]
 async fn a_listener_arrival_is_labeled_by_its_sender_and_a_session_post_by_its_session() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;

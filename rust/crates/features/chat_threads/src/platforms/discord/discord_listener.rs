@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::listener::own_post;
+use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError};
@@ -146,6 +147,16 @@ impl DiscordThreadAdapter {
   pub async fn client(&self) -> anyhow::Result<&DiscordClient> {
     self.client.get_or_try_init(|| async { self.bot.client() }).await
   }
+
+  /// The bot's own user id, read from `GET /users/@me` once per adapter.
+  async fn bot_user_id(&self) -> anyhow::Result<&str> {
+    let client = self.client().await?;
+    let id = self
+      .bot_user_id
+      .get_or_try_init(|| async { Ok::<_, anyhow::Error>(client.get_current_user().await?.id) })
+      .await?;
+    Ok(id.as_str())
+  }
 }
 
 impl ThreadAdapter for DiscordThreadAdapter {
@@ -185,6 +196,18 @@ impl ThreadAdapter for DiscordThreadAdapter {
     own_post::posted_session(&self.bot.features, &DISCORD, &message.id)
   }
 
+  /// Whether `message` is the bot's own, by its author. A person's message never is, so only a bot-authored message
+  /// reads the bot's user id. This identifies a post that predates the session record `own_post_session` reads.
+  fn is_bot_post<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      if message.bot_id.is_none() {
+        return Ok(false);
+      }
+      let bot_user_id = self.bot_user_id().await.map_err(ThreadReplyError::failure)?;
+      Ok(message.user.as_deref() == Some(bot_user_id))
+    })
+  }
+
   fn find_own_post_by_key<'a>(
     &'a self,
     address: &'a Value,
@@ -195,10 +218,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
       let client = self.client().await?;
-      let bot_user_id = self
-        .bot_user_id
-        .get_or_try_init(|| async { Ok::<_, anyhow::Error>(client.get_current_user().await?.id) })
-        .await?;
+      let bot_user_id = self.bot_user_id().await?;
       let created_after = UtcDateTime::parse(created_after)?;
       let thread = match messages {
         Some(messages) => messages.to_vec(),
@@ -218,7 +238,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
           .collect(),
       };
       for message in thread {
-        if message.user.as_deref() == Some(bot_user_id.as_str()) && message.text == text {
+        if message.user.as_deref() == Some(bot_user_id) && message.text == text {
           let timestamp = message.created_at.as_deref().context("Discord thread message has no timestamp")?;
           if UtcDateTime::parse(timestamp)? >= created_after {
             return Ok(true);
@@ -400,6 +420,8 @@ pub async fn handle_message_create(
         block: &block,
         content: &content,
         user: author_id,
+        // The eligibility check above admits only an allowed author, Discord's one roster.
+        role: SenderRole::Operator,
       },
     )
     .await?,

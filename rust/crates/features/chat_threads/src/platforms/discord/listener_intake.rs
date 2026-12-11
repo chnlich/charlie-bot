@@ -14,6 +14,7 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
+use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
@@ -131,10 +132,10 @@ pub async fn accept_gateway_message(
   };
   let gated = backfill::gated_target(features, &DISCORD, &target, &origin).await?;
   if gated && !eligible {
-    backfill::log_roster_refusal(adapter.as_ref(), &target, &thread)?;
+    backfill::log_roster_refusal(adapter.as_ref(), &target, &thread).await?;
     return Ok(None);
   }
-  mention::take_mention(adapter, features, &target, &origin, &thread, eligible).await?;
+  mention::take_mention(adapter, features, &target, &origin, &thread, SenderRole::of(eligible, eligible)).await?;
   Ok(Some(target.session_id))
 }
 

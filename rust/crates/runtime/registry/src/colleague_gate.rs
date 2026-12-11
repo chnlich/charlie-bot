@@ -25,7 +25,7 @@ pub trait ColleagueGate: Send + Sync {
     caller: &'a CallerIdentity,
   ) -> BoxFuture<'a, Option<&'static str>>;
 
-  /// Whether run `run_id` of `session_id` is read-only: the run's requests to start agent work and to write are
+  /// Whether run `run_id` of `session_id` is read-only: the run's requests to start, queue or schedule agent work are
   /// refused. This is the predicate `refuse_agent_work` applies to the run's own claims, read for the run as a whole, so
   /// a turn-end check and a refused request decide the same run the same way.
   fn run_read_only<'a>(

@@ -93,7 +93,9 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
   assert_eq!(summon["content"], SLACK.summon_line);
   assert_eq!(
     summon["slack"],
-    json!({"channel_id": "C_TEST", "thread_ts": TS, "mention_ts": TS, "sender_user_id": "U_ALLOWED"}),
+    json!({
+      "channel_id": "C_TEST", "thread_ts": TS, "mention_ts": TS, "sender_user_id": "U_ALLOWED", "sender_role": "operator",
+    }),
   );
   assert_eq!(home.launches()[0].0, expected_id);
   assert_eq!(home.launches()[0].1[0]["id"], summon["id"]);
@@ -288,6 +290,7 @@ async fn colleague_mention_in_a_thread_with_the_operator_starts_a_summon_that_re
     .collect::<Vec<_>>();
   let summon = events.iter().find(|event| event.get("slack").is_some()).expect("the colleague mention is persisted");
   assert_eq!(summon["slack"]["sender_user_id"], COLLEAGUE);
+  assert_eq!(summon["slack"]["sender_role"], "colleague", "intake's verdict is the turn's sender role");
 }
 
 #[tokio::test]
@@ -529,7 +532,8 @@ async fn thread_message_guard_chain_drops() {
   }
   let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
-  assert!(api.calls().is_empty());
+  // A drop posts and reads nothing; the only call is the bot's identity, which the own-post check reads once per client.
+  assert!(api.calls().iter().all(|call| call.1 == "/api/auth.test"), "{:?}", api.calls());
 }
 
 #[tokio::test]

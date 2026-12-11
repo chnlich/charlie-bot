@@ -25,16 +25,15 @@ pub(crate) const ACCEPTANCE_REACTION: &str = "eyes";
 pub(crate) struct SlackThreadAdapter {
   features: Arc<FeatureContext>,
   client: Mutex<Option<Arc<SlackClient>>>,
-  identity: Mutex<Option<Value>>,
 }
 
 impl SlackThreadAdapter {
   pub(crate) fn lazy(features: Arc<FeatureContext>) -> Self {
-    Self { features, client: Mutex::new(None), identity: Mutex::new(None) }
+    Self { features, client: Mutex::new(None) }
   }
 
   pub(crate) fn with_client(features: Arc<FeatureContext>, client: Arc<SlackClient>) -> Self {
-    Self { features, client: Mutex::new(Some(client)), identity: Mutex::new(None) }
+    Self { features, client: Mutex::new(Some(client)) }
   }
 
   fn client(&self) -> Result<Arc<SlackClient>> {
@@ -83,6 +82,14 @@ impl ThreadAdapter for SlackThreadAdapter {
     Ok(metadata.pointer("/event_payload/session_id").and_then(Value::as_str).map(str::to_string))
   }
 
+  fn is_bot_post<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
+      Ok(is_bot_message(identity, message))
+    })
+  }
+
   fn sender_label<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
     Box::pin(async move {
       if let Some(user) = message.user.as_deref() {
@@ -103,15 +110,7 @@ impl ThreadAdapter for SlackThreadAdapter {
   ) -> BoxFuture<'a, Result<bool>> {
     Box::pin(async move {
       let client = self.client()?;
-      let cached_identity = self.identity.lock().expect("the Slack identity slot is never poisoned").clone();
-      let identity = match cached_identity {
-        Some(identity) => identity,
-        None => {
-          let identity = client.auth_test().await?;
-          *self.identity.lock().expect("the Slack identity slot is never poisoned") = Some(identity.clone());
-          identity
-        }
-      };
+      let identity = client.bot_identity().await?;
       let thread = match messages {
         Some(messages) => messages.to_vec(),
         None => client
@@ -132,14 +131,7 @@ impl ThreadAdapter for SlackThreadAdapter {
           .collect::<Result<Vec<_>>>()?,
       };
       Ok(thread.iter().any(|message| {
-        let is_own = identity
-          .get("user_id")
-          .and_then(Value::as_str)
-          .is_some_and(|user_id| message.user.as_deref() == Some(user_id))
-          || identity
-            .get("bot_id")
-            .and_then(Value::as_str)
-            .is_some_and(|bot_id| message.bot_id.as_deref() == Some(bot_id));
+        let is_own = is_bot_message(identity, message);
         let metadata = message.metadata.as_ref();
         let payload = metadata.and_then(|metadata| metadata.get("event_payload"));
         is_own
@@ -252,4 +244,10 @@ impl ThreadAdapter for SlackThreadAdapter {
 
 fn object_text<'a>(object: &'a Value, field: &str) -> &'a str {
   object.get(field).and_then(Value::as_str).unwrap_or_else(|| panic!("Slack thread data has no string {field}"))
+}
+
+/// Whether `message` is the bot's own, by the bot's user id or bot id in `identity` (the `auth.test` answer).
+fn is_bot_message(identity: &Value, message: &ThreadMessage) -> bool {
+  identity.get("user_id").and_then(Value::as_str).is_some_and(|user_id| message.user.as_deref() == Some(user_id))
+    || identity.get("bot_id").and_then(Value::as_str).is_some_and(|bot_id| message.bot_id.as_deref() == Some(bot_id))
 }

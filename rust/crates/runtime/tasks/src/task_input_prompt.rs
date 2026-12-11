@@ -67,6 +67,10 @@ pub fn compose_input_prompt(
           .filter(|name| !name.is_empty())
           .or_else(|| event.get(event_types::FROM_SESSION).and_then(CompactValue::as_str).filter(|id| !id.is_empty()))
           .unwrap_or("unknown");
+        let body = match features.registry.input_preamble(meta, &value) {
+          Some(preamble) => format!("{preamble}\n{body}"),
+          None => body,
+        };
         match deferred_delivery::delivery_note(event) {
           Some(note) => format!("[Message from session {source}, {note}] {body}"),
           None => format!("[Message from session {source}] {body}"),

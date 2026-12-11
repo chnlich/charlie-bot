@@ -121,6 +121,12 @@ pub trait ThreadAdapter: Send + Sync {
   /// mark is another person's or another bot's post. A failed read of the record fails.
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError>;
 
+  /// Whether `message` is a post of the bot itself, by the bot's user or bot id. This identifies a post that predates the
+  /// session record `own_post_session` reads. A platform that cannot tell its bot's posts by identity answers false.
+  fn is_bot_post<'a>(&'a self, _message: &'a ThreadMessage) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async { Ok(false) })
+  }
+
   /// The label that names the person or bot that wrote `message`, as a listener arrival carries it: the display name
   /// the platform gives it, else its id. The default labels the sender by id.
   fn sender_label<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<String, ThreadReplyError>> {

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target};
+use crate::listener::sender_role::SenderRole;
 use crate::thread_base::{
   ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger,
   cancel_armed_follow_triggers,
@@ -18,16 +19,17 @@ use crate::thread_entry::{self, spawn_logged};
 use crate::thread_message::ThreadMessage;
 
 /// Take one `@` into the listening session of `target`. An archived session reopens first, as an `@` reopens a session
-/// that a summon opened. A roster member's mention cancels the batch that is armed and starts a round now, after the
-/// mention's `eyes` reaction; any other sender's mention joins the batch like the messages around it. Returns the
-/// mention's stored event, or None when the session took nothing (a duplicate).
+/// that a summon opened. A roster member's mention (`role` admitted) cancels the batch that is armed and starts a round
+/// now, after the mention's `eyes` reaction; any other sender's mention joins the batch like the messages around it. The
+/// stored mention names the sender's role. Returns the mention's stored event, or None when the session took nothing (a
+/// duplicate).
 pub async fn take_mention(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   target: &Target,
   origin: &Value,
   mention: &ThreadMessage,
-  roster_sender: bool,
+  role: SenderRole,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
@@ -42,13 +44,13 @@ pub async fn take_mention(
     if !archive_policy::record_inbound(features, session_id).await? {
       return Ok(None);
     }
-    arrival::land(adapter, features, target, origin, mention, true).await?
+    arrival::land(adapter, features, target, origin, mention, Some(role)).await?
   };
   let Some(stored) = stored else {
     return Ok(None);
   };
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  if !roster_sender {
+  if !role.admitted() {
     arm_follow_trigger(platform, features, session_id, &log_fields).await?;
     return Ok(Some(stored));
   }

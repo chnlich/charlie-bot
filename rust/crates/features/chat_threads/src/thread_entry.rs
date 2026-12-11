@@ -74,6 +74,7 @@ use charliebot_store::listener_files;
 
 use crate::listener::arrival;
 use crate::listener::reply;
+use crate::listener::sender_role::SenderRole;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
@@ -973,7 +974,12 @@ pub const THREAD_REPLY_ENTRY: &str = "thread-reply";
 /// through the platform's block on the input event.
 fn newest_summon(platform: &ThreadPlatform, turn: &[Value]) -> anyhow::Result<Option<(Receipt, Value)>> {
   let receipts = received_receipts(turn)?;
-  let receipt_ids: Vec<String> = receipts.iter().map(|receipt| receipt.input_event_id.clone()).collect();
+  // A thread's other messages carry the block too, so only an input with the mention key is a summons.
+  let receipt_ids: Vec<String> = receipts
+    .iter()
+    .map(|receipt| receipt.input_event_id.clone())
+    .filter(|id| event_by_id(turn, id).is_some_and(|event| summon_carries_mention(platform, &event)))
+    .collect();
   let Some((input_event_id, block)) = newest_thread_input(platform, turn, &receipt_ids) else {
     return Ok(None);
   };
@@ -1145,7 +1151,8 @@ async fn assign_group(
 }
 
 /// The arguments of `accept_summon`: the resolved session, the label naming the session and its group, the thread
-/// origin, the summon block (the platform's persisted marker payload), the summon line, and the mentioning user.
+/// origin, the summon block (the platform's persisted marker payload), the summon line, the mentioning user, and the
+/// sender's role as intake decided it.
 pub struct Summon<'a> {
   pub session_id: &'a str,
   pub label: &'a str,
@@ -1153,6 +1160,7 @@ pub struct Summon<'a> {
   pub block: &'a Value,
   pub content: &'a str,
   pub user: Option<&'a str>,
+  pub role: SenderRole,
 }
 
 /// Route a new thread session: the router answers from the whole thread, and an answer that is not routed, or a router
@@ -1251,7 +1259,7 @@ pub async fn accept_summon(
   let thread = Value::Object(fields);
   let session_id = summon.session_id;
   // The block the input stores, the replay's comparison included: a replay must match what the first admission stored.
-  let admitted_block = arrival::summon_block(summon.block, summon.user);
+  let admitted_block = arrival::summon_block(summon.block, summon.user, summon.role);
   let mention_id = summon
     .block
     .get(platform.mention_key)

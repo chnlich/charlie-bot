@@ -58,6 +58,7 @@ pub struct SlackClient {
   app_token: String,
   channel_name_cache: Mutex<HashMap<String, Option<String>>>,
   user_name_cache: Mutex<HashMap<String, String>>,
+  bot_identity: tokio::sync::OnceCell<Value>,
 }
 
 impl SlackClient {
@@ -86,6 +87,7 @@ impl SlackClient {
       app_token,
       channel_name_cache: Mutex::new(HashMap::new()),
       user_name_cache: Mutex::new(HashMap::new()),
+      bot_identity: tokio::sync::OnceCell::new(),
     }
   }
 
@@ -158,6 +160,11 @@ impl SlackClient {
   pub(crate) async fn auth_test(&self) -> Result<Value> {
     let response = self.request(Method::POST, AUTH_TEST, &self.bot_token).send().await?;
     checked_payload(response, AUTH_TEST).await
+  }
+
+  /// The bot's identity from `auth_test`, read once and kept for the client's life: every listener event reads it.
+  pub(crate) async fn bot_identity(&self) -> Result<&Value> {
+    self.bot_identity.get_or_try_init(|| self.auth_test()).await
   }
 
   /// The summon's `eyes` reaction, added through `reactions.add`.

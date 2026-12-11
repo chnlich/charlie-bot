@@ -34,8 +34,9 @@ pub fn in_window(platform: &ThreadPlatform, messages: &[ThreadMessage], now_mill
 }
 
 /// Whether the listener takes `message` for its session. In a thread that an `@` opened, the roster decides (fork 1,
-/// one switch point). Every other new message the listener takes, except the session's own posts.
-pub fn takes(
+/// one switch point). Every other new message the listener takes, except the session's own posts, which the bot's
+/// identity also marks when they predate the session record.
+pub async fn takes(
   adapter: &dyn ThreadAdapter,
   roster_gated: bool,
   session_id: &str,
@@ -44,7 +45,7 @@ pub fn takes(
   if roster_gated {
     return Ok(message.eligible);
   }
-  Ok(adapter.own_post_session(message)?.as_deref() != Some(session_id))
+  Ok(!arrival::is_own_post(adapter, session_id, message).await?)
 }
 
 /// Whether the session's listener of this thread is gated by the roster: the thread is the one the session's `@`
@@ -72,13 +73,14 @@ pub async fn gated_target(
 }
 
 /// Log why the listener of `target` refuses `message` for its sender: a roster-gated thread admits the roster's messages
-/// only. A message the session itself posted is no refusal, so it is not logged.
-pub fn log_roster_refusal(
+/// only. A post the bot wrote is no refusal of a sender, so it is not logged: a session's own post, another session's
+/// post, and a post by the bot's identity that predates the session record.
+pub async fn log_roster_refusal(
   adapter: &dyn ThreadAdapter,
   target: &Target,
   message: &ThreadMessage,
 ) -> Result<(), ThreadReplyError> {
-  if adapter.own_post_session(message)?.as_deref() == Some(target.session_id.as_str()) {
+  if adapter.own_post_session(message)?.is_some() || adapter.is_bot_post(message).await? {
     return Ok(());
   }
   skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SenderNotOnRoster);
@@ -95,15 +97,15 @@ pub async fn land_taken(
   message: &ThreadMessage,
   gated: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
-  if !takes(adapter.as_ref(), gated, &target.session_id, message)? {
-    log_roster_refusal(adapter.as_ref(), target, message)?;
+  if !takes(adapter.as_ref(), gated, &target.session_id, message).await? {
+    log_roster_refusal(adapter.as_ref(), target, message).await?;
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
     skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SessionArchived);
     return Ok(None);
   }
-  arrival::land(adapter, features, target, origin, message, false).await
+  arrival::land(adapter, features, target, origin, message, None).await
 }
 
 /// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
@@ -176,10 +178,10 @@ pub async fn catch_up_target(
     if !above {
       continue;
     }
-    if takes(adapter.as_ref(), gated, session_id, &message)? {
+    if takes(adapter.as_ref(), gated, session_id, &message).await? {
       unread.push(message);
     } else {
-      log_roster_refusal(adapter.as_ref(), target, &message)?;
+      log_roster_refusal(adapter.as_ref(), target, &message).await?;
     }
   }
   if unread.is_empty() {
@@ -217,7 +219,7 @@ pub async fn land_all(
 ) -> Result<usize, ThreadReplyError> {
   let mut landed = 0;
   for message in messages {
-    if arrival::land(adapter, features, target, origin, message, false).await?.is_some() {
+    if arrival::land(adapter, features, target, origin, message, None).await?.is_some() {
       landed += 1;
     }
   }

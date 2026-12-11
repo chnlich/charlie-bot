@@ -13,7 +13,9 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
+use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
+use crate::platforms::feishu::listener_platform::is_operator;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::Context;
@@ -112,7 +114,9 @@ pub async fn accept_mention(
     return Ok(None);
   };
   let thread = gateway_thread_message(message)?;
-  mention::take_mention(adapter, features, &target, &origin, &thread, true).await?;
+  // Feishu admits every member of a group that has an owner, so the sender is admitted; the operator is the allowed user.
+  let role = SenderRole::of(is_operator(features, &message.sender_id)?, true);
+  mention::take_mention(adapter, features, &target, &origin, &thread, role).await?;
   Ok(Some(target.session_id))
 }
 

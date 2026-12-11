@@ -23,9 +23,12 @@ use serde_json::Value;
 use crate::listener::arrival::{BOT_ID, SENDER_USER_ID};
 use crate::thread_entry::ThreadEventData;
 
-/// The refusal detail of an agent-work request that a read-only run makes.
-pub const READ_ONLY_REFUSAL: &str =
-  "refused: this run is read-only, because a thread it concerns holds a message the operator did not send";
+/// The refusal detail of an agent-work request that a read-only run makes. It names why the run is read-only, the stored
+/// message from a person other than the operator, and the routes that serve the run: the blocked step goes in its web
+/// reply, and work that must continue past this turn runs in a manager child that a full operator turn creates.
+pub const READ_ONLY_REFUSAL: &str = "refused: this run is read-only, because a stored message from a person other than \
+  the operator sits in a thread it concerns. Report the blocked step in the web reply; work that must continue past this \
+  turn runs in a manager child created in a full operator turn";
 
 /// Who wrote a stored chat message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,6 +658,28 @@ mod tests {
     let guard = charliebot_registry::colleague_gate::guard_agent_work;
     assert!(guard(&home.features, &run_headers(&alert)).await.is_none());
     assert!(guard(&home.features, &run_headers(&colleague)).await.is_some());
+  }
+
+  /// The `detail` of the 403 that a gate helper answers.
+  async fn refusal_detail(response: axum::http::Response<axum::body::Body>) -> Value {
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
+    serde_json::from_slice::<Value>(&bytes).expect("JSON refusal")["detail"].clone()
+  }
+
+  /// A read-only run is refused agent-work requests with the new text: a child creation through the helper the session
+  /// routes use, and a trigger request through the header guard the trigger routes use.
+  #[tokio::test]
+  async fn a_read_only_run_is_refused_child_and_trigger_work_with_the_new_text() {
+    let home = Home::new().await;
+    let events = vec![sent_by("evt-colleague", "A", COLLEAGUE), bot_post("evt-alert", "A")];
+    let read_only = home.launch_run("run-guard-read-only", events, &["evt-alert"]).await;
+
+    let child = charliebot_registry::colleague_gate::refuse_colleague_work(&home.features, &read_only).await;
+    let trigger = charliebot_registry::colleague_gate::guard_agent_work(&home.features, &run_headers(&read_only)).await;
+
+    assert_eq!(refusal_detail(child.expect("a child creation is refused")).await, READ_ONLY_REFUSAL);
+    assert_eq!(refusal_detail(trigger.expect("a trigger is refused")).await, READ_ONLY_REFUSAL);
   }
 
   #[tokio::test]

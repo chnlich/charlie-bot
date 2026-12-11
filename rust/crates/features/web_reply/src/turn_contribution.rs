@@ -9,7 +9,7 @@ use anyhow::Context;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
-  COLD_READ_CHECK, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK, WEB_REPLY_NOTICE, WEB_STATUS,
+  COLD_READ_CHECK, USER, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK, WEB_REPLY_NOTICE, WEB_STATUS,
 };
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::str_methods;
@@ -64,8 +64,8 @@ impl TurnContribution for WebReplyTurnContribution {
 
   /// The line that opens each user message of a manager session in the turn prompt. The turn prompt joins a turn's inputs
   /// with blank lines, so this line alone marks where one user message ends and the next begins.
-  fn input_preamble(&self, meta: &SessionMetadata, _input_event: &Value) -> Option<String> {
-    reply::is_manager_session(meta).then(|| "[User message]".to_string())
+  fn input_preamble(&self, meta: &SessionMetadata, input_event: &Value) -> Option<String> {
+    (input_event["type"] == USER && reply::is_manager_session(meta)).then(|| "[User message]".to_string())
   }
 
   /// The status Goal of a manager session, web or thread. A worker stores no status.

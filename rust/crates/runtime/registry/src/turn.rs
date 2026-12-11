@@ -13,8 +13,9 @@ pub use crate::registry::{
 pub struct TurnInput {
   pub session_id: String,
   /// Whether the turn's run is read-only: its inputs are not all the operator's, and a thread it concerns holds a message
-  /// the operator did not send. Such a run's requests to write are refused, so its write-side checks pass. The colleague
-  /// gate computes it at the checkpoint from the same predicate that refuses those requests.
+  /// the operator did not send. Such a run's requests to start, queue or schedule agent work are refused; its web reply and
+  /// status set are not, so the web checks judge it. The pending-wake check stands down for it, since a wake is agent work.
+  /// The colleague gate computes it at the checkpoint from the same predicate that refuses those requests.
   pub colleague_read_only: bool,
   /// Whether the session's approver is its parent node. Such a session's status set refuses a non-empty Waiting on you
   /// list, so a check that asks for one cannot be complied with. The checkpoint computes it with

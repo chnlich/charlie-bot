@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::driver::ChannelDriver;
+use crate::listener::sender_role;
 use crate::reply_event::reply_line;
 use crate::thread_entry::{self, THREAD_REPLY_ENTRY, thread_reply_contract, thread_reply_segment};
 
@@ -47,6 +48,11 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
 
   fn event_renderers(&self) -> Vec<(&'static str, EventRenderer)> {
     vec![(D::platform().reply_event_type, reply_message::<D>)]
+  }
+
+  /// The line that states a summons' sender role to the turn: the role intake decided, from the platform block.
+  fn input_preamble(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
+    sender_role::role_line(input_event, D::platform().name)
   }
 
   fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {

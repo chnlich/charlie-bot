@@ -38,6 +38,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::channel_harness::RecordingExecutor;
 use crate::listener::place::ListenerPlace;
+use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
 use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
@@ -117,7 +118,7 @@ fn summon_block() -> Value {
 
 /// The summon block as the admitted input stores it: the sent block with the summon's sender (`summon` sends `u1`).
 fn stored_summon_block() -> Value {
-  json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1", "sender_user_id": "u1"})
+  json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1", "sender_user_id": "u1", "sender_role": "operator"})
 }
 
 /// Stores the fake thread's summon `mention_id` in the session, and records the round that claimed it, as the summon path
@@ -138,7 +139,15 @@ fn summon_event(event_id: &str) -> Value {
 
 /// The arguments of one fakechat summon into session `s1`, borrowed from the caller's owned origin and block.
 fn summon<'a>(origin: &'a Value, block: &'a Value) -> Summon<'a> {
-  Summon { session_id: "s1", label: "Fakechat #c1", origin, block, content: "fakechat summon", user: Some("u1") }
+  Summon {
+    session_id: "s1",
+    label: "Fakechat #c1",
+    origin,
+    block,
+    content: "fakechat summon",
+    user: Some("u1"),
+    role: SenderRole::Operator,
+  }
 }
 
 /// The origin of the synthetic thread the cases bind a session to.
@@ -1230,6 +1239,33 @@ fn a_reply_after_the_summon_passes_and_an_errored_round_is_still_checked() {
   assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon.clone(), reply], 0)).unwrap(), CheckResult::Pass);
   let errored = check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon], 1)).unwrap();
   assert!(matches!(errored, CheckResult::Block(_)), "{errored:?}");
+}
+
+#[test]
+fn a_follow_up_mention_owes_a_reply_and_a_plain_thread_message_does_not() {
+  // A message the session took from a listened thread carries the block, but no mention key: it is no summons.
+  let plain = json!({
+    "id": "p1", "type": event_types::AGENT_MESSAGE, "content": "chatter", "timestamp": "2026-01-01T00:00:01Z",
+    "received_at": "2026-01-01T00:00:01Z", "fakechat": {"channel_id": "c1", "thread_ts": "t1"},
+  });
+  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(vec![plain.clone()], 0)).unwrap(), CheckResult::Pass);
+  // A follow-up `@` in the listened thread carries its mention key, so the turn owes it a reply, as a first `@` does.
+  let follow_up = json!({
+    "id": "f1", "type": event_types::AGENT_MESSAGE, "content": "follow-up", "timestamp": "2026-01-01T00:00:02Z",
+    "received_at": "2026-01-01T00:00:02Z",
+    "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m2", "listener_arrival": "mention"},
+  });
+  let input = fakechat_turn(vec![plain.clone(), follow_up.clone()], 0);
+  let blocked = check_thread_reply(&FAKECHAT, &input).unwrap();
+  assert!(matches!(&blocked, CheckResult::Block(_)), "{blocked:?}");
+  // A reply after the follow-up passes it, even with a plain message received after the follow-up.
+  let reply = json!({"type": FAKECHAT.reply_event_type, "id": "r2", "timestamp": "2026-01-01T00:00:05Z"});
+  let later_plain = json!({
+    "id": "p2", "type": event_types::AGENT_MESSAGE, "content": "more", "timestamp": "2026-01-01T00:00:06Z",
+    "received_at": "2026-01-01T00:00:06Z", "fakechat": {"channel_id": "c1", "thread_ts": "t1"},
+  });
+  let answered = fakechat_turn(vec![plain, follow_up, reply, later_plain], 0);
+  assert_eq!(check_thread_reply(&FAKECHAT, &answered).unwrap(), CheckResult::Pass);
 }
 
 #[test]

@@ -339,6 +339,11 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
   assert_eq!(route(&home, &stub, &mention).await.as_deref(), Some("s-group"), "the listening session answers the @");
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
   assert!(home.stored("s-group").contains("please answer"), "the @ lands in the listener");
+  // The stored @ is a summons: its mention key and the sender's role travel with it. MEMBER is not an allowed user, so
+  // the group member's @ is admitted as a colleague.
+  let stored = home.stored_event("s-group", "please answer");
+  assert_eq!(stored[FEISHU.name]["mention_id"], stored[FEISHU.name]["message_id"], "{stored}");
+  assert_eq!(stored[FEISHU.name]["sender_role"], "colleague", "{stored}");
 }
 
 #[tokio::test]

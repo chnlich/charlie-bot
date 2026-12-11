@@ -11,6 +11,7 @@ use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
+use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError, arm_follow_trigger};
 use crate::thread_entry::ThreadMessage;
@@ -114,7 +115,7 @@ async fn accept_message(
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   if gated {
     if !eligible {
-      backfill::log_roster_refusal(adapter.as_ref(), &target, &message)?;
+      backfill::log_roster_refusal(adapter.as_ref(), &target, &message).await?;
       return Ok(None);
     }
     let sender = required_text(event, USER)?;
@@ -197,7 +198,8 @@ pub(crate) async fn handle_mention(
     return Ok(None);
   };
   let gated = backfill::gated_target(features, &SLACK, &target, &origin).await?;
-  let roster_sender = if slack_config.allowed_user_ids.iter().any(|id| id == sender) {
+  let operator = slack_config.allowed_user_ids.iter().any(|id| id == sender);
+  let admitted = if operator {
     true
   } else if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
     let channel = required_text(event, CHANNEL)?;
@@ -206,14 +208,15 @@ pub(crate) async fn handle_mention(
   } else {
     false
   };
-  let message = thread_message(event, roster_sender)?;
+  let role = SenderRole::of(operator, admitted);
+  let message = thread_message(event, role.admitted())?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
-  if gated && !roster_sender {
-    backfill::log_roster_refusal(adapter.as_ref(), &target, &message)?;
+  if gated && !role.admitted() {
+    backfill::log_roster_refusal(adapter.as_ref(), &target, &message).await?;
     return Ok(None);
   }
-  mention::take_mention(&adapter, features, &target, &origin, &message, roster_sender).await?;
+  mention::take_mention(&adapter, features, &target, &origin, &message, role).await?;
   Ok(Some(target.session_id))
 }
 

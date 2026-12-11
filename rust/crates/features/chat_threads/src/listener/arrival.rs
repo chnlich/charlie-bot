@@ -16,6 +16,7 @@ use charliebot_store::{ChatEvent, CompactValue, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::ListenerPlace;
+use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
@@ -243,6 +244,20 @@ pub async fn claim_thread_for_mention(
   Ok(())
 }
 
+/// Whether `message` is a post of `session_id` itself: the session's mark names it, or a post with no record that the
+/// bot's identity wrote. A post another session marked is no own post of this session. The intake's take and the land
+/// read this one answer.
+pub async fn is_own_post(
+  adapter: &dyn ThreadAdapter,
+  session_id: &str,
+  message: &ThreadMessage,
+) -> Result<bool, ThreadReplyError> {
+  match adapter.own_post_session(message)? {
+    Some(session) => Ok(session == session_id),
+    None => adapter.is_bot_post(message).await,
+  }
+}
+
 /// The name a listener arrival carries as its sender: the name of the CharlieBot session that posted the message (its
 /// id when the session is gone), else the platform's label for the person or bot that wrote it.
 async fn sender_name(
@@ -282,11 +297,12 @@ pub async fn land(
   target: &Target,
   origin: &Value,
   message: &ThreadMessage,
-  mention: bool,
+  summons: Option<SenderRole>,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let platform = adapter.platform();
   let home = home_of(features)?;
-  let own_post = adapter.own_post_session(message)?.as_deref() == Some(target.session_id.as_str());
+  // A session's own post is not stored, and neither is a post by the bot's identity that predates the session record.
+  let own_post = is_own_post(adapter.as_ref(), &target.session_id, message).await?;
   // A platform's lookup of a person is a network call, so it runs before the control lock, and only for a message the
   // file sorts above its read point. A message that is not newer is never looked up.
   let sender = if !own_post && sorts_above_read_point(platform, &home, target, message)? {
@@ -317,8 +333,7 @@ pub async fn land(
         skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
         return Ok(None);
       };
-      let kind = arrival_kind(target, mention);
-      let event = arrival_event(adapter.as_ref(), origin, &target.session_id, message, sender, &target.key, kind);
+      let event = arrival_event(adapter.as_ref(), origin, target, message, sender, summons);
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
       let held = features
         .store
@@ -355,7 +370,7 @@ pub async fn store_messages(
   };
   let mut appended = Vec::new();
   for message in messages {
-    if let Some(event) = land(adapter, features, &target, origin, message, false).await? {
+    if let Some(event) = land(adapter, features, &target, origin, message, None).await? {
       appended.push(event);
     }
   }
@@ -394,28 +409,32 @@ pub const SENDER_USER_ID: &str = "sender_user_id";
 /// as a bot's post, whatever sender it names; a block with neither this key nor an operator's sender is a person's.
 pub const BOT_ID: &str = "bot_id";
 
-/// The platform block of a summon input: the summon's block with the sender's id under `SENDER_USER_ID`.
-pub fn summon_block(block: &Value, user: Option<&str>) -> Value {
+/// The platform block of a summon input: the summon's block with the sender's id under `SENDER_USER_ID` and the
+/// sender's role under `SENDER_ROLE`.
+pub fn summon_block(block: &Value, user: Option<&str>, role: SenderRole) -> Value {
   let mut block = block.clone();
-  if let (Some(object), Some(user)) = (block.as_object_mut(), user) {
-    object.insert(SENDER_USER_ID.to_string(), json!(user));
+  if let Some(object) = block.as_object_mut() {
+    if let Some(user) = user {
+      object.insert(SENDER_USER_ID.to_string(), json!(user));
+    }
+    object.insert(SENDER_ROLE.to_string(), json!(role.as_str()));
   }
   block
 }
 
 /// The `agent_message` input a thread message stores as: its text, the sender's name the prompt frames it with, and the
-/// platform block that names the place, the message and how it arrived. The event id derives from the message id, so
-/// storing the message twice keeps one.
+/// platform block that names the place, the message and how it arrived. A summons (`summons`) also names its mention key
+/// and the sender's role. The event id derives from the message id, so storing the message twice keeps one.
 fn arrival_event(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
-  session_id: &str,
+  target: &Target,
   message: &ThreadMessage,
   sender: &str,
-  place: &str,
-  arrival: &str,
+  summons: Option<SenderRole>,
 ) -> Value {
   let platform = adapter.platform();
+  let session_id = target.session_id.as_str();
   let request_id = format!("{}-arrival:{}", platform.name, message.id);
   let mut block: Map<String, Value> = adapter.address_of(origin).as_object().cloned().unwrap_or_default();
   block.insert(format!("message_{}", platform.id_label), json!(message.id));
@@ -423,8 +442,14 @@ fn arrival_event(
   block.insert("message_id".to_string(), json!(message.id));
   // The place the message landed in: a channel's message names the channel, so the place's waiting messages move with
   // it.
-  block.insert(event_types::LISTENER_PLACE.to_string(), json!(place));
-  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival));
+  block.insert(event_types::LISTENER_PLACE.to_string(), json!(target.key));
+  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival_kind(target, summons.is_some())));
+  // A mention that lands in a listened place is a summons like a first `@`: the end-of-turn reply check reads a summons
+  // through its mention key, so a follow-up `@` carries the key too.
+  if let Some(role) = summons {
+    block.insert(platform.mention_key.to_string(), json!(message.id));
+    block.insert(SENDER_ROLE.to_string(), json!(role.as_str()));
+  }
   if let Some(user) = &message.user {
     block.insert(SENDER_USER_ID.to_string(), json!(user));
   }

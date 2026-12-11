@@ -16,7 +16,6 @@ use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller;
-use charliebot_registry::colleague_gate::{guard_agent_work, refuse_colleague_work};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::page_read;
 use http::StatusCode;
@@ -42,9 +41,6 @@ pub async fn post_reply(State(features): State<Arc<FeatureContext>>, request: Re
     Ok(identity) => identity,
     Err(response) => return response,
   };
-  if let Some(refusal) = refuse_colleague_work(&features, &identity).await {
-    return refusal;
-  }
   let claims = identity.claims();
   let request_id = claims.map(|claims| {
     charliebot_store::control_events::derived_agent_send_request_id(
@@ -91,9 +87,6 @@ pub async fn post_status(State(features): State<Arc<FeatureContext>>, request: R
     Ok(model) => model,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
-    return refusal;
-  }
   answer(status::set_status(&features, &model.session_id, &model.text).await)
 }
 
@@ -109,9 +102,6 @@ pub async fn post_status_confirm(State(features): State<Arc<FeatureContext>>, re
     Ok(model) => model,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
-    return refusal;
-  }
   answer(status::confirm_status(&features, &model.session_id).await)
 }
 
@@ -181,9 +171,6 @@ pub async fn post_cold_read_check(State(features): State<Arc<FeatureContext>>, r
     Ok(identity) => identity,
     Err(response) => return response,
   };
-  if let Some(refusal) = refuse_colleague_work(&features, &identity).await {
-    return refusal;
-  }
   let run_id = identity.claims().map(|claims| claims.run_id.as_str());
   answer(dispatch(&features, model, run_id).await)
 }
@@ -577,7 +564,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_colleague_run_is_refused_on_every_write_route_and_the_reads_stay_open() {
+  async fn a_colleague_run_writes_its_web_reply_and_status_and_its_reads_stay_open() {
     let home = Home::new();
     home.features.startup.insert(Arc::new(ColleagueRun) as Arc<dyn ColleagueGate>).unwrap();
     let session_id = home
@@ -639,11 +626,10 @@ mod tests {
         json!({"session_id": session_id, "name": "reply", "text": "hi", "backend": "b", "findings": []}),
       ),
     ];
+    // A read-only run writes its page: the reply, the status and their read-back checks are not agent work.
     for (path, body) in &writes {
       let response = router.clone().oneshot(request(Method::POST, path, Some(&token), Some(body))).await.unwrap();
-      assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
-      let detail: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
-      assert_eq!(detail["detail"], COLLEAGUE_DETAIL, "{path}");
+      assert_ne!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
 
     let read = router

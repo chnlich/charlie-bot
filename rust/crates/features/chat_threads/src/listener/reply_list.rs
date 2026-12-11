@@ -80,7 +80,7 @@ pub async fn judge(
   let mut known = HashSet::new();
   let mut listed: Vec<(String, Value)> = Vec::new();
   for message in messages {
-    if !takes(adapter.as_ref(), gated, session_id, message)? {
+    if !takes(adapter.as_ref(), gated, session_id, message).await? {
       continue;
     }
     if gated && !adapter.admits(origin, message, session_id).await? {

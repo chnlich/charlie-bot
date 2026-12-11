@@ -633,6 +633,7 @@ async fn test_text_channel_summon_starts_thread_and_session() {
       "thread_id": "900000000000000003",
       "mention_id": MENTION,
       "sender_user_id": ALLOWED_USER,
+      "sender_role": "operator",
     })
   );
   let fake = home.fake();

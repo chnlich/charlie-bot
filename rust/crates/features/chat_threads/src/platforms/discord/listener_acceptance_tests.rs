@@ -155,11 +155,16 @@ async fn an_at_in_a_listened_channel_lands_in_the_listener_and_opens_no_session(
   listen_channel(&home, "s-channel", None).await;
   let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
 
-  let answered = handle(&home, &mention(&recent_snowflake(10), PARENT, "<@600000000000000001> please answer")).await;
+  let mention_id = recent_snowflake(10);
+  let answered = handle(&home, &mention(&mention_id, PARENT, "<@600000000000000001> please answer")).await;
 
   assert_eq!(answered.as_deref(), Some("s-channel"), "the listening session answers the @");
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
   assert!(home.stored("s-channel").contains("please answer"), "the @ lands in the listener");
+  // The stored @ is a summons: its mention key and the allowed author's role travel with it.
+  let stored = home.stored_event("s-channel", "please answer");
+  assert_eq!(stored[DISCORD.name]["mention_id"], mention_id.as_str(), "{stored}");
+  assert_eq!(stored[DISCORD.name]["sender_role"], "operator", "{stored}");
 }
 
 #[tokio::test]
@@ -321,4 +326,43 @@ async fn a_non_new_message_in_a_listened_channel_logs_its_refusal_line() {
   assert!(line.contains(&format!("place={CHANNEL_KEY} ")), "{line}");
   assert!(line.contains(&format!("message_id={pin_id}")), "{line}");
   assert!(line.contains("result=not_new_message"), "{line}");
+}
+
+/// A bot post with no session record is the bot's own: the listener neither stores it nor refuses it.
+#[tokio::test]
+async fn a_bot_post_with_no_record_is_the_bots_own_post_and_is_not_stored() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.plain_session("s-thread").await;
+  listen_thread(&home, "s-thread", THREAD, None).await;
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let own = message(&recent_snowflake(1), THREAD, BOT_USER, true, "bot reply before the record");
+  let other = message(&recent_snowflake(2), THREAD, OTHER_USER, false, "a person's reply");
+
+  handle(&home, &own).await;
+  handle(&home, &other).await;
+
+  let stored = home.stored("s-thread");
+  assert!(!stored.contains("bot reply before the record"), "the bot's own post is not stored: {stored}");
+  assert!(stored.contains("a person's reply"), "{stored}");
+  assert!(!capture.text().contains("sender_not_on_roster"), "{}", capture.text());
+}
+
+/// A bot post with no session record in an archived session's thread is no refusal of the session either: the post is
+/// the bot's own, so it neither counts as an inbound message nor logs `session_archived`.
+#[tokio::test]
+async fn a_bot_post_with_no_record_in_an_archived_thread_logs_no_session_archived_refusal() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.plain_session("s-thread").await;
+  listen_thread(&home, "s-thread", THREAD, None).await;
+  home.features.store.archive_session("s-thread").await.unwrap();
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let own = message(&recent_snowflake(1), THREAD, BOT_USER, true, "bot reply before the record");
+
+  handle(&home, &own).await;
+
+  assert!(!capture.text().contains("session_archived"), "{}", capture.text());
 }

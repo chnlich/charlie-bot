@@ -65,14 +65,12 @@ const FAILED_CONTINUATION_STATUS_NOTICE: &str = concat!(
   "The panel shows the state the last turn read back."
 );
 
-/// Whether the web checks judge this turn: the run is not colleague-started, since its requests to write are refused,
-/// the turn exited cleanly or as a failed continuation, and it left no close request. The `web-reply` and `web-status`
-/// entries read their scope here, as does the `pending-wake` check. The contribution runs these checks only on manager
-/// sessions, so each check that reads this scope passes on every other session.
+/// Whether the web checks judge this turn: the turn exited cleanly or as a failed continuation, and it left no close
+/// request. A read-only run is judged too: its web reply and status set are writes to the operator's page, which the
+/// gate admits. The `web-reply` and `web-status` entries read their scope here. The contribution runs these checks only
+/// on manager sessions, so each check that reads this scope passes on every other session.
 pub fn web_turn_checks_apply(input: &TurnInput) -> bool {
-  !input.colleague_read_only
-    && input.exit_is_judged()
-    && !input.turn.iter().any(|event| event["type"] == TASK_CLOSE_REQUESTED)
+  input.exit_is_judged() && !input.turn.iter().any(|event| event["type"] == TASK_CLOSE_REQUESTED)
 }
 
 /// Whether the turn already blocked on the entry `name`: a `turn_hooks` record of this turn holds its block.
@@ -448,10 +446,8 @@ mod tests {
   }
 
   #[test]
-  fn the_checks_pass_for_a_colleague_started_turn_a_failed_turn_and_a_close_request() {
+  fn the_checks_pass_for_a_failed_turn_and_a_close_request() {
     let unanswered = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
-    assert_eq!(check_web_reply(&input(true, 0, unanswered.clone())).unwrap(), CheckResult::Pass);
-    assert_eq!(check_web_status(&input(true, 0, unanswered.clone())), CheckResult::Pass);
     assert_eq!(check_web_reply(&input(false, 1, unanswered.clone())).unwrap(), CheckResult::Pass);
 
     let mut closing = unanswered;
@@ -460,22 +456,20 @@ mod tests {
     assert_eq!(check_web_status(&input(false, 0, closing)), CheckResult::Pass);
   }
 
-  /// A colleague-started turn passes every web write-side check, which the same turn fails as the operator's.
+  /// A read-only turn is judged by every web write-side check as the operator's turn is: its reply and its status are
+  /// writes to the operator's page, which the gate admits.
   #[test]
-  fn a_colleague_started_turn_passes_every_web_write_check() {
+  fn a_read_only_turn_is_judged_by_every_web_write_check() {
     let turn = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
     let status = json!({"goal": "g", "waiting": [{"text": "an answer", "context": "c"}]});
-    let mut colleague = input(true, 0, turn.clone());
-    colleague.status = status.clone();
-    assert_eq!(check_web_reply(&colleague).unwrap(), CheckResult::Pass);
-    assert_eq!(check_web_status(&colleague), CheckResult::Pass);
-    assert_eq!(check_status_reread(&colleague), CheckResult::Pass);
-
+    let mut read_only = input(true, 0, turn.clone());
+    read_only.status = status.clone();
     let mut operator = input(false, 0, turn);
     operator.status = status;
-    assert!(matches!(check_web_reply(&operator).unwrap(), CheckResult::Block(_)));
-    assert!(matches!(check_web_status(&operator), CheckResult::Block(_)));
-    assert!(matches!(check_status_reread(&operator), CheckResult::Block(_)));
+    assert!(matches!(check_web_reply(&read_only).unwrap(), CheckResult::Block(_)));
+    assert!(matches!(check_web_status(&read_only), CheckResult::Block(_)));
+    assert!(matches!(check_status_reread(&read_only), CheckResult::Block(_)));
+    assert_eq!(check_web_reply(&read_only).unwrap(), check_web_reply(&operator).unwrap());
   }
 
   /// A thread summon alone is no unanswered web message, so it never blocks the web-reply check.

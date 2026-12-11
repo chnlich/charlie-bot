@@ -81,7 +81,8 @@ async fn check_pending_wake_slow_after(
   input: &TurnInput,
   slow_after: Duration,
 ) -> anyhow::Result<CheckResult> {
-  if !web_turn_checks_apply(input) {
+  // A read-only run cannot arm the wake: a trigger starts or schedules agent work, which the gate refuses it.
+  if input.colleague_read_only || !web_turn_checks_apply(input) {
     return Ok(CheckResult::Pass);
   }
   let started = Instant::now();

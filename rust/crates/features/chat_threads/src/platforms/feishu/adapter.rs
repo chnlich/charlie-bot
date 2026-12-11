@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::listener::own_post;
+use crate::listener::sender_role::SenderRole;
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform};
 use anyhow::{Context, bail};
@@ -29,6 +30,7 @@ use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, THREAD_ID,
 };
+use crate::platforms::feishu::listener_platform::is_operator;
 use crate::platforms::feishu::metadata::{FEISHU_ORIGIN, FeishuOrigin};
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
@@ -501,6 +503,7 @@ pub async fn accept_summon(
       block: &block,
       content: &content,
       user: Some(message.sender_id.as_str()),
+      role: SenderRole::of(is_operator(features, &message.sender_id)?, true),
     },
   )
   .await?;

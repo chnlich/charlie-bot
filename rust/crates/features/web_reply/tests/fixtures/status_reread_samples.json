@@ -243,7 +243,7 @@
     "expect": "pass"
   },
   {
-    "name": "a_colleague_started_thread_turn_passes",
+    "name": "a_read_only_thread_turn_blocks_like_the_operators_turn",
     "input": {
       "session_id": "sample-session", "colleague_read_only": true, "exit_code": 0, "continuation_failed": false,
       "status": {"waiting": [{"text": "Choose the title"}]},
@@ -251,7 +251,8 @@
         {"type": "user", "id": "u1", "content": "Sample question", "received_at": "2026-10-26T09:55:27Z"}
       ]
     },
-    "expect": "pass"
+    "expect": "block",
+    "reason_contains": ["Sample question", "1 item", "web status set"]
   },
   {
     "name": "an_error_exit_that_is_not_a_failed_continuation_passes",

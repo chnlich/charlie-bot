@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::listener::arrival::SENDER_USER_ID;
+use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
@@ -105,6 +106,8 @@ async fn accept_app_mention(
     (SENDER_USER_ID): user,
   });
   let content = thread_entry::summon_content(&SLACK, event.get(TEXT).and_then(Value::as_str));
+  // Reached only for an operator, or for a colleague whose admission just passed: the sender is admitted either way.
+  let role = SenderRole::of(slack_config.allowed_user_ids.iter().any(|id| id == user), true);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(client)));
   let result = thread_entry::accept_summon(
@@ -117,6 +120,7 @@ async fn accept_app_mention(
       block: &block,
       content: &content,
       user: Some(user),
+      role,
     },
   )
   .await?;

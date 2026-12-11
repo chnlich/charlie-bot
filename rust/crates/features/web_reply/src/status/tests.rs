@@ -7,6 +7,7 @@ use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_store::Subscription;
 use serde_json::json;
 
+use super::confirmation::SUBTREE_NOTICE_TYPE;
 use super::*;
 use crate::sidebar::WebReplySidebar;
 use crate::test_support::{Home, set_derived_waiting};

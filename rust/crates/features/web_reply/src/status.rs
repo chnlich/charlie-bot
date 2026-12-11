@@ -14,7 +14,7 @@ use charliebot_compat::file_urls;
 use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types::{
-  BACKEND_LABEL, COLD_READ_CHECK, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
+  BACKEND_LABEL, COLD_READ_CHECK, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
@@ -51,13 +51,9 @@ mod confirmation;
 mod isolation;
 mod stored;
 
-use self::stored::{StatusDescendant, stored_status};
+use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
 
-/// The owner the web reply package registers its metadata under.
-pub const OWNER: &str = WEB_REPLY;
-
-/// The metadata field that holds the status, under the owner.
-const STATUS_FIELD: &str = WEB_STATUS;
+pub use self::stored::OWNER;
 
 /// The status items in the order a set lists them and the status line names them.
 const ITEMS: [&str; 4] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD];
@@ -71,11 +67,6 @@ fn label(item: &str) -> &'static str {
     _ => "Waiting on you",
   }
 }
-
-/// The non-persisted frame a status page receives when a session of its subtree sets or confirms its status
-/// (`SUBTREE_NOTICE_TYPE`): an ancestor's page on a set or a confirm, and the session's own page on a confirm, since a
-/// set already reaches the own page as a `web_status` message.
-const SUBTREE_NOTICE_TYPE: &str = charliebot_core::event_types::WEB_STATUS_SUBTREE;
 
 /// The validation messages a status file can break, as the `StatusPatch` and `WaitingItem` readers raise them.
 const MUST_NOT_BE_BLANK: &str = "Value error, must not be blank";
@@ -1065,11 +1056,6 @@ pub async fn read_status_with_reminder(features: &FeatureContext, session_id: &s
   Ok(answer)
 }
 
-/// The status as its JSON serialization renders it.
-fn payload_of(status: &WebStatus) -> Value {
-  serde_json::to_value(status).expect("a web status serializes to JSON")
-}
-
 /// One derived Waiting on you item with the session that holds it.
 #[derive(Clone, Debug, Serialize)]
 pub struct OpenWaitingItem {
@@ -1079,18 +1065,6 @@ pub struct OpenWaitingItem {
   pub link: Option<String>,
   pub since: UtcDateTime,
   pub task: Option<String>,
-}
-
-/// The task-tree reads run off the runtime's worker threads, never on the async worker.
-async fn tree_read<T, F>(store: &Arc<Store>, read: F) -> Result<T, WebReplyError>
-where
-  T: Send + 'static,
-  F: FnOnce(&Store) -> charliebot_store::StoreResult<T> + Send + 'static,
-{
-  let store = Arc::clone(store);
-  let answer = tokio::task::spawn_blocking(move || read(&store)).await;
-  let answer = answer.map_err(|error| anyhow::anyhow!("a task-tree read stopped: {error}"))?;
-  Ok(answer?)
 }
 
 /// The task-tree reads run off the runtime's worker threads, never on the async worker. A pass that raises its own
@@ -1103,11 +1077,6 @@ where
   let store = Arc::clone(store);
   let answer = tokio::task::spawn_blocking(move || read(&store)).await;
   answer.map_err(|error| anyhow::anyhow!("a task-tree read stopped: {error}"))?
-}
-
-async fn ancestor_ids(store: &Arc<Store>, session_id: &str) -> Result<Vec<String>, WebReplyError> {
-  let session_id = session_id.to_string();
-  tree_read(store, move |store| store.ancestor_ids(&session_id)).await
 }
 
 #[cfg(test)]

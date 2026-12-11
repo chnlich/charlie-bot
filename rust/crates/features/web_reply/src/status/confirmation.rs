@@ -3,15 +3,23 @@
 //!
 //! `status.rs` calls `stamp` from a confirm, and `notify_pages` from a confirm and from a set.
 
+use std::sync::Arc;
+
 use charliebot_registry::FeatureContext;
+use charliebot_store::Store;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::session_channel;
 use serde_json::{Map, json};
 
-use super::{OWNER, STATUS_FIELD, SUBTREE_NOTICE_TYPE, ancestor_ids, payload_of, stored_status};
+use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status};
 use crate::reply::WebReplyError;
 use crate::status_record::WebStatus;
+
+/// The non-persisted frame a status page receives when a session of its subtree sets or confirms its status
+/// (`SUBTREE_NOTICE_TYPE`): an ancestor's page on a set or a confirm, and the session's own page on a confirm, since a
+/// set already reaches the own page as a `web_status` message.
+pub(super) const SUBTREE_NOTICE_TYPE: &str = charliebot_core::event_types::WEB_STATUS_SUBTREE;
 
 /// Store the confirmation time on the session's stored status and return the status it wrote, or `None` when the
 /// session stores no status: no item then holds a time to refresh. The read runs under the control lock, so the write
@@ -48,4 +56,21 @@ pub(super) async fn notify_pages(
     features.store.broadcast(&session_channel(&page_id), notice).await?;
   }
   Ok(())
+}
+
+/// The task-tree reads run off the runtime's worker threads, never on the async worker.
+async fn tree_read<T, F>(store: &Arc<Store>, read: F) -> Result<T, WebReplyError>
+where
+  T: Send + 'static,
+  F: FnOnce(&Store) -> charliebot_store::StoreResult<T> + Send + 'static,
+{
+  let store = Arc::clone(store);
+  let answer = tokio::task::spawn_blocking(move || read(&store)).await;
+  let answer = answer.map_err(|error| anyhow::anyhow!("a task-tree read stopped: {error}"))?;
+  Ok(answer?)
+}
+
+async fn ancestor_ids(store: &Arc<Store>, session_id: &str) -> Result<Vec<String>, WebReplyError> {
+  let session_id = session_id.to_string();
+  tree_read(store, move |store| store.ancestor_ids(&session_id)).await
 }

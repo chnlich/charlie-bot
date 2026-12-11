@@ -1608,7 +1608,8 @@ async fn assert_refused_run_closed(
   assert_eq!(report["result_refs"], json!([format!("run:{run_id}")]));
   let summary = report["summary"].as_str().context("the child report carries a summary")?;
   assert!(summary.contains(ABSENT_BACKEND_REFUSAL), "{report}");
-  assert_eq!(stack.store().task_state(worker_id)?, "archived");
+  // The server archives the worker after its report lands, so the archive is awaited, not read right after the report.
+  settle_until(|| Ok(stack.store().task_state(worker_id)? == "archived")).await?;
   Ok(())
 }
 

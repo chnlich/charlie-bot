@@ -30,11 +30,10 @@ const INDEX_KEY = self.location.origin + '/index';
 // release when a page running that release found a newer version (markShellStale).
 const STATE_CACHE = 'offline-shell-state';
 const STALE_SHELL_KEY = self.location.origin + '/stale-shell';
-// The longest wait of two navigation paths. A marked release's navigation gets this long for its network answer
-// (fetchStaleNavigation), and the stored shell answers past it: a blackout drops packets without a fast error, so the
-// attempt needs a deadline. A 100 kbit/s page load takes about 8 s, so the deadline sits a little under that. A
-// navigation that misses the shell during a warm gives way when the warm's shell fetch makes no progress for this long
-// (answerWhenWarmed).
+// A marked release's navigation gets this long for its network answer (fetchStaleNavigation), and the stored shell
+// answers past it: a blackout drops packets without a fast error, so the attempt needs a deadline. A 100 kbit/s page
+// load takes about 8 s, so the deadline sits a little under that. A navigation waiting for a warm also gives way after
+// this long with no response headers or body bytes (answerWhenWarmed).
 const STALE_NETWORK_CAP_MS = 5000;
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
@@ -162,7 +161,8 @@ function responseMatchesRequestVersion(url, response) {
 // The navigation's shell: the stored one, or the network's full page on the first load (no shell stored yet). A worker
 // that just started can match before the cache's disk index has settled, while the same cache answers a moment later,
 // so a miss re-reads twice before it falls back to the network. A miss while a warm is in flight waits for that warm
-// instead (answerWhenWarmed), so the warm's own fetch is the download of the shell unless that wait stalls.
+// instead (answerWhenWarmed), so the warm's own fetch is the download of the shell unless its no-progress window
+// expires.
 async function answerShell(request) {
   // A stale shell answers no online navigation while the network page can be had.
   if (await shellIsStale()) {
@@ -180,17 +180,17 @@ async function answerShell(request) {
 }
 
 // A navigation that misses the shell while a warm is in flight waits for the warms in flight, then answers from the
-// stored shell. The wait ends early when the warm's shell fetch stalls, that is, makes no progress for
-// STALE_NETWORK_CAP_MS (shellStall). The navigation then takes the network page, as answerShell does on a miss. The
-// warm keeps running and still stores its shell, so after such a stall a stalled warm's shell fetch and the fallback
-// fetch can both download the shell. The pass before the wait ends the requests of clients that have gone, so an
-// install parked behind such a request opens the gate. A warm's 401 answers with a copy of that 401 response; a warm's
-// error fails the navigation with that error. Neither makes a second network fetch.
+// stored shell. Its no-progress window starts with this wait and restarts on response headers or body bytes. When the
+// window expires before the shell fetch starts behind the page-priority gate, it cancels that pending warm before
+// taking the network page; after the fetch starts, the warm keeps running and may store its shell. The pass before the
+// wait ends the requests of clients that have gone, so an install parked behind such a request opens the gate. A
+// warm's 401 answers with a copy of that 401 response; a warm's error fails the navigation with that error.
 async function answerWhenWarmed(request, cache) {
   const warms = [...shellWarms];
+  const resultsPromise = settledUnlessProgress(warms);
   await endRequestsOfGoneClients();
-  const results = await settledUnlessStalled(warms);
-  if (results === undefined) return fetch(request);
+  const results = await resultsPromise;
+  if (results === undefined || results.some((result) => result.cancelled)) return fetch(request);
   const unauthorized = results.find((result) => result.unauthorized);
   if (unauthorized) return unauthorized.unauthorized.clone();
   const shell = await cache.match(SHELL_KEY);
@@ -498,10 +498,26 @@ async function endRequestsOfGoneClients() {
 
 // Resolves once no reported request is in flight and the page has been quiet for PAGE_QUIET_MS. The check of
 // endRequestsOfGoneClients runs first, so a request whose client has gone does not hold the gate.
-async function pageQuiet() {
+async function pageQuiet(signal) {
   await endRequestsOfGoneClients();
+  if (signal && signal.aborted) throw signal.reason;
   if (pageIsQuiet()) return;
-  return new Promise((resolve) => quietWaiters.push(resolve));
+  return new Promise((resolve, reject) => {
+    const waiter = () => {
+      if (signal) signal.removeEventListener('abort', abort);
+      resolve();
+    };
+    const abort = () => {
+      const index = quietWaiters.indexOf(waiter);
+      if (index !== -1) quietWaiters.splice(index, 1);
+      reject(signal.reason);
+    };
+    quietWaiters.push(waiter);
+    if (signal) {
+      signal.addEventListener('abort', abort, {once: true});
+      if (signal.aborted) abort();
+    }
+  });
 }
 
 // The waits the page's priority imposed on install fetches since this worker started: each wait for a quiet page
@@ -511,12 +527,17 @@ const fetchHolds = {count: 0, heldMs: 0};
 
 // One network fetch of an install: the shell's or an on-demand file's. It starts once the page is quiet. A page request
 // that starts while it is in flight aborts it, and it starts again once the page is quiet.
-async function installFetch(url, init) {
-  if (!ENABLE_PAGE_PRIORITY) return fetch(url, init);
+async function installFetch(url, init, {signal, onStart} = {}) {
+  if (!ENABLE_PAGE_PRIORITY) {
+    if (signal && signal.aborted) throw signal.reason;
+    if (onStart) onStart();
+    return fetch(url, init);
+  }
   for (;;) {
     const held = !pageIsQuiet();
     const waitFrom = Date.now();
-    await pageQuiet();
+    await pageQuiet(signal);
+    if (signal && signal.aborted) throw signal.reason;
     if (held) {
       fetchHolds.count += 1;
       fetchHolds.heldMs += Date.now() - waitFrom;
@@ -524,6 +545,8 @@ async function installFetch(url, init) {
     const install = {controller: new AbortController()};
     installs.add(install);
     try {
+      if (signal && signal.aborted) throw signal.reason;
+      if (onStart) onStart();
       return await fetch(url, {...init, signal: install.controller.signal});
     } catch (error) {
       if (!install.controller.signal.aborted) throw error;
@@ -559,35 +582,41 @@ function trackWarm(warm) {
   return warm;
 }
 
-// The shell fetch's no-progress watch. A fetch that starts arms a timer, and each progress it makes re-arms it: the
-// headers of its answer, and each chunk of its body. When the timer runs out, the fetch has stalled, and the stall that
-// a navigation waiting on the warm holds resolves. Progress after a stall starts a new stall, so a navigation that
-// arrives later waits for the next stall, not for the one that already ended the wait. The watch is per fetch: the
-// timer is cleared when the fetch ends.
-let shellStall = newStall();
-let shellWatchTimer = null;
-
-function newStall() {
-  const stall = {stalled: false};
-  stall.promise = new Promise((resolve) => {
-    stall.fire = () => {
-      stall.stalled = true;
-      resolve();
-    };
-  });
-  return stall;
-}
+// Each navigation waiting on a warm owns its no-progress timer. Shell headers and non-empty body chunks restart all
+// active timers, so the window begins when that navigation starts waiting, even when the warm is still behind the gate.
+const shellProgressWaiters = new Set();
 
 function noteShellProgress() {
-  if (shellStall.stalled) shellStall = newStall();
-  clearTimeout(shellWatchTimer);
-  const stall = shellStall;
-  shellWatchTimer = setTimeout(() => stall.fire(), STALE_NETWORK_CAP_MS);
+  for (const reset of shellProgressWaiters) reset();
 }
 
-// The warms' results once all have settled, or undefined once the shell fetch stalls first.
-function settledUnlessStalled(warms) {
-  return Promise.race([Promise.all(warms), shellStall.promise]);
+// The warms' results once all have settled, or undefined once this navigation has had no progress for the window.
+function settledUnlessProgress(warms) {
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    let settled = false;
+    const finish = (complete, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      shellProgressWaiters.delete(reset);
+      complete(value);
+    };
+    const reset = () => {
+      if (settled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const fetching = shellFetch;
+        if (fetching && !fetching.started) fetching.controller.abort();
+        finish(resolve, undefined);
+      }, STALE_NETWORK_CAP_MS);
+    };
+    shellProgressWaiters.add(reset);
+    reset();
+    Promise.all(warms).then(
+        (results) => finish(resolve, results),
+        (error) => finish(reject, error));
+  });
 }
 
 // The shell's body, read chunk by chunk: each chunk that arrives is progress for the shell fetch's watch.
@@ -598,25 +627,21 @@ async function readShellBody(response) {
   for (;;) {
     const {done, value} = await reader.read();
     if (done) return html + decoder.decode();
-    noteShellProgress();
+    if (value.byteLength > 0) noteShellProgress();
     html += decoder.decode(value, {stream: true});
   }
 }
 
 // The shell's network answer, read once for every warm that waits on the fetch: its status, and for an ok answer its
-// text and ETag. A failed answer keeps its response, which a 401 hands to the navigation that waits for the warm. The
-// fetch starts its watch when it starts, so a fetch held behind the page's gate counts toward the stall too.
-async function fetchShellAnswer() {
-  shellStall = newStall();
+// text and ETag. A failed answer keeps its response, which a 401 hands to the navigation that waits for the warm.
+async function fetchShellAnswer(fetching) {
+  const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'}, {
+    signal: fetching.controller.signal,
+    onStart: () => { fetching.started = true; },
+  });
   noteShellProgress();
-  try {
-    const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
-    noteShellProgress();
-    if (!response.ok) return {status: response.status, ok: false, response};
-    return {status: response.status, ok: true, html: await readShellBody(response), etag: response.headers.get('ETag')};
-  } finally {
-    clearTimeout(shellWatchTimer);
-  }
+  if (!response.ok) return {status: response.status, ok: false, response};
+  return {status: response.status, ok: true, html: await readShellBody(response), etag: response.headers.get('ETag')};
 }
 
 // Fetches the shell and the files it names, stores them, and drops the stored files it no longer names. The page's
@@ -626,10 +651,17 @@ async function warmShell(onDemand = []) {
   const cache = await caches.open(SHELL_CACHE);
   const stored = await cache.match(SHELL_KEY);
   if (stored) return {stored: true};
-  if (shellFetch === null) shellFetch = fetchShellAnswer();
+  if (shellFetch === null) {
+    const fetching = {controller: new AbortController(), started: false};
+    fetching.promise = fetchShellAnswer(fetching);
+    shellFetch = fetching;
+  }
   const fetching = shellFetch;
   try {
-    return await storeWarmedShell(cache, await fetching, onDemand);
+    return await storeWarmedShell(cache, await fetching.promise, onDemand);
+  } catch (error) {
+    if (!fetching.started && fetching.controller.signal.aborted) return {stored: false, cancelled: true};
+    throw error;
   } finally {
     if (shellFetch === fetching) shellFetch = null;
   }

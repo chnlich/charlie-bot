@@ -26,8 +26,8 @@ use charliebot_core::event_types::{
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_registry::usage::{
-  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, file_signature,
-  timestamp_of,
+  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, cache_write_1h_of,
+  file_signature, timestamp_of,
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
@@ -175,6 +175,7 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
       ts: timestamp_of(&line),
       in_fresh: usage_count(usage, USAGE_INPUT_TOKENS)?,
       cache_write: usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?,
+      cache_write_1h: cache_write_1h_of(usage)?,
       cache_read: usage_count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?,
       output: usage_count(usage, USAGE_OUTPUT_TOKENS)?,
       in_unsplit: 0,

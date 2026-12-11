@@ -22,6 +22,7 @@ use super::{LedgerRead, read_ledger, read_ledger_at, render, routes, token_usage
 use crate::capture::host_name;
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
+use crate::list_usd::{WindowUsd, one_request_each};
 use crate::pacific::{self, Week};
 use crate::page_rows::compact;
 use crate::test_support::{feature_context, registry};
@@ -63,6 +64,7 @@ fn record(record_id: &str, source: &str, model: &str, ts: &str, output: i64, acc
     ts: ts.to_string(),
     in_fresh: 10,
     cache_write: 0,
+    cache_write_1h: 0,
     cache_read: 5,
     output,
     in_unsplit: 0,
@@ -180,10 +182,12 @@ fn read_of(
   last_capture: Option<OffsetDateTime>,
 ) -> LedgerRead {
   let now = Timestamp::now();
+  let usd = WindowUsd { all: one_request_each(&rows), ..WindowUsd::default() };
   LedgerRead {
     now,
     week: Week::last_before(now).expect("the week resolves"),
     rows,
+    usd,
     week_rows: Vec::new(),
     previous_week_rows: Vec::new(),
     to_date: Week::containing(now).expect("the week resolves").to_date(None),
@@ -211,6 +215,22 @@ fn payload_rows(context: &Value) -> Vec<Value> {
 fn row(source: &str, model: &str, tokens: [i64; 5], accounts: Vec<LedgerAccount>) -> LedgerRow {
   let [in_fresh, cache_write, cache_read, in_unsplit, output] = tokens;
   let count = |number: i64| Count::Int(number);
+  let total: i64 = tokens.iter().sum();
+  // A row with no accounts is one account that holds all its tokens, so its requests price as the row's.
+  let accounts = if accounts.is_empty() {
+    vec![LedgerAccount {
+      name: "main".to_string(),
+      calls: 1,
+      in_fresh: count(in_fresh),
+      cache_write: count(cache_write),
+      cache_read: count(cache_read),
+      in_unsplit: count(in_unsplit),
+      output: count(output),
+      total: count(total),
+    }]
+  } else {
+    accounts
+  };
   LedgerRow {
     source: source.to_string(),
     model: model.to_string(),
@@ -220,7 +240,7 @@ fn row(source: &str, model: &str, tokens: [i64; 5], accounts: Vec<LedgerAccount>
     in_unsplit: count(in_unsplit),
     output: count(output),
     calls: 1,
-    total: count(tokens.iter().sum()),
+    total: count(total),
     first: "2026-02-01".to_string(),
     last: "2026-02-02".to_string(),
     fallback_calls: 0,
@@ -875,12 +895,18 @@ async fn a_capture_after_a_view_reaches_the_next_one() {
 
 /// The week's context and its rows' payload, from synthetic rows of the last and the week before.
 fn priced_week(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> Value {
+  priced_week_result(last, previous).expect("the context builds")
+}
+
+fn priced_week_result(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> anyhow::Result<Value> {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   let mut read = read_of(&features, [last.clone(), previous.clone()].concat(), &[], None);
+  read.usd.week = one_request_each(&last);
+  read.usd.previous = one_request_each(&previous);
   read.week_rows = last;
   read.previous_week_rows = previous;
-  token_usage_context(&read, &features.registry).expect("the context builds")
+  token_usage_context(&read, &features.registry)
 }
 
 fn week_payload(context: &Value) -> BTreeMap<String, Value> {
@@ -903,12 +929,9 @@ fn printed_dollars(text: &Value) -> f64 {
 }
 
 #[test]
-fn list_price_equivalent_prices_the_priced_week_and_leaves_the_unpriced_tokens_out() {
+fn list_price_equivalent_prices_the_week_from_its_requests() {
   let opus = list_price::lookup("claude-opus-5-5").expect("the table prices claude-opus-5-5");
-  let last = vec![
-    row(CC, "claude-opus-5-5", [1_000_000, 500_000, 2_000_000, 0, 100_000], vec![]),
-    row(CC, "unlisted-model", [300_000, 0, 0, 0, 477_000], vec![]),
-  ];
+  let last = vec![row(CC, "claude-opus-5-5", [1_000_000, 500_000, 2_000_000, 0, 100_000], vec![])];
   let previous = vec![row(CC, "claude-opus-5-5", [500_000, 0, 0, 0, 50_000], vec![])];
   let context = priced_week(last, previous);
   let week = &context["ctx"]["week"];
@@ -929,18 +952,24 @@ fn list_price_equivalent_prices_the_priced_week_and_leaves_the_unpriced_tokens_o
     change / previous_usd * 100.0,
     "change",
   );
-  assert_eq!(week["usd_left_out"], "777,000", "the unpriced model's last-week tokens");
+  assert_eq!(week["usd_left_out"], "0", "no row of the week has an unsplit input");
 
   let models = week_payload(&context);
   assert_usd(models["claude-opus-5-5"]["usd"].as_f64().expect("the priced model has a USD"), week_usd, "opus");
-  assert!(models["unlisted-model"]["usd"].is_null(), "a model with no row has no USD figure");
-  assert_eq!(models["unlisted-model"]["usd_reason"], "no_published_price");
+}
+
+#[test]
+fn list_price_equivalent_stops_the_week_at_a_model_the_table_cannot_price() {
+  let last = vec![row(CC, "unlisted-model", [300_000, 0, 0, 0, 477_000], vec![])];
+  let error = priced_week_result(last, vec![]).expect_err("the week names an unpriced model");
+  assert!(error.to_string().contains("unlisted-model"), "{error}");
 }
 
 #[test]
 fn a_week_before_with_no_priced_tokens_reads_its_change_as_n_a() {
   let last = vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])];
-  let previous = vec![row(CC, "unlisted-model", [500_000, 0, 0, 0, 50_000], vec![])];
+  // The week before holds only an unsplit input, which is left out, so it has no priced tokens.
+  let previous = vec![row(CC, "claude-opus-5-5", [0, 0, 0, 300_000, 50_000], vec![])];
   let context = priced_week(last, previous);
   let week = &context["ctx"]["week"];
 
@@ -950,15 +979,11 @@ fn a_week_before_with_no_priced_tokens_reads_its_change_as_n_a() {
 }
 
 #[test]
-fn list_price_equivalent_leaves_out_a_category_without_a_published_rate() {
+fn list_price_equivalent_stops_the_week_at_a_cache_write_the_row_cannot_price() {
   let last = vec![row(CC, "gemini-3.8-flash", [300_000, 200_000, 0, 0, 100_000], vec![])];
-  let context = priced_week(last, vec![]);
-  let week = &context["ctx"]["week"];
-
-  assert_eq!(week["usd_left_out"], "600,000");
-  let models = week_payload(&context);
-  assert!(models["gemini-3.8-flash"]["usd"].is_null(), "the row has a cache-write category without a published rate");
-  assert_eq!(models["gemini-3.8-flash"]["usd_reason"], "unpriced_cache_write");
+  let error = priced_week_result(last, vec![]).expect_err("the week names a cache write with no rate");
+  assert!(error.to_string().contains("gemini-3.8-flash"), "{error}");
+  assert!(error.to_string().contains("cache write"), "{error}");
 }
 
 #[test]

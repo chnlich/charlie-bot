@@ -331,6 +331,10 @@ pub const USAGE_INPUT_TOKENS: &str = "input_tokens";
 pub const USAGE_OUTPUT_TOKENS: &str = "output_tokens";
 pub const USAGE_CACHE_READ_INPUT_TOKENS: &str = "cache_read_input_tokens";
 pub const USAGE_CACHE_CREATION_INPUT_TOKENS: &str = "cache_creation_input_tokens";
+/// The usage object's split of its cache writes by duration. It holds `ephemeral_1h_input_tokens` and
+/// `ephemeral_5m_input_tokens`.
+pub const USAGE_CACHE_CREATION: &str = "cache_creation";
+pub const USAGE_EPHEMERAL_1H_INPUT_TOKENS: &str = "ephemeral_1h_input_tokens";
 /// The share of the input tokens that the provider served from its cache.
 pub const USAGE_CACHED_INPUT_TOKENS: &str = "cached_input_tokens";
 pub const RESULT_TOTAL_COST_USD: &str = "total_cost_usd";

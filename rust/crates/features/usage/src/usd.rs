@@ -1,8 +1,9 @@
-//! The usage page's API list-price equivalent: a week's merged rows priced at their rows of the shared table
-//! (`charliebot_core::list_price`). A model with no row, or with a ledger category its row cannot price, carries the
-//! reason instead of a USD figure: its tokens leave the week's total and are counted apart.
+//! The usage page's API list-price equivalent: a week's merged rows, each priced from its requests at the shared table
+//! (`charliebot_core::list_price`, through `list_usd`). A row whose input is unsplit carries the reason instead of a USD
+//! figure, and its tokens leave the week's total and are counted apart. A row of a model the table cannot price is an
+//! error naming the model: the week's total stops there, and the row's USD reads the reason.
 
-use charliebot_core::list_price::{self, TokenCounts};
+use charliebot_core::list_price::PriceError;
 
 use crate::count::Count;
 use crate::page_rows::{PageRow, group_thousands};
@@ -13,7 +14,7 @@ pub(crate) struct WeekUsd {
   pub usd: f64,
   /// The tokens of the priced models.
   pub priced_tokens: Count,
-  /// The tokens of the models whose price the ledger cannot calculate.
+  /// The tokens of the rows whose input is unsplit.
   pub left_out_tokens: Count,
 }
 
@@ -21,12 +22,13 @@ impl WeekUsd {
   fn of(rows: &[PageRow]) -> anyhow::Result<WeekUsd> {
     let mut week = WeekUsd { usd: 0.0, priced_tokens: Count::Int(0), left_out_tokens: Count::Int(0) };
     for row in rows {
-      match row_usd(row) {
-        Some(usd) => {
+      match price_row(row) {
+        RowUsd::Priced(usd) => {
           week.usd += usd;
           week.priced_tokens = week.priced_tokens.add(row.total, "page priced tokens")?;
         }
-        None => week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?,
+        RowUsd::UnsplitInput => week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?,
+        RowUsd::Unpriced(error) => return Err(error.into()),
       }
     }
     Ok(week)
@@ -40,7 +42,7 @@ pub(crate) struct UsdWeeks {
 }
 
 impl UsdWeeks {
-  /// The figures of the two weeks' merged rows.
+  /// The figures of the two weeks' merged rows. An error when a row names a model the table cannot price.
   pub fn of(last_rows: &[PageRow], previous_rows: &[PageRow]) -> anyhow::Result<UsdWeeks> {
     Ok(UsdWeeks { last: WeekUsd::of(last_rows)?, previous: WeekUsd::of(previous_rows)? })
   }
@@ -56,12 +58,11 @@ impl UsdWeeks {
   }
 }
 
-/// Why a row has no list-price equivalent.
+/// Why a row has no list-price equivalent, or the figure it has.
 pub(crate) enum RowUsd {
   Priced(f64),
-  NoPublishedPrice,
+  Unpriced(PriceError),
   UnsplitInput,
-  UnpricedCacheWrite,
 }
 
 impl RowUsd {
@@ -76,39 +77,22 @@ impl RowUsd {
   pub(crate) fn reason(&self) -> Option<&'static str> {
     match self {
       RowUsd::Priced(_) => None,
-      RowUsd::NoPublishedPrice => Some("no_published_price"),
+      RowUsd::Unpriced(PriceError::NoRow { .. }) => Some("no_published_price"),
+      RowUsd::Unpriced(PriceError::NoRate { .. }) => Some("unpriced_cache_write"),
       RowUsd::UnsplitInput => Some("unsplit_input"),
-      RowUsd::UnpricedCacheWrite => Some("unpriced_cache_write"),
     }
   }
 }
 
-/// A row's list-price classification. The ledger's `in_unsplit` input has no split into uncached and cached input, so
-/// a row that holds any cannot be priced.
+/// A row's list-price classification. A model with no row comes first, then an unsplit input, then a cache write the
+/// row's rates cannot price.
 pub(crate) fn price_row(row: &PageRow) -> RowUsd {
-  let Some(price) = list_price::lookup(&row.model) else {
-    return RowUsd::NoPublishedPrice;
-  };
-  if row.in_unsplit.as_f64() > 0.0 {
-    return RowUsd::UnsplitInput;
+  match &row.usd {
+    Err(error @ PriceError::NoRow { .. }) => RowUsd::Unpriced(error.clone()),
+    _ if row.in_unsplit.as_f64() > 0.0 => RowUsd::UnsplitInput,
+    Err(error) => RowUsd::Unpriced(error.clone()),
+    Ok(usd) => RowUsd::Priced(*usd),
   }
-  if row.cache_write.as_f64() > 0.0 && price.cache_write.is_none() {
-    return RowUsd::UnpricedCacheWrite;
-  }
-  let usd = price
-    .usd(TokenCounts {
-      input: row.in_fresh.as_f64(),
-      cache_read: row.cache_read.as_f64(),
-      cache_write: row.cache_write.as_f64(),
-      output: row.output.as_f64(),
-    })
-    .expect("the priced categories cover every case the classification admits");
-  RowUsd::Priced(usd)
-}
-
-/// A row's list-price equivalent in USD, or `None` when the row reads its reason instead.
-pub(crate) fn row_usd(row: &PageRow) -> Option<f64> {
-  price_row(row).usd()
 }
 
 /// A dollar amount with two decimals and comma groups, such as `$1,234.56`.

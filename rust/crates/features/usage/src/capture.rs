@@ -17,7 +17,7 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_registry::Registry;
 use charliebot_registry::usage::{
   CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource,
-  UsageSourceImpl, file_signature,
+  UsageSourceImpl, cache_write_1h_of, file_signature,
 };
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, read_metadata_object};
@@ -424,6 +424,8 @@ fn thread_records(
   for (index, result) in indexed_results {
     let usage = usage_object(result.get("usage"))?;
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
+    let cache_write_1h =
+      if verdict == Verdict::Fallback { Count::Int(cache_write_1h_of(usage)?) } else { Count::Int(0) };
     let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
     records.push(StoredRecord {
       record_id: format!("thread:{session}/{thread}/{index}"),
@@ -434,6 +436,7 @@ fn thread_records(
       ts: text_value(result, "timestamp")?,
       in_fresh,
       cache_write,
+      cache_write_1h,
       cache_read,
       output,
       in_unsplit,
@@ -499,6 +502,7 @@ fn master_records(path: &Path, config: &CharlieBotConfig, registry: &Registry) -
     ts: SqlValue::Text(started.clone()),
     in_fresh: input.sub(cached, "master cached tokens")?,
     cache_write: Count::Int(0),
+    cache_write_1h: Count::Int(0),
     cache_read: cached,
     output,
     in_unsplit: Count::Int(0),
@@ -541,6 +545,7 @@ fn run_record(
   let Some((verdict, source)) = backend_verdict(backend, config, registry)? else {
     return Ok(None);
   };
+  let mut cache_write_1h = Count::Int(0);
   let (in_fresh, cache_write, cache_read, output, kind, sessions) =
     if let Some((input, write, read, output)) = crate::acp_capture::run_counts(path, objects)? {
       let ids = run_session_ids(objects, metadata)?;
@@ -590,6 +595,7 @@ fn run_record(
           };
           let usage = usage_object(result.get("usage"))?;
           let (in_fresh, cache_write, cache_read, output) = usage_counts(usage)?;
+          cache_write_1h = Count::Int(cache_write_1h_of(usage)?);
           let ids = run_session_ids(objects, metadata)?;
           if !admitted(verdict, source, &ids, live)? {
             return Ok(None);
@@ -608,6 +614,7 @@ fn run_record(
     ts: text_value(metadata, STARTED_AT_FIELD)?,
     in_fresh,
     cache_write,
+    cache_write_1h,
     cache_read,
     output,
     in_unsplit: Count::Int(0),

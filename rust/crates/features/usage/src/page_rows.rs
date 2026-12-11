@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::capture::{CHARLIE_BOT_SOURCE, backend_source};
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow};
+use crate::list_usd::{UsdFigure, UsdMap};
 
 /// One model's usage over every ledger part that names it. `accounts` ranks the (card · account) sub-rows by total,
 /// and `segments` holds one entry per card the model ran on, in card order.
@@ -25,6 +26,8 @@ pub(crate) struct PageRow {
   pub output: Count,
   pub total: Count,
   pub fallback_output: Count,
+  /// The list-price figure of the row's requests in its window.
+  pub usd: UsdFigure,
   pub accounts: Vec<PageAccount>,
   pub segments: Vec<Segment>,
   pub window: String,
@@ -114,6 +117,7 @@ impl Tally {
 /// page's hero, charts and both tables share.
 pub(crate) fn merge(
   rows: &[LedgerRow],
+  usd: &UsdMap,
   config: &CharlieBotConfig,
   registry: &Registry,
   cards: &[&UsageSource],
@@ -122,14 +126,17 @@ pub(crate) fn merge(
   for row in rows {
     groups.entry(canonical_model(&row.model)).or_default().push(row);
   }
-  let mut merged =
-    groups.values().map(|parts| merge_group(parts, config, registry, cards)).collect::<anyhow::Result<Vec<_>>>()?;
+  let mut merged = groups
+    .values()
+    .map(|parts| merge_group(parts, usd, config, registry, cards))
+    .collect::<anyhow::Result<Vec<_>>>()?;
   merged.sort_by(|left, right| right.output.compare(left.output).then_with(|| left.model.cmp(&right.model)));
   Ok(merged)
 }
 
 fn merge_group(
   parts: &[&LedgerRow],
+  usd: &UsdMap,
   config: &CharlieBotConfig,
   registry: &Registry,
   cards: &[&UsageSource],
@@ -165,6 +172,7 @@ fn merge_group(
     output: sum_counts(parts.iter().map(|part| &part.output), "page row output")?,
     total: sum_counts(parts.iter().map(|part| &part.total), "page row total")?,
     fallback_output: sum_counts(parts.iter().map(|part| &part.fallback_output), "page row fallback output")?,
+    usd: sum_usd(parts, usd)?,
     accounts: ranked
       .into_iter()
       .map(|((source, name, fallback), tally)| PageAccount {
@@ -177,6 +185,24 @@ fn merge_group(
     segments,
     window: if first.is_empty() && last.is_empty() { String::new() } else { format!("{first} → {last}") },
   })
+}
+
+/// The list-price figure of a group's requests: the sum over every account of every part, or the first error.
+fn sum_usd(parts: &[&LedgerRow], usd: &UsdMap) -> anyhow::Result<UsdFigure> {
+  let mut total: UsdFigure = Ok(0.0);
+  for part in parts {
+    for account in &part.accounts {
+      let Some(figure) = usd.figure(&part.source, &part.model, &account.name) else {
+        anyhow::bail!("no list-price figure for {} · {} · {}", part.source, part.model, account.name);
+      };
+      total = match (total, figure) {
+        (Ok(sum), Ok(usd)) => Ok(sum + usd),
+        (Ok(_), Err(error)) => Err(error.clone()),
+        (Err(error), _) => Err(error),
+      };
+    }
+  }
+  Ok(total)
 }
 
 /// The card name an account counts under, and whether it is a fallback. A row of another source

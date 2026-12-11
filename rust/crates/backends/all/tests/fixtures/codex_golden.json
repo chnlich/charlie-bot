@@ -3847,8 +3847,8 @@
             "balance": 12.5
           },
           "spend": {
-            "last_24h_usd": 0.0385,
-            "last_7d_usd": 8.0385
+            "last_24h_usd": 0.0349,
+            "last_7d_usd": 14.5349
           }
         },
         "marked": {
@@ -3873,8 +3873,8 @@
             "balance": 12.5
           },
           "spend": {
-            "last_24h_usd": 0.0385,
-            "last_7d_usd": 8.0385
+            "last_24h_usd": 0.0349,
+            "last_7d_usd": 14.5349
           }
         },
         "last_error": "no sessions found"
@@ -3932,7 +3932,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 646.9135605
+        "cost": 1279.012311
       },
       {
         "model": "gpt-5.6-terra",
@@ -3941,7 +3941,7 @@
           "cached_input_tokens": 400,
           "output_tokens": 20
         },
-        "cost": 0.0019
+        "cost": 0.00152
       },
       {
         "model": "gpt-5.6-terra",
@@ -3964,7 +3964,7 @@
           "cached_input_tokens": 10,
           "output_tokens": 0
         },
-        "cost": 2.5e-06
+        "cost": 2e-06
       },
       {
         "model": "gpt-5.6-terra",
@@ -3973,7 +3973,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 323.45678025
+        "cost": 511.60492439999996
       },
       {
         "model": "gpt-5.6-luna",
@@ -3982,7 +3982,7 @@
           "cached_input_tokens": 400,
           "output_tokens": 20
         },
-        "cost": 0.00076
+        "cost": 0.000152
       },
       {
         "model": "gpt-5.6-luna",
@@ -4005,7 +4005,7 @@
           "cached_input_tokens": 10,
           "output_tokens": 0
         },
-        "cost": 1e-06
+        "cost": 2.0000000000000002e-07
       },
       {
         "model": "gpt-5.6-luna",
@@ -4014,7 +4014,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 129.3827121
+        "cost": 51.160492440000006
       },
       {
         "model": "gpt-5.5",
@@ -4055,7 +4055,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 646.9135605
+        "cost": 1279.012311
       },
       {
         "model": "gpt-5.4",
@@ -4096,7 +4096,7 @@
           "cached_input_tokens": 1,
           "output_tokens": 987654
         },
-        "cost": 323.45678025
+        "cost": 639.5061555
       },
       {
         "model": "gpt-5.4-mini",

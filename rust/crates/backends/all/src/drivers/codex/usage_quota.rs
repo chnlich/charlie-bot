@@ -213,7 +213,7 @@ impl Inner {
       }
     }
     memo.retain(&live);
-    Ok(sum_spend(&by_file, now))
+    sum_spend(&by_file, now)
   }
 }
 
@@ -516,33 +516,10 @@ struct SpendUsage {
 }
 
 impl SpendUsage {
-  fn add(&mut self, other: &SpendUsage) {
-    self.input += other.input;
-    self.cached += other.cached;
-    self.output += other.output;
-  }
-}
-
-/// Spend totals per model, in the order each model first appears, so the priced sum adds in that order.
-#[derive(Default)]
-struct ModelTotals(Vec<(String, SpendUsage)>);
-
-impl ModelTotals {
-  fn add(&mut self, model: &str, usage: &SpendUsage) {
-    match self.0.iter_mut().find(|(known, _)| known == model) {
-      Some((_, bucket)) => bucket.add(usage),
-      None => self.0.push((model.to_string(), *usage)),
-    }
-  }
-
-  fn cost(&self) -> f64 {
-    self
-      .0
-      .iter()
-      .filter_map(|(model, usage)| {
-        pricing::cost_usd(model, usage.input as f64, usage.cached as f64, usage.output as f64)
-      })
-      .fold(0.0, |total, cost| total + cost)
+  /// The list-price cost of this request under `model`. Each request is priced on its own, since a long-prompt tier
+  /// applies to the prompt of each request.
+  fn cost(&self, model: &str) -> anyhow::Result<f64> {
+    Ok(pricing::cost_usd(model, self.input as f64, self.cached as f64, self.output as f64)?)
   }
 }
 
@@ -551,23 +528,24 @@ struct SpendTotals {
   last_7d_usd: f64,
 }
 
-fn sum_spend(by_file: &[Arc<Vec<SpendEvent>>], now: OffsetDateTime) -> SpendTotals {
+fn sum_spend(by_file: &[Arc<Vec<SpendEvent>>], now: OffsetDateTime) -> anyhow::Result<SpendTotals> {
   let one_day_ago = now - Duration::days(1);
   let seven_days_ago = now - Duration::days(7);
-  let mut last_24h = ModelTotals::default();
-  let mut last_7d = ModelTotals::default();
+  let mut last_24h_usd = 0.0;
+  let mut last_7d_usd = 0.0;
   for events in by_file {
     for (observed, model, usage) in events.iter() {
       if *observed < seven_days_ago || *observed > now {
         continue;
       }
-      last_7d.add(model, usage);
+      let cost = usage.cost(model)?;
+      last_7d_usd += cost;
       if *observed >= one_day_ago {
-        last_24h.add(model, usage);
+        last_24h_usd += cost;
       }
     }
   }
-  SpendTotals { last_24h_usd: last_24h.cost(), last_7d_usd: last_7d.cost() }
+  Ok(SpendTotals { last_24h_usd, last_7d_usd })
 }
 
 /// The spend events of one rollout, or `None` when the file cannot be read. A row that fails its checks is logged and

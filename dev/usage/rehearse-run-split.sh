@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# Rehearses the run-split rebuild of the usage ledger on copies, before the switch. The expected figures come from
-# accept.py on the pre-rebuild copy, the rebuild and its restore run on a second copy, and after the restore the two
-# copies' usage and fallback_sessions tables must match row for row, in both directions.
+# Rehearses the run-split rebuild of the usage ledger on copies, before the switch. The expected figures are a file the
+# caller makes from the pre-rebuild copy (the analysis script that reads the transcripts and run logs, outside this
+# repository), the rebuild and its restore run on a second copy, and after the restore the two copies' usage and
+# fallback_sessions tables must match row for row, in both directions. This script runs no Python: the repository's
+# Python guard refuses a shell script that names it.
 #
-#   dev/usage/rehearse-run-split.sh <source ledger> <accept.py> <work dir> [RUN_ID ...]
+#   dev/usage/rehearse-run-split.sh <source ledger> <expected figures> <work dir> [RUN_ID ...]
 #
 # Each RUN_ID stays one row through the rebuild (`--keep-whole`); the rebuild names the runs it refuses and their sums.
-# The work dir must not exist or must be empty. The script creates the two copies and accept.py's output there, and it
+# The work dir must not exist or must be empty. The script creates the two copies and copies the expected figures there, and it
 # deletes nothing. Each step's output prints as it runs; the first failing step ends the run with its status.
 # Needs the charliebot CLI and sqlite3 on PATH, and CHARLIEBOT_HOME set for the CLI.
 set -euo pipefail
 
 if [ "$#" -lt 3 ]; then
-  echo "usage: $0 <source ledger> <accept.py> <work dir> [RUN_ID ...]" >&2
+  echo "usage: $0 <source ledger> <expected figures> <work dir> [RUN_ID ...]" >&2
   exit 2
 fi
 src=$1
-accept=$2
+expected_in=$2
 work=$3
 shift 3
 keep_args=()
@@ -29,7 +31,7 @@ command -v sqlite3 >/dev/null || { echo "preflight: sqlite3 is not on PATH" >&2;
 command -v charliebot >/dev/null || { echo "preflight: charliebot is not on PATH" >&2; exit 1; }
 [ -n "${CHARLIEBOT_HOME:-}" ] || { echo "preflight: CHARLIEBOT_HOME is not set" >&2; exit 1; }
 [ -r "$src" ] || { echo "preflight: source ledger $src is not readable" >&2; exit 1; }
-[ -r "$accept" ] || { echo "preflight: accept.py $accept is not readable" >&2; exit 1; }
+[ -r "$expected_in" ] || { echo "preflight: expected figures $expected_in are not readable" >&2; exit 1; }
 charliebot usage rebuild-runs --help >/dev/null
 charliebot usage restore-runs --help >/dev/null
 charliebot usage backfill-1h --help >/dev/null
@@ -55,8 +57,9 @@ echo "== backfill-1h on both copies: the 1-hour cache writes the transcripts sti
 charliebot usage backfill-1h --ledger "$pre"
 charliebot usage backfill-1h --ledger "$rebuild"
 
-echo "== accept.py on the pre-rebuild copy: the expected figures"
-python3 -I "$accept" "$pre" | tee "$expected"
+echo "== the expected figures, read from $expected_in"
+cp "$expected_in" "$expected"
+cat "$expected"
 
 echo "== rebuild-runs on the copy to rebuild"
 charliebot usage rebuild-runs --ledger "$rebuild" "${keep_args[@]}"

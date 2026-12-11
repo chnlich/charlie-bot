@@ -119,6 +119,11 @@ function backendDisplayLabel(backendId) {
   return sessionModelLabel(backendId, null, null, 'full');
 }
 
+// The switch markup the header last took. The usage poll calls updateActiveBackendBadges every 3 s while the session is
+// busy; rewriting an unchanged switch would replace its <select> and drop the focus or the pick the user is making.
+// The memo clears when the badge takes its plain label.
+let renderedSwitchMarkup = null;
+
 function updateActiveBackendBadges() {
   const activeBackendId = getActiveBackendId();
   const activeBackendLabel = backendDisplayLabel(activeBackendId);
@@ -129,6 +134,7 @@ function updateActiveBackendBadges() {
     if (viewState.switchableBackends.length > 1 && SESSION_ID) {
       renderSwitchableBackendBadge(backendBadge, viewState.switchableBackends, activeBackendId);
     } else {
+      renderedSwitchMarkup = null;
       backendBadge.textContent = activeBackendLabel;
     }
   }
@@ -139,7 +145,11 @@ function renderSwitchableBackendBadge(badge, backendIds, activeId) {
     const label = backendDisplayLabel(id);
     return '<option value="' + id + '"' + (id === activeId ? ' selected' : '') + '>' + label + '</option>';
   }).join('');
-  badge.innerHTML = '<select data-backend-switch class="bg-slate-800 border border-slate-600 rounded text-slate-200 text-xs px-1.5 py-0.5">' + options + '</select>';
+  const markup = '<select data-backend-switch class="bg-slate-800 border border-slate-600 rounded text-slate-200 '
+    + 'text-xs px-1.5 py-0.5">' + options + '</select>';
+  if (markup === renderedSwitchMarkup) return;
+  renderedSwitchMarkup = markup;
+  badge.innerHTML = markup;
   const select = badge.querySelector('select[data-backend-switch]');
   if (select) {
     select.value = activeId;

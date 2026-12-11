@@ -364,3 +364,27 @@ test('a session view update keeps the member it reads when the active id moves',
   assert.equal(context.ACTIVE_POOL_MEMBER, 'claude-fable-5');
   assert.equal(elements.get('backend-badge').textContent, 'Auto → Fable 5');
 });
+
+// ---------------------------------------------------------------------------
+// 8. The usage poll re-renders the header every 3 s while the session is busy. A poll that finds the switch unchanged
+//    keeps its <select>: writing it again would drop the focus or the open pick the user is making. A changed active id
+//    still rewrites it.
+// ---------------------------------------------------------------------------
+test('a poll that finds the switch unchanged keeps its select; a changed active id rewrites it', () => {
+  const elements = headerFixtures();
+  const context = loadSessionContext({
+    elements,
+    SESSION_ID: 'session-a',
+    BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5', 'claude-fable-5': 'Fable 5' },
+  });
+  context.setSwitchableBackends(['claude-opus-5', 'claude-fable-5']);
+  context.setActiveBackendId('claude-opus-5');
+  context.updateActiveBackendBadges();
+  const badge = elements.get('backend-badge');
+  const select = badge.querySelector('select[data-backend-switch]');
+  context.updateActiveBackendBadges();
+  assert.equal(badge.querySelector('select[data-backend-switch]'), select, 'an unchanged poll keeps the select');
+  context.setActiveBackendId('claude-fable-5');
+  context.updateActiveBackendBadges();
+  assert.ok(badge.innerHTML.includes('claude-fable-5" selected'), badge.innerHTML);
+});

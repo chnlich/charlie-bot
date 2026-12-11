@@ -190,9 +190,13 @@ A re-attached or drained worker run ends through the end handling its first laun
 `resume_worker_run` both call `TaskExecutionAdapter::end_worker_run`, which records the run's end and then takes the
 first-launch follow-up, either the pool failover or the parent report. A re-attached process still alive when its
 follow ends is terminated first. A manager resume whose follow returns an error lands the first launch's failure
-through `land_launch_failure`: the failed end record, the "Turn failed" notice and the node's pending inputs. A resumed
-turn that ends on an upstream error tells its parent through `refused_turn::notify_resumed_turn`. The follow checkpoints a line whose event ended the run as a quota or temporary-unavailable rejection (such as an `is_error`
-result with a 429 or 5xx status), so a later boot does not append that line again.
+through `land_launch_failure`: the failed end record, the "Turn failed" notice and the node's pending inputs. A resume
+whose run's backend or model does not resolve is refused, and `resume_refusal::land_resume_refusal` closes it: a live
+process is terminated first, then the run lands failed with the refusal text through `land_launch_failure`, and the
+parent hears the failure (a worker's through its failed end, a manager turn's through a child report from the same
+call). A resumed turn that ends on an upstream error tells its parent through `refused_turn::notify_resumed_turn`. The
+follow checkpoints a line whose event ended the run as a quota or temporary-unavailable rejection (such as an
+`is_error` result with a 429 or 5xx status), so a later boot does not append that line again.
 
 ### Sequence runs whose kind no controller claims
 

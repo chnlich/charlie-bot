@@ -50,6 +50,7 @@ pub mod recovery;
 mod recovery_refusal;
 mod refused_turn;
 mod reopen_catch_up;
+mod resume_refusal;
 pub mod review;
 pub mod review_text;
 pub mod routes;

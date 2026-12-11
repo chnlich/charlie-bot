@@ -1,8 +1,9 @@
 //! The startup reconcile of task-tree nodes, the end-landing retry, and the let-go step at shutdown.
 //!
 //! A node pass runs its steps in this order: an interrupted prompt edit lands its fact; stop requests win; a
-//! launched run re-attaches (live) or drains (dead); the follow-ups of terminal runs replay once; undelivered reports
-//! are recovered; pending inputs dispatch.
+//! launched run re-attaches (live) or drains (dead), and closes failed when its backend or model does not resolve
+//! (`resume_refusal`); the follow-ups of terminal runs replay once; undelivered reports are recovered; pending inputs
+//! dispatch.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -170,7 +171,8 @@ impl TaskExecutionAdapter {
 impl TaskExecutionAdapter {
   /// Re-attach one launched run, or drain it when its process is dead. A manager turn re-enters the per-session queue;
   /// the follow is tracked and this call returns before it ends. `hold` is the login reservation a reattach took for
-  /// the run; the follow holds it until the run's follow ends.
+  /// the run; the follow holds it until the run's follow ends. A run whose backend or model does not resolve closes
+  /// failed instead, and its parent hears why (`land_resume_refusal`).
   pub async fn resume_run(
     &self,
     session_id: &str,
@@ -956,7 +958,7 @@ async fn reconcile_node_inner(
     }
   }
 
-  // --- 2. launched, non-terminal runs re-attach or drain -------------------
+  // --- 2. launched, non-terminal runs re-attach, drain, or close when refused -------------------
   for run in &run_records {
     if driven(run) || run.pid.is_none() {
       continue;
@@ -1415,7 +1417,13 @@ async fn resume_run_checked(
     transport_recovery::raw_completion_time(&raw_path).map(to_utc).transpose()?
   };
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
-  let option = adapter.resolve_run_backend(&cfg, &run)?;
+  let option = match adapter.resolve_run_backend(&cfg, &run) {
+    Ok(option) => option,
+    Err(error) => {
+      adapter.land_resume_refusal(&meta, &run, &error, &is_alive).await?;
+      return Ok(false);
+    }
+  };
   if meta.profile == TaskProfile::Worker && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str()) {
     adapter.resume_worker_run(&meta, &run, &option, is_alive, ended_at).await?;
     return Ok(false);

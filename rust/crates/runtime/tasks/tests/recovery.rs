@@ -1571,6 +1571,117 @@ async fn a_manager_resume_error_lands_the_turn_failure() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A backend id that `backends.options` no longer names, as a config edit leaves a run's recorded backend.
+const RETIRED_BACKEND_ID: &str = "retired-backend";
+/// The text a resume of a run on that backend is refused with: the backend resolution's own error.
+const ABSENT_BACKEND_REFUSAL: &str = "resolved backend 'retired-backend' is not in backends.options";
+
+/// A queued run of `kind` on `node_id` whose recorded backend the config no longer names.
+async fn refused_run(stack: &Stack, node_id: &str, run_id: &str, kind: RunKind) -> anyhow::Result<RunRecord> {
+  let record = RunRecord {
+    backend: Some(RETIRED_BACKEND_ID.to_string()),
+    model: Some(format!("{RETIRED_BACKEND_ID}-model")),
+    ..synthetic_run(node_id, run_id, kind)
+  };
+  stack.register_with_task_spec(record, "synthetic script run").await
+}
+
+/// The refused run lands failed with the refusal text, its parent hears the failure in a child report carrying that
+/// text, and its worker task archives.
+async fn assert_refused_run_closed(
+  stack: &Stack,
+  manager_id: &str,
+  worker_id: &str,
+  run_id: &str,
+) -> anyhow::Result<()> {
+  assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Failed);
+  let run = stack.store().read_run_sync(worker_id, run_id)?.context("the refused run is recorded")?;
+  let error = run.error.as_deref().context("the refused run records its refusal")?;
+  assert!(error.contains(ABSENT_BACKEND_REFUSAL), "{error}");
+  settle_until(|| Ok(stack.child_reports(manager_id)?.iter().any(|report| report["outcome"] == "failed"))).await?;
+  let report = stack
+    .child_reports(manager_id)?
+    .into_iter()
+    .find(|report| report["outcome"] == "failed")
+    .context("the parent hears the refused run")?;
+  assert_eq!(report["child_session_id"], worker_id);
+  assert_eq!(report["result_refs"], json!([format!("run:{run_id}")]));
+  let summary = report["summary"].as_str().context("the child report carries a summary")?;
+  assert!(summary.contains(ABSENT_BACKEND_REFUSAL), "{report}");
+  assert_eq!(stack.store().task_state(worker_id)?, "archived");
+  Ok(())
+}
+
+/// A run whose process ended before the boot, and whose backend `backends.options` no longer names, closes failed at
+/// that boot. Its parent gets the refusal in a child report. The drain path resumes such a run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_run_whose_backend_is_absent_at_start_closes_failed_and_reports_to_its_parent() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  let run_id = "run-refused";
+  refused_run(&stack, &worker_id, run_id, RunKind::Work).await?;
+  stack.launch(&worker_id, run_id, DEAD_PID, DEAD_PID_START).await?;
+
+  let log = LogCapture::default();
+  {
+    let _capture = log.install();
+    stack.boot().await?;
+  }
+  assert!(!log.text().contains("task_recovery_node_failed"), "{}", log.text());
+  assert_refused_run_closed(&stack, &manager_id, &worker_id, run_id).await
+}
+
+/// A manager turn whose backend `backends.options` no longer names closes failed at the boot that finds it. A manager
+/// turn's failed end reports to no parent by itself, so the refusal reaches the child report here.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_manager_turn_whose_backend_is_absent_at_start_reports_to_its_parent() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.write_access_key()?;
+  let parent = stack.node("parent-manager", None, TaskProfile::Manager, None).await?;
+  let child = stack.node("child-manager", Some(&parent.id), TaskProfile::Manager, None).await?;
+  let run_id = "run-refused-turn";
+  refused_run(&stack, &child.id, run_id, RunKind::ManagerTurn).await?;
+  stack.launch(&child.id, run_id, DEAD_PID, DEAD_PID_START).await?;
+
+  stack.node_pass(&child.id).await?;
+  assert_eq!(stack.wait_terminal(&child.id, run_id).await?, RunOutcomeKind::Failed);
+  let run = stack.store().read_run_sync(&child.id, run_id)?.context("the refused turn is recorded")?;
+  let error = run.error.as_deref().context("the refused turn records its refusal")?;
+  assert!(error.contains(ABSENT_BACKEND_REFUSAL), "{error}");
+  settle_until(|| Ok(stack.child_reports(&parent.id)?.iter().any(|report| report["outcome"] == "failed"))).await?;
+  let report = stack
+    .child_reports(&parent.id)?
+    .into_iter()
+    .find(|report| report["outcome"] == "failed")
+    .context("the parent hears the refused turn")?;
+  assert_eq!(report["child_session_id"], child.id.as_str());
+  let summary = report["summary"].as_str().context("the child report carries a summary")?;
+  assert!(summary.contains(ABSENT_BACKEND_REFUSAL), "{report}");
+  Ok(())
+}
+
+/// A live run whose backend `backends.options` no longer names is ended at the boot that finds it: its process is
+/// stopped before the run closes failed, and its parent gets the refusal in a child report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_run_whose_backend_is_absent_at_start_ends_its_process_and_closes_failed() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  let run_id = "run-refused-live";
+  refused_run(&stack, &worker_id, run_id, RunKind::Work).await?;
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let identity = identity::pin_process_identity(live.id());
+  let pid_start = identity.pid_start.expect("the live process has a stat line");
+  stack.launch(&worker_id, run_id, live.id(), &pid_start).await?;
+
+  stack.node_pass(&worker_id).await?;
+  assert_refused_run_closed(&stack, &manager_id, &worker_id, run_id).await?;
+  settle_until(|| Ok(live.try_wait()?.is_some())).await?;
+  Ok(())
+}
+
 const REPO: &str = "/synthetic/repo";
 /// A successful work run with real repo, branch and worktree provenance.
 async fn finished_work_run(

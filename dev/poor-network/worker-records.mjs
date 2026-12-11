@@ -2,7 +2,8 @@
 // lifecycle. A rep holds them when ENABLE_WORKER_TRANSFER_RECORD is 1. Each is a list, read at the window's end:
 //
 // - workerTransfers: one row per request the worker sent since it attached, as {startMs, endMs, bytes, status, route,
-//   path, initiatorFunction, tab}. `route` is the routeTemplate of the request. `path` is the closed tag of the product
+//   urlKey, path, initiatorFunction, tab}. `route` is the routeTemplate of the request. `urlKey` is its exactUrlKey, so
+//   rows with one key are repeats of one exact request; the row holds no URL. `path` is the closed tag of the product
 //   function that issued it (WORKER_PATH_TAGS). `initiatorFunction` is the name of the innermost frame of its stack, or
 //   null (initiatorFunctionOf); an install transfer is one whose initiatorFunction is INSTALL_INITIATOR. `tab` is the
 //   name of the source that reported it: the service worker's record name, SERVICE_WORKER_RECORD.
@@ -22,7 +23,7 @@
 // - worker-restart is the second service_worker target of the origin. A version update creates a target too, so it
 //   counts as a restart, and whether a stop reports a target is unverified. The restart is partial.
 
-import { SERVICE_WORKER_RECORD, assertNoCredentialTexts, routeTemplate } from './byte-records.mjs';
+import { SERVICE_WORKER_RECORD, assertNoCredentialTexts, exactUrlKey, routeTemplate } from './byte-records.mjs';
 
 // The event the page dispatches with the warm's outcome (web/static/js/offline-shell.js).
 export const OFFLINE_SHELL_WARM_EVENT = 'charliebot:offline-shell-warm';
@@ -146,12 +147,14 @@ export function workerRecordFields(context, windowStart) {
       bytes,
       status: request.status,
       route: routeTemplate(request.method, request.url),
+      urlKey: exactUrlKey(request.method, request.url),
       path: request.path,
       initiatorFunction: request.initiatorFunction,
       tab: request.tab,
     };
   });
   assertNoCredentialTexts('workerTransfers route', transfers.map(({ route }) => route));
+  assertNoCredentialTexts('workerTransfers urlKey', transfers.map(({ urlKey }) => urlKey));
   assertNoCredentialTexts(
     'workerTransfers initiatorFunction',
     transfers.map(({ initiatorFunction }) => initiatorFunction).filter((name) => name !== null),

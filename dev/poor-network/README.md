@@ -309,10 +309,12 @@ not redacted. The network logs written before this change keep their token value
 With `--enable-worker-transfer-record 1`, scenario 1's rep holds three lists beside its other keys. `workerTransfers`
 has one row per request the page's service worker sent since it attached: `startMs` and `endMs` in milliseconds from the
 window's start (`endMs` is null while the transfer is open at the window's end), `bytes`, `status`, `route` (the route
-template of the request, written as the byte keys write it) and `path`. `path` is a closed tag: `install`, `warm`,
-`answerFile`, `navigationFallback` or `refresh` name the product function that issued the request; `other` means its
-stack names no such function; `no-stack` means it carries no stack. `initiatorFunction` is the name of the innermost
-frame of that stack, or null when there is none; an install transfer is one whose `initiatorFunction` is
+template of the request, written as the byte keys write it), `urlKey` and `path`. `urlKey` is the SHA-256 of the
+request's method and exact URL, in lowercase hex. The row holds no URL, query value or path id, so rows with one
+`urlKey` repeat one exact request, and a changed query value gives another key. `path` is a closed tag: `install`,
+`warm`, `answerFile`, `navigationFallback` or `refresh` name the product function that issued the request; `other`
+means its stack names no such function; `no-stack` means it carries no stack. `initiatorFunction` is the name of the
+innermost frame of that stack, or null when there is none; an install transfer is one whose `initiatorFunction` is
 `installFetch`. `tab` names the source that reported the transfer, which is `service worker` for every row.
 `workerRequestSummary` has one entry per `workerTransfers` row, `{route, bytes}`, sorted by `bytes` with the largest
 first; its `route` is that row's route template, so the entry holds no URL value either. A request with no URL or no

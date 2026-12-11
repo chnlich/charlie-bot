@@ -12,7 +12,9 @@
 // host:port. This is the one place the rule is stated. Each key passes the credential check of secret-scan.mjs before
 // its rep returns, and the tests of this module, tabs.mjs and proxy.mjs check the keys of synthetic records. The worker
 // lists of worker-records.mjs (workerTransfers, workerRequestSummary and workerLifecycle) follow the same rule with
-// that module's closed sets. The stream frame summary (frameRouteSummaryOf) follows it too.
+// that module's closed sets, except a transfer row's urlKey: a hash of the request's method and exact URL (exactUrlKey
+// below), which tells one request from another and holds no URL text. The stream frame summary (frameRouteSummaryOf)
+// follows the rule too.
 //
 // A transfer the harness answered from its assets is keyed `harness <route template>`. It is attributed, and it never
 // crosses the link, so the tunnel side does not hold it.
@@ -21,6 +23,8 @@
 // same credential check in their own callers.
 //
 // The builders read records the tabs already hold and add no request, wait, timer or CDP call.
+
+import { createHash } from 'node:crypto';
 
 import { credentialClasses } from './secret-scan.mjs';
 
@@ -83,6 +87,13 @@ function queryTemplate(url) {
 export function routeTemplate(method, url) {
   const verb = METHODS.has(method) ? method : 'unknown';
   return `${verb} ${pathTemplate(url)}${queryTemplate(url)}`;
+}
+
+// The one-way key of an exact request: the SHA-256 of its method and its whole URL, in lowercase hex. The URL is not
+// kept, so the key holds no URL text, and two requests share it only when their method and URL are equal. The method
+// and the URL go in as one JSON array, so no two pairs can share a serialization.
+export function exactUrlKey(method, url) {
+  return createHash('sha256').update(JSON.stringify([method, url])).digest('hex');
 }
 
 // The key of one transfer in `record`, from its URL and, for HTTP, its method. A transfer of the service worker or of

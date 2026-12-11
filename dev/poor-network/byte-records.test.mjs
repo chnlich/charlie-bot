@@ -20,6 +20,7 @@ import {
   arrivedBytes,
   assertNoCredentialTexts,
   clickRecord,
+  exactUrlKey,
   frameRouteSummaryOf,
   frameTextRecords,
   routeBytes,
@@ -95,6 +96,22 @@ test('routeTemplate names only the query parameters it keeps, sorted, and never 
 test('routeTemplate writes a method outside the closed set as unknown', () => {
   assert.equal(routeTemplate('PROPFIND', `${ORIGIN}/api/sessions/`), 'unknown /api/sessions/');
   assert.equal(routeTemplate(null, `${ORIGIN}/api/sessions/`), 'unknown /api/sessions/');
+});
+
+test('exactUrlKey keys one method and exact URL alike, and a changed query value or method apart', () => {
+  const url = `${ORIGIN}/api/sessions/?ids=synthetic-a&since=synthetic-b`;
+  const changedQuery = `${ORIGIN}/api/sessions/?ids=synthetic-c&since=synthetic-b`;
+  assert.equal(exactUrlKey('GET', url), exactUrlKey('GET', url));
+  assert.notEqual(exactUrlKey('GET', url), exactUrlKey('GET', changedQuery));
+  assert.notEqual(exactUrlKey('GET', url), exactUrlKey('POST', url));
+});
+
+test('exactUrlKey is 64 lowercase hex digits and names no part of its URL', () => {
+  const key = exactUrlKey('GET', `${ORIGIN}/api/sessions/${UUID}?token=synthetic-token`);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  for (const part of [ORIGIN, UUID, 'synthetic', 'token', 'sessions']) {
+    assert.equal(key.includes(part), false, `the key holds ${part}`);
+  }
 });
 
 test('a WebSocket is keyed by its connection template, and its token and query are not in the key', () => {
@@ -790,6 +807,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
         bytes: 160,
         status: 200,
         route: 'GET /?{param}',
+        urlKey: exactUrlKey('GET', PAGE_URL),
         path: 'warm',
         initiatorFunction: INSTALL_INITIATOR,
         tab,
@@ -800,6 +818,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
         bytes: 100,
         status: 200,
         route: 'GET /{id}/{id}/{id}/{id}?{param}',
+        urlKey: exactUrlKey('GET', `${ORIGIN}/static/js/a/b.js?v=synthetic`),
         path: 'answerFile',
         initiatorFunction: null,
         tab,
@@ -810,6 +829,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
         bytes: 0,
         status: null,
         route: 'GET /{id}/{id}/{id}?{param}',
+        urlKey: exactUrlKey('GET', `${ORIGIN}/static/js/c.js?v=synthetic`),
         path: 'install',
         initiatorFunction: INSTALL_INITIATOR,
         tab,
@@ -820,6 +840,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
         bytes: 0,
         status: null,
         route: 'GET /{id}/{id}/{id}?{param}',
+        urlKey: exactUrlKey('GET', `${ORIGIN}/static/js/d.js?v=synthetic`),
         path: 'install',
         initiatorFunction: INSTALL_INITIATOR,
         tab,
@@ -830,6 +851,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
         bytes: 0,
         status: null,
         route: 'GET /{id}/{id}/{id}?{param}',
+        urlKey: exactUrlKey('GET', `${ORIGIN}/static/js/e.js?v=synthetic`),
         path: 'refresh',
         initiatorFunction: null,
         tab,
@@ -852,7 +874,7 @@ test('the worker lists hold each transfer by its route template and path, and ea
   });
 });
 
-test('the serialized worker lists hold no token, session id, URL key, body, credential or stack', () => {
+test('the serialized worker lists hold no token, session id, URL value, body, credential or stack', () => {
   const worker = {
     name: SERVICE_WORKER_RECORD,
     requests: new Map([['warm', workerRequest({
@@ -871,9 +893,10 @@ test('the serialized worker lists hold no token, session id, URL key, body, cred
   }
   for (const row of record.workerTransfers) {
     assert.deepEqual(Object.keys(row), [
-      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'urlKey', 'path', 'initiatorFunction', 'tab',
     ]);
     assert.match(row.route, /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|unknown|WS) \//);
+    assert.match(row.urlKey, /^[0-9a-f]{64}$/);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }
   for (const row of record.workerLifecycle) {
@@ -1192,7 +1215,7 @@ test('with the worker record on, a window holds its transfers and lifecycle, fro
   ]);
   for (const row of record.workerTransfers) {
     assert.deepEqual(Object.keys(row), [
-      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'urlKey', 'path', 'initiatorFunction', 'tab',
     ]);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }
@@ -1498,7 +1521,7 @@ test('A1: at flag 0 the rep digests to the pinned rep, with each token value RED
   assert.equal(tokenCount, A1_TOKEN_COUNT, `A1 token count: flag-0 rep ${tokenCount}, pinned ${A1_TOKEN_COUNT}`);
 });
 
-test('A2: at flag 1 the window holds the three worker lists: eight transfer fields, two event fields', async (t) => {
+test('A2: at flag 1 the window holds the three worker lists: nine transfer fields, two event fields', async (t) => {
   const { measured } = await measureFixtureWindow(t, { Tabs, measureWindow }, true, true);
   assert.deepEqual(
     Object.keys(measured).filter((key) => key.startsWith('worker')),
@@ -1511,7 +1534,7 @@ test('A2: at flag 1 the window holds the three worker lists: eight transfer fiel
   ]);
   for (const row of measured.workerTransfers) {
     assert.deepEqual(Object.keys(row), [
-      'startMs', 'endMs', 'bytes', 'status', 'route', 'path', 'initiatorFunction', 'tab',
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'urlKey', 'path', 'initiatorFunction', 'tab',
     ]);
     assert.ok(WORKER_PATH_TAGS.has(row.path), `${row.path} is not a closed path tag`);
   }

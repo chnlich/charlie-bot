@@ -410,6 +410,7 @@ pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 mod tests {
 
   use charliebot_agents::quota_ledger::CooldownReason;
+  use charliebot_services::account_usage::ALL_MODELS;
   use charliebot_services::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
@@ -576,7 +577,7 @@ mod tests {
       .selector(&fixture.cfg)
       .record_failure(
         &claude_pool::login_slot(&option, "a"),
-        Some(claude_accounts::ALL_MODELS),
+        Some(ALL_MODELS),
         CooldownReason::QuotaError,
         "API Error: 402 Insufficient Balance",
         Some(UtcDateTime::parse("2025-01-01T14:00:00Z").unwrap()),

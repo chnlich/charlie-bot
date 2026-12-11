@@ -15,11 +15,12 @@ use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
 use charliebot_core::slot::Slot;
+use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::drivers::claude_code::account_provider::account_bucket;
-use crate::drivers::claude_code::claude_accounts::{self, ALL_MODELS, ClaudeAccountState, Rejection};
+use crate::drivers::claude_code::claude_accounts::{self, ClaudeAccountState, Rejection};
 use crate::drivers::claude_code::{claude_compaction, claude_metadata};
 
 /// The pool a Claude lifecycle places its runs through. The startup step binds it once the owners exist.

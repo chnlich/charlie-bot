@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
+use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::backend::{ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -64,7 +65,7 @@ fn reject(fixture: &PoolFixture, label: &str, info: &Value) {
 
 /// The five-hour share that the live reservations hold on `label`, as the pool's reservation table reads it now.
 fn reserved_share(fixture: &PoolFixture, label: &str) -> f64 {
-  fixture.pool.reservations().reserved_headroom(&account_bucket(label, claude_accounts::ALL_MODELS), UtcDateTime::now())
+  fixture.pool.reservations().reserved_headroom(&account_bucket(label, ALL_MODELS), UtcDateTime::now())
 }
 
 #[test]
@@ -78,7 +79,7 @@ fn a_recovered_claude_run_reattaches_its_reservation_to_its_login() {
   let hold = claude_pool::reattach(&fixture.pool, "current", "recovered-run", now);
 
   assert_eq!(
-    fixture.pool.reservations().reserved_headroom(&account_bucket("current", claude_accounts::ALL_MODELS), now),
+    fixture.pool.reservations().reserved_headroom(&account_bucket("current", ALL_MODELS), now),
     charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN
   );
   drop(hold);
@@ -374,12 +375,7 @@ async fn a_keyed_task_with_only_short_logins_is_refused_as_token_short() {
   for label in ["short-a", "short-b"] {
     assert!(refusal.message.contains(label), "the refusal does not name the excluded login {label}");
     assert!(
-      fixture
-        .pool
-        .ledger()
-        .active(&account_bucket(label, claude_accounts::ALL_MODELS), UtcDateTime::now())
-        .unwrap()
-        .is_none(),
+      fixture.pool.ledger().active(&account_bucket(label, ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
       "short token life leaves {label} out of the ledger"
     );
   }
@@ -645,12 +641,7 @@ async fn a_keyed_round_whose_login_is_lost_ends_as_a_token_shortage() {
   assert!(refusal.failure.fails_over(), "the pool moves the round to its next member");
   assert!(!refusal.failure.records_out(), "a token shortage records no member out");
   assert!(
-    fixture
-      .pool
-      .ledger()
-      .active(&account_bucket("current", claude_accounts::ALL_MODELS), UtcDateTime::now())
-      .unwrap()
-      .is_none(),
+    fixture.pool.ledger().active(&account_bucket("current", ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
     "the forwarded copy failed, not the local login, so the login holds no cooldown"
   );
 }

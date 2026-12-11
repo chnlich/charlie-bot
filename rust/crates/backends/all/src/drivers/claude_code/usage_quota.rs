@@ -26,6 +26,7 @@ use charliebot_core::oauth::{
 };
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
+use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
   DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT,
   PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
@@ -40,7 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
 pub use super::claude_accounts::QuotaState;
-use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
+use super::claude_accounts::{self, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
 use crate::drivers::claude_code::usage_outage::UsageOutage;

@@ -15,6 +15,7 @@ use anyhow::Result;
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
+use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan};
@@ -79,7 +80,7 @@ pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], deadline: &D
         continue;
       }
       let own = guards::check_entry(&real_root, unit, protected)?;
-      let Some(scan) = age::TreeScan::of(&own)? else {
+      let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_socket {

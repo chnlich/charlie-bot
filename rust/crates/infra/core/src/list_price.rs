@@ -454,6 +454,24 @@ static LIST_PRICES: &[ListPrice] = &[
   // 30-minute rate. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's page
   // does not say whether the threshold applies per request or per session; these rows apply it per request.
   ListPrice {
+    model: "gpt-6.3-astra",
+    input: 8.00,
+    cache_read: 0.40,
+    cache_write: Some(10.00),
+    cache_write_1h: None,
+    output: 40.00,
+    long_prompt: Some(LongPrompt {
+      above_tokens: 272_000.0,
+      input: 16.00,
+      cache_read: 0.80,
+      cache_write: Some(20.00),
+      cache_write_1h: None,
+      output: 60.00,
+    }),
+    source_url: OPENAI,
+    read_on: "2026-12-11",
+  },
+  ListPrice {
     model: "gpt-6.2-astra",
     input: 8.00,
     cache_read: 0.40,
@@ -868,6 +886,7 @@ mod tests {
       ("gemini-4-argon-high", 4.0, 0.20, None, 20.0),
       ("gemini-4-neon-high", 3.0, 0.15, None, 15.0),
       ("gemini-3.8-flash-high", 1.5, 0.15, None, 7.5),
+      ("gpt-6.3-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),
       ("claude-opus-5", 5.0, 0.50, Some(6.25), 25.0),

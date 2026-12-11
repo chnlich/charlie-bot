@@ -576,7 +576,7 @@ mod tests {
     std::fs::write(&output, "F1 -> v2 section 2\n").unwrap();
     let output = output.to_str().unwrap();
     let noted = format!(
-      "## Expected Outputs\n- {output} (finding id → v2 location, one line each, plus the artifact check result)"
+      "## Expected Outputs\n- {output} (finding id -> v2 location, one line each, plus the artifact check result)"
     );
     let error = validate(&noted, None).unwrap_err().to_string();
     assert!(error.contains("is not an accepted form"), "{error}");

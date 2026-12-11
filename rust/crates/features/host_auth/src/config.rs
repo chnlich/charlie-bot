@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
-use charliebot_core::config::{ConfigSection, HOST_AUTH_SECTION_KEY, SectionValue};
+use charliebot_core::config::{CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionValue};
 use charliebot_core::ui_text::check_label;
 use regex::Regex;
 
@@ -15,18 +15,18 @@ use regex::Regex;
 const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
 
 /// The browser logins of the config, in config order.
-pub fn browser_logins(cfg: &charliebot_core::config::CharlieBotConfig) -> Vec<BrowserLoginConfig> {
+pub fn browser_logins(cfg: &CharlieBotConfig) -> Vec<BrowserLoginConfig> {
   cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins.clone()
 }
 
 /// The ssh aliases of the hosts in Tailscale's check mode, in config order.
-pub fn tailscale_check_hosts(cfg: &charliebot_core::config::CharlieBotConfig) -> Vec<String> {
+pub fn tailscale_check_hosts(cfg: &CharlieBotConfig) -> Vec<String> {
   cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).tailscale_check_hosts.clone()
 }
 
 /// Refuse a browser login whose label or input prompt holds a character that product UI text rejects. The config
 /// load runs this check, so a rejected label keeps the previous config.
-pub fn check_labels(cfg: &charliebot_core::config::CharlieBotConfig) -> Result<(), String> {
+pub fn check_labels(cfg: &CharlieBotConfig) -> Result<(), String> {
   for login in browser_logins(cfg) {
     check_label(&format!("host_auth.browser_logins[{}].label", login.name), &login.label)?;
     if let Some(input_prompt) = &login.input_prompt {

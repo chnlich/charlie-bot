@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::io::unix::AsyncFd;
 use tokio::process::Command;
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::time::Instant;
 
 nix::ioctl_write_ptr_bad!(pty_set_winsize, libc::TIOCSWINSZ, Winsize);
 
@@ -439,7 +440,7 @@ pub(super) async fn run_pty_relay(mut socket: WebSocket, mut attachment: PtyAtta
           tracing::debug!(session_id = %pump_session_id, error = %error, "tui_pty_ping_send_failed");
           break;
         }
-        timeout.as_mut().reset(tokio::time::Instant::now() + PTY_WS_RECV_TIMEOUT);
+        timeout.as_mut().reset(Instant::now() + PTY_WS_RECV_TIMEOUT);
       }
       output = receiver.recv(), if pump_active => {
         match output {
@@ -463,7 +464,7 @@ pub(super) async fn run_pty_relay(mut socket: WebSocket, mut attachment: PtyAtta
         match incoming {
           Some(Ok(Message::Text(raw))) => {
             process_text_frame(&raw, &attachment, &mut relay_error);
-            timeout.as_mut().reset(tokio::time::Instant::now() + PTY_WS_RECV_TIMEOUT);
+            timeout.as_mut().reset(Instant::now() + PTY_WS_RECV_TIMEOUT);
             if relay_error.is_some() {
               break;
             }

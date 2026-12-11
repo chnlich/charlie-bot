@@ -118,9 +118,9 @@ if (( dry_run == 0 && sweep_only == 0 )) && remote_run_has_python_project "$sync
   python_version=$REMOTE_RUN_LOCAL_PYTHON_VERSION
 fi
 
-# The module checks run before any remote call, so a refused run makes none. The connectivity check then comes first
-# of the remote steps: every later step needs the route, and the check's stop text is what an agent follows when the
-# route is blocked.
+# The module checks run before any remote call, so a refused run makes none. The connectivity checks come after the
+# sweep, in remote_run_select_host: every later step needs the build host that they choose, and their stop text is what
+# an agent follows when no listed host answers.
 if (( dry_run == 0 && sweep_only == 0 )); then
   remote_run_module_checks "$sync_root" "$REMOTE_RUN_RELATIVE_DIR" "$@"
 fi

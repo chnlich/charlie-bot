@@ -687,7 +687,7 @@ test('an unchecked item beside a login item still shows the sidebar mark', async
   assert.equal(marker.classList.contains('hidden'), false, 'the ordinary item lights the sidebar');
 });
 
-test('an own Waiting on you row holds its checkbox, text, age, Open link and Context fold, and no button', async () => {
+test('an own Waiting on you row holds its checkbox, text, age, buttons, Open link and Context fold', async () => {
   const rig = panelRig();
   await openSession(rig, {web_status: {...STATUS, waiting: [{
     text: 'Decide the size',
@@ -699,11 +699,11 @@ test('an own Waiting on you row holds its checkbox, text, age, Open link and Con
   selectStatus(rig);
   const item = viewWaitingItems(rig.panel)[0];
   const line = item.children[0];
-  assert.deepEqual(line.children.map((el) => el.tagName), ['INPUT', 'SPAN', 'SPAN', 'A'],
-    'the checkbox leads, then the text, the age and the Open link');
+  assert.deepEqual(line.children.map((el) => el.tagName), ['INPUT', 'SPAN', 'SPAN', 'DIV', 'A'],
+    'the checkbox leads, then the text, the age, the shortcut buttons and the Open link');
   assert.equal(line.children[0].type, 'checkbox');
   assert.equal(item.querySelectorAll('[data-context]').length, 1, 'the Context fold follows the line');
-  assert.deepEqual(nonFoldButtons(rig.panel).map((el) => el.textContent), [],
+  assert.deepEqual(nonFoldButtons(rig.panel).filter((el) => !el.dataset.shortcutLabel).map((el) => el.textContent), [],
     'no option button and no All as recommended renders, even for an item whose page has questions');
 });
 

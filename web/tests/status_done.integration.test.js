@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // The done checkbox of a Waiting on you item, clicked in its owner's Status view in a headless Chrome. The page loads
-// the real sidebar/namespace.js, chat/status-panel.js, comment_post.js, view-requests.js and icons.js with a stubbed
-// Chat namespace and fetch, the way the chat page loads them, and answers GET /api/internal/web/status with a parent
+// the real sidebar/namespace.js, chat/status-panel.js, chat/status-shortcuts.js, reply_shortcuts.js, comment_post.js,
+// view-requests.js and icons.js with a stubbed Chat namespace and fetch, the way the chat page loads them, and answers
+// GET /api/internal/web/status with a parent
 // whose own stored item has no answer and whose one open child holds an item.
 //
 // Checks:
@@ -97,6 +98,8 @@ function pageHtml(mobile) {
 </script>
 <script src="/static/js/sidebar/namespace.js"></script>
 <script src="/static/js/chat/shared.js"></script>
+<script src="/static/js/reply_shortcuts.js"></script>
+<script src="/static/js/chat/status-shortcuts.js"></script>
 <script src="/static/js/chat/status-panel.js"></script>
 </body></html>`;
 }
@@ -109,6 +112,8 @@ function serve(mobile) {
     '/static/js/view-requests.js': path.join(WEB_DIR, 'static', 'js', 'view-requests.js'),
     '/static/js/sidebar/namespace.js': path.join(WEB_DIR, 'static', 'js', 'sidebar', 'namespace.js'),
     '/static/js/chat/shared.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'shared.js'),
+    '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
+    '/static/js/chat/status-shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'status-shortcuts.js'),
     '/static/js/chat/status-panel.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'status-panel.js'),
     '/static/css/tailwind.css': path.join(WEB_DIR, 'static', 'css', 'tailwind.css'),
   };
@@ -245,6 +250,7 @@ test('at desktop width the Waiting on you label sits in the Now label column, le
         precedesFirst: Boolean(label.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING),
         firstTop: box(first).top,
         headingHeight: box(heading).height,
+        headingAlignSelf: getComputedStyle(heading).alignSelf,
         rowHeight: box(row).height,
       };
     })()`);
@@ -257,8 +263,10 @@ test('at desktop width the Waiting on you label sits in the Now label column, le
     assert.ok(layout.precedesFirst, 'the label precedes the first item in the document');
     assert.ok(Math.abs(layout.labelTop - layout.firstTop) <= 4,
       `the label's top ${layout.labelTop}px is level with the first item's top ${layout.firstTop}px`);
-    assert.ok(layout.headingHeight < layout.rowHeight,
-      `the heading is ${layout.headingHeight}px tall, not stretched to the row's ${layout.rowHeight}px`);
+    // The heading keeps its own height: its column stacks the Consolidate control under the label, so the heading can
+    // be as tall as the row without being stretched to it. The row's stretch would show as the auto or stretch value.
+    assert.ok(!['auto', 'normal', 'stretch'].includes(layout.headingAlignSelf),
+      `the heading aligns itself (${layout.headingAlignSelf}), so the row does not stretch it`);
   });
 });
 

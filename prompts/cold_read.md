@@ -77,9 +77,10 @@ Leave out these parts of question (2):
 - a step that has not started;
 - a part that names the work as finished, reported, cancelled or failed;
 - a message awaited from a parent or sibling session.
-(3) Quote verbatim each whole sentence of the Now text that reads as rule or system wording rather than a colleague's speech: it holds a phrase that a colleague would not say, such as a literal translation of an English rule term, or it tells the user to send a fixed phrase to trigger an action. Question (1) judges what the user is to do; this question judges the whole sentence. Words for the agent side's own work are the Now line's own terms, not rule wording. Such work includes:
+(3) Quote verbatim each whole sentence of the Now text that reads as rule or system wording rather than a colleague's speech: it holds a phrase that a colleague would not say, such as a literal translation of an English rule term, or it tells the user to send a fixed phrase to trigger an action. Question (1) judges what the user is to do; this question judges the whole sentence. Words for the agent side's own work are the Now line's own terms, not rule wording. That work counts whether it is still under way or already finished. Such work includes:
 - a worker or child that runs;
-- a report that it will send;
+- work that the agent side has finished or is doing, such as a revised page or a passed check;
+- a report that it will send, or that wakes this session;
 - this line's work (本线) waiting for that report.
 A sentence that states such agent-side work passes this question, however it words the agent side.
 <!-- section: settle_system_prompt -->

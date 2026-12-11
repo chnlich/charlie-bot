@@ -6,12 +6,12 @@
 
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home;
-use charliebot_failure_triage::log_dir_from_environment;
+use charliebot_core::log_dir::log_dir_from_environment;
 use charliebot_registry::backend::Env;
 
 use crate::config::BrowserLoginConfig;
 use crate::host_auth;
-use crate::rows::{Row, next_step};
+use crate::row::{Row, next_step};
 
 /// The launcher's stable pointer to the newest server log: `scripts/start-server.sh` links it on each start.
 const NEWEST_SERVER_LOG: &str = "server-latest.log";

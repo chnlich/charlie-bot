@@ -23,6 +23,7 @@ pub mod inherited_listener;
 pub mod int_text;
 pub mod linear_config;
 pub mod list_price;
+pub mod log_dir;
 pub mod logging;
 pub mod logline;
 pub mod memo;

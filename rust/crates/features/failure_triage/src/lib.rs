@@ -16,9 +16,7 @@ mod scan;
 mod signature;
 mod window;
 
-pub use collect::{
-  CollectedSignature, DEFAULT_LOG_DIR, LOG_DIR_ENV, ScanOptions, Source, collect, log_dir_from_environment,
-};
+pub use collect::{CollectedSignature, ScanOptions, Source, collect};
 pub use entry::register;
 pub use judge::{
   BackendJudge, JUDGE_TIMEOUT, JudgeBackends, JudgeError, JudgeInput, JudgeRunner, Judgement, NativeOneShotError,

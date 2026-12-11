@@ -12,7 +12,6 @@ charliebot-cli-common.workspace = true
 charliebot-html.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
-charliebot-failure-triage.workspace = true
 charliebot-registry.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true

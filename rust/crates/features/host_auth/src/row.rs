@@ -1,0 +1,44 @@
+//! One status row before it is rendered, and the next step its state asks of the user.
+//!
+//! The status table builds rows, and the debug message reads them. Both depend on this module, so the table and the
+//! message do not depend on each other.
+
+use time::OffsetDateTime;
+
+use crate::attention::RowState;
+use crate::browser_login::LiveAttempt;
+use crate::config::BrowserLoginConfig;
+use crate::login_state::LoginState;
+
+/// One row before it is rendered. The debug message reads the facts a row shows.
+pub(crate) struct Row<'a> {
+  pub(crate) id: String,
+  pub(crate) name: String,
+  pub(crate) alias: Option<String>,
+  pub(crate) hostname: Option<String>,
+  pub(crate) login: Option<&'a BrowserLoginConfig>,
+  pub(crate) state: RowState,
+  pub(crate) detail: String,
+  pub(crate) checked_at: Option<String>,
+  pub(crate) approved_at: Option<String>,
+  pub(crate) expires_at: Option<OffsetDateTime>,
+  pub(crate) record: LoginState,
+  pub(crate) live: Option<LiveAttempt>,
+}
+
+/// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
+pub(crate) fn next_step(row: &Row) -> String {
+  match (row.state, row.login) {
+    (RowState::Ok, _) => String::new(),
+    (RowState::NeedsUser, Some(_)) => "Start login, approve it in the new tab, and this row follows.".to_string(),
+    (RowState::NeedsUser, None) => {
+      format!("No browser login renews this host. Run ssh {} true in a terminal and approve its prompt.", row.name)
+    }
+    (RowState::Broken, Some(_)) => {
+      "Start login again. If it fails the same way, fix this entry in host_auth.browser_logins.".to_string()
+    }
+    (RowState::Broken, None) => unreachable!("a host row takes its state from its probe, which never reads broken"),
+    (RowState::Unreachable, _) => "The host gave no usable answer. Check the network, then check this row.".to_string(),
+    (RowState::Unchecked, _) => "Not checked yet.".to_string(),
+  }
+}

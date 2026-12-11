@@ -23,7 +23,6 @@ use charliebot_core::logline;
 use charliebot_core::pacific;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::timefmt;
-use charliebot_registry::backend::Env;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::layout::{chat_events_path, runs_dir};
@@ -45,10 +44,6 @@ use crate::signature::{
 const STDERR_TAIL_BYTES: u64 = 8_000;
 /// The number of examples one signature keeps.
 const EXAMPLE_LIMIT: usize = 5;
-/// The default server log directory, the launcher's `CHARLIEBOT_LOG_DIR` default.
-pub const DEFAULT_LOG_DIR: &str = "/tmp/charliebot-logs";
-/// The environment variable that moves the server log directory.
-pub const LOG_DIR_ENV: &str = "CHARLIEBOT_LOG_DIR";
 
 /// The window and the trees a scan reads.
 #[derive(Clone, Debug)]
@@ -175,11 +170,6 @@ pub fn collect(options: &ScanOptions) -> Result<Vec<CollectedSignature>> {
       })
       .collect(),
   )
-}
-
-/// The server log directory: `CHARLIEBOT_LOG_DIR` when set, else [`DEFAULT_LOG_DIR`].
-pub fn log_dir_from_environment(environment: &Env) -> PathBuf {
-  environment.get(LOG_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_LOG_DIR))
 }
 
 /// How many error events a run's event log is read for. The log is walked newest first, so a long log costs this many

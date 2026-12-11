@@ -25,6 +25,7 @@ use crate::probe::ProbeStatus;
 use crate::readback_rule;
 use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
+use crate::row::{Row, next_step};
 use crate::timestamps::{self, LocalFormat, isoformat};
 
 /// The detail of a row whose link probe found no approval link.
@@ -43,22 +44,6 @@ fn parse_id(id: &str) -> Option<RowId<'_>> {
     ("host", alias) => Some(RowId::Host(alias)),
     _ => None,
   }
-}
-
-/// One row before it is rendered. The debug message reads the facts a row shows.
-pub(crate) struct Row<'a> {
-  id: String,
-  pub(crate) name: String,
-  alias: Option<String>,
-  hostname: Option<String>,
-  pub(crate) login: Option<&'a BrowserLoginConfig>,
-  pub(crate) state: RowState,
-  pub(crate) detail: String,
-  pub(crate) checked_at: Option<String>,
-  approved_at: Option<String>,
-  expires_at: Option<OffsetDateTime>,
-  pub(crate) record: LoginState,
-  live: Option<LiveAttempt>,
 }
 
 /// The text of an empty cell: a dash, and the reason the row has no value.
@@ -458,23 +443,6 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
 
 fn code_or_none(code: &str) -> &str {
   if code.is_empty() { "not in the link yet" } else { code }
-}
-
-/// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
-pub(crate) fn next_step(row: &Row) -> String {
-  match (row.state, row.login) {
-    (RowState::Ok, _) => String::new(),
-    (RowState::NeedsUser, Some(_)) => "Start login, approve it in the new tab, and this row follows.".to_string(),
-    (RowState::NeedsUser, None) => {
-      format!("No browser login renews this host. Run ssh {} true in a terminal and approve its prompt.", row.name)
-    }
-    (RowState::Broken, Some(_)) => {
-      "Start login again. If it fails the same way, fix this entry in host_auth.browser_logins.".to_string()
-    }
-    (RowState::Broken, None) => unreachable!("a host row takes its state from its probe, which never reads broken"),
-    (RowState::Unreachable, _) => "The host gave no usable answer. Check the network, then check this row.".to_string(),
-    (RowState::Unchecked, _) => "Not checked yet.".to_string(),
-  }
 }
 
 /// The instant a login's approval lapses: its last approval plus its configured lifetime. None when the login sets no

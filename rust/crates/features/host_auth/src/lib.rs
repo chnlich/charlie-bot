@@ -28,6 +28,7 @@ mod readback_watch;
 mod readers;
 mod redirect;
 mod route_paths;
+mod row;
 mod rows;
 mod ssh_config;
 mod state_file;

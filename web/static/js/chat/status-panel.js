@@ -381,26 +381,28 @@
     return noticeSpan;
   }
 
-  // The line of a Waiting on you item or a merged login row: the done checkbox when a click owns it, the text, the age,
-  // the shortcut buttons on a desktop and the Open link. `timing` carries the item's shown_since and since_exact.
-  function itemLine(text, timing, link, click, answered, shortcuts) {
-    const line = document.createElement('div');
-    line.className = 'flex items-start gap-2';
-    if (click) line.appendChild(doneCheckbox(click, answered));
-    line.appendChild(textSpan('min-w-0', text));
-    const age = waitedAgeSpan(timing);
-    if (age) line.appendChild(age);
-    if (shortcuts && !platform.isMobile) line.appendChild(shortcuts);
-    const href = safeLink(link);
-    if (href) line.appendChild(openLink(href));
-    return line;
+  // A box for an item's actions when no shortcut buttons make one: its Open link alone.
+  function newActionsBox() {
+    const box = document.createElement('div');
+    box.className = 'status-item-actions';
+    return box;
   }
 
-  // An own item's rows under its line: on a phone its shortcut buttons take a row of their own, then the strips of its
-  // open clicks follow.
-  function appendShortcutRows(el, sessionId, item, shortcuts) {
-    if (platform.isMobile) el.appendChild(shortcuts);
-    for (const node of StatusShortcuts.itemAfterLine(sessionId, item)) el.appendChild(node);
+  // The line of a Waiting on you item or a merged login row: the done checkbox when a click owns it, the text, the age,
+  // then the actions box, which holds the shortcut buttons (an own item's) and the Open link. styles.css places the
+  // actions beside the text or under it. `timing` carries the item's shown_since and since_exact.
+  function itemLine(text, timing, link, click, answered, shortcuts) {
+    const line = document.createElement('div');
+    line.className = click ? 'status-item-line status-item-checked' : 'status-item-line';
+    if (click) line.appendChild(doneCheckbox(click, answered));
+    line.appendChild(textSpan('min-w-0 status-item-text', text));
+    const age = waitedAgeSpan(timing);
+    if (age) line.appendChild(age);
+    const actions = shortcuts || newActionsBox();
+    const href = safeLink(link);
+    if (href) actions.appendChild(openLink(href));
+    if (actions.childElementCount) line.appendChild(actions);
+    return line;
   }
 
   // A Waiting on you item: its line holds the done checkbox (own stored items only), the text, the age, the shortcut
@@ -415,7 +417,7 @@
       : null;
     const shortcuts = own ? StatusShortcuts.itemButtons(sessionId, item) : null;
     el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true, shortcuts));
-    if (own) appendShortcutRows(el, sessionId, item, shortcuts);
+    if (own) for (const node of StatusShortcuts.itemAfterLine(sessionId, item)) el.appendChild(node);
     const notice = own ? itemNotice(sessionId, item.item_id) : null;
     if (notice) el.appendChild(notice);
     if (item.context) el.appendChild(contextFold(item.context, true));
@@ -445,7 +447,7 @@
       : null;
     const shortcuts = own ? StatusShortcuts.itemButtons(panelSessionId, own) : null;
     el.appendChild(itemLine(row.text, row, row.link, click, Boolean(own) && own.answered === true, shortcuts));
-    if (own) appendShortcutRows(el, panelSessionId, own, shortcuts);
+    if (own) for (const node of StatusShortcuts.itemAfterLine(panelSessionId, own)) el.appendChild(node);
     const notice = own ? itemNotice(panelSessionId, own.item_id) : null;
     if (notice) el.appendChild(notice);
     if (row.sources.length > 1) el.appendChild(sourcesLine(row.sources));
@@ -568,7 +570,7 @@
     heading.appendChild(controls);
     waiting.appendChild(heading);
     const column = document.createElement('div');
-    column.className = 'min-w-0 flex-1 space-y-1';
+    column.className = 'min-w-0 flex-1 space-y-1 status-waiting-column';
     for (const node of StatusShortcuts.targetStrips('list', panelSessionId)) column.appendChild(node);
     const plain = plainItems(storedItems);
     if (!plain.length && !derivedItems.length && !loginRows.length) {

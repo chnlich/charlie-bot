@@ -688,3 +688,23 @@ body { overscroll-behavior: none; }
 /* The Status view's text column stops at 1562 px and centers in a wide window. 1562 px is the column at 1920 px, which is
    1920 less the 326 px sidebar and the panel's 32 px padding, so a window of 1920 px or narrower keeps its width. */
 #status-panel > * { max-width: 1562px; margin-left: auto; margin-right: auto; }
+
+/* A Waiting on you item's line: the checkbox, the text, the age, then the actions (the item's Explain and Rewrite
+   buttons or their sent marks, and its Open link). The column the items sit in is a size container, so the placement
+   follows the column's width. At 760 px and wider the actions sit at the line's end after the age; the text keeps 280 px
+   or more in every state, since the widest actions (two 152 px slots and Open) and the widest age leave it that much.
+   Narrower, the text keeps the line and the age, and the actions take a row under it, lined up with the text (the
+   checkbox's 16 px and its 8 px gap are the indent). Each button and sent mark has the same 152 px slot, so a click does
+   not move the buttons: the sent label reads in the slot its button had. The 20 px buttons hang 2 px past the 16 px text
+   line at the end, so the row keeps the height it has without them. */
+.status-waiting-column { container: status-waiting / inline-size; }
+.status-item-line { display: flex; align-items: flex-start; column-gap: 0.5rem; }
+.status-item-line > .status-item-text { flex: 0 1 auto; min-width: 0; }
+.status-item-actions { display: flex; align-items: center; gap: 0.25rem; flex: none; margin-block: -0.125rem; }
+.status-item-actions > .status-item-slot { width: 9.5rem; justify-content: center; }
+@container status-waiting (max-width: 759px) {
+  .status-item-line { flex-wrap: wrap; row-gap: 0.25rem; }
+  .status-item-line > .status-item-text { flex: 1 1 0%; }
+  .status-item-line > .status-item-actions { flex-basis: 100%; margin-block: 0; }
+  .status-item-line.status-item-checked > .status-item-actions { padding-left: 1.5rem; }
+}

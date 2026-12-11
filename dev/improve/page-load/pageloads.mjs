@@ -2,7 +2,11 @@
 //
 //   IMPROVE_KIT_REVISION=<40-hex commit id> CHARLIEBOT_SERVE_URL=<serve url> \
 //     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' POOR_NETWORK_CHROME=<chrome> \
-//     node pageloads.mjs <label> <out dir>
+//     node pageloads.mjs [--only-row NAME] <label> <out dir>
+//
+// --only-row NAME measures one row: one page's sample kind, named page-kind (chat-repeat, events-cold, home-warm, ...).
+// Only that page's captured requests load, only that kind's samples are taken, and the PAGELOAD line and the JSON hold
+// that kind alone. An unknown NAME exits 1 and lists the rows. Without the flag every page and kind is measured.
 //
 // Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
 // the TLS front, and the serve. Chrome writes a network log for each session, and netlog-page-load-interval.mjs reads
@@ -45,6 +49,9 @@ import { median, sortedCopy } from './statistics.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
 const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
+const KINDS = ['cold', 'warm', 'repeat'];
+// The rows that --only-row names: each page's sample kinds, as page-kind.
+const ROW_NAMES = PAGES.flatMap((page) => KINDS.map((kind) => `${page}-${kind}`));
 // The idle voice prefetch: the voice module's static files, which the page requests after its load event.
 const VOICE_PREFETCH_PREFIX = '/static/features/voice/';
 const KIT_REVISION = /^[0-9a-f]{40}$/;
@@ -156,6 +163,40 @@ export function countedAndBackground(items) {
 export function requestCount(capture) {
   if (!Array.isArray(capture?.requests)) throw new Error('the capture has no request list');
   return capture.requests.length;
+}
+
+// The page and sample kind that a row name holds. A name that is not a row throws, and the error lists the rows.
+export function rowOf(name) {
+  if (!ROW_NAMES.includes(name)) {
+    throw new Error(`--only-row ${name} is not a row; the rows are: ${ROW_NAMES.join(' ')}`);
+  }
+  const [page, kind] = name.split('-');
+  return { page, kind };
+}
+
+// The PAGELOAD line of one page: the fields of each kind it measured, then the voice prefetch when it has cold samples.
+export function pageLoadLine(label, page, fetches, measured) {
+  const fields = [`PAGELOAD ${label} ${page} fetches=${fetches}`];
+  if (measured.cold !== undefined) {
+    const { cold } = measured;
+    fields.push(`cold_median_ms=${cold.interval_ms.median} cold_iqr_ms=${cold.interval_ms.iqr} `
+      + `cold_doc_median_ms=${cold.document_ms.median} cold_bytes=${cold.bytes.median}`);
+  }
+  if (measured.warm !== undefined) {
+    const { warm } = measured;
+    fields.push(`warm_median_ms=${warm.interval_ms.median} warm_iqr_ms=${warm.interval_ms.iqr} `
+      + `warm_bytes=${warm.bytes.median}`);
+  }
+  if (measured.repeat !== undefined) {
+    const { repeat } = measured;
+    fields.push(`repeat_median_ms=${repeat.interval_ms.median} repeat_iqr_ms=${repeat.interval_ms.iqr} `
+      + `repeat_bytes=${repeat.bytes.median}`);
+  }
+  if (measured.voice_prefetch !== undefined) {
+    const { voice_prefetch: voice } = measured;
+    fields.push(`voice_bytes=${voice.bytes.median} voice_ms=${voice.ms.median}`);
+  }
+  return fields.join(' ');
 }
 
 function netlogPath(outDir, label, page, kind, index) {
@@ -327,8 +368,10 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
   return byKind;
 }
 
-// Measures one page's cold, warm and repeat samples. Each session's profile is fresh and removed after the session.
-async function measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch, deltaRows }) {
+// Measures one page's samples of the kinds that `kinds` names. Each session's profile is fresh and removed after it.
+async function measurePage({
+  page, label, outDir, link, binary, accessKey, items, samples, kinds, scratch, deltaRows,
+}) {
   if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
   const { counted, background } = countedAndBackground(items);
   const counting = { origin: link.origin, documentPath: items[0].path, counted, background };
@@ -346,49 +389,56 @@ async function measurePage({ page, label, outDir, link, binary, accessKey, items
   };
 
   const runs = [];
-  for (let i = 0; i < samples.cold; i += 1) {
-    const file = netlogPath(outDir, label, page, 'cold', i);
-    const traces = await session(file, async (navigate) => [await navigate(url, expected)]);
-    runs.push({ kind: 'cold', file, traces, loads: [0] });
+  if (kinds.includes('cold')) {
+    for (let i = 0; i < samples.cold; i += 1) {
+      const file = netlogPath(outDir, label, page, 'cold', i);
+      const traces = await session(file, async (navigate) => [await navigate(url, expected)]);
+      runs.push({ kind: 'cold', file, traces, loads: [0] });
+    }
   }
 
-  const warmLoads = samples.warmUp + samples.warm;
-  const warmFile = netlogPath(outDir, label, page, 'warm', 0);
-  const warmTraces = await session(warmFile, async (navigate) => {
-    const traces = [];
-    for (let i = 0; i < warmLoads; i += 1) traces.push(await navigate(url, expected));
-    return traces;
-  });
-  const warm = [];
-  for (let load = samples.warmUp; load < warmLoads; load += 1) {
-    warm.push(load);
-  }
-  runs.push({ kind: 'warm', file: warmFile, traces: warmTraces, loads: warm });
-
-  for (let i = 0; i < samples.repeat; i += 1) {
-    const file = netlogPath(outDir, label, page, 'repeat', i);
-    const traces = await session(file, async (navigate) => {
-      const unmeasured = await navigate(url, expected);
-      const measured = await navigate(url, expected);
-      return [unmeasured, measured];
+  if (kinds.includes('warm')) {
+    const warmLoads = samples.warmUp + samples.warm;
+    const warmFile = netlogPath(outDir, label, page, 'warm', 0);
+    const warmTraces = await session(warmFile, async (navigate) => {
+      const traces = [];
+      for (let i = 0; i < warmLoads; i += 1) traces.push(await navigate(url, expected));
+      return traces;
     });
-    runs.push({ kind: 'repeat', file, traces, loads: [1] });
+    const warm = [];
+    for (let load = samples.warmUp; load < warmLoads; load += 1) {
+      warm.push(load);
+    }
+    runs.push({ kind: 'warm', file: warmFile, traces: warmTraces, loads: warm });
+  }
+
+  if (kinds.includes('repeat')) {
+    for (let i = 0; i < samples.repeat; i += 1) {
+      const file = netlogPath(outDir, label, page, 'repeat', i);
+      const traces = await session(file, async (navigate) => {
+        const unmeasured = await navigate(url, expected);
+        const measured = await navigate(url, expected);
+        return [unmeasured, measured];
+      });
+      runs.push({ kind: 'repeat', file, traces, loads: [1] });
+    }
   }
 
   const byKind = readPageSamples({ page, label, outDir, counting, runs, deltaRows });
-  return {
-    fetch_list: expected,
-    cold: seriesSummary(byKind.cold),
-    warm: seriesSummary(byKind.warm),
-    repeat: seriesSummary(byKind.repeat),
-    voice_prefetch: {
+  const result = { fetch_list: expected };
+  if (kinds.includes('cold')) result.cold = seriesSummary(byKind.cold);
+  if (kinds.includes('warm')) result.warm = seriesSummary(byKind.warm);
+  if (kinds.includes('repeat')) result.repeat = seriesSummary(byKind.repeat);
+  if (kinds.includes('cold')) {
+    result.voice_prefetch = {
       bytes: summarize(byKind.cold.map((rep) => rep.voice_bytes)),
       ms: summarize(byKind.cold.map((rep) => rep.voice_ms)),
-    },
-  };
+    };
+  }
+  return result;
 }
 
-export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
+export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KINDS } = {}) {
   if (argv[0] === '--request-count') {
     if (argv.length !== 2) {
       console.error('usage: node pageloads.mjs --request-count <capture file>');
@@ -397,9 +447,18 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
     console.log(requestCount(JSON.parse(fs.readFileSync(argv[1], 'utf8'))));
     return 0;
   }
-  const [label, outDir] = argv;
+  let args = argv;
+  let runPages = pages;
+  let runKinds = kinds;
+  if (argv[0] === '--only-row') {
+    const row = rowOf(argv[1]);
+    runPages = [row.page];
+    runKinds = [row.kind];
+    args = argv.slice(2);
+  }
+  const [label, outDir] = args;
   if (!label || !outDir) {
-    console.error('usage: node pageloads.mjs <label> <out dir>');
+    console.error('usage: node pageloads.mjs [--only-row NAME] <label> <out dir>');
     return 2;
   }
   const results = { ...resultsHeader(label, process.env), pages: {} };
@@ -411,22 +470,14 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
   try {
     const link = await startLink({ serve: target, dir: path.join(scratch, 'tls') });
     try {
-      for (const page of pages) {
+      for (const page of runPages) {
         const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
         const items = fetchListFromCapture(capture);
         const measured = await measurePage({
-          page, label, outDir, link, binary, accessKey, items, samples, scratch, deltaRows,
+          page, label, outDir, link, binary, accessKey, items, samples, kinds: runKinds, scratch, deltaRows,
         });
         results.pages[page] = measured;
-        const { cold, warm, repeat, voice_prefetch: voice } = measured;
-        console.log(`PAGELOAD ${label} ${page} fetches=${items.length} `
-          + `cold_median_ms=${cold.interval_ms.median} cold_iqr_ms=${cold.interval_ms.iqr} `
-          + `cold_doc_median_ms=${cold.document_ms.median} cold_bytes=${cold.bytes.median} `
-          + `warm_median_ms=${warm.interval_ms.median} warm_iqr_ms=${warm.interval_ms.iqr} `
-          + `warm_bytes=${warm.bytes.median} `
-          + `repeat_median_ms=${repeat.interval_ms.median} repeat_iqr_ms=${repeat.interval_ms.iqr} `
-          + `repeat_bytes=${repeat.bytes.median} `
-          + `voice_bytes=${voice.bytes.median} voice_ms=${voice.ms.median}`);
+        console.log(pageLoadLine(label, page, items.length, measured));
       }
     } finally {
       await link.close();

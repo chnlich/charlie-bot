@@ -1,25 +1,62 @@
 #!/usr/bin/env bash
 # One perf serve side, run as a serve trial's command under dev/improve/trial-side.sh.
 #
-#   perf-side.sh <label>
+#   perf-side.sh [--only-row NAME] <label>
 #
 # The trial's shared mock home is $IMPROVE_MOCK_HOME, the home that the trial seeds from; `mock-home` comes from PATH.
+# The trial's <server binary>, named to trial-side.sh --serve, chooses the server that the side measures.
 #
-# The side runs these steps and stops at the first failure:
+# --only-row NAME  measures and reports only the row NAME: one page's sample kind, one of chat-cold, chat-warm,
+#                  chat-repeat, events-cold, events-warm, events-repeat, home-cold, home-warm and home-repeat. The side
+#                  captures only that page and runs only that kind's loads, and it skips the server-side measures. An
+#                  unknown NAME exits 2 and lists the rows; the side never runs every row in its place.
+#
+# Without --only-row the side runs every row. The side runs these steps and stops at the first failure:
 #   1. the session directories that the side reads, each under $IMPROVE_MOCK_HOME (SESSION and PREWARM_SESSIONS), then
 #      the mock-home check on that home;
 #   2. the prewarm: the chat documents of two other sessions, and the events tail of the measured session, so both sides
 #      see the same compressed bodies;
 #   3. the request order of the chat page, the events viewer and the home page, captured in a browser on the trial
-#      directly ($IMPROVE_KIT_DIR/dev/improve/page-load/capture-requests.mjs);
+#      directly ($IMPROVE_KIT_DIR/dev/improve/page-load/capture-requests.mjs); --only-row captures its page alone;
 #   4. the side starts the bench's shaping relay ($IMPROVE_KIT_DIR/dev/poor-network/relay.mjs) as a startup check, and
-#      the page loads use the in-process link (startLink, browser-load.mjs): 10 cold and 10 warm loads per page, in the
-#      captured order ($IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs), whose rows carry IMPROVE_KIT_REVISION;
+#      the page loads use the in-process link (startLink, browser-load.mjs): 10 cold, 5 warm-up and 10 warm loads, and
+#      10 repeat-visit loads per page, in the captured order ($IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs),
+#      whose rows carry IMPROVE_KIT_REVISION; --only-row runs that row's kind only;
 #   5. the server-side medians of the three pages and the GET routes, and the 200-request workload with the CPU
-#      and procfs memory reads (measure-server.mjs).
+#      and procfs memory reads (measure-server.mjs); --only-row skips this step.
 set -uo pipefail
 
-LABEL=$1
+# The rows that --only-row names. pageloads.mjs names the same rows and refuses any other.
+ROW_NAMES=(chat-cold chat-warm chat-repeat events-cold events-warm events-repeat home-cold home-warm home-repeat)
+
+die() {
+  local code=$1
+  shift
+  printf 'perf-side: %s\n' "$*" >&2
+  exit "$code"
+}
+
+only_row=
+labels=()
+while (($#)); do
+  case $1 in
+    --only-row) only_row=${2:?--only-row needs a value}; shift 2 ;;
+    -*) die 2 "unknown argument: $1" ;;
+    *) labels+=("$1"); shift ;;
+  esac
+done
+# The flags are read wherever they stand: a flag after the label is not dropped, so the side never runs every row
+# because a row name was given after the label.
+((${#labels[@]} == 1)) \
+  || die 2 "perf-side.sh takes one label: perf-side.sh [--only-row NAME] <label>"
+LABEL=${labels[0]}
+
+if [[ -n $only_row ]]; then
+  [[ " ${ROW_NAMES[*]} " == *" $only_row "* ]] \
+    || die 2 "--only-row $only_row is not a row; the rows are: ${ROW_NAMES[*]}"
+fi
+row_page=${only_row%%-*}
+
 OUT=${IMPROVE_SIDE_OUTPUT:?perf-side.sh needs IMPROVE_SIDE_OUTPUT, which trial-side.sh sets}
 : "${IMPROVE_KIT_REVISION:?perf-side.sh needs IMPROVE_KIT_REVISION, which the round exports}"
 # pageloads.mjs writes this revision into each row and refuses the run without it.
@@ -72,9 +109,11 @@ capture() {
     "$OUT/requests-$LABEL-$page.json") || { echo "SIDE FAIL: request count of $page"; exit 1; }
   echo "SIDE captured $page order: $count requests"
 }
-capture chat "/?session=$SESSION"
-capture events "/sessions/$SESSION/events"
-capture home "/home"
+# Without --only-row every page is captured; with it, only the row's page.
+want_page() { [[ -z $only_row || $row_page == "$1" ]]; }
+want_page chat && capture chat "/?session=$SESSION"
+want_page events && capture events "/sessions/$SESSION/events"
+want_page home && capture home "/home"
 
 RELAY_OUT="$OUT/relay-$LABEL.txt"
 node "$IMPROVE_KIT_DIR/dev/poor-network/relay.mjs" --target "$CHARLIEBOT_SERVE_URL" >"$RELAY_OUT" \
@@ -89,14 +128,19 @@ RELAY_PORT=$(sed -n '1s#^http://127\.0\.0\.1:\([0-9]*\)$#\1#p' "$RELAY_OUT")
   || { echo "SIDE FAIL: the shaping relay did not start"; kill -TERM "$RELAY_PID" 2>/dev/null; exit 1; }
 echo "SIDE shaping relay up on port $RELAY_PORT"
 
+# The row's name goes to pageloads.mjs, which measures that kind of that page; without --only-row it measures every row.
+row_args=()
+[[ -z $only_row ]] || row_args=(--only-row "$only_row")
 LOAD_STATUS=0
-node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "$LABEL" "$OUT" || LOAD_STATUS=$?
+node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "${row_args[@]}" "$LABEL" "$OUT" || LOAD_STATUS=$?
 kill -TERM "$RELAY_PID" 2>/dev/null
 wait "$RELAY_PID" 2>/dev/null
 [ "$LOAD_STATUS" -eq 0 ] || { echo "SIDE FAIL: page loads exit=$LOAD_STATUS"; exit 1; }
 echo "SIDE page loads done"
 
-node "$IMPROVE_KIT_DIR/dev/improve/page-load/measure-server.mjs" "$LABEL" "$OUT" \
-  || { echo "SIDE FAIL: server measures"; exit 1; }
-echo "SIDE server measures done"
+if [[ -z $only_row ]]; then
+  node "$IMPROVE_KIT_DIR/dev/improve/page-load/measure-server.mjs" "$LABEL" "$OUT" \
+    || { echo "SIDE FAIL: server measures"; exit 1; }
+  echo "SIDE server measures done"
+fi
 exit 0

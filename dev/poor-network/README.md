@@ -799,10 +799,10 @@ which stops it and every tunnel it holds. Its tunnels reach the target's port on
 direction, as the bench's connections do. A target without an `http` port or with a path exits non-zero and prints no
 address.
 
-In the perf loop, `perf-side.sh` starts `relay.mjs` only as a startup check (`dev/improve/page-load/perf-side.sh:80`),
-and its page loads cross the bench's link through the in-process link (`startLink` in
-`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:385`). Both facts were read
-at origin/main 026031bdfe.
+In the perf loop, `perf-side.sh` starts `relay.mjs` only as a startup check (its relay start step, in the step list of
+its header comment), and its page loads cross the bench's link through the in-process link (`startLink` in
+`dev/improve/page-load/browser-load.mjs`, called in `main` of `dev/improve/page-load/pageloads.mjs`). Both facts were
+read at origin/main 026031bdfe.
 
 ## Perf loop
 

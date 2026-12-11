@@ -1010,7 +1010,7 @@ fn a_week_before_with_no_priced_total_reads_its_change_as_n_a() {
 
 #[test]
 fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
-  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under 未计入,
+  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under not-counted,
   // so the week's total is zero, and a change from zero has no percent.
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());

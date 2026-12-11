@@ -57,25 +57,62 @@ pub fn rule_block(repo: &Path, checked: &BTreeSet<String>) -> anyhow::Result<Str
   Ok(format!("{BLOCK_HEADER}\n{paragraph}\n{CHECKED_LABEL} {checked}"))
 }
 
+/// The words that open a `CODES:` value which lists no codes. The Latin ones match in any letter case.
+const NONE_WORDS: [&str; 4] = ["none", "no", "无", "没有"];
+/// The marks that separate the codes of one `CODES:` line, ASCII and full-width.
+const LIST_SEPARATORS: [char; 5] = [',', '，', '、', ';', '；'];
+
 /// The codes that a cold read's `CODES:` line lists, in the order the line names them. The line is the answer's first
-/// one, and `none` (with or without a trailing period) lists none. An answer without the line is refused.
+/// one. A value whose first token is a none word, followed by nothing, punctuation or whitespace, lists no codes, and
+/// the text after the word does not change that: `none。T1474 …` lists none. Any other value splits on the list
+/// separators, and each fragment that is a shorthand-shaped token is a code; a fragment that is a sentence is not one.
+/// A value that lists no code is refused, and so is an answer without the line.
 pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   let Some(after_label) = answer.lines().find_map(codes_value) else {
     bail!("the cold-read answer has no `{CODES_LABEL}` line; the answer:\n{answer}");
   };
-  let value = after_label.trim().trim_end_matches('.').trim();
-  if matches!(value.to_ascii_lowercase().as_str(), "none" | "no" | "无" | "没有") {
+  let value = after_label.trim();
+  if lists_no_codes(value) {
     return Ok(Vec::new());
   }
-  let codes: Vec<String> = value
-    .split([',', '，', '、'])
-    .map(|code| code.trim().trim_end_matches('.').trim().to_string())
-    .filter(|code| !code.is_empty())
-    .collect();
+  let codes: Vec<String> =
+    value.split(LIST_SEPARATORS).map(bare_fragment).filter(|code| is_code_token(code)).map(str::to_string).collect();
   if codes.is_empty() {
     bail!("the `{CODES_LABEL}` line names no code; the answer:\n{answer}");
   }
   Ok(codes)
+}
+
+/// Whether a `CODES:` value lists no codes: its first token is a none word, and the word ends the value or is followed
+/// by punctuation or whitespace. `none。T1474 列在 CHECKED 行中` lists none; `nonexistent` and `无法判断` do not.
+fn lists_no_codes(value: &str) -> bool {
+  NONE_WORDS.iter().any(|word| {
+    value.get(..word.len()).is_some_and(|head| head.eq_ignore_ascii_case(word))
+      && value[word.len()..].chars().next().is_none_or(|next| next.is_whitespace() || is_punctuation(next))
+  })
+}
+
+/// Whether `c` is an ASCII punctuation mark, or a mark of the general punctuation block, the CJK symbol and punctuation
+/// block, or the full-width and halfwidth forms, which carry the full-width ASCII marks and the CJK brackets and stops.
+fn is_punctuation(c: char) -> bool {
+  c.is_ascii_punctuation()
+    || matches!(
+      u32::from(c),
+      0x2010..=0x205E | 0x3000..=0x303F | 0xFF01..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF65
+    )
+}
+
+/// A listed fragment with its surrounding whitespace and its final full stop, ASCII or CJK, removed.
+fn bare_fragment(fragment: &str) -> &str {
+  fragment.trim().trim_end_matches(['.', '。']).trim()
+}
+
+/// Whether a fragment is a shorthand-shaped token: a run of letters and digits, ASCII or CJK, with `-`, `_`, `.`, `/`
+/// or `#` after its first character, as the labels that the Naming section describes are (`F12`, `D4`, `三轮复测`).
+/// Whitespace and any other punctuation make a fragment a sentence, so it is not a code.
+fn is_code_token(fragment: &str) -> bool {
+  fragment.starts_with(char::is_alphanumeric)
+    && fragment.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#'))
 }
 
 /// The finding that a listed code makes: the code stands without a gloss or a readable name.
@@ -169,6 +206,50 @@ mod tests {
     assert_eq!(codes_of(answer).expect("codes"), ["F12", "D4"]);
     assert_eq!(codes_of("**CODES:** none.").expect("codes"), Vec::<String>::new());
     assert_eq!(codes_of("`CODES: 无`").expect("codes"), Vec::<String>::new());
+  }
+
+  #[test]
+  fn a_value_that_opens_with_a_none_word_lists_no_codes_whatever_follows() {
+    // The two live findings of 12-11 00:15Z were the halves of one answer split on its commas, the first opening with
+    // `none。`.
+    let live = "(1) CODES: none。T1474 列在 CHECKED 行中，\
+      且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。";
+    let ascii_commas = "(1) CODES: none。T1474 列在 CHECKED 行中, \
+      且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。";
+
+    assert_eq!(codes_of(live).expect("codes"), Vec::<String>::new());
+    assert_eq!(codes_of(ascii_commas).expect("codes"), Vec::<String>::new());
+    assert_eq!(codes_of("(1) CODES: None, the reply is clear.").expect("codes"), Vec::<String>::new());
+    assert_eq!(codes_of("(1) CODES: 没有。").expect("codes"), Vec::<String>::new());
+    assert_eq!(codes_of("(1) CODES: 无，已核对").expect("codes"), Vec::<String>::new());
+    assert_eq!(codes_of("(1) CODES: 无．已核对").expect("codes"), Vec::<String>::new());
+  }
+
+  #[test]
+  fn a_none_word_that_runs_on_into_letters_is_a_code() {
+    // `nonexistent` starts with `none`, but the word goes on into letters, so the value is not a none verdict.
+    assert_eq!(codes_of("(1) CODES: nonexistent").expect("codes"), ["nonexistent"]);
+  }
+
+  #[test]
+  fn a_sentence_fragment_is_not_a_code_and_a_bare_code_still_is() {
+    assert_eq!(codes_of("(1) CODES: F12，队列现在：已经清空。").expect("codes"), ["F12"]);
+    assert_eq!(codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"), ["D4"]);
+    assert_eq!(codes_of("(1) CODES: F12；D4。").expect("codes"), ["F12", "D4"]);
+    assert_eq!(codes_of("(1) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"), ["T1474", "v1.2/rc_3", "a6799847a"]);
+  }
+
+  #[test]
+  fn a_coined_cjk_label_is_a_code() {
+    // The reader prompt asks for coined labels such as 三轮复测, so a CJK label without punctuation is a code.
+    assert_eq!(codes_of("(1) CODES: 三轮复测, F12").expect("codes"), ["三轮复测", "F12"]);
+    assert_eq!(codes_of("(1) CODES: 无头模式").expect("codes"), ["无头模式"]);
+  }
+
+  #[test]
+  fn a_value_of_sentences_only_is_refused() {
+    assert!(codes_of("(1) CODES: 队列现在：已经清空。").is_err());
+    assert!(codes_of("(1) CODES: F12 is unclear.").is_err());
   }
 
   #[test]

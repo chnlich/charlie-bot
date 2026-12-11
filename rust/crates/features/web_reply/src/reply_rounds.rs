@@ -159,6 +159,17 @@ mod tests {
   }
 
   #[test]
+  fn a_first_read_whose_codes_open_with_none_posts_at_once() {
+    // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
+    let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
+      且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
+      (2) none\n(3) none\n(4) none\n(5) none";
+
+    assert_eq!(read_findings(answer, 1).expect("the first read"), (Vec::new(), Vec::new()));
+    assert_eq!(round_of(&[model(answer, &[])]).unwrap(), Round::Post { findings: Vec::new() });
+  }
+
+  #[test]
   fn two_reads_post_with_the_union_of_their_findings() {
     let records = [
       model(CODES_ANSWER, &["F12 stands without a gloss or a readable name"]),

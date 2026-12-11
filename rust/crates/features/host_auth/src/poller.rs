@@ -18,6 +18,7 @@ use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
 use crate::browser_login;
@@ -171,7 +172,7 @@ pub async fn poller_round_with_now<P, F>(
   features: &FeatureContext,
   state_path: &Path,
   config_path: &Path,
-  now: time::OffsetDateTime,
+  now: OffsetDateTime,
   probe: P,
 ) -> anyhow::Result<()>
 where

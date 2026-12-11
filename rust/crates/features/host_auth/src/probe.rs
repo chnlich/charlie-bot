@@ -8,11 +8,11 @@ use std::time::Duration;
 use charliebot_core::proc_status;
 use charliebot_core::ssh;
 use charliebot_core::str_methods;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 /// The overall wait on one ssh subprocess. The kill it ends is what the classifier reads past.
-pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DETAIL_MAX_CHARS: usize = 200;
 
 pub use charliebot_services::host_row::ProbeStatus;
@@ -89,7 +89,7 @@ pub async fn run_probe(argv: &[String], timeout: Duration) -> io::Result<(i32, S
   Ok((returncode, String::from_utf8_lossy(&output).into_owned()))
 }
 
-async fn read_to_end<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
+async fn read_to_end<R: AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
   let mut buffer = Vec::new();
   pipe.read_to_end(&mut buffer).await?;
   Ok(buffer)

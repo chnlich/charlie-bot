@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -217,7 +217,7 @@ fn due_indices(
 fn read_config_hosts(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
   match fs::read_to_string(path) {
     Ok(text) => ssh_config::parse_hosts(&text),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error.into()),
   }
 }

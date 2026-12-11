@@ -6,6 +6,7 @@
 //! the originating session with one system message. The record is written before the message, so a transition that
 //! another path has already made is never announced twice.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -226,7 +227,7 @@ fn visible(home: &Path, session: Option<&str>, now: OffsetDateTime) -> anyhow::R
     }
     shown.push((timestamps::parse(&record.created_at)?, record));
   }
-  shown.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
+  shown.sort_by_key(|(created, _)| Reverse(*created));
   Ok(shown.into_iter().map(|(_, record)| record).collect())
 }
 

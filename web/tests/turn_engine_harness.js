@@ -171,6 +171,10 @@ class FakeElement {
     return this._nodes.filter((node) => node.nodeType === ELEMENT_NODE);
   }
 
+  get childElementCount() {
+    return this.children.length;
+  }
+
   get textContent() {
     return this._nodes.map((node) => node.textContent).join('');
   }

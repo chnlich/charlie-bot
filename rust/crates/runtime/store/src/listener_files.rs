@@ -5,11 +5,12 @@
 //! newest message id stored into the session. Every write takes the store's control guard, which proves the caller
 //! holds the lock that also covers the arrival lookup and the store of a message.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::event_types::THREAD_PLATFORM_KEYS;
 use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
@@ -138,14 +139,27 @@ pub fn listener_keys(home: &Path, platform: &str) -> StoreResult<Vec<String>> {
   Ok(keys)
 }
 
-/// Every listener file of a platform, by place key in name order. A platform with no directory has none.
+/// Every listener file of a platform, by place key in name order. A platform with no directory has none. The reads take
+/// no control guard, so a file that a detach removes after the listing is left out.
 pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, ListenerFile)>> {
   let mut listeners = Vec::new();
   for key in listener_keys(home, platform)? {
-    let file = read_listener(home, platform, &key)?.expect("a listed listener file exists");
-    listeners.push((key, file));
+    if let Some(file) = read_listener(home, platform, &key)? {
+      listeners.push((key, file));
+    }
   }
   Ok(listeners)
+}
+
+/// The session ids that hold a listener file on any chat platform. Each platform's files are read once.
+pub fn listening_sessions(home: &Path) -> StoreResult<HashSet<String>> {
+  let mut sessions = HashSet::new();
+  for platform in THREAD_PLATFORM_KEYS {
+    for (_, file) in list_listeners(home, platform)? {
+      sessions.insert(file.session_id);
+    }
+  }
+  Ok(sessions)
 }
 
 /// The one place a session listens to on a platform, found by reading every listener file of the platform. A session
@@ -213,6 +227,17 @@ mod tests {
     assert_eq!(key, "T1-C2-1700000000.000100");
     assert!(remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes"));
     assert!(!remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes nothing"));
+  }
+
+  #[test]
+  fn a_listener_file_gone_after_the_listing_is_left_out() {
+    let home = tempfile::tempdir().expect("a scratch home");
+    let dir = home.path().join(LISTENERS_DIR).join("slack");
+    fs::create_dir_all(&dir).expect("creates the platform directory");
+    // A dangling link lists by its name and reads as absent, as a file that a detach removes after the listing does.
+    std::os::unix::fs::symlink(home.path().join("gone"), dir.join("T1-C3.json")).expect("links");
+    assert_eq!(listener_keys(home.path(), "slack").expect("lists names"), vec!["T1-C3".to_string()]);
+    assert!(list_listeners(home.path(), "slack").expect("lists").is_empty());
   }
 
   #[test]

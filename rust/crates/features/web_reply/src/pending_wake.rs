@@ -1,8 +1,9 @@
 //! The `pending-wake` turn-end check: a web manager turn that ends with its task open leaves a wake.
 //!
-//! A wake is a Waiting on you item, a bound scheduled task with a next fire, a pending trigger, or an open child that
-//! runs a run now or holds a wake itself. The reads run cheapest first and stop at the first wake: the turn input, then
-//! the session metadata, then the bound scheduled tasks (one read per check, owned by `features/cron`), then the
+//! A wake is a Waiting on you item, a bound scheduled task with a next fire, a pending trigger, an active chat listener
+//! (Slack, Discord or Feishu) on the session, or an open child that runs a run now or holds a wake itself. The reads
+//! run cheapest first and stop at the first wake: the turn input, then the session metadata, then the chat listener
+//! files (one read per check), then the bound scheduled tasks (one read per check, owned by `features/cron`), then the
 //! triggers and the session tree. A turn's first miss blocks with the check's text; a miss after a block in the same
 //! turn passes with a notice. The check reads only the turn's own events, so it keeps no state.
 
@@ -17,6 +18,7 @@ use charliebot_services::FeatureContext;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
+use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_triggers::triggers::{list_session_triggers, list_session_triggers_sync};
@@ -73,13 +75,15 @@ struct TreePage {
 
 /// Answers the check for one turn of a turn-end run.
 pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
-  check_pending_wake_slow_after(features, input, SLOW_CHECK).await
+  check_pending_wake_slow_after(features, input, direct_pending_wake_enabled_from_env(), SLOW_CHECK).await
 }
 
-/// Answers the check, and logs its step timings when the check takes at least `slow_after`.
+/// Answers the check on the direct path when `direct` is set and on the legacy path otherwise. The check logs its step
+/// timings when it takes at least `slow_after`.
 async fn check_pending_wake_slow_after(
   features: &Arc<FeatureContext>,
   input: &TurnInput,
+  direct: bool,
   slow_after: Duration,
 ) -> anyhow::Result<CheckResult> {
   // A read-only run cannot arm the wake: a trigger starts or schedules agent work, which the gate refuses it.
@@ -88,7 +92,7 @@ async fn check_pending_wake_slow_after(
   }
   let started = Instant::now();
   let steps = Arc::new(StepTimes::default());
-  let wake = if direct_pending_wake_enabled_from_env() {
+  let wake = if direct {
     wake_found_blocking(features, input, Arc::clone(&steps)).await
   } else {
     wake_found(features, input, &steps).await
@@ -136,6 +140,10 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   if steps.timed("metadata", || dir_wake(features, &input.session_id))? {
     return Ok(true);
   }
+  let listened = steps.timed("listeners", || listening_sessions(features))?;
+  if listened.contains(&input.session_id) {
+    return Ok(true);
+  }
   let reader = features.hooks.bound_next_fire_reader()?;
   let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
   if scheduled.contains(&input.session_id)
@@ -143,7 +151,7 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   {
     return Ok(true);
   }
-  subtree_holds_wake(features, &input.session_id, &scheduled, steps).await
+  subtree_holds_wake(features, &input.session_id, &scheduled, &listened, steps).await
 }
 
 /// The direct wake answer, with every synchronous metadata, schedule, trigger and tree read on a blocking thread. The
@@ -178,6 +186,10 @@ fn wake_found_direct(
   if steps.timed("metadata", || dir_wake(features, session_id))? {
     return Ok(true);
   }
+  let listened = steps.timed("listeners", || listening_sessions(features))?;
+  if listened.contains(session_id) {
+    return Ok(true);
+  }
   let reader = features.hooks.bound_next_fire_reader()?;
   let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
   if scheduled.contains(session_id)
@@ -186,7 +198,12 @@ fn wake_found_direct(
     return Ok(true);
   }
   let snapshot = steps.timed("tree_snapshot", || features.store.task_tree_snapshot())?;
-  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled, steps)
+  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled, &listened, steps)
+}
+
+/// The session ids that hold a chat listener, read from the listener files of the profile home.
+fn listening_sessions(features: &FeatureContext) -> anyhow::Result<HashSet<String>> {
+  Ok(listener_files::listening_sessions(&features.store.config().charliebot_home)?)
 }
 
 /// Whether the turn's stored status lists a Waiting on you item. A turn with no stored status lists none.
@@ -234,6 +251,7 @@ fn subtree_holds_wake_direct(
   snapshot: &TaskTreeSnapshot,
   parent_id: &str,
   scheduled: &HashSet<String>,
+  listened: &HashSet<String>,
   steps: &StepTimes,
 ) -> anyhow::Result<bool> {
   snapshot.meta(parent_id)?;
@@ -258,7 +276,7 @@ fn subtree_holds_wake_direct(
   };
   let metadata_wake = steps.timed("subtree_metadata", || -> anyhow::Result<bool> {
     for child_id in &open {
-      if dir_wake(features, child_id)? || scheduled.contains(child_id) {
+      if dir_wake(features, child_id)? || scheduled.contains(child_id) || listened.contains(child_id) {
         return Ok(true);
       }
     }
@@ -280,7 +298,7 @@ fn subtree_holds_wake_direct(
   }
   for child_id in &open {
     if !snapshot.child_ids(Some(child_id)).is_empty()
-      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled, steps)?
+      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled, listened, steps)?
     {
       return Ok(true);
     }
@@ -289,12 +307,13 @@ fn subtree_holds_wake_direct(
 }
 
 /// Whether an open child of `parent_id` holds a wake. The children's pages are read to the last page unless a child
-/// runs first. Then the metadata and the bound scheduled tasks, the triggers and the open descendants are read, each in
-/// turn over the children.
+/// runs first. Then the chat listeners, the metadata and the bound scheduled tasks, the triggers and the open
+/// descendants are read, each in turn over the children.
 async fn subtree_holds_wake(
   features: &Arc<FeatureContext>,
   parent_id: &str,
   scheduled: &HashSet<String>,
+  listened: &HashSet<String>,
   steps: &StepTimes,
 ) -> anyhow::Result<bool> {
   let mut open = Vec::new();
@@ -314,7 +333,7 @@ async fn subtree_holds_wake(
     }
   }
   for row in &open {
-    if dir_wake(features, &row.id)? || scheduled.contains(&row.id) {
+    if dir_wake(features, &row.id)? || scheduled.contains(&row.id) || listened.contains(&row.id) {
       return Ok(true);
     }
   }
@@ -324,7 +343,9 @@ async fn subtree_holds_wake(
     }
   }
   for row in &open {
-    if row.open_descendant_count > 0 && Box::pin(subtree_holds_wake(features, &row.id, scheduled, steps)).await? {
+    if row.open_descendant_count > 0
+      && Box::pin(subtree_holds_wake(features, &row.id, scheduled, listened, steps)).await?
+    {
       return Ok(true);
     }
   }
@@ -376,7 +397,13 @@ mod tests {
     }
   }
 
-  fn turn(session_id: &str, colleague_read_only: bool, exit_code: i64, status: Value, turn: Vec<Value>) -> TurnInput {
+  pub(super) fn turn(
+    session_id: &str,
+    colleague_read_only: bool,
+    exit_code: i64,
+    status: Value,
+    turn: Vec<Value>,
+  ) -> TurnInput {
     TurnInput {
       session_id: session_id.to_string(),
       colleague_read_only,
@@ -392,17 +419,17 @@ mod tests {
   }
 
   /// A turn whose only event is the user message it answers.
-  fn user_turn() -> Vec<Value> {
+  pub(super) fn user_turn() -> Vec<Value> {
     vec![json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"})]
   }
 
   /// A web turn with no Waiting on you item: the input every wake case starts from.
-  fn web_turn(session_id: &str) -> TurnInput {
+  pub(super) fn web_turn(session_id: &str) -> TurnInput {
     turn(session_id, false, 0, json!({"goal": "a goal", "waiting": []}), user_turn())
   }
 
   /// The first miss of the check, as the turn-end runner records it.
-  fn block_record() -> Value {
+  pub(super) fn block_record() -> Value {
     json!({
       "type": TURN_HOOKS,
       "id": "record-1",
@@ -626,12 +653,12 @@ mod tests {
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
   }
 
-  async fn close_task(home: &Home, session_id: &str) {
+  pub(super) async fn close_task(home: &Home, session_id: &str) {
     home.append(session_id, json!({"type": "task_closed", "outcome": "completed"})).await;
   }
 
   /// A closed root, its open child and the child's closed but running worker: the child is archived only by inheritance.
-  async fn archived_open_child_case() -> (Home, String, String) {
+  pub(super) async fn archived_open_child_case() -> (Home, String, String) {
     let home = Home::new();
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
@@ -657,12 +684,14 @@ mod tests {
         _ => {}
       }
       let scheduled = if wake == "schedule" { HashSet::from([child.clone()]) } else { HashSet::new() };
+      let listened = HashSet::new();
       let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
       let steps = StepTimes::default();
-      let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &steps)
+      let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
         .expect("the direct subtree answers");
-      let legacy =
-        subtree_holds_wake(&home.features, &root, &scheduled, &steps).await.expect("the tree-page subtree answers");
+      let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &steps)
+        .await
+        .expect("the tree-page subtree answers");
       assert_eq!(direct, legacy, "{wake}: the direct and tree-page inclusion rules differ");
       assert!(direct, "{wake}: the retained archived child's own wake is read");
       if wake != "schedule" {
@@ -683,11 +712,13 @@ mod tests {
     close_task(&home, &root).await;
     let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
     let scheduled = HashSet::new();
+    let listened = HashSet::new();
     let steps = StepTimes::default();
-    let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &steps)
+    let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
       .expect("the direct subtree answers");
-    let legacy =
-      subtree_holds_wake(&home.features, &root, &scheduled, &steps).await.expect("the tree-page subtree answers");
+    let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &steps)
+      .await
+      .expect("the tree-page subtree answers");
     assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
     assert!(!direct);
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
@@ -784,8 +815,9 @@ mod tests {
     let recorded = RecordedEvents::default();
     let _capture = install_events(Arc::new(recorded.clone()));
 
-    let answered =
-      check_pending_wake_slow_after(&home.features, &web_turn(&root), Duration::ZERO).await.expect("the check answers");
+    let answered = check_pending_wake_slow_after(&home.features, &web_turn(&root), true, Duration::ZERO)
+      .await
+      .expect("the check answers");
 
     assert_eq!(answered, CheckResult::Block(BLOCK_REASON.to_string()));
     let events = recorded.events();
@@ -795,6 +827,7 @@ mod tests {
         "blocking_pool_wait",
         "status",
         "metadata",
+        "listeners",
         "bound_next_fire",
         "pending_triggers",
         "tree_snapshot",
@@ -831,3 +864,7 @@ mod tests {
     assert!(!direct_pending_wake_enabled_from_value(Ok(" FALSE ".to_string())));
   }
 }
+
+#[cfg(test)]
+#[path = "pending_wake_listener_tests.rs"]
+mod listener_tests;

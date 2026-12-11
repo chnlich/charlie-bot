@@ -2056,17 +2056,20 @@ fn test_trial_config_carries_the_live_weight_switches_and_an_absent_one_takes_it
 /// tool, a model and the id in parentheses. It names no real model, option, pool or gateway.
 const MOCK_BACKEND_LABEL: &str = "Synthetic test group · Mock CLI · Mock model 10.5 (mock-backend)";
 
-/// The JSON value that a chat page assigns to `name`, as in `const BACKEND_POOLS=[...];`. The page's script is
-/// minified, so the first `name=` whose text parses as a JSON value is the assignment: the page's functions also write
-/// `name=` with a variable on the right.
+/// The JSON value that a chat page assigns to `name`, as in `const BACKEND_POOLS = [...];` or its minified
+/// `name=[...]`. The first `name =` whose text parses as a JSON value is the assignment: the page's functions also
+/// write `name =` with a variable on the right, and a `==` comparison is not an assignment.
 fn page_value(page: &str, name: &str) -> serde_json::Value {
-  let marker = format!("{name}=");
   page
-    .match_indices(&marker)
+    .match_indices(name)
     .find_map(|(at, _)| {
-      let rest = &page[at + marker.len()..];
-      let value = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>().next();
-      value?.ok()
+      let after_name = page[at + name.len()..].trim_start();
+      let rest = after_name.strip_prefix('=')?;
+      if rest.starts_with('=') {
+        return None;
+      }
+      let value = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>().next()?;
+      value.ok()
     })
     .unwrap_or_else(|| panic!("the chat page assigns {name} a JSON value"))
 }

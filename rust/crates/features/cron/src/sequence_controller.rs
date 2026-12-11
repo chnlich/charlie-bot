@@ -11,25 +11,26 @@ use charliebot_core::home;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_services::Late;
 use charliebot_services::sequence::{
-  ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+  ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceExecutor, SequenceTree,
 };
-use charliebot_store::StoreResult;
 use charliebot_store::metadata::{
   SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE,
   SCHEDULED_TASK, SessionMetadata, UtcDateTime,
 };
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
+use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
 use charliebot_tasks::handoff::HandoffSource;
 use charliebot_tasks::task_runtime::TaskRuntime;
-use chrono::{Datelike, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::boundary::BoundaryState;
 use crate::config::{ScheduledTaskConfig, StepConfig};
 use crate::firing::{firing_ref, parse_firing_ref};
+use crate::loader::CronSnapshot;
 use crate::steps::{
   SEQUENCE_KIND, StepMember, distinct_backend_conflict, distinct_exclusion, option_model, select_step_member,
   step_backend_id,
@@ -69,7 +70,7 @@ impl SequenceBinding for CronBinding {
       if let (Some(_), Some(started_at)) = (cc_session_id.as_ref(), meta.cc_session_started_at) {
         let now = UtcDateTime::now();
         let instant = now.into_inner();
-        let now_chrono = chrono::DateTime::<Utc>::from_timestamp(instant.unix_timestamp(), instant.nanosecond())
+        let now_chrono = DateTime::<Utc>::from_timestamp(instant.unix_timestamp(), instant.nanosecond())
           .ok_or_else(|| anyhow::anyhow!("the current time is outside chrono's supported range"))?;
         let cutoff = last_saturday_1am_utc(now_chrono)?;
         if started_at < cutoff && cutoff < now {
@@ -137,7 +138,7 @@ struct RowScheduleMemo {
 /// The cron tree one listing read, and when it read it.
 struct ListingSnapshot {
   read_at: Instant,
-  snapshot: Arc<loader::CronSnapshot>,
+  snapshot: Arc<CronSnapshot>,
 }
 
 /// How long a listing's snapshot answers the next listing read.
@@ -154,7 +155,7 @@ impl CronSequenceController {
   }
 
   /// The cron tree as the last listing read within [`LISTING_SNAPSHOT_TTL`] saw it, or a fresh read.
-  fn listing_snapshot(&self) -> Arc<loader::CronSnapshot> {
+  fn listing_snapshot(&self) -> Arc<CronSnapshot> {
     let started = Instant::now();
     {
       let held = self.listing_snapshot.lock().expect("the cron listing snapshot mutex is not poisoned");
@@ -177,7 +178,7 @@ impl CronSequenceController {
     snapshot
   }
 
-  fn read_snapshot_for_listing(&self) -> loader::CronSnapshot {
+  fn read_snapshot_for_listing(&self) -> CronSnapshot {
     let tasks = self.tasks.get();
     let features = Arc::clone(&tasks.features);
     match features.config.get() {
@@ -185,12 +186,12 @@ impl CronSequenceController {
         Ok(snapshot) => snapshot,
         Err(error) => {
           tracing::error!(error = %error, "cron_listing_snapshot_failed");
-          loader::CronSnapshot::default()
+          CronSnapshot::default()
         }
       },
       Err(error) => {
         tracing::error!(error = %error, "cron_listing_config_failed");
-        loader::CronSnapshot::default()
+        CronSnapshot::default()
       }
     }
   }
@@ -437,7 +438,7 @@ impl SequenceController for CronSequenceController {
   }
 }
 
-fn last_saturday_1am_utc(now: chrono::DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
+fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
   let timezone = chrono_tz::America::Los_Angeles;
   let now_pt = now.with_timezone(&timezone);
   let days_since_saturday = (i64::from(now_pt.weekday().num_days_from_sunday()) + 1).rem_euclid(7);
@@ -797,12 +798,7 @@ async fn deliver_boundary_report(
   Ok(())
 }
 
-fn schedule_settle(
-  executor: Option<Arc<dyn charliebot_services::sequence::SequenceExecutor>>,
-  leaf_id: String,
-  run_id: String,
-  prompt: String,
-) {
+fn schedule_settle(executor: Option<Arc<dyn SequenceExecutor>>, leaf_id: String, run_id: String, prompt: String) {
   let Some(executor) = executor else {
     tracing::error!(leaf = %leaf_id, run = %run_id, "cron_sequence_executor_missing");
     return;
@@ -839,7 +835,7 @@ async fn register_step_run(
     .as_deref()
     .expect("validated scheduled steps have prompt text");
   let task_spec_text = rounds::scheduled_step_prompt(task_spec_text, task.repo.as_deref())
-    .map_err(|error| charliebot_store::StoreError::invalid(error.to_string()))?;
+    .map_err(|error| StoreError::invalid(error.to_string()))?;
   let run = RunRecord {
     id: run_id,
     session_id: leaf_id.to_string(),
@@ -887,7 +883,7 @@ async fn register_step_run(
         &guard,
         leaf_id,
         charliebot_agents::model_pool::OWNER,
-        serde_json::Map::from_iter([(
+        Map::from_iter([(
           charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(),
           Value::String(backend.to_string()),
         )]),

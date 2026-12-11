@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -33,7 +33,7 @@ pub struct LessonCandidate {
 /// The entries of one LESSONS.md, with the line each one starts at.
 #[derive(Clone, Debug)]
 pub struct LessonIndex {
-  file: std::path::PathBuf,
+  file: PathBuf,
   entries: Vec<Entry>,
 }
 

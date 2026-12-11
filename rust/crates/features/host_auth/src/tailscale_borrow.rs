@@ -7,7 +7,7 @@
 //! could open a connection of its own.
 
 use std::future::Future;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -119,7 +119,7 @@ async fn master_open(probe: &[String]) -> io::Result<bool> {
   command.args(&probe[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
   let status = tokio::time::timeout(Duration::from_secs(MASTER_PROBE_LIMIT_SEC), command.status())
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the ssh master probe did not answer"))??;
+    .map_err(|_| io::Error::new(ErrorKind::TimedOut, "the ssh master probe did not answer"))??;
   Ok(status.success())
 }
 

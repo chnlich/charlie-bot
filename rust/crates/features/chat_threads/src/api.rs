@@ -1,6 +1,7 @@
 //! `GET /api/sessions/chat-threads`: the sidebar Threads view's list.
 
 use std::collections::HashMap;
+use std::env::VarError;
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
@@ -11,7 +12,7 @@ use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_services::FeatureContext;
-use charliebot_session_api::listing::{self, SessionsListMemos};
+use charliebot_session_api::listing::{self, ListingCorpus, SessionsListMemos};
 use charliebot_store::sidebar_state::DerivedSidebarMap;
 use serde_json::{Map, Value, json};
 
@@ -68,13 +69,13 @@ fn blocking_chat_threads_enabled_from_env() -> bool {
   blocking_chat_threads_enabled_from_value(std::env::var(USE_BLOCKING_CHAT_THREADS))
 }
 
-fn blocking_chat_threads_enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+fn blocking_chat_threads_enabled_from_value(value: Result<String, VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 
@@ -118,7 +119,7 @@ fn list_chat_threads_sync(features: Arc<FeatureContext>, request: Request<Body>)
       &CHAT_THREADS_MEMOS,
     );
   }
-  let listing::ListingCorpus { mut rows, derived, sequence_fields } =
+  let ListingCorpus { mut rows, derived, sequence_fields } =
     match listing::active_listing_corpus(&features.store, &features.hooks) {
       Ok(corpus) => corpus,
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),

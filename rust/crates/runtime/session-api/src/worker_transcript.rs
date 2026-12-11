@@ -838,6 +838,7 @@ mod tests {
 
     let bootstrap = crate::detail::build_bootstrap_payload(
       store,
+      &features.hooks,
       &features.config.get().unwrap(),
       &features.store.get_session(&session_id).await.unwrap().unwrap(),
     )

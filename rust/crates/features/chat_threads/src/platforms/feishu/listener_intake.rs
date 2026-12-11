@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::sender_role::SenderRole;
@@ -177,7 +178,7 @@ async fn catch_up_chat(
   let parts = split_key(key, 2)
     .ok_or_else(|| ThreadReplyError::failure(format!("the Feishu chat listener key {key} names no chat")))?;
   let (tenant_key, chat_id) = (parts[0], parts[1]);
-  let window_start = catch_up::window_start(catch_up::now_millis());
+  let window_start = catch_up::window_start(clock::now_millis());
   let floor_millis = catch_up::floor_millis(&FEISHU, file, window_start);
   // The group's messages newest first: the walk stops at the first message older than the floor.
   let mut window: Vec<Value> = Vec::new();

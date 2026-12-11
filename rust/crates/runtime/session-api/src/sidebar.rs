@@ -112,7 +112,7 @@ pub(crate) fn resolve_sidebar_state(
   if sessions.is_empty() {
     return Ok(Arc::new(HashMap::new()));
   }
-  let listeners = listener_overlay::listeners_by_session(&store.config().charliebot_home)?;
+  let listeners = listener_overlay::listeners_by_session(registry, &store.config().charliebot_home)?;
   let flags = vec![include_running, include_trigger, include_plan, include_waiting];
   let generation = charliebot_store::sidebar_state::derived_generation();
   let key = charliebot_store::sidebar_state::DerivedMapKey { rows: sessions.to_vec(), flags, generation };

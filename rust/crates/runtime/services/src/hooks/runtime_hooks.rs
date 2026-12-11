@@ -124,6 +124,9 @@ pub struct RuntimeHooks {
   /// Each chat platform's REST base override, keyed by the platform name. A test home sets it before its features
   /// are built; production never sets one, so each platform calls its production base.
   pub(crate) api_base_overrides: HookTable<String>,
+  /// Each chat platform's listener hook, keyed by the platform name. A server's hooks hold one list, so each test
+  /// home's hooks hold the list of the platforms that home registered, with the handles of that home.
+  pub(crate) listener_platforms: HookTable<Arc<dyn ListenerPlatform>>,
   pub(crate) backend_types: HookTable<BackendTypeRegistration>,
   /// Each backend type's `backends.options[]` field schema, keyed by the type name: what
   /// `charliebot config get backends` renders beside the shared option fields.

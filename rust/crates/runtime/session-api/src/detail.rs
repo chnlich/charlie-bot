@@ -27,8 +27,8 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
-use charliebot_services::FeatureContext;
 use charliebot_services::task_errors::task_http_error;
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
@@ -122,10 +122,11 @@ const PAGE_BOOTSTRAP_MEMO_ENTRIES: usize = 4;
 pub fn page_bootstrap(
   memo: &PageBootstrapMemo,
   store: &Store,
+  hooks: &RuntimeHooks,
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
 ) -> StoreResult<PageBootstrap> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta)?;
   if let Some(inputs) = &inputs {
     let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");
     if let Some(at) = entries.iter().position(|(cached_key, _)| cached_key.matches(inputs)) {
@@ -136,7 +137,7 @@ pub fn page_bootstrap(
       return Ok(bootstrap);
     }
   }
-  let payload = build_bootstrap_payload(store, cfg, meta)?;
+  let payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
   let bootstrap = PageBootstrap {
     text: Arc::new(charliebot_compat::jinja::tojson_text(&payload.value)),
     session: Arc::new(payload.value["session"].clone()),
@@ -162,17 +163,18 @@ pub(crate) async fn session_detail(
     Err(error) => return store_error(error),
   };
   let store = Arc::clone(&features.store);
-  match blocking_store(move || session_detail_with_listener(&store, &meta.id)).await {
+  let hooks = Arc::clone(&features.hooks);
+  match blocking_store(move || session_detail_with_listener(&store, &hooks, &meta.id)).await {
     Ok(payload) => responses::fast_json(StatusCode::OK, &payload),
     Err(error) => task_http_error(error),
   }
 }
 
 /// The session detail that the detail route answers with, carrying the `listener` overlay of the place it listens to.
-fn session_detail_with_listener(store: &Store, session_id: &str) -> StoreResult<Value> {
+fn session_detail_with_listener(store: &Store, hooks: &RuntimeHooks, session_id: &str) -> StoreResult<Value> {
   let mut detail = session_detail_shown(store, session_id)?;
   let object = detail.as_object_mut().expect("a session detail is an object");
-  listener_overlay::insert_session_listener(object, &store.config().charliebot_home, session_id)?;
+  listener_overlay::insert_session_listener(object, hooks, &store.config().charliebot_home, session_id)?;
   Ok(detail)
 }
 
@@ -216,8 +218,9 @@ async fn session_bootstrap(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let store = Arc::clone(&features.store);
+  let hooks = Arc::clone(&features.hooks);
   let encoding = ResponseEncoding::for_request(request.headers());
-  let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
+  let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding)).await;
   match result {
     Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
     Ok(Err(error)) => store_error(error),

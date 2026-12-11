@@ -9,18 +9,12 @@ use std::sync::Arc;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use crate::listener::arrival;
 use crate::listener::backfill::{self, BACKFILL_WINDOW_MILLIS};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError, archived_for_follow};
 use crate::thread_entry::ThreadPlatform;
-
-/// The current time in milliseconds, the unit the window and the read points share.
-pub fn now_millis() -> i64 {
-  (UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000) as i64
-}
 
 /// The oldest time a backfill counts: the last 7 days.
 pub fn window_start(now_millis: i64) -> i64 {

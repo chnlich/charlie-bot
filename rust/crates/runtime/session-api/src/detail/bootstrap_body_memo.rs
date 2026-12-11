@@ -10,6 +10,7 @@ use charliebot_compat::compression::{
 };
 use charliebot_compat::kept_form::{self, CachedEncoding, is_same_body};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 
@@ -43,11 +44,12 @@ static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(Bootstra
 /// identity body's entity tag, from this module's memo. See [`bootstrap_body`].
 pub(super) fn cached_bootstrap_body(
   store: &Store,
+  hooks: &RuntimeHooks,
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
   encoding: ResponseEncoding,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, cfg, meta, encoding)
+  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, hooks, cfg, meta, encoding)
 }
 
 /// The bootstrap payload's response bytes for `meta`, the selected content coding, the untrimmed wire size, and the
@@ -55,11 +57,12 @@ pub(super) fn cached_bootstrap_body(
 fn bootstrap_body(
   memo: &BootstrapBodyMemo,
   store: &Store,
+  hooks: &RuntimeHooks,
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
   encoding: ResponseEncoding,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta)?;
   let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
   let matches_cached = match (&inputs, entry.as_ref()) {
     (Some(inputs), Some(cached)) => cached.key.matches(inputs),
@@ -69,7 +72,7 @@ fn bootstrap_body(
     let cached = entry.as_ref().expect("matched entry exists");
     (cached.body.clone(), cached.untrimmed, cached.tag.clone(), true)
   } else {
-    let payload = build_bootstrap_payload(store, cfg, meta)?;
+    let payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
     let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
     let untrimmed = payload.untrimmed_wire_bytes;
     let tag = entity_tag(&body);

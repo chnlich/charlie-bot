@@ -247,11 +247,7 @@ impl ListenerPlatform for FakeChatListener {
     &FAKECHAT.listener
   }
 
-  fn session_reopened<'a>(
-    &'a self,
-    _features: &'a Arc<FeatureContext>,
-    _session_id: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -259,11 +255,7 @@ impl ListenerPlatform for FakeChatListener {
     FAKECHAT.origin_field
   }
 
-  fn resolve_link<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    link: &'a str,
-  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+  fn resolve_link<'a>(&'a self, link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
     Box::pin(async move {
       let key = link.strip_prefix("fakechat:")?;
       let origin = fake_listener_origin(key)?;
@@ -284,7 +276,7 @@ impl ListenerPlatform for FakeChatListener {
     follow_wake_label(&FAKECHAT)
   }
 
-  fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+  fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {
     Ok(sender == "fakechat-operator")
   }
 }
@@ -296,7 +288,7 @@ fn register_fakechat(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     after: None,
     fields: vec![SlotField { name: "fakechat_origin", default: Value::Null }],
   })?;
-  registry.listener_platform("fakechat", Arc::new(FakeChatListener));
+  registry.listener_platform("fakechat", Arc::new(FakeChatListener))?;
   Ok(())
 }
 

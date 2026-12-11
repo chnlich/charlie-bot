@@ -343,7 +343,7 @@ pub async fn arm_follow_trigger(
     }
     handles.triggers.cancel_trigger(session_id, &old.id).await?;
   }
-  let now = UtcDateTime::now();
+  let now = crate::listener::clock::now();
   let start = chain_start.unwrap_or(now);
   let delay = batch_delay_seconds(now.into_inner(), start.into_inner());
   match handles

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
@@ -273,7 +274,7 @@ async fn catch_up_channel(
   let parts = split_key(key, 2)
     .ok_or_else(|| ThreadReplyError::failure(format!("the Slack channel listener key {key} names no channel")))?;
   let (team_id, channel_id) = (parts[0], parts[1]);
-  let window_start = catch_up::window_start(catch_up::now_millis());
+  let window_start = catch_up::window_start(clock::now_millis());
   let top_point = file.read_points.get("").cloned();
   let oldest = format!("{}.000000", catch_up::floor_millis(&SLACK, file, window_start) / 1000);
   let mut history = client.get_channel_history(channel_id, &oldest).await.map_err(ThreadReplyError::failure)?;

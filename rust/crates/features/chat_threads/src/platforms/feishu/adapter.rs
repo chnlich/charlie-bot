@@ -613,11 +613,12 @@ mod tests {
 
   #[tokio::test]
   async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
-    // Recent create times: the backfill window reads a thread by its newest message, and a reopen catches up only inside it.
-    let now =
-      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_millis()
-        as u64;
-    let (follow_time, mention_time) = ((now - 2_000).to_string(), (now - 1_000).to_string());
+    // The window clock reads a fixed time, so the create times are recent by that clock and not by the wall clock. The
+    // backfill window reads a thread by its newest message, and a reopen catches up only inside it. The fixed time
+    // sits well after the thread's root, so both replies are newer than the read point the reopen starts from.
+    const NOW_MILLIS: i64 = 1_800_000_000_000;
+    let _clock = crate::listener::clock::inject_now_millis(NOW_MILLIS);
+    let (follow_time, mention_time) = ((NOW_MILLIS - 2_000).to_string(), (NOW_MILLIS - 1_000).to_string());
     let history = json!({
       "code": 0,
       "data": {

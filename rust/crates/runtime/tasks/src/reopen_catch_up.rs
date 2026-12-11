@@ -9,10 +9,9 @@ use charliebot_services::FeatureContext;
 /// which the caller holds here. A failure is logged, not returned.
 pub fn spawn(features: &Arc<FeatureContext>, session_id: &str) {
   for (name, platform) in features.hooks.listener_platforms() {
-    let features = Arc::clone(features);
     let session_id = session_id.to_string();
     tokio::spawn(async move {
-      if let Err(error) = platform.session_reopened(&features, &session_id).await {
+      if let Err(error) = platform.session_reopened(&session_id).await {
         tracing::error!(
           event = "listener_reopen_catch_up_failed",
           platform = name,

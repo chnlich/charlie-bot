@@ -43,6 +43,6 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("discord", THREAD_SLOT.origin_field)?;
-  registry.listener_platform("discord", Arc::new(ChannelListenerHook::<DiscordDriver>::new(handles.clone())));
+  registry.listener_platform("discord", Arc::new(ChannelListenerHook::<DiscordDriver>::new(handles.clone())))?;
   registry.turn_contribution("discord", Arc::new(ChannelTurn::<DiscordDriver>::new(handles.clone())))
 }

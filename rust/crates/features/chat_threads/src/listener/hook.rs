@@ -3,9 +3,7 @@
 //! reader, the reopen catch-up and the operator check.
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
-use charliebot_services::FeatureContext;
 use charliebot_services::Late;
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use charliebot_session_api::Handles;
@@ -15,7 +13,8 @@ use crate::driver::ChannelDriver;
 use crate::thread_entry::follow_wake_label;
 
 /// The listener hook of the chat platform `D`, registered under the platform's name. It holds the handles the driver's
-/// reopen catch-up needs, because the listener trait takes only the features.
+/// reads need: the listener trait takes no feature context, and the handles exist only once the server's features are
+/// built.
 pub struct ChannelListenerHook<D: ChannelDriver> {
   handles: Late<Handles>,
   driver: PhantomData<fn() -> D>,
@@ -36,12 +35,9 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
     D::platform().origin_field
   }
 
-  fn resolve_link<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    link: &'a str,
-  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
-    D::resolve_link(features, link)
+  fn resolve_link<'a>(&'a self, link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    let handles = self.handles.get();
+    Box::pin(async move { D::resolve_link(&handles.features, link).await })
   }
 
   fn wake_prefix(&self) -> &'static str {
@@ -52,15 +48,11 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
     follow_wake_label(D::platform())
   }
 
-  fn session_reopened<'a>(
-    &'a self,
-    _features: &'a Arc<FeatureContext>,
-    session_id: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
     D::session_reopened(self.handles.get(), session_id)
   }
 
-  fn is_operator(&self, features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
-    D::is_operator(features, sender)
+  fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {
+    D::is_operator(&self.handles.get().features, sender)
   }
 }

@@ -10,6 +10,7 @@ use charliebot_compat::compression::gzip_level_one;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::timefmt;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{Store, StoreError, StoreResult, path_error};
@@ -48,6 +49,7 @@ pub struct BootstrapPayload {
 /// and the payload may then exceed the budget by that row.
 pub fn build_bootstrap_payload(
   store: &Store,
+  hooks: &RuntimeHooks,
   cfg: &CharlieBotConfig,
   meta: &SessionMetadata,
 ) -> StoreResult<BootstrapPayload> {
@@ -124,6 +126,7 @@ pub fn build_bootstrap_payload(
   let mut session = listing::metadata_value(store, &response_meta)?;
   listener_overlay::insert_session_listener(
     session.as_object_mut().expect("session metadata serializes to an object"),
+    hooks,
     &store.config().charliebot_home,
     &meta.id,
   )?;
@@ -374,6 +377,7 @@ impl PageBootstrapKey {
 /// session kind is memoized.
 pub(super) fn page_bootstrap_inputs<'a>(
   store: &Store,
+  hooks: &RuntimeHooks,
   cfg: &'a Arc<CharlieBotConfig>,
   meta: &'a SessionMetadata,
 ) -> StoreResult<Option<PageBootstrapInputs<'a>>> {
@@ -384,7 +388,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
   // The payload renders the displayed backend from the row's own backend, its profile and its bound picker entries,
   // so the row itself carries every input this payload reads.
   let backend = active_backend_payload(store, meta, cfg)?;
-  let listener = listener_overlay::session_listener(&store.config().charliebot_home, &meta.id)?;
+  let listener = listener_overlay::session_listener(hooks, &store.config().charliebot_home, &meta.id)?;
   Ok(Some(PageBootstrapInputs {
     session_id: &meta.id,
     meta,

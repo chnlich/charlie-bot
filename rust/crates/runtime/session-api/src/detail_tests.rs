@@ -357,8 +357,9 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
     .await
     .unwrap();
   let after = bootstrap_body(&features, &meta.id, false).await;
-  let fresh =
-    charliebot_compat::json::fast_json_bytes(&build_bootstrap_payload(&features.store, &cfg, &meta).unwrap().value);
+  let fresh = charliebot_compat::json::fast_json_bytes(
+    &build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap().value,
+  );
   assert_ne!(after, plain, "a new event rebuilds the body");
   assert_eq!(after, fresh, "the rebuilt body matches a fresh payload");
 }
@@ -379,10 +380,11 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
     .unwrap();
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
-  let page_bootstrap_text = |memo: &PageBootstrapMemo| page_bootstrap(memo, &features.store, &cfg, &meta).unwrap();
+  let page_bootstrap_text =
+    |memo: &PageBootstrapMemo| page_bootstrap(memo, &features.store, &features.hooks, &cfg, &meta).unwrap();
 
   let first = page_bootstrap_text(&memo);
-  let payload = build_bootstrap_payload(&features.store, &cfg, &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap();
   assert_eq!(first.text.as_str(), charliebot_compat::jinja::tojson_text(&payload.value));
   assert_eq!(*first.session, payload.value["session"]);
 
@@ -396,7 +398,7 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
     .await
     .unwrap();
   let after = page_bootstrap_text(&memo);
-  let payload_after = build_bootstrap_payload(&features.store, &cfg, &meta).unwrap();
+  let payload_after = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap();
   assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after.value));
   assert_ne!(after.text.as_str(), first.text.as_str(), "a new event rebuilds the text");
 }
@@ -411,7 +413,7 @@ async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
   let second = crate::test_support::create_node(&features.store, "page-bootstrap-b", None, TaskProfile::Manager).await;
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
-  let served = |session: &SessionMetadata| page_bootstrap(&memo, &features.store, &cfg, session);
+  let served = |session: &SessionMetadata| page_bootstrap(&memo, &features.store, &features.hooks, &cfg, session);
 
   let first_a = served(&first).unwrap();
   let first_b = served(&second).unwrap();
@@ -551,7 +553,7 @@ async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_th
     events.push(json!({"type": "run_finished", "run_id": format!("run-{turn}")}));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   let kept = messages.len();
   let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
@@ -618,7 +620,7 @@ async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolut
     }
   }
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   assert!(start > 0, "the tail starts past the history's first event");
@@ -682,7 +684,7 @@ async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
   append_all(&features, &meta.id, events);
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   assert_eq!(total, 2 * turns + 1, "the fixture's log is its two events per turn and the node's own event");
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), BOOTSTRAP_MESSAGE_LIMIT, "the second read fills the message budget");
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
@@ -705,7 +707,7 @@ async fn a_closed_newest_turn_over_the_budget_keeps_its_last_reply() {
   let meta = crate::test_support::create_node(&features.store, "trim-oversized-turn", None, TaskProfile::Manager).await;
   append_all(&features, &meta.id, fixture_turn_events(1, 1_600, true));
   append_all(&features, &meta.id, fixture_turn_events(2, 20_000, true));
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), 2, "the reply and its separator render");
   assert!(renders(messages, &fixture_text(102, 700)), "the newest turn's reply renders");
@@ -748,7 +750,7 @@ async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
     )
     .await
     .unwrap();
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert!(payload.untrimmed_wire_bytes <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "the fixture's tail fits the budget");
   assert!(renders(messages, &finished_reply), "the last finished reply renders");
@@ -779,7 +781,7 @@ async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
       .await
       .unwrap();
   }
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   // The For-you catch-up rides outside the first screen's wire budget, so the budget measures the trim's product
   // alone; the payload still carries the older rows the trim's cursor makes room for.
@@ -819,7 +821,7 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
   events.push(json!({"type": "master_done"}));
   events.push(json!({"type": "run_finished", "run_id": "run-2"}));
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   // The For-you catch-up rides outside the first screen's wire budget, so the budget measures the trim's product
   // alone; the payload still carries the older rows the trim's cursor makes room for.
@@ -850,7 +852,7 @@ async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_re
   append_all(&features, &meta.id, fixture_turn_events(1, 700, true));
   append_all(&features, &meta.id, fixture_turn_events(2, 700, true));
   meta.set_extra("web_status", json!({"goal": fixture_text(9, 17_000), "now": null, "waiting": []}));
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   assert!(payload.value["session"]["web_status"].is_object(), "the session object carries web_status");
   assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES, "web_status alone is over the budget");
   let messages = payload.value["messages"].as_array().unwrap();
@@ -874,7 +876,7 @@ async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
   fs::write(&path, lines).unwrap();
   features.store.clear_chat_events_cache(&meta.id);
 
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   assert_eq!(payload.value["oldest_message_ordinal"], json!(0), "the tail starts at the log's first line");
   assert_eq!(payload.value["has_more"], json!(false));
   let messages = payload.value["messages"].as_array().unwrap();
@@ -899,7 +901,7 @@ async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
     events.push(json!({"type": "unrendered_note", "content": "filler"}));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), BOOTSTRAP_MESSAGE_LIMIT, "the first screen carries the budget's messages");
   let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
@@ -934,7 +936,7 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
     .unwrap()
     .parse::<usize>()
     .unwrap();
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   assert_eq!(untrimmed, payload.untrimmed_wire_bytes);
 }
 
@@ -999,7 +1001,7 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
   }
   append_all(&features, &meta.id, events);
 
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let start = payload.value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap() as usize;
   let before_start: Vec<String> =
     shown.iter().filter(|(index, _)| *index < start).map(|(_, content)| content.clone()).collect();
@@ -1123,7 +1125,7 @@ async fn the_for_you_scan_reads_rows_from_the_archive() {
   // The bootstrap reads the session's own archive offset, which the archive moved.
   let meta = features.store.require_session(&meta.id).await.unwrap();
 
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let start = payload.value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap() as usize;
   assert!(start > 60, "the first screen starts past the archived lines, at {start}");
   let older = payload.value[OLDER_FOR_YOU_FIELD].as_array().unwrap();
@@ -1139,11 +1141,11 @@ async fn only_a_manager_session_carries_older_for_you_rows() {
   let worker = crate::test_support::create_node(&features.store, "for-you-worker", None, TaskProfile::Worker).await;
   let events = (0..3usize).map(|turn| json!({"type": "user", "content": format!("worker {turn}")})).collect();
   append_all(&features, &worker.id, events);
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &worker).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &worker).unwrap();
   assert_eq!(payload.value[OLDER_FOR_YOU_FIELD], json!([]));
 
   let empty = crate::test_support::create_node(&features.store, "for-you-empty", None, TaskProfile::Manager).await;
-  let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &empty).unwrap();
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &empty).unwrap();
   assert_eq!(payload.value[OLDER_FOR_YOU_FIELD], json!([]));
 }
 
@@ -1502,7 +1504,7 @@ async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_
   events.push(json!({"type": "master_done"}));
   events.push(json!({"type": "run_finished", "run_id": "run-2"}));
   append_all(&features, &meta.id, events);
-  let bootstrap = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
+  let bootstrap = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let cursor = bootstrap.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   let first_screen = bootstrap.value["messages"].as_array().unwrap();
   assert!(!renders(first_screen, &turn_users[0]), "the cursor lands inside the newest turn");

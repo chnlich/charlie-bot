@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::extract::{Path as AxumPath, State};
-use charliebot_services::FeatureContext;
-use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
+use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::detail::{build_bootstrap_payload, session_detail};
 use crate::listener_overlay::listeners_by_session;
-use crate::test_support::feature_context;
+use crate::test_support::feature_context_with_listener;
 
 const FAKE: &str = "fakechat";
 
@@ -41,11 +41,7 @@ impl ListenerPlatform for FakePlatform {
     "fakechat_origin"
   }
 
-  fn resolve_link<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _link: &'a str,
-  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+  fn resolve_link<'a>(&'a self, _link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
     Box::pin(async { None })
   }
 
@@ -57,21 +53,13 @@ impl ListenerPlatform for FakePlatform {
     "Fake".to_string()
   }
 
-  fn session_reopened<'a>(
-    &'a self,
-    _features: &'a Arc<FeatureContext>,
-    _session_id: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
-  fn is_operator(&self, _features: &FeatureContext, _sender: &str) -> anyhow::Result<bool> {
+  fn is_operator(&self, _sender: &str) -> anyhow::Result<bool> {
     Ok(false)
   }
-}
-
-fn register_fake_platform() {
-  register_platform(FAKE, Arc::new(FakePlatform));
 }
 
 /// Writes one listener file of the fake platform, as the attach route does, under `home`.
@@ -84,11 +72,12 @@ fn write_listener(home: &Path, key: &str, session_id: &str, label: &str) {
 
 #[test]
 fn the_listener_map_names_each_session_platform_scope_and_label() {
-  register_fake_platform();
+  let mut hooks = RuntimeHooks::new();
+  hooks.listener_platform(FAKE, Arc::new(FakePlatform)).expect("the fake platform registers once");
   let home = tempfile::tempdir().expect("a scratch home");
   write_listener(home.path(), "C2", "s-channel", "Fake #alerts");
   write_listener(home.path(), "C2-171.0001", "s-thread", "Fake #alerts 171");
-  let map = listeners_by_session(home.path()).expect("the map reads");
+  let map = listeners_by_session(&hooks, home.path()).expect("the map reads");
   assert_eq!(map["s-channel"], json!({"platform": FAKE, "label": "Fake #alerts", "scope": "channel"}));
   assert_eq!(map["s-thread"], json!({"platform": FAKE, "label": "Fake #alerts 171", "scope": "thread"}));
 }
@@ -116,8 +105,7 @@ async fn create_session(features: &FeatureContext, request: &str) -> SessionMeta
 
 #[tokio::test]
 async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_session() {
-  register_fake_platform();
-  let (_home, handles) = feature_context();
+  let (_home, handles) = feature_context_with_listener(FAKE, Arc::new(FakePlatform));
   let features = Arc::clone(&handles.features);
   let listening = create_session(&features, "listening").await;
   let idle = create_session(&features, "idle").await;
@@ -130,7 +118,8 @@ async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   let detail: Value = serde_json::from_slice(&body).expect("the detail is JSON");
   assert_eq!(detail["listener"], expected);
-  let payload = build_bootstrap_payload(&features.store, &cfg, &listening).expect("the bootstrap builds");
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg, &listening).expect("the bootstrap builds");
   assert_eq!(payload.value["session"]["listener"], expected);
 
   // A session that listens to no place carries no `listener` key, as its sidebar row carries none.

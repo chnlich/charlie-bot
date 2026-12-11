@@ -35,7 +35,7 @@ async fn place_of_link(
     if wanted.is_some_and(|wanted| wanted != name) {
       continue;
     }
-    if let Some(resolved) = platform.resolve_link(features, link).await {
+    if let Some(resolved) = platform.resolve_link(link).await {
       let place = resolved.map_err(|error| {
         ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, format!("{name} cannot read this place: {error:#}"))
       })?;

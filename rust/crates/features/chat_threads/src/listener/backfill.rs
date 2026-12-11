@@ -8,11 +8,11 @@ use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
 use charliebot_store::ChatEvent;
 use charliebot_store::listener_files;
-use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
+use crate::listener::clock;
 use crate::listener::policy::USE_SUMMON_ROSTER_GATE;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{
@@ -169,7 +169,7 @@ pub async fn catch_up_target(
   }
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let now_millis = (UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000) as i64;
+  let now_millis = clock::now_millis();
   if !in_window(platform, &messages, now_millis) {
     return Ok(0);
   }

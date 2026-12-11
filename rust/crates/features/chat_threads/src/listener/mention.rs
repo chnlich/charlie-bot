@@ -91,7 +91,7 @@ async fn catch_up_reopened(
     .find(|(name, _)| *name == platform.name)
     .map(|(_, hook)| hook)
     .ok_or_else(|| ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name)))?;
-  hook.session_reopened(features, session_id).await.map_err(ThreadReplyError::failure)
+  hook.session_reopened(session_id).await.map_err(ThreadReplyError::failure)
 }
 
 /// Reopen an archived session for an `@` in its listened place, the steps a summon takes (`accept_summon`): a session

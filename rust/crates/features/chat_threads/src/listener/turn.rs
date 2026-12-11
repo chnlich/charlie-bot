@@ -15,7 +15,7 @@ use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::ColleagueGate;
-use charliebot_services::listener::{ListenerPlatform, listener_platforms};
+use charliebot_services::listener::ListenerPlatform;
 use charliebot_store::listener_files;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -42,14 +42,14 @@ enum Author {
 }
 
 /// The author of the chat message that `block` stores on `platform`.
-fn author_of(features: &FeatureContext, platform: &dyn ListenerPlatform, block: &Value) -> Result<Author> {
+fn author_of(platform: &dyn ListenerPlatform, block: &Value) -> Result<Author> {
   if block.get(BOT_ID).is_some_and(|bot| !bot.is_null()) {
     return Ok(Author::Bot);
   }
   let Some(sender) = block.get(SENDER_USER_ID).and_then(Value::as_str) else {
     return Ok(Author::Person);
   };
-  if platform.is_operator(features, sender)? { Ok(Author::Operator) } else { Ok(Author::Person) }
+  if platform.is_operator(sender)? { Ok(Author::Operator) } else { Ok(Author::Person) }
 }
 
 /// The thread that the chat message `block` stores on `platform` belongs to: the thread id the block names, if any.
@@ -65,12 +65,12 @@ struct ConcernedThread {
 }
 
 /// Whether the stored event `event` is a person's message in `thread`, not the operator's and not a bot's.
-fn is_person_message_in_thread(features: &FeatureContext, thread: &ConcernedThread, event: &Value) -> Result<bool> {
+fn is_person_message_in_thread(thread: &ConcernedThread, event: &Value) -> Result<bool> {
   let Some(block) = event.get(thread.name).filter(|block| block.is_object()) else {
     return Ok(false);
   };
   let in_thread = thread_of(thread.platform.as_ref(), block).as_deref() == Some(thread.thread.as_str());
-  Ok(in_thread && author_of(features, thread.platform.as_ref(), block)? == Author::Person)
+  Ok(in_thread && author_of(thread.platform.as_ref(), block)? == Author::Person)
 }
 
 /// Whether the session's stored history holds a person's message in `thread`. The walk parses only the stored lines
@@ -78,7 +78,7 @@ fn is_person_message_in_thread(features: &FeatureContext, thread: &ConcernedThre
 fn thread_has_person(features: &FeatureContext, session_id: &str, thread: &ConcernedThread) -> Result<bool> {
   let needle = serde_json::to_string(thread.name)?;
   let person = features.store.visit_stored_events_from_end(session_id, needle.as_bytes(), |event| {
-    is_person_message_in_thread(features, thread, &event.event_value()).map(|person| person.then_some(())).transpose()
+    is_person_message_in_thread(thread, &event.event_value()).map(|person| person.then_some(())).transpose()
   })?;
   Ok(person.transpose()?.is_some())
 }
@@ -126,7 +126,7 @@ fn listened_threads(
 /// of that thread's platform, so no gate call copies the session's history.
 pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> Result<bool> {
   let run = features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
-  let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> = listener_platforms().collect();
+  let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> = features.hooks.listener_platforms().collect();
   let mut operator_only = true;
   let mut needs_listened_threads = false;
   let mut concerned = Vec::new();
@@ -139,7 +139,7 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
         continue;
       };
       platform_input = true;
-      if author_of(features, platform.as_ref(), block)? != Author::Operator {
+      if author_of(platform.as_ref(), block)? != Author::Operator {
         operator_only = false;
       }
       let thread = thread_of(platform.as_ref(), block)
@@ -225,7 +225,7 @@ mod tests {
   use charliebot_core::event_types;
   use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
   use charliebot_services::caller_identity::CallerIdentity;
-  use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
+  use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
   use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
   use charliebot_session_api::{Handles, build_handles};
   use charliebot_store::listener_files::{self, ListenerFile};
@@ -293,11 +293,7 @@ mod tests {
       "turnchat_origin"
     }
 
-    fn resolve_link<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _link: &'a str,
-    ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    fn resolve_link<'a>(&'a self, _link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
       Box::pin(async { None })
     }
 
@@ -309,15 +305,11 @@ mod tests {
       "turnchat-follow".to_string()
     }
 
-    fn session_reopened<'a>(
-      &'a self,
-      _features: &'a Arc<FeatureContext>,
-      _session_id: &'a str,
-    ) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn session_reopened<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async { Ok(()) })
     }
 
-    fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+    fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {
       Ok(sender == OPERATOR)
     }
   }
@@ -339,7 +331,7 @@ mod tests {
       registry
         .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
         .expect("the task slots register");
-      register_platform("turnchat", Arc::new(TurnChat));
+      registry.listener_platform("turnchat", Arc::new(TurnChat)).expect("the turnchat listener registers once");
       registry.set_colleague_gate(Arc::new(ListenerTurnGate)).expect("the colleague gate installs once");
       let features = test_home::features_over(dir.path(), Arc::new(registry));
       let pool = build_pool(dir.path(), Arc::clone(&features.hooks), false);

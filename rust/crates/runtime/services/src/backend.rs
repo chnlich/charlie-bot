@@ -78,6 +78,7 @@ impl RuntimeHooks {
       usage_sources: crate::hooks::HookTable::new("usage source"),
       usage_attributions: crate::hooks::HookTable::new("usage attribution"),
       api_base_overrides: crate::hooks::HookTable::new("api base override"),
+      listener_platforms: crate::hooks::HookTable::new("listener platform"),
       backend_types: crate::hooks::HookTable::new("backend type"),
       option_schemas: crate::hooks::HookTable::new("option schema"),
       child_envs: crate::hooks::HookTable::new("child env function"),

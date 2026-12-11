@@ -9,6 +9,7 @@ pub mod arrival;
 pub mod attach;
 pub mod backfill;
 pub mod catch_up;
+pub(crate) mod clock;
 pub mod hook;
 pub mod mention;
 pub mod own_post;

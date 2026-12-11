@@ -55,7 +55,7 @@ pub(crate) fn register_with_owner_dm(
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("slack", THREAD_SLOT.origin_field)?;
-  registry.listener_platform("slack", Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())));
+  registry.listener_platform("slack", Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())))?;
   registry.turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)

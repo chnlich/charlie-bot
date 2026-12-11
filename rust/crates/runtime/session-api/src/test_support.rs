@@ -22,6 +22,7 @@ use charliebot_services::backend::{
   LaunchArgs, ResumeStyle,
 };
 use charliebot_services::hooks::ColleagueGate;
+use charliebot_services::listener::ListenerPlatform;
 use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -294,33 +295,47 @@ pub(crate) fn feature_context() -> (GatedHome, Arc<Handles>) {
   feature_context_gated(None)
 }
 
+/// The shared fixture with the listener platform `name` registered on its hooks, for the tests that read a listener
+/// overlay through a route.
+pub(crate) fn feature_context_with_listener(
+  name: &'static str,
+  platform: Arc<dyn ListenerPlatform>,
+) -> (GatedHome, Arc<Handles>) {
+  feature_context_with(SHARED_CONFIG, false, false, None, Some((name, platform)))
+}
+
 /// The shared fixture with `gate` registered as the colleague gate, for the tests that refuse agent work.
 pub(crate) fn feature_context_with_gate(gate: Arc<dyn ColleagueGate>) -> (GatedHome, Arc<Handles>) {
   feature_context_gated(Some(gate))
 }
 
+/// The config of the shared fixture: two synthetic backends, with `synthetic-a` the new-session default.
+const SHARED_CONFIG: &str = concat!(
+  "backends:\n",
+  "  options:\n",
+  "    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n",
+  "    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b}\n",
+  "  calls:\n",
+  "    new_session: synthetic-a\n",
+);
+
 fn feature_context_gated(gate: Option<Arc<dyn ColleagueGate>>) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(
-    "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b}\n  calls:\n    new_session: synthetic-a\n",
-    false,
-    false,
-    gate,
-  )
+  feature_context_with(SHARED_CONFIG, false, false, gate, None)
 }
 
 /// A test home whose `config.yaml` is `config_body`, for the tests that need a section the shared fixture leaves out.
 pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, false, None)
+  feature_context_with(config_body, false, false, None, None)
 }
 
 /// A test home with the runtime task slots registered, for the create-validation cases.
 pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, true, None)
+  feature_context_with(config_body, false, true, None, None)
 }
 
 /// The pool session fixture: `config_body` plus the production `pool_member` slot that `model_pool` registers.
 pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, true, false, None)
+  feature_context_with(config_body, true, false, None, None)
 }
 
 fn feature_context_with(
@@ -328,6 +343,7 @@ fn feature_context_with(
   auto_backend: bool,
   task_slots: bool,
   gate: Option<Arc<dyn ColleagueGate>>,
+  listener: Option<(&'static str, Arc<dyn ListenerPlatform>)>,
 ) -> (GatedHome, Arc<Handles>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
@@ -337,6 +353,9 @@ fn feature_context_with(
   let mut hooks = RuntimeHooks::new();
   if let Some(gate) = gate {
     hooks.set_colleague_gate(gate).expect("the colleague gate registers once");
+  }
+  if let Some((name, platform)) = listener {
+    hooks.listener_platform(name, platform).expect("the listener platform registers once");
   }
   hooks.install_package("session_api_test", register_test_backend).expect("register synthetic backend");
   if auto_backend {
@@ -363,6 +382,7 @@ pub(crate) fn feature_context_refusing_agent_work() -> (GatedHome, Arc<Handles>)
     false,
     false,
     Some(Arc::new(RefuseAgentWork)),
+    None,
   )
 }
 

@@ -34,7 +34,7 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
     validate_session_fields,
   )?;
   registry.thread_origin_field(NAME, metadata::FEISHU_ORIGIN)?;
-  registry.listener_platform(NAME, Arc::new(ChannelListenerHook::<FeishuDriver>::new(handles.clone())));
+  registry.listener_platform(NAME, Arc::new(ChannelListenerHook::<FeishuDriver>::new(handles.clone())))?;
   registry.turn_contribution(NAME, Arc::new(ChannelTurn::<FeishuDriver>::new(handles.clone())))
 }
 

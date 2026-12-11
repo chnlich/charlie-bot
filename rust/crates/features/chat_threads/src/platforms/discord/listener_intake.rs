@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::sender_role::SenderRole;
@@ -207,7 +208,7 @@ async fn catch_up_channel(
   let (guild_id, channel_id) = (parts[0], parts[1]);
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-  let window_start = catch_up::window_start(catch_up::now_millis());
+  let window_start = catch_up::window_start(clock::now_millis());
   let top_point = file.read_points.get("").cloned();
   let floor_millis = catch_up::floor_millis(&DISCORD, file, window_start);
   let history = client

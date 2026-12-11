@@ -6,7 +6,9 @@
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges
 //! question 5 and renders the judgment lines that the cold-read report carries.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::cold_read_answer::{findings_of, is_none_verdict, parse_readings};
 
@@ -27,7 +29,8 @@ pub enum Judgment {
 }
 
 /// The total time of one cold read: every read and reread of its check, with each probe attempt inside it. Once it is
-/// spent, the next probe attempt fails with the limit instead of waiting.
+/// spent, the next probe attempt fails with the limit instead of waiting. The deadline is on tokio's clock, so a test
+/// that pauses the runtime's clock runs the limit in virtual time; outside such a test it is the wall clock.
 pub struct ReadBudget {
   total: Duration,
   deadline: Instant,

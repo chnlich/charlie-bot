@@ -275,7 +275,8 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
   assert_eq!(probe.answer, None);
 }
 
-#[tokio::test]
+// The clock is paused: the budget and each hung attempt's wait pass in virtual time, so the test takes no wall time.
+#[tokio::test(start_paused = true)]
 async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let mut registry = RuntimeHooks::new();
   registry.install_package("tests.cold_read_probe", register_failing).unwrap();
@@ -296,12 +297,14 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
     )),
   };
   let budget = ReadBudget::new(Duration::from_millis(200));
-  let started = std::time::Instant::now();
+  let started = tokio::time::Instant::now();
 
   let error = run_probe_within(&host, "prompt", "system", &budget).await.err().expect("the probe ends at the limit");
 
   let message = format!("{error:#}");
   assert!(message.contains("total limit of 0.2 s"), "{message}");
   assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
-  assert!(started.elapsed() < Duration::from_secs(10), "the probe waited {:?}", started.elapsed());
+  let waited = started.elapsed();
+  assert!(waited >= budget.total(), "the probe gave up before its limit: {waited:?}");
+  assert!(waited < PROBE_TIMEOUT, "the probe waited {waited:?}, past one member's own timeout");
 }

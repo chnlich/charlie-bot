@@ -45,7 +45,7 @@ use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
-use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_core::accounts::ClaudeAccount;
 
 /// The OAuth usage endpoint.
@@ -425,15 +425,18 @@ impl QuotaRound for ClaudeQuotaAccount {
     Box::pin(self.read_round())
   }
 
-  /// Marks the entry when the login needs a login: its credentials are absent, or its authentication was refused and
-  /// the quota ledger still holds that refusal.
+  /// Marks the entry when the login needs a login: its credentials are absent, or an active all-models hold in the
+  /// quota ledger records a refused authentication. A quota, access, timeout or iteration hold leaves the mark off.
   fn mark_login_required(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let Some(login_dir) = self.login_dir() else {
       return Ok(());
     };
     let account = ClaudeAccount { label: self.label.clone(), config_dir: login_dir.clone() };
-    let refused = self.ledger.active(&account_bucket(&self.label, ALL_MODELS), now)?.is_some();
-    if claude_accounts::credentials_present(&account) && !refused {
+    let auth_refused = self
+      .ledger
+      .active(&account_bucket(&self.label, ALL_MODELS), now)?
+      .is_some_and(|hold| hold.reason == CooldownReason::AuthRefused);
+    if claude_accounts::credentials_present(&account) && !auth_refused {
       entry.remove("login_required");
     } else {
       entry.insert("login_required".to_string(), Value::String(login_dir));

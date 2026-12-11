@@ -356,8 +356,10 @@ function _buildRow(key, providerData) {
   label.textContent = providerData.account || key;
   row.appendChild(label);
   if (providerData.login_required) {
-    // The account pool flagged this login (empty credential store or a failed
-    // refresh). The chat notice names no account, so the directory shows here.
+    // The account pool flagged this login: its credential store is absent or
+    // holds no access token, or its authentication was refused. A quota hold
+    // does not set this flag. The chat notice names no account, so the
+    // directory shows here.
     const note = _el('span', 'italic text-amber-400');
     note.setAttribute('data-field', 'login-required');
     note.textContent = 're-login needed: ' + providerData.login_required;

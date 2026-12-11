@@ -207,3 +207,45 @@ fn a_pool_login_without_credentials_is_marked_and_expired_windows_mark_only_the_
   main.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
   assert!(!entry.contains_key("login_required"));
 }
+
+#[test]
+fn the_login_mark_follows_the_credentials_and_the_reason_of_an_active_all_models_hold() {
+  let root = tempfile::tempdir().unwrap();
+  let host = host_at(root.path());
+  let pool_dir = root.path().join(".claude-invite-1");
+  let cfg = pool_config(root.path(), &[("invite-1", &pool_dir)]);
+  let logins = accounts().derive(&host, &cfg).unwrap();
+  let invite = &logins[1];
+  let ledger = QuotaLedger::open(root.path());
+  let hold = account_bucket("invite-1", ALL_MODELS);
+  let now = UtcDateTime::now();
+  let is_marked = || {
+    let mut entry = Map::new();
+    invite.mark_login_required(&mut entry, now).unwrap();
+    entry.contains_key("login_required")
+  };
+
+  assert!(is_marked(), "absent credentials need a login");
+  fs::create_dir_all(&pool_dir).unwrap();
+  fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
+  assert!(!is_marked(), "present credentials and no hold need no login");
+
+  for reason in [
+    CooldownReason::QuotaError,
+    CooldownReason::AccessRefused,
+    CooldownReason::Timeout,
+    CooldownReason::IterationFailure,
+  ] {
+    ledger.record(hold.clone(), reason, "synthetic", None, now).unwrap();
+    assert!(!is_marked(), "an active {reason:?} hold leaves the login unmarked");
+    ledger.clear(&hold).unwrap();
+  }
+
+  ledger.record(hold.clone(), CooldownReason::AuthRefused, "authentication refused", None, now).unwrap();
+  assert!(is_marked(), "an active refused authentication needs a login");
+  ledger.clear(&hold).unwrap();
+
+  let past = UtcDateTime::parse("2000-01-01T00:00:00+00:00").unwrap();
+  ledger.record(hold.clone(), CooldownReason::AuthRefused, "authentication refused", Some(past), now).unwrap();
+  assert!(!is_marked(), "a refused authentication that has passed its cooldown needs no login");
+}

@@ -10,7 +10,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_registry::{FeatureContext, StateError};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
-use charliebot_store::{Store, StoreError, StoreResult};
+use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult};
 use charliebot_triggers::triggers::{TriggerCreateError, TriggerManager};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -23,6 +23,8 @@ pub const LINKED_PAGES_LINE: &str = concat!(
   "Linked pages: publish each page with `charliebot publish <path>` and write the URL it prints into the reply; ",
   "a CharlieBot file-server link refuses the reply."
 );
+/// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
+pub const MESSAGE_IDS: &str = "message_ids";
 /// A thread-follow batch sleeps out this quiet delay from its newest message.
 pub(crate) const FOLLOW_QUIET_SECONDS: i64 = 10;
 /// A follow chain never runs past this cap from its first message.
@@ -250,6 +252,15 @@ where
   let store = Arc::clone(&features.store);
   let joined = tokio::task::spawn_blocking(move || read(&store)).await;
   Ok(joined.map_err(ThreadReplyError::failure)??)
+}
+
+/// The session's chat events in log order, read on a worker thread as one shared snapshot.
+pub async fn load_chat_events(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Arc<Vec<SharedChatEvent>>, ThreadReplyError> {
+  let session_id = session_id.to_string();
+  blocking(features, move |store| store.load_chat_events_shared_sync(&session_id)).await
 }
 
 /// Whether a session is archived, by its own status or by an archived task ancestor. A non-mention message to an

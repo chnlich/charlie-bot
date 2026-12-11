@@ -18,8 +18,7 @@ use serde_json::{Value, json};
 
 use crate::listener::arrival::{self, SENDER_USER_ID, Target, id_after};
 use crate::listener::backfill::{roster_gated, takes};
-use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
-use crate::thread_entry::load_chat_events;
+use crate::thread_base::{MESSAGE_IDS, ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
 
@@ -203,7 +202,7 @@ pub fn acked_ids(
   Ok(
     ack_blocks(platform, &events)
       .iter()
-      .filter_map(|block| block.get(crate::thread_entry::MESSAGE_IDS).and_then(Value::as_array))
+      .filter_map(|block| block.get(MESSAGE_IDS).and_then(Value::as_array))
       .flatten()
       .filter_map(|id| id.as_str().map(str::to_string))
       .collect(),

@@ -57,7 +57,7 @@ use charliebot_store::ChatEvent;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::{self, Receipt};
-use charliebot_store::{CompactValue, CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller};
+use charliebot_store::{CompactValue, CreateTask, Store, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::master_queue;
 use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
@@ -76,16 +76,14 @@ use crate::listener::arrival;
 use crate::listener::reply;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
-  LINKED_PAGES_LINE, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
-  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_wake_label,
+  LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
+  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_wake_label, load_chat_events,
 };
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
 mod ack;
 pub use ack::ack_messages;
 
-/// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
-pub const MESSAGE_IDS: &str = "message_ids";
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
 /// The reply-format doc every platform's contract carries.
@@ -1416,15 +1414,6 @@ pub fn operator_only_note(links: &[String]) -> Option<String> {
     return None;
   }
   Some(format!("Application-route links stay as written; the operator alone can open them: {}", links.join(", ")))
-}
-
-/// The session's chat events in log order, read on a worker thread as one shared snapshot.
-pub async fn load_chat_events(
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<Arc<Vec<SharedChatEvent>>, ThreadReplyError> {
-  let session_id = session_id.to_string();
-  blocking(features, move |store| store.load_chat_events_shared_sync(&session_id)).await
 }
 
 /// Run `future` as its own task. A failure logs `background_task_failed`.

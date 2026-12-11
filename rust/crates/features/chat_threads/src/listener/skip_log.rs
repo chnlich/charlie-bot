@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use charliebot_core::event_types;
 use charliebot_store::listener_files::{self, ListenerFile};
 
 use crate::listener::place::split_key;
@@ -34,7 +35,7 @@ impl Refusal {
       Refusal::WorkspaceMismatch => "workspace_mismatch",
       Refusal::SenderNotOnRoster => "sender_not_on_roster",
       Refusal::SessionArchived => "session_archived",
-      Refusal::ListenerMoved => "listener_moved",
+      Refusal::ListenerMoved => event_types::LISTENER_MOVED,
       Refusal::UnknownSender => "unknown_sender",
     }
   }

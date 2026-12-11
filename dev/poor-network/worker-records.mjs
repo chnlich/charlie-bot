@@ -1,11 +1,13 @@
-// The worker records of a rep: the per-transfer record of the service worker and the worker's lifecycle. A rep holds
-// them when ENABLE_WORKER_TRANSFER_RECORD is 1. Each is a list, read at the window's end:
+// The worker records of a rep: the per-transfer record of the service worker, the summary of its requests and its
+// lifecycle. A rep holds them when ENABLE_WORKER_TRANSFER_RECORD is 1. Each is a list, read at the window's end:
 //
 // - workerTransfers: one row per request the worker sent since it attached, as {startMs, endMs, bytes, status, route,
 //   path, initiatorFunction, tab}. `route` is the routeTemplate of the request. `path` is the closed tag of the product
 //   function that issued it (WORKER_PATH_TAGS). `initiatorFunction` is the name of the innermost frame of its stack, or
 //   null (initiatorFunctionOf); an install transfer is one whose initiatorFunction is INSTALL_INITIATOR. `tab` is the
 //   name of the source that reported it: the service worker's record name, SERVICE_WORKER_RECORD.
+// - workerRequestSummary: one entry per workerTransfers row, as {route, bytes}, largest bytes first. Its route is the
+//   row's route template, so the entry holds no URL value either.
 // - workerLifecycle: one row per worker event, as {atMs, event}. `event` is one of LIFECYCLE_EVENTS.
 //
 // Times are whole milliseconds from the window's start, on the window clock. A row holds no URL value, id, body,
@@ -110,18 +112,38 @@ export function workerWarmInit(bindingName) {
     `JSON.stringify({kind: 'warm', at: Date.now(), stored: event.detail.stored})));`;
 }
 
-// The two worker lists of a window that started at `windowStart`, from the tabs' record context: its sources (the
-// worker's requests, the tabs' reports) and its lifecycle list. Both lists are built from data the tabs already hold.
+// A transfer needs a URL and a byte count for its row and its summary entry. A request without either stops the record,
+// and the error names the request by its id, never by its URL.
+function assertTransferFields(requestId, request, bytes) {
+  if (!request.url) {
+    throw new Error(`worker request ${requestId} has no URL; the worker record fails`);
+  }
+  if (!Number.isFinite(bytes)) {
+    throw new Error(`worker request ${requestId} has no byte count; the worker record fails`);
+  }
+}
+
+// One entry per transfer, as {route, bytes}, largest bytes first. Equal sizes keep the request order of the transfers.
+function requestSummaryOf(transfers) {
+  return transfers
+    .map(({ route, bytes }) => ({ route, bytes }))
+    .sort((left, right) => right.bytes - left.bytes);
+}
+
+// The worker lists of a window that started at `windowStart`, from the tabs' record context: its sources (the worker's
+// requests, the tabs' reports) and its lifecycle list. All of them are built from data the tabs already hold.
 export function workerRecordFields(context, windowStart) {
   const relative = (at) => Math.round(at - windowStart);
   const worker = context.sources.find((source) => source.name === SERVICE_WORKER_RECORD);
   const requests = [...worker.requests.entries()];
   const transfers = requests.map(([requestId, request]) => {
     const endAt = request.finishAt ?? request.failedAt;
+    const bytes = transferBytesOf(worker, requestId, request);
+    assertTransferFields(requestId, request, bytes);
     return {
       startMs: relative(request.startAt),
       endMs: endAt === null ? null : relative(endAt),
-      bytes: transferBytesOf(worker, requestId, request),
+      bytes,
       status: request.status,
       route: routeTemplate(request.method, request.url),
       path: request.path,
@@ -146,5 +168,5 @@ export function workerRecordFields(context, windowStart) {
   const lifecycle = [...context.lifecycle, ...aborts, ...warms]
     .map(({ at, event }) => ({ atMs: relative(at), event }))
     .sort((left, right) => left.atMs - right.atMs);
-  return { workerTransfers: transfers, workerLifecycle: lifecycle };
+  return { workerTransfers: transfers, workerRequestSummary: requestSummaryOf(transfers), workerLifecycle: lifecycle };
 }

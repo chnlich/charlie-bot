@@ -794,6 +794,13 @@ test('the worker lists hold each transfer by its route template and path, and ea
         tab,
       },
     ],
+    workerRequestSummary: [
+      { route: 'GET /?{param}', bytes: 160 },
+      { route: 'GET /{id}/{id}/{id}/{id}?{param}', bytes: 100 },
+      { route: 'GET /{id}/{id}/{id}?{param}', bytes: 0 },
+      { route: 'GET /{id}/{id}/{id}?{param}', bytes: 0 },
+      { route: 'GET /{id}/{id}/{id}?{param}', bytes: 0 },
+    ],
     workerLifecycle: [
       { atMs: 50, event: 'install' },
       { atMs: 80, event: 'activate' },
@@ -831,6 +838,48 @@ test('the serialized worker lists hold no token, session id, URL key, body, cred
   for (const row of record.workerLifecycle) {
     assert.deepEqual(Object.keys(row), ['atMs', 'event']);
     assert.ok(LIFECYCLE_EVENTS.has(row.event), `${row.event} is not a closed event`);
+  }
+});
+
+test('the request summary lists each transfer by its route and bytes, largest first', () => {
+  const requests = new Map([
+    ['small', workerRequest({
+      url: `${ORIGIN}/static/js/a.js?v=synthetic`, startAt: 1100, finishAt: 1150, bytes: 40, status: 200,
+      path: 'answerFile',
+    })],
+    ['large', workerRequest({
+      url: `${ORIGIN}/static/js/b/c.js?v=synthetic`, startAt: 1120, finishAt: 1200, bytes: 300, status: 200,
+      path: 'answerFile',
+    })],
+  ]);
+  const worker = { name: SERVICE_WORKER_RECORD, requests, chunkBytes: new Map(), reports: [] };
+  const record = workerRecordFields({ ...contextOf([worker]), lifecycle: [] }, WINDOW_START);
+  assert.deepEqual(record.workerRequestSummary, [
+    { route: 'GET /{id}/{id}/{id}/{id}?{param}', bytes: 300 },
+    { route: 'GET /{id}/{id}/{id}?{param}', bytes: 40 },
+  ]);
+  const summed = (entries) => entries.reduce((total, { bytes }) => total + bytes, 0);
+  assert.equal(summed(record.workerRequestSummary), summed(record.workerTransfers));
+  assert.equal(JSON.stringify(record.workerRequestSummary).includes('synthetic'), false);
+});
+
+test('a worker request with no URL or no byte count stops the record, and the error names the request', () => {
+  const cases = [
+    [new Map([['no-url-request', workerRequest({
+      url: undefined, startAt: 1100, finishAt: 1150, bytes: 40, status: 200, path: 'answerFile',
+    })]]), 'no-url-request', 'no URL'],
+    [new Map([['no-bytes-request', workerRequest({
+      url: `${ORIGIN}/static/js/a.js?v=synthetic`, startAt: 1100, finishAt: 1150, bytes: undefined, status: 200,
+      path: 'answerFile',
+    })]]), 'no-bytes-request', 'no byte count'],
+  ];
+  for (const [requests, requestId, reason] of cases) {
+    const worker = { name: SERVICE_WORKER_RECORD, requests, chunkBytes: new Map(), reports: [] };
+    assert.throws(() => workerRecordFields({ ...contextOf([worker]), lifecycle: [] }, WINDOW_START), (error) => {
+      assert.ok(error.message.includes(requestId), error.message);
+      assert.ok(error.message.includes(reason), error.message);
+      return true;
+    });
   }
 });
 
@@ -1093,7 +1142,7 @@ test('a stored trace keeps each URL and writes only its token value as REDACTED,
 test('with the worker record on, a window holds its transfers and lifecycle, from the capture path', async () => {
   const { tabs } = await captureWindow(true);
   const record = workerRecordFields(tabs.recordContext(), 0);
-  assert.deepEqual(Object.keys(record), ['workerTransfers', 'workerLifecycle']);
+  assert.deepEqual(Object.keys(record), ['workerTransfers', 'workerRequestSummary', 'workerLifecycle']);
   // The POST takes its method from the browser's request, and the install transfer its path from its stack.
   assert.deepEqual(record.workerTransfers.map(({ route, path, status, bytes }) => [route, path, status, bytes]), [
     ['GET /?{param}', 'warm', 200, 160],
@@ -1408,11 +1457,11 @@ test('A1: at flag 0 the rep digests to the pinned rep, with each token value RED
   assert.equal(tokenCount, A1_TOKEN_COUNT, `A1 token count: flag-0 rep ${tokenCount}, pinned ${A1_TOKEN_COUNT}`);
 });
 
-test('A2: at flag 1 the window holds workerTransfers (eight fields) and workerLifecycle (two)', async (t) => {
+test('A2: at flag 1 the window holds the three worker lists: eight transfer fields, two event fields', async (t) => {
   const { measured } = await measureFixtureWindow(t, { Tabs, measureWindow }, true, true);
   assert.deepEqual(
     Object.keys(measured).filter((key) => key.startsWith('worker')),
-    ['workerTransfers', 'workerLifecycle'],
+    ['workerTransfers', 'workerRequestSummary', 'workerLifecycle'],
   );
   assert.deepEqual(measured.workerTransfers.map(({ route, path, status, bytes }) => [route, path, status, bytes]), [
     ['GET /?{param}', 'warm', 200, 160],

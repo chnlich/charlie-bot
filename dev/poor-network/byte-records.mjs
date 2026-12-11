@@ -10,8 +10,9 @@
 // The rule for a new attribution key: it holds byte counts and route templates only. It holds no frame text, no body
 // text, no URL value and no credential value. A key is built from the closed vocabularies below, or it is a target
 // host:port. This is the one place the rule is stated. Each key passes the credential check of secret-scan.mjs before
-// its rep returns, and the tests of this module, tabs.mjs and proxy.mjs check the keys of synthetic records. The two
-// worker lists, workerTransfers and workerLifecycle, follow the same rule with the closed sets of worker-records.mjs.
+// its rep returns, and the tests of this module, tabs.mjs and proxy.mjs check the keys of synthetic records. The worker
+// lists of worker-records.mjs (workerTransfers, workerRequestSummary and workerLifecycle) follow the same rule with
+// that module's closed sets.
 //
 // A transfer the harness answered from its assets is keyed `harness <route template>`. It is attributed, and it never
 // crosses the link, so the tunnel side does not hold it.

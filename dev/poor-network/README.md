@@ -306,7 +306,7 @@ not redacted. The network logs written before this change keep their token value
 
 ## Worker transfer record (`--enable-worker-transfer-record 1`)
 
-With `--enable-worker-transfer-record 1`, scenario 1's rep holds two lists beside its other keys. `workerTransfers`
+With `--enable-worker-transfer-record 1`, scenario 1's rep holds three lists beside its other keys. `workerTransfers`
 has one row per request the page's service worker sent since it attached: `startMs` and `endMs` in milliseconds from the
 window's start (`endMs` is null while the transfer is open at the window's end), `bytes`, `status`, `route` (the route
 template of the request, written as the byte keys write it) and `path`. `path` is a closed tag: `install`, `warm`,
@@ -314,11 +314,14 @@ template of the request, written as the byte keys write it) and `path`. `path` i
 stack names no such function; `no-stack` means it carries no stack. `initiatorFunction` is the name of the innermost
 frame of that stack, or null when there is none; an install transfer is one whose `initiatorFunction` is
 `installFetch`. `tab` names the source that reported the transfer, which is `service worker` for every row.
+`workerRequestSummary` has one entry per `workerTransfers` row, `{route, bytes}`, sorted by `bytes` with the largest
+first; its `route` is that row's route template, so the entry holds no URL value either. A request with no URL or no
+byte count stops the record, and the error names the request by its id.
 `workerLifecycle` has one row per worker event, `{atMs, event}`, where `event` is `install`, `activate`, `warm`, `abort`
-or `worker-restart`. No row holds a URL, an id,
-a body, a credential or a stack. The switch is `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the
-bare flag `--enable-worker-transfer-record` (default off) and passes `1` to `bench.mjs`, so a run through the lock turns
-it on. At 0 the rep has neither key, no `ServiceWorker` command is sent, and the measured window makes no extra
+or `worker-restart`. No row or entry holds a URL, an id, a body, a credential or a stack. The switch is
+`ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the bare flag `--enable-worker-transfer-record`
+(default off) and passes `1` to `bench.mjs`, so a run through the lock turns it on. At 0 the rep has none of these
+keys, no `ServiceWorker` command is sent, and the measured window makes no extra
 call. At 1 scenario 1's link alone sends the `ServiceWorker.enable` command, on its visible tab's page session (the
 first tab the link opens), and the warm capture on that tab; the other scenarios run as they do at 0. Stored traces
 keep each URL whole, except that the value of every `token` query parameter is written `REDACTED`

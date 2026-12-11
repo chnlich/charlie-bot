@@ -255,8 +255,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     opening_gate::gate(host, &session_id, unread)?;
   }
   let now_reading = match now_to_check {
-    Some(now) => match now_read::read(host, &now, |prompt, system_prompt| {
-      block_on(cold_read::run_probe(host, prompt, system_prompt))?.map_err(anyhow_exit)
+    Some(now) => match now_read::read(host, &now, |budget, prompt, system_prompt| {
+      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget))?.map_err(anyhow_exit)
     })? {
       NowRead::Answered(reading) => reading,
       NowRead::Unanswered { attempts } => {

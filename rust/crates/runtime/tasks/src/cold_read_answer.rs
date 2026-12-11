@@ -98,9 +98,13 @@ fn is_label_markup(c: char) -> bool {
   c.is_whitespace() || matches!(c, '*' | '`' | '>')
 }
 
+/// The quotation marks a term may be written in. The words inside them are the term, so `"x"` and `x` name one term.
+const TERM_QUOTES: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
+
 /// The terms of a term-list answer: one term per line, or a lone `none` line when no term is listed. Each line is one
-/// term, so a term's continuation line would be a term of its own. A `none` line beside a term conflicts and refuses
-/// the answer, and so does an answer with no line.
+/// term, so a term's continuation line would be a term of its own. A term written in quotation marks is the term inside
+/// them, and a term the answer repeats is listed once, in the order the answer gives it. A `none` line beside a term
+/// conflicts and refuses the answer, and so does an answer with no line.
 pub fn parse_term_list(answer: &str) -> anyhow::Result<Vec<String>> {
   let lines: Vec<&str> = answer.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   anyhow::ensure!(!lines.is_empty(), "term-list answer is empty");
@@ -109,11 +113,13 @@ pub fn parse_term_list(answer: &str) -> anyhow::Result<Vec<String>> {
     return Ok(Vec::new());
   }
   anyhow::ensure!(none_count == 0, "term-list answer conflicts: a none line beside terms; raw answer:\n{answer}");
-  let mut terms = Vec::with_capacity(lines.len());
+  let mut terms: Vec<String> = Vec::with_capacity(lines.len());
   for line in lines {
-    let term = line.trim_start_matches(['-', '•', '*']).trim();
+    let term = line.trim_start_matches(['-', '•', '*']).trim().trim_matches(TERM_QUOTES).trim();
     anyhow::ensure!(!term.is_empty(), "term-list answer has a bullet with no term; raw answer:\n{answer}");
-    terms.push(term.to_string());
+    if !terms.iter().any(|known| known == term) {
+      terms.push(term.to_string());
+    }
   }
   Ok(terms)
 }

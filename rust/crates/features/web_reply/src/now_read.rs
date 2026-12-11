@@ -59,12 +59,13 @@ pub enum NowRead {
   Unanswered { attempts: Vec<(String, String)> },
 }
 
-/// Reads the Now text cold: one probe through `run`, read again while its answer does not parse. `run` sends a probe
-/// prompt with its system prompt to the light backends, as `cold_read::run_probe` does.
+/// Reads the Now text cold: one probe through `run`, read again while its answer does not parse, all within the read's
+/// total limit. `run` sends a probe prompt with its system prompt to the light backends inside the budget it is given, as
+/// `cold_read::run_probe_within` does.
 pub fn read(
   host: &CliHost,
   now: &str,
-  run: impl FnMut(&str, &str) -> Result<LightProbe, CliExit>,
+  run: impl FnMut(&cold_read_reread::ReadBudget, &str, &str) -> Result<LightProbe, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let (system_prompt, questions) = cold_read::row(cold_read::NOW)
     .expect("the Now row is registered")
@@ -80,10 +81,11 @@ pub fn read(
 fn read_probe(
   probe_prompt: &str,
   system_prompt: &str,
-  mut run: impl FnMut(&str, &str) -> Result<LightProbe, CliExit>,
+  mut run: impl FnMut(&cold_read_reread::ReadBudget, &str, &str) -> Result<LightProbe, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let probe = cold_read_reread::read_until_readable(
-    || run(probe_prompt, system_prompt),
+    cold_read::COLD_READ_TOTAL_TIMEOUT,
+    |budget| run(budget, probe_prompt, system_prompt),
     |probe| cold_read_reread::answer_fault(probe.answer.as_deref(), judge),
     |tries, reason| CliExit::error(format!("cold-read reader fault after {tries} reads: {reason}")),
   )?;
@@ -216,7 +218,7 @@ mod tests {
   #[test]
   fn an_off_form_answer_is_read_again_and_a_readable_one_ends_the_read() {
     let mut answers = vec!["No findings.", "(1) none\n(2) none\n(3) none"].into_iter();
-    let read = read_probe("prompt", "system", |_, _| Ok(probe(answers.next())));
+    let read = read_probe("prompt", "system", |_, _, _| Ok(probe(answers.next())));
 
     let Ok(NowRead::Answered(reading)) = read else { panic!("the second read answers") };
     assert!(reading.findings.is_empty());
@@ -226,7 +228,7 @@ mod tests {
   #[test]
   fn three_off_form_answers_end_the_read_with_a_reader_fault_and_no_finding() {
     let mut reads = 0;
-    let read = read_probe("prompt", "system", |_, _| {
+    let read = read_probe("prompt", "system", |_, _, _| {
       reads += 1;
       Ok(probe(Some("No findings.")))
     });
@@ -237,7 +239,7 @@ mod tests {
 
   #[test]
   fn a_read_with_no_answering_backend_is_unanswered_with_its_attempts() {
-    let read = read_probe("prompt", "system", |_, _| {
+    let read = read_probe("prompt", "system", |_, _, _| {
       Ok(cold_read::LightProbe {
         attempts: vec![("probe-a".to_string(), "RuntimeError: boom".to_string())],
         backend_id: None,

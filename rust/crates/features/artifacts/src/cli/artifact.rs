@@ -236,7 +236,7 @@ fn check_with_host(
   let home = &host.cfg.charliebot_home;
   let genre = args.genre.as_str();
   let result = match kept_read::read_or_kept(home, artifact, genre, trigger, || {
-    read_until_readable(|| run_probe(&runtime, host, artifact, trigger))
+    read_until_readable(|budget| run_probe(&runtime, host, artifact, trigger, budget))
   }) {
     Ok(result) => result,
     Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
@@ -382,11 +382,14 @@ fn delegate_cold_read(
   Ok(format!("cold read started: session {child} run {run}\n"))
 }
 
-/// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times. A reader fault is a fault of
-/// the reader's format, so it is read again and never fails the page. After the last read it is an error that names the
-/// fault; the page gets no verdict then.
-fn read_until_readable(read: impl FnMut() -> Result<ProbeResult, CliExit>) -> Result<ProbeResult, CliExit> {
+/// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times, and within the cold read's
+/// total limit. A reader fault is a fault of the reader's format, so it is read again and never fails the page. After
+/// the last read it is an error that names the fault; the page gets no verdict then.
+fn read_until_readable(
+  read: impl FnMut(&cold_read_reread::ReadBudget) -> Result<ProbeResult, CliExit>,
+) -> Result<ProbeResult, CliExit> {
   cold_read_reread::read_until_readable(
+    cold_read::COLD_READ_TOTAL_TIMEOUT,
     read,
     |probe| match probe.answer.as_deref().map(cold_read_reread::judge) {
       Some(Judgment::ReaderFault(reason)) => Some(reason),
@@ -406,6 +409,7 @@ fn run_probe(
   host: &CliHost,
   artifact: &Path,
   trigger: &str,
+  budget: &cold_read_reread::ReadBudget,
 ) -> Result<ProbeResult, CliExit> {
   let (system_prompt, questions) =
     cold_read::load_texts(&host.repo_root).map_err(|error| CliExit::error(format!("{error:#}")))?;
@@ -418,7 +422,7 @@ fn run_probe(
   let prompt = cold_read::probe_input(&page_text, &rule, &questions, trigger)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let probe = runtime
-    .block_on(cold_read::run_probe(host, &prompt, &system_prompt))
+    .block_on(cold_read::run_probe_within(host, &prompt, &system_prompt, budget))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok(ProbeResult { attempts: probe.attempts, backend_id: probe.backend_id, answer: probe.answer, page_sha256 })
 }
@@ -706,7 +710,7 @@ mod tests {
     let readable = answer_with_question_5("(5) none");
     let mut answers = vec![fault.clone(), fault, readable.clone()].into_iter();
     let mut reads = 0;
-    let probe = read_until_readable(|| {
+    let probe = read_until_readable(|_| {
       reads += 1;
       Ok(canned_read(&answers.next().expect("one answer per read")))
     })
@@ -719,7 +723,7 @@ mod tests {
   fn reader_faults_on_every_read_end_the_check_with_an_error_that_names_the_fault() {
     let fault = answer_with_question_5("(5) The page used two terms I had to look up.");
     let mut reads = 0;
-    let exit = read_until_readable(|| {
+    let exit = read_until_readable(|_| {
       reads += 1;
       Ok(canned_read(&fault))
     })
@@ -736,7 +740,7 @@ mod tests {
   fn a_page_with_five_re_read_points_is_read_once_and_its_count_is_advisory() {
     let five_points = answer_with_question_5("(5) - a\n- b\n- c\n- d\n- e");
     let mut reads = 0;
-    let probe = read_until_readable(|| {
+    let probe = read_until_readable(|_| {
       reads += 1;
       Ok(canned_read(&five_points))
     })

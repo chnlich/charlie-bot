@@ -6,6 +6,8 @@
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges
 //! question 5 and renders the judgment lines that the cold-read report carries.
 
+use std::time::{Duration, Instant};
+
 use crate::cold_read_answer::{findings_of, is_none_verdict, parse_readings};
 
 /// The number of questions in the page cold read.
@@ -24,18 +26,44 @@ pub enum Judgment {
   ReaderFault(String),
 }
 
+/// The total time of one cold read: every read and reread of its check, with each probe attempt inside it. Once it is
+/// spent, the next probe attempt fails with the limit instead of waiting.
+pub struct ReadBudget {
+  total: Duration,
+  deadline: Instant,
+}
+
+impl ReadBudget {
+  pub fn new(total: Duration) -> Self {
+    Self { total, deadline: Instant::now() + total }
+  }
+
+  /// The time left before the limit: zero once the limit is reached.
+  pub fn remaining(&self) -> Duration {
+    self.deadline.saturating_duration_since(Instant::now())
+  }
+
+  /// The limit this budget was made with.
+  pub fn total(&self) -> Duration {
+    self.total
+  }
+}
+
 /// Reads with `read` until its answer reads. `fault` gives the reason that an answer is a reader fault, or `None` when
 /// it reads. A fault is read again, `READER_FAULT_TRIES` reads in all; the last fault ends the read with
-/// `error(tries, reason)`, so the caller gets no verdict. A read that fails stops at once with its own error.
+/// `error(tries, reason)`, so the caller gets no verdict. A read that fails stops at once with its own error. All the
+/// reads share one budget of `total`, which `read` receives with each read.
 pub fn read_until_readable<T, E>(
-  mut read: impl FnMut() -> Result<T, E>,
+  total: Duration,
+  mut read: impl FnMut(&ReadBudget) -> Result<T, E>,
   fault: impl Fn(&T) -> Option<String>,
   error: impl Fn(usize, &str) -> E,
 ) -> Result<T, E> {
+  let budget = ReadBudget::new(total);
   let mut tries = 0;
   loop {
     tries += 1;
-    let answer = read()?;
+    let answer = read(&budget)?;
     let Some(reason) = fault(&answer) else { return Ok(answer) };
     if tries == READER_FAULT_TRIES {
       return Err(error(tries, &reason));
@@ -122,6 +150,8 @@ fn classify(line: &str) -> Line {
 mod tests {
   use super::*;
 
+  const READ_LIMIT: Duration = Duration::from_secs(60);
+
   /// A page answer with its question 5 given as `question_5`, and its other seven questions answered.
   fn page_answer(question_5: &str) -> String {
     [
@@ -202,7 +232,8 @@ mod tests {
     let mut answers = vec!["off", "off", "readable"].into_iter();
     let mut reads = 0;
     let got = read_until_readable(
-      || {
+      READ_LIMIT,
+      |_| {
         reads += 1;
         Ok::<_, String>(answers.next().expect("a scripted answer"))
       },
@@ -218,7 +249,8 @@ mod tests {
   fn read_until_readable_ends_with_the_error_after_the_last_fault() {
     let mut reads = 0;
     let got = read_until_readable(
-      || {
+      READ_LIMIT,
+      |_| {
         reads += 1;
         Ok::<_, String>("off")
       },
@@ -234,7 +266,8 @@ mod tests {
   fn read_until_readable_stops_at_a_failed_read_with_its_own_error() {
     let mut reads = 0;
     let got = read_until_readable(
-      || {
+      READ_LIMIT,
+      |_| {
         reads += 1;
         Err::<&str, _>("no backend".to_string())
       },
@@ -255,5 +288,15 @@ mod tests {
     assert!(answer_fault(Some("(1) none"), parse).is_none());
     assert!(answer_fault(Some("none"), parse).is_some_and(|fault| fault.contains("not numbered")));
     assert!(answer_fault(None, parse).is_none());
+  }
+
+  #[test]
+  fn a_read_budget_counts_down_to_zero_and_keeps_its_limit() {
+    let budget = ReadBudget::new(Duration::from_millis(20));
+    assert_eq!(budget.total(), Duration::from_millis(20));
+    assert!(budget.remaining() <= Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(budget.remaining().is_zero());
+    assert_eq!(budget.total(), Duration::from_millis(20));
   }
 }

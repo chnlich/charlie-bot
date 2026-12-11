@@ -273,6 +273,15 @@ mod tests {
   }
 
   #[test]
+  fn recorded_answers_that_name_the_same_terms_give_the_same_findings() {
+    // Two runs judged one opening: one quoted its terms and repeated one, the other listed them bare in another order.
+    let quoted = terms_of_answer("\"长期变更单\"\n同批快照\n可成交评测\n长期变更单").unwrap();
+    let bare = terms_of_answer("可成交评测\n长期变更单\n「同批快照」").unwrap();
+    assert_eq!(quoted, TERMS);
+    assert_eq!(quoted.iter().collect::<std::collections::BTreeSet<_>>(), bare.iter().collect());
+  }
+
+  #[test]
   fn an_opening_that_explains_every_term_passes() {
     assert!(terms_of_answer("none").unwrap().is_empty());
     assert!(refusal_lines("plan_01.html", &[]).is_empty());

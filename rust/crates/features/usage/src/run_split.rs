@@ -482,14 +482,19 @@ fn mark_gone_transcript_splits(conn: &Connection, present: impl Fn(&str) -> bool
     )?;
     statement.query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
   };
-  let mut marked = 0;
+  // One update over the table: a statement per transcript would scan every row once per transcript.
+  conn.execute_batch("CREATE TEMP TABLE gone_origins (origin TEXT PRIMARY KEY)")?;
+  let mut insert = conn.prepare("INSERT INTO temp.gone_origins (origin) VALUES (?1)")?;
   for origin in origins.iter().filter(|origin| !present(origin.as_str())) {
-    marked += conn.execute(
-      "UPDATE usage SET cache_write_1h = NULL WHERE kind = 'native' AND source = ?1 AND origin = ?2 \
-       AND cache_write > 0 AND cache_write_1h = 0",
-      params![CLAUDE_CODE_SOURCE, origin],
-    )?;
+    insert.execute(params![origin])?;
   }
+  drop(insert);
+  let marked = conn.execute(
+    "UPDATE usage SET cache_write_1h = NULL WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
+     AND cache_write_1h = 0 AND origin IN (SELECT origin FROM temp.gone_origins)",
+    [CLAUDE_CODE_SOURCE],
+  )?;
+  conn.execute_batch("DROP TABLE temp.gone_origins")?;
   Ok(marked)
 }
 

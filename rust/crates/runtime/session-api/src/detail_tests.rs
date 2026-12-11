@@ -584,24 +584,39 @@ fn fixture_turn_events(turn: usize, user_chars: usize, with_reply: bool) -> Vec<
 }
 
 /// A tail that starts past the history's first event trims in its own indexes. The kept events are the tail's last
-/// whole turns, and the paging cursor is the absolute ordinal of the first kept event. The turns take 3, 3, 2, 2
-/// events in turn, and the tail starts at event 6, which is 6 modulo the 10-event period. A trim that walked the
-/// history's turn starts as the tail's own indexes would then land between turns at every step.
+/// whole turns, and the paging cursor is the absolute ordinal of the first kept event. A turn here is a user message,
+/// an assistant reply, its separator and its `run_finished`. The first three fold to one message each and
+/// `run_finished` folds to none. The log holds more events than the first read's 40, so the read stops short of the
+/// log's first event, which a cursor past zero needs.
+///
+/// The log is loaded before the turns are appended, so each append takes the warm path: it pushes into the store's
+/// parsed-event cache, and the test's turn starts and event total read that cache. A trim that walked the history's
+/// turn starts as the tail's own indexes would land between turns at every step.
+///
+/// Each warm append fsyncs the chat log, so the test takes about 0.3 s when TMPDIR is on disk, past the unit-time
+/// bound. It runs with the integration suite.
 #[tokio::test]
+#[ignore = "integration"]
 async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolute_ordinals() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-long-bootstrap", None, TaskProfile::Manager).await;
-  let turns = 18usize;
-  let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
+  features.store.load_chat_events_sync(&meta.id).unwrap();
+  let turns = 11usize;
   let mut turn_starts = Vec::new();
-  let mut events = Vec::new();
   for turn in 1..=turns {
-    turn_starts.push(base + events.len());
-    let with_reply = matches!(turn % 4, 1 | 2);
-    events.extend(fixture_turn_events(turn, 700, with_reply));
+    turn_starts.push(features.store.get_chat_event_count_sync(&meta.id).unwrap());
+    let reply = fixture_text(turn as u64 + 100, 700);
+    let turn_events = [
+      json!({"type": "user", "content": fixture_text(turn as u64, 700)}),
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
+      json!({"type": "master_done"}),
+      json!({"type": "run_finished", "run_id": format!("run-{turn}")}),
+    ];
+    for event in turn_events {
+      features.store.append_chat_event(&meta.id, event).await.unwrap();
+    }
   }
-  append_all(&features, &meta.id, events);
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();

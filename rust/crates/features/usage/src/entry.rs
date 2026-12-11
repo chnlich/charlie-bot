@@ -31,6 +31,10 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.startup_check("backend_ids", backend_ids::check_backend_ids)
 }
 
+#[cfg(test)]
+#[path = "entry_tests.rs"]
+mod tests;
+
 fn run_usage_ledger(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let context_for_capture = Arc::clone(&context);

@@ -9,9 +9,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::usage::{
-  CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split,
-};
+use charliebot_services::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split};
 use charliebot_store::metadata::{MetadataReadError, read_metadata_object};
 use charliebot_store::run_records::{NATIVE_SESSION_ID_FIELD, RUN_METADATA_NAME};
 use rusqlite::types::Value as SqlValue;

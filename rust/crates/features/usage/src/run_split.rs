@@ -480,9 +480,7 @@ fn mark_gone_transcript_splits(conn: &Connection, present: impl Fn(&str) -> bool
       "SELECT DISTINCT origin FROM usage WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
        AND cache_write_1h = 0",
     )?;
-    statement
-      .query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?
-      .collect::<rusqlite::Result<Vec<_>>>()?
+    statement.query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
   };
   let mut marked = 0;
   for origin in origins.iter().filter(|origin| !present(origin.as_str())) {

@@ -15,6 +15,7 @@ use crate::thread_base::{ThreadAdapter, ThreadDetail};
 use crate::thread_entry;
 use axum::http::StatusCode;
 use charliebot_core::run_token::RunTokenClaims;
+use charliebot_core::test_support::LogCapture;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files::{self, ListenerFile};
@@ -638,4 +639,155 @@ async fn a_stored_thread_reply_is_found_under_the_slack_thread_key() {
     .expect("the chat log reads")
     .expect("the message is stored");
   assert_eq!(reply::stored_message_id(&SLACK, &event, OLD_ROOT).as_deref(), Some(ts.as_str()));
+}
+
+/// A `message_changed` event in `channel` that edits the message `original`. The nested message names `thread_ts` when
+/// the edited message is a thread reply.
+fn edit_event(channel: &str, original: &str, thread_ts: Option<&str>) -> Value {
+  let mut message = json!({"type": "message", "user": "U_ALLOWED", "ts": original, "text": "edited"});
+  if let Some(thread_ts) = thread_ts {
+    message["thread_ts"] = json!(thread_ts);
+  }
+  json!({"type": "message", "subtype": "message_changed", "channel": channel, "ts": recent_ts(9), "message": message})
+}
+
+/// The `slack_intake_decision` lines the capture holds, in order.
+fn decision_lines(capture: &LogCapture) -> Vec<String> {
+  capture.text().lines().filter(|line| line.contains("slack_intake_decision")).map(str::to_string).collect()
+}
+
+/// Feed one edit in `channel` to a session listening there, and return the one decision line it logs.
+async fn logged_edit(home: &Home, api: &FakeApi, channel: &str, thread_ts: Option<&str>) -> String {
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let edit = edit_event(channel, &recent_ts(1), thread_ts);
+  assert_eq!(handle_message(&edit, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  let lines = decision_lines(&capture);
+  assert_eq!(lines.len(), 1, "one line per refused edit: {lines:?}");
+  lines[0].clone()
+}
+
+#[tokio::test]
+async fn an_edit_in_a_listened_channel_logs_its_session_and_the_channel_place() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+
+  let line = logged_edit(&home, &api, CHANNEL, None).await;
+
+  assert!(line.contains("INFO"), "{line}");
+  assert!(line.contains("session=s-channel"), "{line}");
+  assert!(line.contains("place=C_TEST "), "a top-level edit names the channel id as its place: {line}");
+  assert!(line.contains(&format!("message_id={}", recent_ts(1))), "{line}");
+  assert!(line.contains("result=not_new_message"), "{line}");
+}
+
+#[tokio::test]
+async fn an_edit_of_a_thread_reply_logs_the_thread_place() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  listen_thread(&home, "s-thread", OLD_ROOT, None).await;
+
+  let line = logged_edit(&home, &api, CHANNEL, Some(OLD_ROOT)).await;
+
+  assert!(line.contains("session=s-thread"), "{line}");
+  assert!(
+    line.contains(&format!("place={CHANNEL_KEY}-{OLD_ROOT}")),
+    "the thread's listener file names the place: {line}"
+  );
+  assert!(line.contains("result=not_new_message"), "{line}");
+}
+
+#[tokio::test]
+async fn an_edit_without_a_channel_is_an_error() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  let edit =
+    json!({"type": "message", "subtype": "message_changed", "ts": recent_ts(9), "message": {"ts": recent_ts(1)}});
+
+  assert!(handle_message(&edit, Some(TEAM), &home.features, Arc::clone(&api.client)).await.is_err());
+}
+
+#[tokio::test]
+async fn an_edit_in_a_listened_private_group_logs_its_group_place() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-group").await;
+  home.listen(&SLACK, "T_TEST-G_GROUP", "s-group", "Slack group", read_points("", None)).await;
+
+  let line = logged_edit(&home, &api, "G_GROUP", None).await;
+
+  assert!(line.contains("session=s-group") && line.contains("place=G_GROUP "), "{line}");
+}
+
+#[tokio::test]
+async fn an_edit_in_a_listened_direct_message_logs_its_dm_place() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-dm").await;
+  home.listen(&SLACK, "T_TEST-D_DM", "s-dm", "Slack DM", read_points("", None)).await;
+
+  let line = logged_edit(&home, &api, "D_DM", None).await;
+
+  assert!(line.contains("session=s-dm") && line.contains("place=D_DM "), "{line}");
+}
+
+#[tokio::test]
+async fn a_message_nobody_refuses_at_a_listened_place_logs_no_line() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let own = channel_message(
+    "U_BOT",
+    &recent_ts(1),
+    "my own reply",
+    json!({"metadata": {
+      "event_type": "charliebot_post",
+      "event_payload": {"key": "reply#1", "session_id": "s-channel"}
+    }}),
+  );
+  let post = channel_message("U_OTHER", &recent_ts(2), "a post", json!({}));
+  let unlistened_edit = edit_event("C_OTHER", &recent_ts(3), None);
+
+  assert_eq!(handle_message(&own, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  assert_eq!(
+    handle_message(&post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-channel")
+  );
+  assert_eq!(handle_message(&post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  assert_eq!(
+    handle_message(&unlistened_edit, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(),
+    None
+  );
+
+  assert!(decision_lines(&capture).is_empty(), "own posts, received posts and unlistened places log nothing");
+}
+
+#[tokio::test]
+async fn an_archived_channel_logs_each_arrival_it_refuses_and_its_catch_up_keeps_the_batch_line() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  home.features.store.archive_session("s-channel").await.unwrap();
+  api.set_channel_history(vec![channel_message("U_OTHER", &recent_ts(4), "missed while archived", json!({}))]);
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+
+  for (ts, text) in [(recent_ts(1), "first while archived"), (recent_ts(2), "second while archived")] {
+    let event = channel_message("U_OTHER", &ts, text, json!({}));
+    assert_eq!(handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  }
+  assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 0);
+
+  let refused: Vec<String> =
+    decision_lines(&capture).into_iter().filter(|line| line.contains("session_archived")).collect();
+  assert_eq!(refused.len(), 2, "each arrival is one line: {refused:?}");
+  assert!(capture.text().contains("slack_follow_skipped_archived"), "the catch-up batch line stays");
+  assert!(!home.stored("s-channel").contains("first while archived"), "an archived session stores nothing");
 }

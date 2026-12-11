@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::policy::USE_SUMMON_ROSTER_GATE;
+use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{
   ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger, follow_wake_label,
 };
@@ -70,6 +71,20 @@ pub async fn gated_target(
   Ok(roster_gated(platform, meta.extra(platform.origin_field), origin))
 }
 
+/// Log why the listener of `target` refuses `message` for its sender: a roster-gated thread admits the roster's messages
+/// only. A message the session itself posted is no refusal, so it is not logged.
+pub fn log_roster_refusal(
+  adapter: &dyn ThreadAdapter,
+  target: &Target,
+  message: &ThreadMessage,
+) -> Result<(), ThreadReplyError> {
+  if adapter.own_post_session(message)?.as_deref() == Some(target.session_id.as_str()) {
+    return Ok(());
+  }
+  skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SenderNotOnRoster);
+  Ok(())
+}
+
 /// Land one message into its target when the listener takes it: the take rule passes, and the session takes inbound (an
 /// archived session takes nothing). Returns the appended event, or None when nothing was stored.
 pub async fn land_taken(
@@ -81,9 +96,11 @@ pub async fn land_taken(
   gated: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   if !takes(adapter.as_ref(), gated, &target.session_id, message)? {
+    log_roster_refusal(adapter.as_ref(), target, message)?;
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
+    skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SessionArchived);
     return Ok(None);
   }
   arrival::land(adapter, features, target, origin, message, false).await
@@ -156,8 +173,13 @@ pub async fn catch_up_target(
   let mut unread = Vec::new();
   for message in messages {
     let above = read_point.as_deref().is_none_or(|point| id_after(platform, &message.id, point));
-    if above && takes(adapter.as_ref(), gated, session_id, &message)? {
+    if !above {
+      continue;
+    }
+    if takes(adapter.as_ref(), gated, session_id, &message)? {
       unread.push(message);
+    } else {
+      log_roster_refusal(adapter.as_ref(), target, &message)?;
     }
   }
   if unread.is_empty() {
@@ -171,6 +193,9 @@ pub async fn catch_up_target(
     return Ok(0);
   }
   if !archive_policy::record_inbound(features, session_id).await? {
+    for message in &unread {
+      skip_log::log(platform, session_id, &target.key, &message.id, Refusal::SessionArchived);
+    }
     let event = format!("{}_follow_skipped_archived", platform.name);
     tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(0);

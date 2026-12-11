@@ -21,7 +21,7 @@ use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::client::{BOT_CAPABILITY_CODE, FeishuAPIError, FeishuClient};
 use crate::platforms::feishu::config::FeishuConfig;
-use crate::platforms::feishu::event::{self, Inbound};
+use crate::platforms::feishu::event::{self, Drop, Inbound};
 use crate::platforms::feishu::frame::{Frame, METHOD_DATA, Reassembler, TYPE_EVENT};
 use crate::platforms::feishu::listener_intake;
 use crate::platforms::feishu::package::NAME;
@@ -177,6 +177,9 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
   let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
   let inbound = event::classify(&event, &connection.bot_open_id)?;
   if let Inbound::Drop(reason) = inbound {
+    if reason == Drop::UnknownSender {
+      listener_intake::log_unknown_sender(&connection.features, &event)?;
+    }
     tracing::debug!(event = "feishu_listener_event_dropped", reason = ?reason);
     return Ok(());
   }

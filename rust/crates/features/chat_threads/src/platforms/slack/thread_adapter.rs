@@ -12,7 +12,7 @@ use charliebot_registry::FeatureContext;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use crate::platforms::slack::colleague::sent_by;
+use crate::platforms::slack::colleague::{colleague_admitted, sent_by};
 use crate::platforms::slack::config::SlackConfig;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{SlackClient, TEXT, THREAD_TS, USER};
@@ -202,6 +202,36 @@ impl ThreadAdapter for SlackThreadAdapter {
           })
         })
         .collect()
+    })
+  }
+
+  fn admits<'a>(
+    &'a self,
+    origin: &'a Value,
+    message: &'a ThreadMessage,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
+      let slack_config = config.section::<SlackConfig>("slack");
+      let Some(sender) =
+        message.user.as_deref().filter(|sender| slack_config.colleague_user_ids.iter().any(|id| id == sender))
+      else {
+        return Ok(true);
+      };
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      Ok(
+        colleague_admitted(
+          &self.features,
+          &client,
+          slack_config,
+          object_text(origin, "channel_id"),
+          object_text(origin, STORED_THREAD_TS),
+          sender,
+          Some(session_id),
+        )
+        .await,
+      )
     })
   }
 

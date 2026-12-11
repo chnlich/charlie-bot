@@ -14,6 +14,7 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
+use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
 use anyhow::Context;
@@ -112,10 +113,11 @@ pub async fn accept_gateway_message(
     return Ok(None);
   }
   let message: Message = serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
+  let channel_id = value.get(CHANNEL_ID).and_then(Value::as_str).context("the gateway message names no channel")?;
   if !is_new_message(&message) {
+    log_not_new_message(features, channel_id, &message.id)?;
     return Ok(None);
   }
-  let channel_id = value.get(CHANNEL_ID).and_then(Value::as_str).context("the gateway message names no channel")?;
   let origin = origin_of_message(client, guild_id, channel_id, &message.id).await?;
   let config = features.config.get()?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
@@ -129,10 +131,21 @@ pub async fn accept_gateway_message(
   };
   let gated = backfill::gated_target(features, &DISCORD, &target, &origin).await?;
   if gated && !eligible {
+    backfill::log_roster_refusal(adapter.as_ref(), &target, &thread)?;
     return Ok(None);
   }
   mention::take_mention(adapter, features, &target, &origin, &thread, eligible).await?;
   Ok(Some(target.session_id))
+}
+
+/// Log the refusal of a gateway message that is not a new message, at the listened place its channel names: the
+/// channel, or the thread the channel is. A place nobody listens to logs nothing.
+fn log_not_new_message(features: &FeatureContext, channel_id: &str, message_id: &str) -> anyhow::Result<()> {
+  let home = arrival::home_of(features)?;
+  if let Some((place, file)) = skip_log::listened_place_naming(&home, &DISCORD, channel_id)? {
+    skip_log::log(&DISCORD, &file.session_id, &place, message_id, Refusal::NotNewMessage);
+  }
+  Ok(())
 }
 
 /// Connect-time catch-up of every listened place of Discord: the thread listeners through `backfill`, then each channel

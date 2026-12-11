@@ -15,6 +15,7 @@ use crate::listener::turn;
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::run_token::RunTokenClaims;
+use charliebot_core::test_support::LogCapture;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
@@ -294,4 +295,30 @@ async fn a_stored_thread_message_is_found_under_the_discord_thread_key() {
   // The stored block names the thread by `thread_id`, the key the Discord listener reads the thread by.
   let event = home.stored_event("s-key", "a stored thread reply");
   assert_eq!(stored_message_id(&DISCORD, &event, THREAD).as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn a_non_new_message_in_a_listened_channel_logs_its_refusal_line() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.plain_session("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  // A pin notice is a system message of another kind, which the listener does not take.
+  let pin_id = recent_snowflake(1);
+  let mut pin = message(&pin_id, PARENT, ALLOWED_USER, false, "pinned a message");
+  pin["type"] = json!(6);
+
+  assert_eq!(handle(&home, &pin).await, None);
+
+  let lines: Vec<String> =
+    capture.text().lines().filter(|line| line.contains("discord_intake_decision")).map(str::to_string).collect();
+  assert_eq!(lines.len(), 1, "one line per refused message: {lines:?}");
+  let line = &lines[0];
+  assert!(line.contains("INFO"), "{line}");
+  assert!(line.contains("session=s-channel"), "{line}");
+  assert!(line.contains(&format!("place={CHANNEL_KEY} ")), "{line}");
+  assert!(line.contains(&format!("message_id={pin_id}")), "{line}");
+  assert!(line.contains("result=not_new_message"), "{line}");
 }

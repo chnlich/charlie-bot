@@ -18,7 +18,8 @@
 //! - Pure helpers: `follow_wake_label`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
 //!   `replied`, `noticed`, `lost_summons`, `unread_after`.
 //! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`, `unread_messages`,
-//!   `assert_thread_fresh` (the reply gate), `post_reply`, `ack_messages`, `check_thread_reply`, `show_turn_notice`,
+//!   `assert_thread_fresh` (the reply gate), `post_reply`, `ack_messages` (`thread_entry/ack.rs`), `check_thread_reply`,
+//!   `show_turn_notice`,
 //!   `backfill_lost_summons`.
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
@@ -79,6 +80,9 @@ pub use crate::thread_base::{
   arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_wake_label,
 };
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
+
+mod ack;
+pub use ack::ack_messages;
 
 /// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
 pub const MESSAGE_IDS: &str = "message_ids";
@@ -825,72 +829,6 @@ fn no_reply_record(platform: &ThreadPlatform) -> String {
     "This {} mention got no reply from its round or the nudge round; the thread was told so.",
     platform.display_name
   )
-}
-
-/// Advance the session's read point over `message_ids` and return the readback (`ack_messages`). Refusals: 404
-/// unknown session, 409 no platform thread, 422 an empty set, 422 an unknown or ineligible id, 422 an eligible unread
-/// id at or below the ceiling that the set skips. A refusal persists nothing. A session that holds no listener of the
-/// thread acks nothing: it moves no read point, creates no listener file and persists no ack (`acked` is 0).
-pub async fn ack_messages(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  session_id: &str,
-  message_ids: &[String],
-) -> Result<Value, ThreadReplyError> {
-  let platform = adapter.platform();
-  let session = thread_read_session(platform, features, session_id).await?;
-  let mut ids: Vec<String> = message_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
-  ids.sort_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b)));
-  if ids.is_empty() {
-    return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "message_ids is empty"));
-  }
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let mut eligible: Vec<String> =
-    adapter.read_eligible(&session.origin, &config).await?.into_iter().map(|message| message.id).collect();
-  eligible.sort_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b)));
-  if let Some(unknown) = ids.iter().find(|id| !eligible.iter().any(|eligible_id| eligible_id == *id)) {
-    return Err(ThreadReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      format!("Unknown or ineligible message id: {unknown}"),
-    ));
-  }
-  let mut read_point = arrival::read_point(features, platform, &session.origin)?;
-  let ceiling = ids.last().expect("the set is not empty").clone();
-  let floor = read_point.as_deref().map(|read_point| platform.id_key.key(read_point));
-  let ceiling_key = platform.id_key.key(&ceiling);
-  let skipped = eligible.iter().find(|id| {
-    let key = platform.id_key.key(id);
-    floor.is_none_or(|floor| key > floor) && key <= ceiling_key && !ids.iter().any(|acked| acked == *id)
-  });
-  if let Some(skipped) = skipped {
-    return Err(ThreadReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      format!("Skipped eligible message id at or below {ceiling}: {skipped}"),
-    ));
-  }
-  if !arrival::advance_read_point(features, platform, &session.origin, session_id, &ceiling).await? {
-    return Ok(json!({"acked": 0, (platform.read_point_key()): read_point}));
-  }
-  if floor.is_none_or(|floor| ceiling_key > floor) {
-    read_point = Some(ceiling.clone());
-  }
-  features
-    .store
-    .persist_and_broadcast(
-      session_id,
-      json!({
-        "type": platform.ack_event_type,
-        "content": format!("{} thread ack: {} message(s) read through {ceiling}", platform.display_name, ids.len()),
-        (platform.ack_event_type): {
-          (MESSAGE_IDS): ids,
-          (platform.read_point_key()): read_point,
-        },
-      }),
-    )
-    .await?;
-  let event = format!("{}_thread_acked", platform.name);
-  tracing::info!(%event, session = session_id, acked = ids.len(), read_point = ?read_point);
-  Ok(json!({"acked": ids.len(), (platform.read_point_key()): read_point}))
 }
 
 /// Whether the log holds the nudge sent after a failed turn for summon_id.

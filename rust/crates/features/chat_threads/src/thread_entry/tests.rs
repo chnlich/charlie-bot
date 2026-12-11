@@ -1085,7 +1085,7 @@ async fn ack_messages_orders_ids_by_the_platform_id_key() {
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a"), ("100", "b")]);
   let ids = vec!["100".to_string(), "99".to_string()];
 
-  let readback = ack_messages(&adapter, &home.features, "s1", &ids).await.unwrap();
+  let readback = ack_messages(&adapter, &home.features, "s1", None, &ids).await.unwrap();
 
   assert_eq!(readback, json!({"acked": 2, "read_point_id": "100"}));
   assert_eq!(home.read_point("s1").await, Some("100".to_string()));
@@ -1093,7 +1093,7 @@ async fn ack_messages_orders_ids_by_the_platform_id_key() {
   assert_eq!(home.listener(&fake_channel_key(&origin()).expect("the origin names a channel")), None);
   let ack_event = home.events("s1").into_iter().find(|ev| ev["type"] == "fakechat_ack").expect("the ack is logged");
   assert_eq!(ack_event["content"], "Fakechat thread ack: 2 message(s) read through 100");
-  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99", "100"], "read_point_id": "100"}));
+  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99", "100"], "read_point_id": "100", "thread": "t1"}));
 }
 
 #[tokio::test]
@@ -1115,23 +1115,22 @@ async fn an_advance_in_a_listened_channel_moves_the_channel_file_and_creates_no_
 }
 
 #[tokio::test]
-async fn a_read_of_a_thread_the_session_does_not_listen_to_answers_without_an_ack() {
+async fn an_ack_of_a_thread_the_session_does_not_listen_to_records_it_without_a_file() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
   home.unlisten(&origin()).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a")]);
 
-  let readback = ack_messages(&adapter, &home.features, "s1", &["99".to_string()])
+  let readback = ack_messages(&adapter, &home.features, "s1", None, &["99".to_string()])
     .await
-    .expect("a read of an unlistened thread answers without a refusal");
+    .expect("an ack of an unlistened thread answers without a refusal");
 
-  assert_eq!(readback, json!({"acked": 0, "read_point_id": null}));
+  // The session holds no listener file of the thread: the ack is recorded in its event log and creates no file.
+  assert_eq!(readback, json!({"acked": 1, "read_point_id": "99"}));
   assert_eq!(home.listener(&fake_listener_key(&origin()).expect("the origin has a key")), None);
   assert_eq!(home.read_point("s1").await, None);
-  assert!(
-    home.events("s1").iter().all(|event| event["type"] != "fakechat_ack"),
-    "an unheld read persists no ack event"
-  );
+  let ack_event = home.events("s1").into_iter().find(|ev| ev["type"] == "fakechat_ack").expect("the ack is logged");
+  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99"], "read_point_id": "99", "thread": "t1"}));
 }
 
 #[tokio::test]
@@ -1142,7 +1141,7 @@ async fn a_read_of_a_thread_another_session_listens_to_moves_neither_its_read_po
   home.listen_on(&FAKECHAT, "s1", &origin(), Some("50")).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("50", "a"), ("99", "b")]);
 
-  let readback = ack_messages(&adapter, &home.features, "s2", &["99".to_string()])
+  let readback = ack_messages(&adapter, &home.features, "s2", None, &["99".to_string()])
     .await
     .expect("a read of a thread another session listens to answers without a refusal");
 

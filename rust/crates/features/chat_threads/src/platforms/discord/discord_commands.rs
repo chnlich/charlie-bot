@@ -9,7 +9,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::listener::arrival;
+use crate::listener::reply_list;
+use crate::platforms::discord::listener_intake::thread_message;
+use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, IdOrdering, ThreadReplyError};
+use crate::thread_message::ThreadMessage;
 use crate::thread_read;
 use axum::http::StatusCode;
 use charliebot_core::text_repr;
@@ -83,21 +87,19 @@ impl Bot {
     };
     // One read feeds both the window and the unread flags. A message that lands after this fetch is simply not in the
     // readback, never an id the window pick misses.
-    let unread_ids: HashSet<String> = thread_entry::unread_after(
-      &thread_messages,
-      |message| eligible_message(message, allowed_users),
-      |message| message.id.as_str(),
-      read_point.as_deref(),
-      IdOrdering::Snowflake,
-    )
-    .into_iter()
-    .map(|message| message.id.clone())
-    .collect();
+    let judged: Vec<ThreadMessage> =
+      thread_messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect();
+    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+    let unread_ids =
+      reply_list::read_unread_ids(&dyn_adapter, &self.features, &session.meta, &session.origin, &judged).await?;
     let pending = self.pending_summon_ids(session_id).await?;
+    let thread = (DISCORD.listener.thread_of)(&session.origin)
+      .ok_or_else(|| ThreadReplyError::failure("the Discord origin carries no thread id"))?;
     let window = thread_read::read_window(
       &adapter,
       &self.features,
       session_id,
+      &thread,
       thread_read::ThreadRead {
         messages: &thread_messages,
         unread_ids: &unread_ids,

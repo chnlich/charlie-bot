@@ -1,0 +1,52 @@
+{
+  "argv": [
+    "slack",
+    "ack",
+    "--message-id",
+    "1700000000.000100",
+    "--message-id",
+    "1700000001.000200",
+    "--thread",
+    "1700000000.000100",
+    "--session",
+    "abc"
+  ],
+  "cwd": "{root}",
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "acked": 2,
+        "read_point_ts": "1700000001.000200"
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "{\"acked\": 2, \"read_point_ts\": \"1700000001.000200\"}\n",
+    "stderr": "",
+    "exit": 0,
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/internal/slack/ack",
+        "query": "",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "session_id": "abc",
+          "message_ids": [
+            "1700000000.000100",
+            "1700000001.000200"
+          ],
+          "thread": "1700000000.000100"
+        }
+      }
+    ]
+  }
+}

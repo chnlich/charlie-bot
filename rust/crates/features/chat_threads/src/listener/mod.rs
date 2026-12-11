@@ -15,4 +15,6 @@ pub mod own_post;
 pub mod place;
 pub mod policy;
 pub mod reply;
+pub mod reply_list;
+pub mod skip_log;
 pub mod turn;

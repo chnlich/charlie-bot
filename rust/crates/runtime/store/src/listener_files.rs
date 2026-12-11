@@ -118,24 +118,30 @@ pub fn remove_listener(home: &Path, platform: &str, place_key: &str, _guard: &Co
   }
 }
 
-/// Every listener file of a platform, by place key in name order. A platform with no directory has none.
-pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, ListenerFile)>> {
+/// The place key of every listener file of a platform, in name order, without reading the files. A platform with no
+/// directory has none.
+pub fn listener_keys(home: &Path, platform: &str) -> StoreResult<Vec<String>> {
   let dir = home.join(LISTENERS_DIR).join(platform);
   let entries = match fs::read_dir(&dir) {
     Ok(entries) => entries,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error.into()),
   };
-  let mut names = Vec::new();
+  let mut keys = Vec::new();
   for entry in entries {
     let name = entry?.file_name().to_string_lossy().into_owned();
     if let Some(key) = name.strip_suffix(".json") {
-      names.push(key.to_string());
+      keys.push(key.to_string());
     }
   }
-  names.sort();
-  let mut listeners = Vec::with_capacity(names.len());
-  for key in names {
+  keys.sort();
+  Ok(keys)
+}
+
+/// Every listener file of a platform, by place key in name order. A platform with no directory has none.
+pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, ListenerFile)>> {
+  let mut listeners = Vec::new();
+  for key in listener_keys(home, platform)? {
     let file = read_listener(home, platform, &key)?.expect("a listed listener file exists");
     listeners.push((key, file));
   }
@@ -193,6 +199,16 @@ mod tests {
     );
     let keys: Vec<String> = list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string()]);
+    // The name-only listing reads no file: a file that does not parse still shows by its key, and a file that is not a
+    // listener file shows at all.
+    let dir = home.path().join(LISTENERS_DIR).join("slack");
+    fs::write(dir.join("T1-C9.json"), "not json").expect("writes a corrupt listener file");
+    fs::write(dir.join("notes.txt"), "stray").expect("writes a stray file");
+    assert_eq!(
+      listener_keys(home.path(), "slack").expect("lists names"),
+      vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string(), "T1-C9".to_string()],
+    );
+    fs::remove_file(dir.join("T1-C9.json")).expect("removes the corrupt file");
     let (key, _) = listener_of_session(home.path(), "slack", "s-a").expect("scans").expect("found");
     assert_eq!(key, "T1-C2-1700000000.000100");
     assert!(remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes"));

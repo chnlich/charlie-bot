@@ -16,6 +16,7 @@ use charliebot_store::{ChatEvent, CompactValue, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::ListenerPlace;
+use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
 
@@ -55,7 +56,7 @@ pub struct Target {
 
 /// The listener file that holds the thread `origin` names, read without the store's lock: the thread's own file first,
 /// then the channel's. It returns the file with the target it reads as.
-fn holding_file(
+pub fn holding_file(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   origin: &Value,
@@ -297,9 +298,11 @@ pub async fn land(
   let stored = {
     let guard = features.store.control_lock().await;
     let Some(mut file) = listener_files::read_listener(&home, platform.name, &target.key)? else {
+      skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
       return Ok(None);
     };
     if file.session_id != target.session_id {
+      skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
       return Ok(None);
     }
     let newer = file.read_points.get(&target.read_key).is_none_or(|point| id_after(platform, &message.id, point));
@@ -311,11 +314,7 @@ pub async fn land(
     } else {
       let Some(sender) = sender.as_deref() else {
         // The pre-check found this message not newer, and the file changed before the lock: the store does not take it.
-        tracing::warn!(
-          event = "listener_arrival_skipped_after_move",
-          session = %target.session_id,
-          message = %message.id,
-        );
+        skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
         return Ok(None);
       };
       let kind = arrival_kind(target, mention);

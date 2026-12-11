@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::thread_entry::{self, IdOrdering, ThreadMessage, ThreadReplyError};
+use crate::listener::reply_list;
+use crate::thread_base::ThreadAdapter;
+use crate::thread_entry::{self, ThreadMessage, ThreadReplyError};
 use crate::thread_read;
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
@@ -85,20 +87,17 @@ impl Bot {
       require_thread_message_group(root, &origin.chat_id)?;
     }
     let pending = self.pending_summon_ids(session_id).await?;
-    let unread_ids: HashSet<String> = thread_entry::unread_after(
-      &thread_messages,
-      |message| message.eligible,
-      |message| message.id.as_str(),
-      read_point.as_deref(),
-      IdOrdering::TimeThenId,
-    )
-    .into_iter()
-    .map(|message| message.id.clone())
-    .collect();
+    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+    let unread_ids =
+      reply_list::read_unread_ids(&dyn_adapter, &self.features, &session.meta, &session.origin, &thread_messages)
+        .await?;
+    let thread = (FEISHU.listener.thread_of)(&session.origin)
+      .ok_or_else(|| ThreadReplyError::failure("the Feishu origin carries no thread id"))?;
     let window = thread_read::read_window(
       &adapter,
       &self.features,
       session_id,
+      &thread,
       thread_read::ThreadRead {
         messages: &thread_messages,
         unread_ids: &unread_ids,
@@ -811,6 +810,45 @@ mod tests {
         "more_unread": 0,
       })
     );
+  }
+
+  #[tokio::test]
+  async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
+    let home = Home::new();
+    let session_id = home.thread_session(SESSION_ID, origin(), Some("1699999999000-om_seen")).await;
+    let unread =
+      message("om_reply", "1700000000000", CHAT_ID, Some("omt_summon"), Some("om_summon"), "unread follow up");
+    let stub = serve(move |request: &Recorded| {
+      if request.method == "POST" && request.target.ends_with("/reply") {
+        Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+      } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+        response_items(vec![message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "summon")])
+      } else if request.target.contains("/members") {
+        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
+      } else {
+        list(vec![unread.clone()], false, None)
+      }
+    })
+    .await;
+    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let posted = |stub: &crate::platforms::feishu::test_support::Stub| {
+      stub
+        .requests
+        .lock()
+        .expect("the request log is not poisoned")
+        .iter()
+        .any(|request| request.target.ends_with("/reply"))
+    };
+
+    let refused = bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap_err();
+    assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
+    assert!(!posted(&stub), "a refused reply posts nothing");
+
+    let readback = bot.read_thread(&session_id, 10).await.unwrap();
+    assert_eq!(readback["more_unread"], 0);
+
+    bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap();
+    assert!(posted(&stub), "the resend posts after the read");
   }
 
   fn error_text(error: &ThreadReplyError) -> &str {

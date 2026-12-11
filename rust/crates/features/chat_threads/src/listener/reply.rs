@@ -15,14 +15,13 @@ use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
 
-use crate::listener::arrival::{self, BOT_ID, Target, id_after};
-use crate::listener::backfill::{roster_gated, takes};
+use crate::listener::arrival::{self, BOT_ID, Target};
+use crate::listener::reply_list::{self};
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
 
-/// The most characters of a message a 412 names (`TEXT_PREVIEW_CHARS`).
-const TEXT_PREVIEW_CHARS: usize = 200;
+pub use crate::listener::reply_list::stored_message_id;
 
 /// The thread a reply goes to, and the listener file of the session that names it (None when the session listens to no
 /// place of that thread).
@@ -153,11 +152,9 @@ fn answered_message_id(
   newest_person_stored_in_thread(features, platform, meta, thread_id)
 }
 
-/// Refuse the reply while the thread the reply goes to holds a message the session would take that is not yet stored,
-/// or is stored and waits for a round (412 `stale_thread`). The bound of the check is the thread's read point in the
-/// session's listener file, or, when that file holds none, the newest message the session stored from the thread. A
-/// reply whose answered message a person outside the roster sent is refused (403), and the answer goes on the session
-/// page.
+/// Refuse the reply while the thread the reply goes to holds a message the session takes that it has not read, or that a
+/// round has not claimed (412 `stale_thread`); the judgment is `reply_list::judge`. A reply whose answered message a
+/// person outside the roster sent is refused (403), and the answer goes on the session page.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -168,7 +165,7 @@ pub async fn assert_fresh(
   let platform = adapter.platform();
   let thread_id = (platform.listener.thread_of)(&reply.origin)
     .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
-  let (meta, stored) = session_and_origin(features, platform, session_id).await?;
+  let (meta, _) = session_and_origin(features, platform, session_id).await?;
   let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
   if let Some(answered) = answered.as_deref()
     && let Some(message) = messages.iter().find(|message| message.id == answered)
@@ -185,76 +182,19 @@ pub async fn assert_fresh(
       ),
     ));
   }
-  let gated = roster_gated(platform, stored.as_ref(), &reply.origin);
-  let (recorded, channel_floor) = match &reply.listener {
-    Some(listener) => {
-      let home = arrival::home_of(features)?;
-      let read_points =
-        listener_files::read_listener(&home, platform.name, &listener.key)?.map(|file| file.read_points);
-      let recorded = read_points.as_ref().and_then(|points| points.get(&thread_id)).cloned();
-      let channel_floor =
-        if listener.thread { None } else { read_points.as_ref().and_then(|points| points.get("")).cloned() };
-      (recorded, channel_floor)
-    }
-    None => (None, None),
-  };
-  // A thread with no recorded read point reads through the newest message the session stored from it: a thread stored
-  // before read points were keyed per thread has none, and a session with no listener has none.
-  let bound = match recorded {
-    Some(point) => Some(point),
-    None => newest_stored_in_thread(features, platform, &meta, &thread_id)?,
-  };
-  let mut new_messages: Vec<Value> = Vec::new();
-  for message in messages {
-    // A whole-channel listener's top-level post that the thread holds no bound for is checked against the channel's
-    // floor: the listener passed it when it stored a later top-level post. Pending stored inputs are still reported
-    // below by `waiting_inputs`.
-    if message.id == thread_id
-      && reply.listener.as_ref().is_some_and(|listener| !listener.thread)
-      && bound.as_deref().or(channel_floor.as_deref()).is_some_and(|point| !id_after(platform, &message.id, point))
-    {
-      continue;
-    }
-    if bound.as_deref().is_some_and(|point| !id_after(platform, &message.id, point)) {
-      continue;
-    }
-    if takes(adapter.as_ref(), gated, session_id, message)? {
-      new_messages.push(message_view(platform, &message.id, message.user.as_deref(), &message.text));
-    }
-  }
-  new_messages.extend(waiting_inputs(features, platform, session_id, &thread_id)?);
-  if new_messages.is_empty() {
+  let judgment = reply_list::judge(adapter, features, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
+  if judgment.listed.is_empty() {
     return Ok(());
   }
+  let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();
   let mut detail = Map::new();
   detail.insert("error".to_string(), json!("stale_thread"));
   detail.insert("new_messages".to_string(), Value::Array(new_messages));
-  detail.insert(platform.read_point_key(), json!(bound));
+  detail.insert(platform.read_point_key(), json!(judgment.bound));
   Err(ThreadReplyError {
     status: StatusCode::PRECONDITION_FAILED,
     detail: ThreadDetail::Structured(Value::Object(detail)),
   })
-}
-
-/// The 412 entry of one message: its id under the platform's id label, its author and a preview of its text.
-fn message_view(platform: &ThreadPlatform, id: &str, user: Option<&str>, text: &str) -> Value {
-  json!({
-    (platform.id_label): id,
-    "user": user,
-    "text_preview": text.chars().take(TEXT_PREVIEW_CHARS).collect::<String>(),
-  })
-}
-
-/// The newest message id the session has stored from the thread: the bound of a session that listens to no place there.
-fn newest_stored_in_thread(
-  features: &FeatureContext,
-  platform: &ThreadPlatform,
-  meta: &SessionMetadata,
-  thread_id: &str,
-) -> Result<Option<String>, ThreadReplyError> {
-  let events = features.store.load_all_facts_view_sync(&meta.id)?;
-  let ids = events.iter().filter_map(|event| stored_message_id(platform, event, thread_id));
-  Ok(ids.max_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b))))
 }
 
 /// The newest message a person sent that the session stored from the thread. A bot's post the session took does not
@@ -270,40 +210,4 @@ fn newest_person_stored_in_thread(
     events.iter().filter(|event| event.event_value().get(platform.name).and_then(|block| block.get(BOT_ID)).is_none());
   let ids = person_events.filter_map(|event| stored_message_id(platform, event, thread_id));
   Ok(ids.max_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b))))
-}
-
-/// The message id a stored event carries for the thread `thread_id`, from its platform block: an arrival names it by
-/// `message_id`, a summon by its mention key. The block names its thread under the key the platform's listener reads
-/// the thread by (`ListenerPlace::thread_of`), so the lookup holds for every platform.
-pub fn stored_message_id<E: ThreadEventData>(platform: &ThreadPlatform, event: &E, thread_id: &str) -> Option<String> {
-  let event = event.event_value();
-  let block = event.get(platform.name)?;
-  if (platform.listener.thread_of)(block).as_deref() != Some(thread_id) {
-    return None;
-  }
-  block.get("message_id").or_else(|| block.get(platform.mention_key)).and_then(Value::as_str).map(str::to_string)
-}
-
-/// The stored inputs of the thread that no round has claimed yet, as 412 entries.
-fn waiting_inputs(
-  features: &FeatureContext,
-  platform: &ThreadPlatform,
-  session_id: &str,
-  thread_id: &str,
-) -> Result<Vec<Value>, ThreadReplyError> {
-  let dispatcher = features.startup.require::<charliebot_tasks::dispatch::Dispatcher>()?;
-  let pending = dispatcher.pending_inputs(session_id)?;
-  Ok(
-    pending
-      .iter()
-      .filter_map(|event| {
-        let id = stored_message_id(platform, event, thread_id)?;
-        let value = event.event_value();
-        let block = value.get(platform.name);
-        let user = block.and_then(|block| block.get(crate::listener::arrival::SENDER_USER_ID)).and_then(Value::as_str);
-        let text = value.get("content").and_then(Value::as_str).unwrap_or_default();
-        Some(message_view(platform, &id, user, text))
-      })
-      .collect(),
-  )
 }

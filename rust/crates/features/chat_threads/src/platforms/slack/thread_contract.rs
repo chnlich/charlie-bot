@@ -45,6 +45,10 @@ pub fn thread_contract_part(origin: &SlackOrigin) -> String {
      用 slack 技能读线程（conversations.replies，channel 与 thread_ts 取上面的值）。\
      本次召唤是线程里最新一条 @ 机器人的消息，或挂着的监听收到的新消息。\n\
      回复命令挂着整个频道时带 `--thread <ts>`（ts 是要回复的那条消息），挂着一个线程时不带。\n\
+     回复返回 412（`stale_thread`）时，这条回复未发出；确认 412 列出的每条消息后，回复放行。\n\
+     确认用 `charliebot slack ack --message-id <ts> [...]`，每个 ts 是 412 列出的消息 id。\n\
+     线程挂着整个频道时，确认带上回复用的 `--thread <ts>`。\n\
+     确认返回 422 时，确认它点名的消息。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 slack 技能读\
      （conversations.replies）。",
     SLACK.platform_line(),

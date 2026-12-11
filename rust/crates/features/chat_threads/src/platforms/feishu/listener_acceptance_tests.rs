@@ -18,6 +18,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_compat::http_client;
 use charliebot_core::run_token::RunTokenClaims;
+use charliebot_core::test_support::LogCapture;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
@@ -474,4 +475,30 @@ async fn a_stored_topic_message_is_found_under_the_feishu_thread_key() {
   // the composite of the create time and the Feishu message id, as the listener stores it.
   let event = home.stored_event("s-key", "a stored topic reply");
   assert_eq!(stored_message_id(&FEISHU, &event, ROOT), Some(format!("{create_time}-{id}")));
+}
+
+#[tokio::test]
+async fn a_message_from_a_sender_of_unknown_type_in_a_listened_group_logs_its_refusal_line() {
+  let home = Home::new();
+  listen_group(&home, "s-group", None).await;
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let payload = envelope(
+    "anonymous",
+    "open_id",
+    MEMBER,
+    message("om_synthetic_anonymous", &recent_millis(1), None, "from an unknown sender", false),
+  );
+
+  crate::platforms::feishu::listener_intake::log_unknown_sender(&home.features, &payload).expect("the refusal logs");
+
+  let lines: Vec<String> =
+    capture.text().lines().filter(|line| line.contains("feishu_intake_decision")).map(str::to_string).collect();
+  assert_eq!(lines.len(), 1, "one line per refused message: {lines:?}");
+  let line = &lines[0];
+  assert!(line.contains("INFO"), "{line}");
+  assert!(line.contains("session=s-group"), "{line}");
+  assert!(line.contains(&format!("place={GROUP_KEY} ")), "{line}");
+  assert!(line.contains("message_id=om_synthetic_anonymous"), "{line}");
+  assert!(line.contains("result=unknown_sender"), "{line}");
 }

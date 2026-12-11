@@ -11,6 +11,7 @@ use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
+use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError, arm_follow_trigger};
 use crate::thread_entry::ThreadMessage;
 use charliebot_registry::FeatureContext;
@@ -91,6 +92,7 @@ async fn accept_message(
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
   if !is_new_message(event) {
+    log_not_new_message(features, event)?;
     return Ok(None);
   }
   let team_id = match team_id {
@@ -100,14 +102,19 @@ async fn accept_message(
   };
   let origin = message_origin(event, team_id)?;
   let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
+    log_workspace_mismatch(features, event)?;
     return Ok(None);
   };
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
   let eligible = sent_by(event, &slack_config.allowed_user_ids) || sent_by(event, &slack_config.colleague_user_ids);
   let gated = backfill::gated_target(features, &SLACK, &target, &origin).await?;
+  let message = thread_message(event, eligible)?;
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   if gated {
     if !eligible {
+      backfill::log_roster_refusal(adapter.as_ref(), &target, &message)?;
       return Ok(None);
     }
     let sender = required_text(event, USER)?;
@@ -119,8 +126,6 @@ async fn accept_message(
       }
     }
   }
-  let message = thread_message(event, eligible)?;
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), client));
   let landed = backfill::land_taken(&adapter, features, &target, &origin, &message, gated).await?;
   if landed.is_none() {
     return Ok(None);
@@ -130,24 +135,50 @@ async fn accept_message(
   Ok(Some(target.session_id))
 }
 
+/// The thread a message event belongs to: its `thread_ts`, or its own ts for a top-level post.
+fn thread_of_event(event: &Value) -> Result<&str, ThreadReplyError> {
+  let ts = required_text(event, "ts")?;
+  Ok(truthy_text(event.get(THREAD_TS)).unwrap_or(ts))
+}
+
 /// Whether a Slack message's channel or exact thread has a listener, without needing the workspace id.
 fn place_is_listened_without_team(features: &FeatureContext, event: &Value) -> Result<bool, ThreadReplyError> {
   let channel_id = required_text(event, CHANNEL)?;
-  let ts = required_text(event, "ts")?;
-  let thread_ts = truthy_text(event.get(THREAD_TS)).unwrap_or(ts);
   let home = arrival::home_of(features)?;
-  for (key, _) in listener_files::list_listeners(&home, PLATFORM)? {
-    if let Some(origin) = (SLACK.listener.origin_of_key)(&key) {
-      if truthy_text(origin.get("channel_id")) == Some(channel_id)
-        && truthy_text(origin.get(STORED_THREAD_TS)) == Some(thread_ts)
-      {
-        return Ok(true);
-      }
-    } else if split_key(&key, 2).is_some_and(|parts| parts[1] == channel_id) {
-      return Ok(true);
-    }
+  Ok(skip_log::listened_place(&home, &SLACK, channel_id, Some(thread_of_event(event)?))?.is_some())
+}
+
+/// Log the refusal of a message event that is not a new message (an edit, a deletion or another subtype), at the place
+/// that listens to its channel and thread. An edit names its original message in a nested `message`, whose `thread_ts`
+/// names the thread of an edited reply. Without a `thread_ts` the place is the channel id, and any listener file of the
+/// channel answers. A place nobody listens to logs nothing.
+fn log_not_new_message(features: &FeatureContext, event: &Value) -> Result<(), ThreadReplyError> {
+  let channel_id = required_text(event, CHANNEL)?;
+  let nested = event.get("message");
+  let message_id = nested
+    .and_then(|message| message.get("ts"))
+    .or_else(|| event.get("ts"))
+    .and_then(Value::as_str)
+    .ok_or_else(|| ThreadReplyError::failure("Slack event has no string ts"))?;
+  let thread = truthy_text(nested.and_then(|message| message.get(THREAD_TS))).or(truthy_text(event.get(THREAD_TS)));
+  let home = arrival::home_of(features)?;
+  if let Some((place, file)) = skip_log::listened_place(&home, &SLACK, channel_id, thread)? {
+    let place = if thread.is_some() { place } else { channel_id.to_string() };
+    skip_log::log(&SLACK, &file.session_id, &place, message_id, Refusal::NotNewMessage);
   }
-  Ok(false)
+  Ok(())
+}
+
+/// Log the refusal of a message whose channel and thread a listener names but whose workspace the listener does not:
+/// the place is the listened one (`listened_place`), and the event carries the other workspace's id.
+fn log_workspace_mismatch(features: &FeatureContext, event: &Value) -> Result<(), ThreadReplyError> {
+  let channel_id = required_text(event, CHANNEL)?;
+  let message_id = required_text(event, "ts")?;
+  let home = arrival::home_of(features)?;
+  if let Some((place, file)) = skip_log::listened_place(&home, &SLACK, channel_id, Some(thread_of_event(event)?))? {
+    skip_log::log(&SLACK, &file.session_id, &place, message_id, Refusal::WorkspaceMismatch);
+  }
+  Ok(())
 }
 
 /// The acceptance of one `@` in a listened place: the mention lands in the listening session, and a roster member's
@@ -175,11 +206,13 @@ pub(crate) async fn handle_mention(
   } else {
     false
   };
+  let message = thread_message(event, roster_sender)?;
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   if gated && !roster_sender {
+    backfill::log_roster_refusal(adapter.as_ref(), &target, &message)?;
     return Ok(None);
   }
-  let message = thread_message(event, roster_sender)?;
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), client));
   mention::take_mention(&adapter, features, &target, &origin, &message, roster_sender).await?;
   Ok(Some(target.session_id))
 }

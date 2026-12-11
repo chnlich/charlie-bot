@@ -52,6 +52,7 @@ pub fn thread_contract_part() -> String {
      用 `{READ_COMMAND}` 读这条话题（未读消息随之记为已读）；召唤指向话题外的内容时，用 `{READ_COMMAND} --chat` \
      读本群主聊天、`{READ_COMMAND} --topic <thread_id>` 读本群其他话题，两者只读、不记已读，也不读其他群。\n\
      回复挂着整个群的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个话题时不带。\n\
+     回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息就是本轮要回答的召唤。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()

@@ -159,6 +159,18 @@ pub trait ThreadAdapter: Send + Sync {
     })
   }
 
+  /// Whether the platform admits `message`, a message the intake judgment takes in a roster-gated thread, as the input of
+  /// `session_id`: a platform's own admission beyond the roster (Slack's colleague check). The default admits it.
+  fn admits<'a>(
+    &'a self,
+    origin: &'a Value,
+    message: &'a ThreadMessage,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    let _ = (origin, message, session_id);
+    Box::pin(async { Ok(true) })
+  }
+
   /// The address object `post` accepts for the thread `origin` names.
   fn address_of(&self, origin: &Value) -> Value;
 

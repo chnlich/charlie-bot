@@ -1,7 +1,8 @@
-//! The `slack` verbs: `reply`, `request`, `download`, and `draft`.
+//! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
 //!
 //! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to a
-//! whole channel names the message to reply to with `--thread`. `request`
+//! whole channel names the message to reply to with `--thread`. `ack` marks thread messages read by their ids, which
+//! releases a reply refused for them. `request`
 //! reads the token inside this process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
@@ -13,21 +14,25 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{ReplyArgs, post_reply};
+use charliebot_cli_common::client;
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
+use charliebot_cli_common::resolve;
 use charliebot_cli_common::{draft as draft_register, files};
 use charliebot_core::{config, home, paths};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
-use crate::platforms::slack::api::{REPLY_PATH, THREAD};
+use crate::platforms::slack::api::{ACK_PATH, REPLY_PATH, THREAD};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::token::{self, TokenKind};
+use crate::thread_entry::MESSAGE_IDS;
 
 #[derive(Parser)]
 #[command(name = "slack", about = "CharlieBot Slack thread verbs")]
@@ -40,6 +45,8 @@ struct SlackCli {
 enum SlackCommand {
   /// Post a reply to this session's Slack thread
   Reply(SlackReplyArgs),
+  /// Mark thread messages read by their ids, which releases a reply refused for them
+  Ack(AckArgs),
   /// Attach this session to a Slack channel or thread link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Send one authenticated Slack Web API request
@@ -82,6 +89,21 @@ struct SlackReplyArgs {
 }
 
 #[derive(Args)]
+struct AckArgs {
+  /// Slack ts of each message the session has read. Every message a reply was refused for must be included, and so
+  /// must every listed id below the newest one. Repeat the flag or list several ids
+  #[arg(long = "message-id", required = true, num_args = 1.., value_name = "TS")]
+  message_id: Vec<String>,
+  /// The Slack ts of the thread the ids are read in. A session that listens to a whole channel must name it; a session
+  /// that listens to one thread answers that thread and must not name another
+  #[arg(long, value_name = "TS")]
+  thread: Option<String>,
+  /// Session ID (optional). It is taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment
+  #[arg(long)]
+  session: Option<String>,
+}
+
+#[derive(Args)]
 struct DraftArgs {
   /// Slack channel id for a channel post or thread reply
   #[arg(long, value_name = "CHANNEL")]
@@ -106,6 +128,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: SlackCli = cli_args::parse("charliebot slack", args);
   match cli.command {
     SlackCommand::Reply(args) => reply(&args),
+    SlackCommand::Ack(args) => ack(&args),
     SlackCommand::Listen(args) => listen::listen("slack", &args.link, args.move_place, args.session.as_deref()),
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
@@ -227,6 +250,19 @@ fn reply(args: &SlackReplyArgs) -> Result<(), CliExit> {
   post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
+fn ack(args: &AckArgs) -> Result<(), CliExit> {
+  let session_id = resolve::resolve_from_env(args.session.as_deref())?;
+  let mut payload = Map::new();
+  payload.insert(SESSION_ID.to_string(), json!(session_id));
+  payload.insert(MESSAGE_IDS.to_string(), json!(args.message_id));
+  if let Some(thread) = &args.thread {
+    payload.insert(THREAD.to_string(), json!(thread));
+  }
+  let readback = client::post(ACK_PATH, Value::Object(payload), None, &[])?;
+  print!("{}", json_out::render(&readback, None));
+  Ok(())
+}
+
 #[cfg(test)]
 mod tests {
   use std::io::{Read, Write};
@@ -343,6 +379,17 @@ mod tests {
         return request;
       }
     }
+  }
+
+  #[test]
+  fn help_lists_the_ack_verb_with_its_repeatable_message_id() {
+    use clap::CommandFactory;
+    let command = SlackCli::command();
+    let ack = command.find_subcommand("ack").expect("the ack verb is listed");
+    let message_id = ack.get_arguments().find(|arg| arg.get_id() == "message_id").expect("the ack takes --message-id");
+    assert_eq!(message_id.get_long(), Some("message-id"));
+    assert!(message_id.is_required_set());
+    assert!(ack.get_arguments().any(|arg| arg.get_long() == Some("thread")), "the ack takes --thread");
   }
 
   #[test]

@@ -31,6 +31,7 @@ BINDING_ALLOWLIST=(
   'rust/crates/features/chat_threads/src/thread_entry.rs' # loads the thread session on the platform reply path
   'rust/crates/features/chat_threads/src/platforms/discord/discord_commands.rs' # the Discord reply command loads the thread session
   'rust/crates/features/chat_threads/src/platforms/feishu/commands.rs' # the Feishu reply commands load the thread session
+  'rust/crates/features/chat_threads/src/thread_entry/ack.rs' # the ack loads the thread session on the platform's ack path, as the reads do
   'rust/crates/features/chat_threads/src/sidebar.rs' # the Threads view filter reads the binding
 )
 

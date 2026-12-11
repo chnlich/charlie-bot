@@ -100,6 +100,7 @@ pub async fn read_window<A, M>(
   adapter: &Arc<A>,
   features: &Arc<FeatureContext>,
   session_id: &str,
+  thread: &str,
   read: ThreadRead<'_, M>,
   message_id: impl Fn(&M) -> &str,
 ) -> Result<ReadWindow, ThreadReplyError>
@@ -115,7 +116,7 @@ where
   let mut read_point = json!(read.read_point);
   if !unread_in_window.is_empty() {
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-    let ack = ack_messages(&dyn_adapter, features, session_id, &unread_in_window).await?;
+    let ack = ack_messages(&dyn_adapter, features, session_id, Some(thread), &unread_in_window).await?;
     read_point = ack[adapter.platform().read_point_key().as_str()].clone();
   }
   Ok(ReadWindow { first, last, more_unread, read_point })

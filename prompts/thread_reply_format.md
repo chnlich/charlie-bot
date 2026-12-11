@@ -40,6 +40,9 @@ one. Every other line addressed to the operator stays in the session. A reply li
 application-route URL. The reply path posts your text as written, so a CharlieBot file-server link refuses the whole
 reply.
 
+A reply the platform refuses with `stale_thread` (412) is not posted. The refusal lists the thread messages the session has
+not read; the session reads them through the platform's contract, and the same reply then goes out.
+
 Every sentence of the reply speaks to the thread, answers the summoner, or names an action only the operator can take.
 
 Write plain prose, with links spelled out as full URLs.

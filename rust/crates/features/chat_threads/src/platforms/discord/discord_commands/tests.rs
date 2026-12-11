@@ -108,7 +108,7 @@ async fn send(router: Router, path: &str, body: Value) -> (StatusCode, Value) {
 /// The window starts at the oldest unread. The ack covers exactly its unread ids.
 #[tokio::test]
 async fn read_marks_only_returned_unread_and_reports_more_unread() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(
     &home,
     &[
@@ -135,14 +135,14 @@ async fn read_marks_only_returned_unread_and_reports_more_unread() {
   assert_eq!(acked.len(), 1);
   assert_eq!(
     acked[0]["discord_ack"],
-    json!({"message_ids": [snowflake(2), snowflake(4)], "read_point_id": snowflake(4)})
+    json!({"message_ids": [snowflake(2), snowflake(4)], "read_point_id": snowflake(4), "thread": THREAD})
   );
 }
 
 /// A read after an earlier window resumes after that window's read point.
 #[tokio::test]
 async fn read_continues_after_the_previous_window() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(
     &home,
     &[Msg::new(8, "fourth follow up"), Msg::new(9, "fifth follow up"), Msg::new(10, "sixth follow up")],
@@ -160,7 +160,7 @@ async fn read_continues_after_the_previous_window() {
 /// Nothing unread: the window is the newest `limit` messages and nothing is marked.
 #[tokio::test]
 async fn read_without_unread_returns_the_newest_limit() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &(1..=8).map(|i| Msg::new(i, &format!("m{i}"))).collect::<Vec<_>>());
   let session_id = make_session(&home, Some(snowflake(8))).await;
 
@@ -176,7 +176,7 @@ async fn read_without_unread_returns_the_newest_limit() {
 /// A message arriving after the thread read stays out of the readback and breaks nothing.
 #[tokio::test]
 async fn read_succeeds_when_a_message_lands_after_the_full_read() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "first"), Msg::new(2, "second")]);
   let session_id = make_session(&home, Some(snowflake(2))).await;
   // The new message lands right after the first full read, so the readback already taken does not hold it.
@@ -192,10 +192,12 @@ async fn read_succeeds_when_a_message_lands_after_the_full_read() {
 }
 
 /// The summon step marked the mention read, so the window would start at the later unread message and hide the
-/// question. The readback starts at the pending summon's mention instead and flags it `summon: true`.
+/// question. The readback starts at the pending summon's mention instead and flags it `summon: true`. The pending
+/// summon waits for an ack like any stored input no round has claimed, so the read marks it unread and its ack
+/// releases it.
 #[tokio::test]
 async fn read_flags_the_pending_summon_and_starts_the_window_at_it() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "the question"), Msg::new(2, "a later follow up")]);
   // The summon step consumed its own mention.
   let session_id = make_session(&home, Some(snowflake(1))).await;
@@ -205,11 +207,10 @@ async fn read_flags_the_pending_summon_and_starts_the_window_at_it() {
 
   assert_eq!(ids(&result), [1, 2].map(snowflake));
   assert_eq!(fields(&result, "summon"), [true, false].map(Value::Bool));
-  assert_eq!(fields(&result, "unread"), [false, true].map(Value::Bool));
-  // The ack keeps its meaning: the unread message inside the window is the only one it advances through.
+  assert_eq!(fields(&result, "unread"), [true, true].map(Value::Bool));
   assert_eq!(
     acks(&home, &session_id)[0]["discord_ack"],
-    json!({"message_ids": [snowflake(2)], "read_point_id": snowflake(2)})
+    json!({"message_ids": [snowflake(1), snowflake(2)], "read_point_id": snowflake(2), "thread": THREAD})
   );
   assert_eq!(result["read_point_id"], snowflake(2));
   assert_eq!(result["more_unread"], 0);
@@ -219,7 +220,7 @@ async fn read_flags_the_pending_summon_and_starts_the_window_at_it() {
 /// window start stays with the unread.
 #[tokio::test]
 async fn read_does_not_flag_a_summon_a_master_done_names() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "the question"), Msg::new(2, "a later follow up")]);
   let session_id = make_session(&home, Some(snowflake(1))).await;
   let summon = home.append(&session_id, summon_event(&snowflake(1))).await;
@@ -258,7 +259,7 @@ async fn read_does_not_flag_a_summon_a_master_done_names() {
 /// the run record's receipts retire it, so it is not pending.
 #[tokio::test]
 async fn read_does_not_flag_a_summon_a_resumed_turn_received() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "the question"), Msg::new(2, "a later follow up")]);
   let session_id = make_session(&home, Some(snowflake(1))).await;
   let summon = home.append(&session_id, summon_event(&snowflake(1))).await;
@@ -288,7 +289,7 @@ async fn read_does_not_flag_a_summon_a_resumed_turn_received() {
 /// run_finished retires it, so no flag and the window start stays with the unread.
 #[tokio::test]
 async fn read_does_not_flag_a_summon_whose_manager_turn_failed_before_launch() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "the question"), Msg::new(2, "a later follow up")]);
   let session_id = make_session(&home, Some(snowflake(1))).await;
   let summon = home.append(&session_id, summon_event(&snowflake(1))).await;
@@ -316,7 +317,7 @@ async fn read_does_not_flag_a_summon_whose_manager_turn_failed_before_launch() {
 /// Consecutive reads keep moving the read point while a pending summon sits behind the unread backlog.
 #[tokio::test]
 async fn read_pages_past_a_pending_summon_until_no_unread_remains() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &(1..=6).map(|i| Msg::new(i, &format!("m{i}"))).collect::<Vec<_>>());
   let session_id = make_session(&home, Some(snowflake(1))).await;
   home.append(&session_id, summon_event(&snowflake(1))).await;
@@ -339,7 +340,7 @@ async fn read_pages_past_a_pending_summon_until_no_unread_remains() {
 /// the window start stays with the unread instead of dragging back to the dead mention on every later read.
 #[tokio::test]
 async fn read_does_not_flag_a_summon_a_backfill_marker_names() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "the question"), Msg::new(2, "a later follow up")]);
   let session_id = make_session(&home, Some(snowflake(1))).await;
   let summon = home.append(&session_id, summon_event(&snowflake(1))).await;
@@ -366,7 +367,7 @@ async fn read_does_not_flag_a_summon_a_backfill_marker_names() {
 /// A mention that started the thread names the starter: the prepended starter view carries the summon flag.
 #[tokio::test]
 async fn read_flags_a_starter_message_mention() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   home.fake().channels.insert(PARENT.to_string(), vec![Msg::new(0, "the question").id(THREAD).value()]);
   thread_messages(&home, &[Msg::new(1, "a follow up")]);
   // The summon step consumed the starter mention.
@@ -383,7 +384,7 @@ async fn read_flags_a_starter_message_mention() {
 /// A nudge carries the summon block with `nudge_of`: it never flags a message.
 #[tokio::test]
 async fn read_flags_a_nudge_neither() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "hello")]);
   let session_id = make_session(&home, Some(snowflake(1))).await;
   let mut nudge = summon_event(&snowflake(1));
@@ -398,7 +399,7 @@ async fn read_flags_a_nudge_neither() {
 /// A thread started from a parent message reads its starter first, not counted in `limit`.
 #[tokio::test]
 async fn read_prepends_the_parent_starter_outside_the_limit() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   home.fake().channels.insert(
     PARENT.to_string(),
     vec![Msg::new(0, "please plan the release").id(THREAD).global_name("Display Name").value()],
@@ -444,7 +445,7 @@ async fn read_prepends_the_parent_starter_outside_the_limit() {
 /// A forum post or a thread not started from a message has no starter: the read goes on without one.
 #[tokio::test]
 async fn read_skips_a_404_starter() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   let session_id = make_session(&home, None).await;
 
@@ -457,7 +458,7 @@ async fn read_skips_a_404_starter() {
 /// `person` is the account's configured name. An author outside the map reads as None everywhere.
 #[tokio::test]
 async fn read_names_the_author_person_for_listed_and_unlisted_authors() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "mine"), Msg::new(2, "unlisted").by(UNLISTED)]);
   let session_id = make_session(&home, None).await;
 
@@ -469,7 +470,7 @@ async fn read_names_the_author_person_for_listed_and_unlisted_authors() {
 /// The newest `limit` of the linked channel, all unread false, nothing acked.
 #[tokio::test]
 async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   home.fake().channels.insert(
     OTHER_CHANNEL.to_string(),
     (1..=5)
@@ -500,7 +501,7 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
 /// nothing read and leaves the read point where it stands.
 #[tokio::test]
 async fn read_before_pages_earlier_history_and_marks_nothing() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "a"), Msg::new(2, "b"), Msg::new(3, "c"), Msg::new(4, "d"), Msg::new(5, "e")]);
   let session_id = make_session(&home, Some(snowflake(5))).await;
 
@@ -523,7 +524,7 @@ async fn read_before_pages_earlier_history_and_marks_nothing() {
 /// The cursor must be a message id, and it reads the session's own thread, so a link with it refuses with 422.
 #[tokio::test]
 async fn read_before_refuses_a_non_id_cursor_and_a_link() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "a")]);
   let session_id = make_session(&home, None).await;
   let url = format!("https://discord.com/channels/{GUILD}/{THREAD}");
@@ -548,7 +549,7 @@ async fn read_before_refuses_a_non_id_cursor_and_a_link() {
 /// A 403 from Discord answers 404 "cannot see". A non-discord.com link answers 422.
 #[tokio::test]
 async fn read_with_url_refuses_hidden_channel_and_bad_link() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   home.fake().hidden.push(OTHER_CHANNEL.to_string());
   let session_id = make_session(&home, None).await;
   let router = home.router();
@@ -568,7 +569,7 @@ async fn read_with_url_refuses_hidden_channel_and_bad_link() {
 /// A session without a Discord thread refuses with 409 before any Discord call.
 #[tokio::test]
 async fn read_on_a_non_discord_session_answers_409() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   let session_id = home.plain_session("plain").await.id;
 
   let (status, body) = send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
@@ -594,11 +595,11 @@ fn discord_listeners(home: &Home) -> Vec<(String, ListenerFile)> {
   listener_files::list_listeners(&home_dir, DISCORD.name).expect("the listener files list")
 }
 
-/// A read of a thread no listener holds answers its messages without a refusal, and moves no read point and creates no
-/// listener file.
+/// A read of a thread no listener holds answers its messages without a refusal, records its ack in the session's log and
+/// creates no listener file, so no listener's read point moves.
 #[tokio::test]
 async fn read_of_an_unlistened_thread_answers_its_messages_and_creates_no_listener() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "hello"), Msg::new(2, "follow up")]);
   let session_id = unlistened_thread_session(&home).await;
 
@@ -608,17 +609,20 @@ async fn read_of_an_unlistened_thread_answers_its_messages_and_creates_no_listen
   assert_eq!(status, StatusCode::OK);
   assert_eq!(ids(&result), [1, 2].map(snowflake));
   assert_eq!(fields(&result, "unread"), [true, true].map(Value::Bool));
-  assert_eq!(result["read_point_id"], Value::Null);
+  assert_eq!(result["read_point_id"], snowflake(2));
   assert_eq!(home.read_point(&session_id).await, None);
   assert!(discord_listeners(&home).is_empty(), "the read creates no listener file");
-  assert!(acks(&home, &session_id).is_empty(), "an unheld read persists no ack");
+  assert_eq!(
+    acks(&home, &session_id)[0]["discord_ack"],
+    json!({"message_ids": [snowflake(1), snowflake(2)], "read_point_id": snowflake(2), "thread": THREAD})
+  );
 }
 
 /// A session that holds only a channel listener has no own-thread read: the read names no thread, so it refuses with
 /// 409 before any Discord call, and the refusal leaves the channel's file as it stood with no thread file beside it.
 #[tokio::test]
 async fn read_under_a_held_channel_refuses_its_own_thread_and_creates_no_second_file() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "hello"), Msg::new(2, "follow up")]);
   let session_id = unlistened_thread_session(&home).await;
   listen_channel(&home, &session_id, BTreeMap::new()).await;
@@ -792,7 +796,7 @@ async fn a_channel_listener_freshness_check_skips_the_root_but_refuses_an_unread
 async fn check_reports_missing_permissions_and_intent_off() {
   let every_permission_but_reactions: u64 =
     REQUIRED_PERMISSIONS.iter().filter(|(name, _)| *name != "ADD_REACTIONS").map(|(_, bit)| bit).sum();
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   {
     let mut fake = home.fake();
     fake.user = json!({"id": BOT, "username": "charlie-bot"});

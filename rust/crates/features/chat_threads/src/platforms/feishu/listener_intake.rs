@@ -13,8 +13,10 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::mention;
 use crate::listener::place::split_key;
+use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
+use anyhow::Context;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
@@ -54,6 +56,22 @@ fn origin_of_message(message: &Message) -> anyhow::Result<Value> {
     (THREAD_ID): message.thread_id,
   });
   Ok(origin)
+}
+
+/// Log the refusal of an event whose sender is neither a person nor an app, at the group that listens to its chat. The
+/// chat and message ids are read only when some place listens: an unlistened group reads nothing.
+pub fn log_unknown_sender(features: &FeatureContext, event: &Value) -> anyhow::Result<()> {
+  let home = arrival::home_of(features)?;
+  if listener_files::listener_keys(&home, FEISHU.name)?.is_empty() {
+    return Ok(());
+  }
+  let raw = event.get("event").and_then(|body| body.get("message")).context("the event has no message")?;
+  let chat_id = raw.get(CHAT_ID).and_then(Value::as_str).context("the event message names no chat")?;
+  let message_id = raw.get(MESSAGE_ID).and_then(Value::as_str).context("the event message has no id")?;
+  if let Some((place, file)) = skip_log::listened_place(&home, &FEISHU, chat_id, None)? {
+    skip_log::log(&FEISHU, &file.session_id, &place, message_id, Refusal::UnknownSender);
+  }
+  Ok(())
 }
 
 /// Whether a group a listened place names has any listener at all: the check that keeps an unlistened group from

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::Language;
 use crate::Shape;
+use crate::declared_files::DeclaredFile;
 
 pub const MANIFEST_NAME: &str = "manifest.json";
 
@@ -37,7 +38,8 @@ pub struct SessionMetadata {
 /// The home's `manifest.json`: the data version, seed, count, shape and language that produced it, each session's log size
 /// and newest message in the order `generate` wrote the sessions, and the scheduled tasks of `.cron.d`. A home of version
 /// 9 or older has no `data_version` key. A default home's manifest has no `shape` or `language` key. The views write no
-/// tasks, so they have no `cron_tasks` key.
+/// tasks, so they have no `cron_tasks` key. A version 19 home also declares its files beside the sessions and its total
+/// byte count (`declared_files`); an earlier home has neither key.
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
   /// The data version that wrote the home. A home of version 9 or older has none.
@@ -55,6 +57,12 @@ pub struct Manifest {
   pub language: Language,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub cron_tasks: Vec<ManifestCronTask>,
+  /// The files beside the sessions that a version 19 home declares, each with its path under the home root.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub declared_files: Vec<DeclaredFile>,
+  /// The total byte count of `declared_files`: the sum of their sizes. An earlier home writes none.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub total_bytes: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

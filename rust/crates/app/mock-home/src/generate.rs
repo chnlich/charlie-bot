@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 
 use crate::artifact_cards::{self, CardNode};
 use crate::bubble_and_pending;
+use crate::claude_credential;
 use crate::cron::{self, BOUND_SESSIONS};
+use crate::declared_files;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
@@ -62,28 +64,21 @@ pub fn generate(
   let home = fs::canonicalize(parent)
     .with_context(|| format!("cannot resolve {}", parent.display()))
     .map(|parent| parent.join(name.as_ref()));
-  let written = home
-    .and_then(|home| match shape {
-      Shape::Default | Shape::View | Shape::Search => {
-        write_home(&staging, &home, sessions, seed, shape, language, data_version)
-      }
-      Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
-        &staging,
-        &home,
-        sessions,
-        seed,
-        language,
-        shape,
-        data_version,
-        task_tree::PRODUCTION_LOG_SCALE,
-      ),
-    })
-    .and_then(|total| {
-      if data_version.seeds_usage_ledger() {
-        usage_ledger::write(&staging, data_version)?;
-      }
-      Ok(total)
-    });
+  let written = write_root_files(&staging, data_version).and(home).and_then(|home| match shape {
+    Shape::Default | Shape::View | Shape::Search => {
+      write_home(&staging, &home, sessions, seed, shape, language, data_version)
+    }
+    Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
+      &staging,
+      &home,
+      sessions,
+      seed,
+      language,
+      shape,
+      data_version,
+      task_tree::PRODUCTION_LOG_SCALE,
+    ),
+  });
   let total = match written {
     Ok(total) => total,
     Err(error) => {
@@ -102,6 +97,19 @@ pub fn generate(
   let session_count = Manifest::read(output)?.session_count;
   let gib = total as f64 / (1u64 << 30) as f64;
   println!("generated {session_count} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
+  Ok(())
+}
+
+/// Writes the files that a home of `data_version` holds at its root beside its sessions: the usage ledger, then the
+/// Claude credential. They come before the sessions and the manifest, because a version 19 manifest declares their
+/// sizes.
+fn write_root_files(staging: &Path, data_version: DataVersion) -> Result<()> {
+  if data_version.seeds_usage_ledger() {
+    usage_ledger::write(staging, data_version)?;
+  }
+  if data_version.seeds_claude_credential() {
+    claude_credential::write(staging)?;
+  }
   Ok(())
 }
 
@@ -370,6 +378,7 @@ fn write_home(
   if shape == Shape::Search {
     write_search_matches(home, &mut rng, language)?;
   }
+  let declaration = declared_files::declare(home, data_version, None)?;
   let manifest = Manifest {
     data_version: Some(data_version.as_str().to_string()),
     seed,
@@ -379,6 +388,8 @@ fn write_home(
     shape,
     language,
     cron_tasks,
+    declared_files: declaration.files,
+    total_bytes: declaration.total_bytes,
   };
   write_json(&home.join(MANIFEST_NAME), &manifest, b" ")?;
   Ok(total)

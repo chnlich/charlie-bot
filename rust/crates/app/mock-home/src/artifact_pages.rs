@@ -76,6 +76,8 @@ mod tests {
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
   use crate::bubble_and_pending;
+  use crate::claude_credential;
+  use crate::declared_files;
   use crate::plan_material;
   use crate::session::first_session_time;
   use crate::usage_ledger;
@@ -210,7 +212,8 @@ mod tests {
   }
 
   /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape, the
-  /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host.
+  /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host. So
+  /// do the version 19 Claude credential and the paths the manifest declares, which must stay under the home root.
   #[test]
   #[ignore = "integration"]
   fn generated_pages_carry_no_value_of_the_generating_host() {
@@ -288,6 +291,28 @@ mod tests {
     let request = bubble_and_pending::request_record("session-privacy-a", "2026-11-19T00:00:05Z").to_string();
     if let Some(kind) = leaked(&request, &values) {
       panic!("the open sudo request carries this host's {kind}");
+    }
+    // The version 19 credential: its tokens are synthetic, and it carries no value of this host.
+    let credential = claude_credential::credential_text();
+    if let Some(kind) = leaked(&credential, &values) {
+      panic!("the Claude credential carries this host's {kind}");
+    }
+    let parsed: Value = serde_json::from_str(&credential).expect("the credential is JSON");
+    for token in ["accessToken", "refreshToken"] {
+      let value = parsed["claudeAiOauth"][token].as_str().unwrap_or_else(|| panic!("the credential holds {token}"));
+      assert!(value.starts_with("synthetic-"), "the credential's {token} is synthetic: {value}");
+    }
+    // The declared paths are relative to the home root, and none names a value of this host.
+    let artifact = bubble_and_pending::artifact_path("session-privacy-a");
+    let declared = [usage_ledger::LEDGER_FILE, claude_credential::CREDENTIAL_PATH, artifact.as_str()];
+    for path in declared {
+      assert!(declared_files::is_under_home(path), "the declared path {path} is relative to the home root");
+      if let Some(kind) = leaked(path, &values) {
+        panic!("the declared path {path} carries this host's {kind}");
+      }
+    }
+    for outside in ["/srv/depot/usage_ledger.sqlite3", "../usage_ledger.sqlite3"] {
+      assert!(!declared_files::is_under_home(outside), "{outside} is not under the home root");
     }
   }
 }

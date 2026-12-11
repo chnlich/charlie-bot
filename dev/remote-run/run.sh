@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sync the current tree to the build host, run one command there, and copy the results back.
+# Sync the current tree to a build host, run one command there, and copy the results back.
 #
 #   run.sh <command> [args...]
 #   run.sh --dry-run
@@ -11,8 +11,10 @@
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code.
-# Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the
-# connectivity check's Tailscale login link, and 87 its other failures.
+# The build host is the first of remote_run.hosts that answers its connectivity check; a host that shows a Tailscale login
+# link is skipped at once. Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync
+# check. 86 is the exit when no listed host answered and one asked for a Tailscale login, and 87 when none answered
+# otherwise.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -28,8 +30,9 @@ usage: $0 <command> [args...]
        $0 --sweep
        $0 -h | --help
 
-Syncs the current tree to the build host, runs <command> there, and copies the results back. Before each command the
-run sweeps the build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which leaves the sweep to the hourly handler.
+Syncs the current tree to the first listed build host that answers, runs <command> there, and copies the results back.
+Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which leaves the
+sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host.
 The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer than
 the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere else in its
 local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
@@ -37,9 +40,9 @@ REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an 
 kept. --dry-run reports the trees the sweep would remove and deletes nothing. --sweep runs the sweep alone and prints
 how many trees it removed and kept.
 
-Exit codes: the command's own code, unchanged once the connectivity check has passed, 255 included, and kept when the
-copy-back of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a sync
-check; 86 for the connectivity check's Tailscale login link; 87 for its other failures.
+Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the copy-back
+of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a sync check; 86
+when no listed build host answered and one asked for a Tailscale login link; 87 when none answered otherwise.
 EOF
 }
 
@@ -69,6 +72,7 @@ fi
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
+source "$SCRIPT_DIR/build-hosts.sh"
 source "$SCRIPT_DIR/closed-trees.sh"
 source "$SCRIPT_DIR/sweep.sh"
 source "$SCRIPT_DIR/module-checks.sh"
@@ -92,6 +96,7 @@ case "$hourly_tree_sweep" in
     ;;
 esac
 
+remote_run_read_failover
 remote_run_read_config
 remote_run_validate_base
 remote_run_local_preflight
@@ -119,13 +124,6 @@ fi
 if (( dry_run == 0 && sweep_only == 0 )); then
   remote_run_module_checks "$sync_root" "$REMOTE_RUN_RELATIVE_DIR" "$@"
 fi
-remote_run_connectivity_check
-remote_run_refresh_remote_exec
-remote_run_toolchain_preflight
-if [[ -n "$python_version" ]]; then
-  remote_run_python_preflight "$python_version"
-fi
-
 handle_signal() {
   local status=$1 wait_status
   trap - TERM INT HUP
@@ -148,17 +146,25 @@ trap 'handle_signal 129' HUP
 
 base=$(remote_run_base_path)
 
-# A command's call sweeps only when ENABLE_HOURLY_TREE_SWEEP is 0. --dry-run and --sweep always sweep, and a failed
-# sweep stops the run with its status.
+# The sweep covers every listed build host. --dry-run and --sweep always sweep and then exit. A command's call sweeps only
+# when ENABLE_HOURLY_TREE_SWEEP is 0; then a host that does not answer does not stop the command, and a failed sweep does.
 if (( dry_run || sweep_only || hourly_tree_sweep == 0 )); then
-  remote_run_sweep "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
+  remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
 fi
 if (( dry_run )); then
-  exit 0
+  remote_run_exit_after_sweep
 fi
 if (( sweep_only )); then
   printf 'sweep: removed %s trees, kept %s trees\n' "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT"
-  exit 0
+  remote_run_exit_after_sweep
+fi
+
+# The command goes to the first listed build host that answers; its name goes to stderr with the run's output.
+remote_run_select_host
+remote_run_refresh_remote_exec
+remote_run_toolchain_preflight
+if [[ -n "$python_version" ]]; then
+  remote_run_python_preflight "$python_version"
 fi
 
 exclude_args=(

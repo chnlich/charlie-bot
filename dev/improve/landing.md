@@ -514,7 +514,7 @@ When the topic touches `rust/`, run the checks from the `rust/` directory of the
 The remote host is the host that the host rule names for agent compiles, so the checks satisfy that rule.
 The checks reach no other host, so the round uses neither the remote-run runner (`dev/remote-run/`) nor an ssh
   connection.
-The round's profile home, `~/improve/home`, leaves `remote_run.host` unset by design.
+The round's profile home, `~/improve/home`, leaves `remote_run.hosts` unset by design.
 Finding it unset is expected, and the round runs its checks directly in the clone.
 The checks run cargo through `$IMPROVE_KIT_DIR/dev/improve/round-cargo.sh`, which builds into the direction's pinned
   target directory, `~/.cache/improve-target/<direction>`, which the write boundary allows.

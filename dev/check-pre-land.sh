@@ -7,7 +7,7 @@
 # This script runs them with the ignored tests included. A landing writes main before CI reads the head, so these
 # checks run here, first.
 #
-# A `remote_run.host` that is set sends the run through dev/remote-run/cargo-slot.sh (AGENTS.md, "Test and
+# A `remote_run.hosts` that is set sends the run through dev/remote-run/cargo-slot.sh (AGENTS.md, "Test and
 # Verification"); an unset one runs it in this checkout with the toolchain on PATH. A failing run exits with the
 # cargo exit status, and its last lines name each failed test as `pre-land check failed: <test>`.
 set -euo pipefail
@@ -18,12 +18,12 @@ output=$(mktemp)
 trap 'rm -f -- "$output"' EXIT
 
 # A key that the config reports unset runs the check in this checkout; any other failure to read it stops the script.
-if host=$(charliebot config get remote_run.host 2>&1); then
+if hosts=$(charliebot config get remote_run.hosts 2>&1); then
   cargo=(../dev/remote-run/cargo-slot.sh)
-elif [[ $host == *'config key remote_run.host is unset' ]]; then
+elif [[ $hosts == *'config key remote_run.hosts is unset' ]]; then
   cargo=(cargo)
 else
-  printf '%s\n' "$host" >&2
+  printf '%s\n' "$hosts" >&2
   exit 1
 fi
 

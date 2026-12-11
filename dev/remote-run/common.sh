@@ -16,8 +16,9 @@ REMOTE_RUN_OWNER_HOST=''
 REMOTE_RUN_OWNER_ROOT=''
 REMOTE_RUN_OWNER_FORMAT=''
 
-# The build host and its remote state base are set by remote_run_read_config on each run; the
-# environment does not set them.
+# The build hosts and their remote state base are set by remote_run_read_config on each run; the environment does not
+# set them. REMOTE_RUN_HOST is the host the current step talks to: build-hosts.sh sets it for each listed host.
+REMOTE_RUN_HOSTS=()
 REMOTE_RUN_HOST=''
 REMOTE_RUN_REMOTE_BASE=''
 # The file name of this checkout's remote-exec.pl on the build host, set by remote_run_refresh_remote_exec.
@@ -46,14 +47,14 @@ remote_run_config_get() {
   return "$status"
 }
 
-# Reads the build host and the remote base for this run. The host has no default: an unset host
-# stops the run and names the key. Every ssh call names the host through REMOTE_RUN_HOST, so no
-# tracked file carries the host's address or alias.
+# Reads the build host list and the remote base for this run. The list has no default: an unset list stops the run and
+# names the key. Every ssh call names its host through REMOTE_RUN_HOST, so no tracked file carries a host's address or
+# alias.
 remote_run_read_config() {
-  if ! remote_run_config_get remote_run.host || [[ -z "$REMOTE_RUN_CONFIG_VALUE" ]]; then
-    remote_run_fail 'set remote_run.host in config.yaml to the ssh alias of the build host'
+  if ! remote_run_config_get remote_run.hosts || [[ -z "$REMOTE_RUN_CONFIG_VALUE" ]]; then
+    remote_run_fail 'set remote_run.hosts in config.yaml to the ssh aliases of the build hosts, in the order to try them'
   fi
-  REMOTE_RUN_HOST=$REMOTE_RUN_CONFIG_VALUE
+  mapfile -t REMOTE_RUN_HOSTS <<< "$REMOTE_RUN_CONFIG_VALUE"
   if ! remote_run_config_get remote_run.remote_base; then
     remote_run_fail 'cannot read remote_run.remote_base from config.yaml'
   fi
@@ -229,33 +230,6 @@ remote_run_host_auth_text() {
   if remote_run_public_url; then
     printf 'remote-run: The /host-auth page: %s/host-auth\n' "$REMOTE_RUN_PUBLIC_URL" >&2
   fi
-}
-
-# The one connectivity check every run starts with. A Tailscale login link in the check's output
-# exits 86; every other failure, including the time limit, exits 87.
-remote_run_connectivity_check() {
-  local stderr_file status
-  stderr_file=$(mktemp "${TMPDIR:-/tmp}/remote-run-connect.XXXXXX")
-  if timeout -k 5 "$REMOTE_RUN_CONNECT_TIMEOUT" \
-    "$REMOTE_RUN_SCRIPT_DIR/ssh-guard.pl" --server-alive 3 "$REMOTE_RUN_HOST" true \
-    2>"$stderr_file" >/dev/null; then
-    status=0
-  else
-    status=$?
-  fi
-  if (( status == 0 )); then
-    rm -f -- "$stderr_file"
-    return 0
-  fi
-  cat -- "$stderr_file" >&2
-  rm -f -- "$stderr_file"
-  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    remote_run_stop_text "Tailscale needs an SSH approval for $REMOTE_RUN_HOST."
-    remote_run_host_auth_text
-    exit "$status"
-  fi
-  remote_run_stop_text "The connectivity check to $REMOTE_RUN_HOST failed (exit $status)."
-  exit 87
 }
 
 remote_run_capture() {

@@ -5,7 +5,7 @@
 - 2-space indentation, 120-column limit
 - `rustfmt` and `clippy` gate the Rust code: `cargo fmt --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` from `rust/`. Run the clippy gate through
-  `dev/remote-run/cargo-slot.sh` when `remote_run.host` is set.
+  `dev/remote-run/cargo-slot.sh` when `remote_run.hosts` is set.
 - `scripts/` holds the scripts a CharlieBot operator runs on their own host (install, server launch, skill sync, backend preflight); repo maintenance tools (leak checks, git hooks, browser and live harnesses, builds, eval runners) and the improve cron prompts (the landing protocol, the five direction prompts and `inflight-files.sh`) live in `dev/`.
 
 ### Web UI
@@ -21,9 +21,10 @@ The screen space then goes to content and controls.
 
 ## Test and Verification
 
-- Route compiles and tests by `remote_run.host`: when `charliebot config get remote_run.host` prints a host, run them
-  through `dev/remote-run/`, using `run.sh` for any command and `cargo-slot.sh` for Cargo; when it reports the key
-  unset, run them directly from the worktree with the toolchain on `PATH`.
+- Route compiles and tests by `remote_run.hosts`: when `charliebot config get remote_run.hosts` prints the build hosts,
+  run them through `dev/remote-run/`, which uses the first listed host that answers, using `run.sh` for any command and
+  `cargo-slot.sh` for Cargo; when it reports the key unset, run them directly from the worktree with the toolchain on
+  `PATH`.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` structure
   tests; `dev/check-pre-land.sh` runs them, and `charliebot land` runs that script before it writes main.
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.

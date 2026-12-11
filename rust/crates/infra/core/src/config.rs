@@ -326,7 +326,7 @@ pub struct ServerConfig {
   #[serde(default = "default_switch_off")]
   pub enable_session_io_weight: bool,
   /// Agent runs carry the local work guard: a compile or test run on this host is refused, and the refusal names the
-  /// build host that `remote_run.host` sets. false sets none of the guard's variables.
+  /// build hosts that `remote_run.hosts` lists. false sets none of the guard's variables.
   #[serde(default = "default_switch_on")]
   pub enable_local_work_guard: bool,
   /// A streak of foreground guard units that fail to start sends the host owner one Slack DM and writes one server log
@@ -365,25 +365,25 @@ impl ServerConfig {
   }
 }
 
-/// `remote_run:` section: the build host that `dev/remote-run` sends runs to, and the state directory it uses there. A
-/// top-level section, not `server:` keys, because a live release refuses unknown `server:` keys: a host sets this
-/// section while the previous release still runs. The runner and the local work guard's refusal read these keys on
-/// each run, so an edit reaches the next run without a server restart.
+/// `remote_run:` section: the build hosts that `dev/remote-run` sends runs to, in the order a run tries them, and the
+/// state directory it uses there. A top-level section, not `server:` keys, because a live release refuses unknown
+/// `server:` keys: a host sets this section while the previous release still runs. The runner and the local work
+/// guard's refusal read these keys on each run, so an edit reaches the next run without a server restart.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteRunConfig {
-  /// The ssh alias of the build host, as `~/.ssh/config` names it. It has no default: until the host sets it, the
-  /// runner stops with exit 2 and names this key.
+  /// The ssh aliases of the build hosts, as `~/.ssh/config` names them. It has no default: until the host lists one,
+  /// the runner stops with exit 2 and names this key. A run uses the first host that answers its check.
   #[serde(default)]
-  pub host: Option<String>,
-  /// The runner's state directory on the build host, relative to its home.
+  pub hosts: Vec<String>,
+  /// The runner's state directory on each build host, relative to its home.
   #[serde(default = "default_remote_base")]
   pub remote_base: String,
 }
 
 impl Default for RemoteRunConfig {
   fn default() -> Self {
-    Self { host: None, remote_base: default_remote_base() }
+    Self { hosts: Vec::new(), remote_base: default_remote_base() }
   }
 }
 
@@ -1776,7 +1776,7 @@ mod tests {
     assert!(cfg.server.enable_local_work_guard);
     assert!(cfg.server.enable_foreground_guard_alert);
     assert!(cfg.server.enable_offline_shell);
-    assert_eq!(cfg.remote_run, RemoteRunConfig { host: None, remote_base: "scripts/remote-run".to_string() });
+    assert_eq!(cfg.remote_run, RemoteRunConfig { hosts: Vec::new(), remote_base: "scripts/remote-run".to_string() });
     assert_eq!(member_ids(cfg.backends.pool("pool").unwrap()), ["claude-fable"]);
     let option = cfg.get_backend_option("claude-fable").unwrap();
     assert_eq!(
@@ -1804,12 +1804,12 @@ mod tests {
   #[test]
   fn the_local_work_guard_switch_and_the_runner_section_parse() {
     let home = home_with(
-      "server:\n  enable_local_work_guard: false\nremote_run:\n  host: build-host\n  remote_base: scripts/remote-run\n\
+      "server:\n  enable_local_work_guard: false\nremote_run:\n  hosts: [build-a, build-b]\n  remote_base: scripts/remote-run\n\
        voice: {}\n",
     );
     let cfg = load(&home).unwrap();
     assert!(!cfg.server.enable_local_work_guard);
-    assert_eq!(cfg.remote_run.host.as_deref(), Some("build-host"));
+    assert_eq!(cfg.remote_run.hosts, ["build-a", "build-b"]);
     assert_eq!(cfg.remote_run.remote_base, "scripts/remote-run");
   }
 

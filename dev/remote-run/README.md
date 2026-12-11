@@ -1,18 +1,17 @@
 # Remote runner
 
-The runner compiles and tests a local tree on a separate build host. It syncs the tree, runs the
-command there, and copies the results back to the original directory.
+The runner compiles and tests a local tree on a build host. It syncs the tree, runs the command there, and copies the
+results back to the original directory. The build host is the first host of `remote_run.hosts` that answers its
+connectivity check (see "Build hosts").
 
 ## Invoke
 
-`setup.sh` installs the build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache,
-Node 24 with npm, four build slots, and `remote-exec.pl`. It runs from a project directory; a
-project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch
-release it pins. A directory without a Python project gets none.
+`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl`. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
 
 ```sh
 cd <project directory>
-dev/remote-run/setup.sh
+dev/remote-run/setup.sh            # every listed host, in order
+dev/remote-run/setup.sh <alias>     # one listed host
 ```
 
 `run.sh` syncs and runs one command; `cargo-slot.sh` sends Cargo commands through `run.sh`. Both
@@ -28,6 +27,18 @@ dev/remote-run/run.sh node --test
 cd /tmp/<any project>
 ~/workspace/charlie-bot/dev/remote-run/run.sh cargo test
 ```
+
+## Build hosts
+
+`remote_run.hosts` lists the build hosts in the order a run tries them. A run checks each listed host in turn, and the
+first that answers becomes the run's host: the run names it on stderr (`remote-run: using build host <alias>`), and every
+step after the check talks to that host. A host whose check shows a Tailscale login link is skipped at once: ssh-guard
+stops that check at the link, so the run never waits on the approval while another listed host remains. A host whose
+check fails any other way is skipped too, and the run goes on to the next. When no listed host answers, the run stops
+with exit 86 if a host asked for a login and 87 otherwise, and names each host and its failure.
+
+Each build host keeps its own state: its synced trees, tree-owner records, cargo slots and toolchain. A host that has not
+been set up stops a run that selects it, so set up each listed host with `setup.sh` before it is first needed.
 
 ## Directory modes
 
@@ -49,8 +60,9 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 
 | Value | Where it comes from | Meaning |
 |---|---|---|
-| `remote_run.host` | the CharlieBot `config.yaml`; no default | The ssh alias of the build host, as `~/.ssh/config` names it. Until it is set, the runner stops with exit 2 and names the key. |
-| `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on the build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
+| `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer. `0` or `false` keeps every run on the first listed host. Any other value stops every run with exit 2. |
+| `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
@@ -80,7 +92,7 @@ Print the usage without touching anything with `dev/remote-run/run.sh --help` (o
 config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` or `--sweep` with
 more arguments, exits 2 with the usage on stderr, also before those steps.
 
-The build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
+Each build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
 synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>`,
 `tree-last-use/<tree name>` for the epoch second of the tree's last sync or run, `tree-owners.lock` for the lock
 that serializes every owner record and tree change, `tree-locks/<tree name>.lock` for activity in each tree
@@ -102,7 +114,7 @@ command. A check that exits non-zero stops the run with exit 2,
 after it prints its message. The checks come from the runner's own checkout, not from the synced tree, so an older tree
 meets the current check.
 
-The one check now is the poor-network one. It refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
+One check runs now, for poor-network. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
 which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run.
 
@@ -114,11 +126,12 @@ check, so start a run of a tree that predates `e9ba1d6535` with the runner of a 
 
 Before step 1, the module checks run; a run they refuse makes no remote call.
 
-1. The connectivity check: `ssh <host> true`, limited to 60 seconds. See "Exit codes".
+1. The build host: the connectivity check of each listed host in order, `ssh <host> true`, limited to 60 seconds. The
+   first host that answers is the run's host (see "Build hosts" and "Exit codes").
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
-3. The sweep, which runs before a command only when `ENABLE_HOURLY_TREE_SWEEP` is 0, and in `--dry-run` and `--sweep`
-   (see "The hourly sweep"). Current-format records are considered only when their caller hostname matches this machine.
+3. The sweep, which covers every listed host. It runs before a command, and before step 1, only when
+   `ENABLE_HOURLY_TREE_SWEEP` is 0; `--dry-run` and `--sweep` run it alone (see "The hourly sweep"). Current-format records are considered only when their caller hostname matches this machine.
    A tree whose current record names a local root that is gone takes the gone-root removal at once. Every other tree
    is removed once its last use is `REMOTE_RUN_TREE_RETENTION_DAYS` days old: a tree whose local root is live, a
    path-only legacy record (which proves no owner, so it never takes the gone-root removal), or no record at all.
@@ -194,6 +207,8 @@ repository.
 - A sweep that runs past 600 seconds is stopped: the handler kills run.sh's process group, which holds run.sh and the
   ssh processes it started, and records the fire as failed with `exceeded 600 seconds, stopped run.sh`. The connectivity check
   runs under `timeout` in a group of its own; that group ends at its own 60-second limit, at most 65 seconds later.
+- The sweep covers every listed host. A host that does not answer is named and skipped, the other hosts are still swept,
+  and the sweep then exits 86 or 87, so the fire is recorded as failed.
 - A tree that is due for removal waits for the next full hour, where a call used to remove it. The sweep runs only
   while the server and its scheduler run: a stopped server records no sweep and turns no session red.
 
@@ -201,10 +216,10 @@ repository.
 
 | Code | Meaning |
 |---|---|
-| command's own code | The connectivity check passed; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A command that succeeded takes the copy-back's status. |
+| command's own code | A listed build host answered; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A command that succeeded takes the copy-back's status. |
 | 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
-| 86 | The connectivity check saw a Tailscale login link. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL. |
-| 87 | The connectivity check failed any other way, or ran past its 60-second limit. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL. |
+| 86 | No listed build host answered, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. |
+| 87 | No listed build host answered, and none showed a login link: each failed its check, or ran past its 60-second limit. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL and names each host and its failure. |
 
 ## Refused toolchains
 

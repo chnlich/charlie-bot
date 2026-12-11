@@ -1,9 +1,11 @@
-//! The remote runner: `dev/remote-run/run.sh` reads the build host and its state base from `config.yaml` on each
-//! run. It removes a tree once its last use is 3 days old by default; `REMOTE_RUN_TREE_RETENTION_DAYS` sets the
-//! age, and `run.sh --dry-run` lists selections without deleting them. It stops with exit 2 while the host is
-//! unset. It starts every run with a connectivity check; a Tailscale login link exits 86, other failures and the
-//! time limit exit 87. The exit 86 stop text names the `/host-auth` page. After the check, the command's exit code
-//! comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a non-zero code. Owner
+//! The remote runner: `dev/remote-run/run.sh` reads the build hosts and their state base from `config.yaml` on each
+//! run. The hosts are tried in their listed order: a run goes to the first that answers its connectivity check, and a
+//! host that shows a Tailscale login link is skipped at once. It removes a tree once its last use is 3 days old by
+//! default; `REMOTE_RUN_TREE_RETENTION_DAYS` sets the age, and `run.sh --dry-run` lists selections without deleting
+//! them. It stops with exit 2 while the list is unset. When no listed host answers, a login link exits 86 and other
+//! failures and the time limit exit 87; the exit 86 stop text names the `/host-auth` page. After the check, the
+//! command's exit code comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a
+//! non-zero code. Owner
 //! records identify the caller host and local root. A tree whose current
 //! record names a gone root, or a live root of a closed task, takes the gone-root removal unless an untracked or
 //! uncommitted entry has no identical copy in the local root; a kept tree is logged with its reason. The checked entry
@@ -49,7 +51,11 @@ fn refuse_sh() -> PathBuf {
 }
 
 /// The CharlieBot home's config that the runner reads on each run: the build host, and the address the stop text links.
-const CONFIG: &str = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  host: build-host\n";
+const CONFIG: &str = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-host]\n";
+
+/// The config of two listed build hosts, tried in this order.
+const TWO_HOSTS: &str =
+  "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-a, build-b]\n";
 
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
@@ -91,11 +97,16 @@ case "$last" in
     ;;
   *" exec "*) exit "${FAKE_REMOTE_STATUS:-0}" ;;
   true)
-    if [[ -n "${FAKE_LINK:-}" ]]; then
+    # The check names its host as the second word from the end. FAKE_LINK_HOST and FAKE_CHECK_FAIL_HOST limit the link
+    # and the failure to one host; unset, each applies to every host.
+    check_host="${*: -2:1}"
+    if [[ -n "${FAKE_LINK:-}" && ( -z "${FAKE_LINK_HOST:-}" || "$check_host" == "$FAKE_LINK_HOST" ) ]]; then
       echo "# To authenticate, visit: https://login.tailscale.com/a/l0000000000000" >&2
       exec sleep "${FAKE_LINK_HOLD:-5}"
     fi
-    [[ -n "${FAKE_CHECK_FAIL:-}" ]] && exit 7
+    if [[ -n "${FAKE_CHECK_FAIL:-}" && ( -z "${FAKE_CHECK_FAIL_HOST:-}" || "$check_host" == "$FAKE_CHECK_FAIL_HOST" ) ]]; then
+      exit 7
+    fi
     [[ -n "${FAKE_CHECK_HANG:-}" ]] && exec sleep 30
     ;;
   *update-ref*|*'missing build host tool'*) exit 0 ;;
@@ -236,7 +247,7 @@ fn a_login_link_in_the_check_gives_86_and_the_stop_text() {
   assert_eq!(run.code, 86, "{}", run.describe());
   stop_text_is_printed(&run);
   host_auth_page_is_printed(&run);
-  assert!(run.stderr.contains("Tailscale needs an SSH approval"), "{}", run.describe());
+  assert!(run.stderr.contains("its Tailscale SSH approval is required"), "{}", run.describe());
 }
 
 #[test]
@@ -277,7 +288,7 @@ fn a_missing_public_url_names_the_key() {
   sandbox.stub("ssh", FAKE_SSH);
   install_cli(&sandbox);
   let project = project(&sandbox);
-  let mut env = run_env(&sandbox, "remote_run:\n  host: build-host\n");
+  let mut env = run_env(&sandbox, "remote_run:\n  hosts: [build-host]\n");
   env.insert("FAKE_LINK".to_string(), "1".to_string());
   let run = run_runner(&env, &project, &["echo", "remote"]);
   assert_eq!(run.code, 86, "{}", run.describe());
@@ -296,7 +307,7 @@ fn an_unset_host_stops_before_any_ssh_call_and_names_the_key() {
   env.insert("REMOTE_RUN_HOST".to_string(), "env-host".to_string());
   let run = run_runner(&env, &project, &["echo", "remote"]);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("remote_run.host"), "{}", run.describe());
+  assert!(run.stderr.contains("remote_run.hosts"), "{}", run.describe());
   assert!(!ssh_log(&sandbox).contains("env-host"), "the run reached ssh: {}", run.describe());
 }
 
@@ -317,6 +328,151 @@ fn a_host_written_after_the_start_reaches_the_next_run() {
   let run = run_runner(&env, &project, &["echo", "remote"]);
   assert_ne!(run.code, 2, "{}", run.describe());
   assert!(ssh_log(&sandbox).contains(HOST), "the next run did not reach the written host: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_login_link_on_the_first_host_runs_the_command_on_the_next_listed_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), "build-a".to_string());
+  // The link would hold ssh for two minutes: the run reads the link and moves on rather than waiting for it.
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: its Tailscale SSH approval is required"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the command never ran on build-b: {log}"
+  );
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains(" exec ")),
+    "the command ran on build-a: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn every_listed_host_asking_for_a_login_gives_86_and_names_each_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(run.stderr.contains("build-a: its Tailscale SSH approval is required"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b: its Tailscale SSH approval is required"), "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  let log = ssh_log(&sandbox);
+  assert!(!log.lines().any(|line| line.contains(" exec ")), "a command ran with no build host: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn every_listed_host_failing_its_check_gives_87_and_names_each_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_CHECK_FAIL".to_string(), "1".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(run.stderr.contains("build-a: its connectivity check failed (exit 7)"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b: its connectivity check failed (exit 7)"), "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_login_on_one_host_and_a_failed_check_on_the_other_gives_86() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_CHECK_FAIL".to_string(), "1".to_string());
+  env.insert("FAKE_CHECK_FAIL_HOST".to_string(), "build-a".to_string());
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), "build-b".to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(run.stderr.contains("build-a: its connectivity check failed (exit 7)"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b: its Tailscale SSH approval is required"), "{}", run.describe());
+  host_auth_page_is_printed(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn failover_off_keeps_the_run_on_the_first_listed_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), "build-a".to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached the second host: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unknown_failover_switch_value_is_refused_before_any_ssh_call() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "maybe".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER must be 1, true, 0 or false"), "{}", run.describe());
+  assert!(ssh_log(&sandbox).is_empty(), "the refused run reached ssh: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_sweep_covers_every_listed_host_and_skips_one_that_asks_for_a_login() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), "build-a".to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  let run = run_runner(&env, &project, &["--sweep"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(run.stderr.contains("skipped build host build-a"), "{}", run.describe());
+  assert!(run.stderr.contains("sweeping build host build-b"), "the sweep skipped build-b: {}", run.describe());
+  assert!(run.stdout.contains("sweep: removed 0 trees, kept 0 trees"), "{}", run.describe());
 }
 
 #[test]
@@ -2027,7 +2183,7 @@ fn the_refusal_prints_in_full_and_names_the_key_while_the_host_is_unset() {
   let run = refuse(&env, "cargo");
   assert_eq!(run.code, 97, "{}", run.describe());
   assert!(run.stderr.contains("refused: cargo"), "{}", run.describe());
-  assert!(run.stderr.contains("remote_run.host"), "{}", run.describe());
+  assert!(run.stderr.contains("remote_run.hosts"), "{}", run.describe());
   assert!(run.stderr.contains("dev/remote-run/run.sh"), "{}", run.describe());
   assert_eq!(run.stderr.lines().count(), 4, "the refusal is not the four-line text: {}", run.describe());
 }

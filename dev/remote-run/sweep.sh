@@ -2,17 +2,46 @@
 # The build host sweep: removes each build host tree that the retention age or the immediate-removal rule selects, and
 # logs each kept tree with its reason.
 #
-# Sourced by run.sh after common.sh and closed-trees.sh. The run-side decision is in this file: which trees to ask the
-# build host about, and what each answer does. The build host's age and removal checks are in remote-exec.pl, and the
-# entry-listing check is in closed-trees.sh. run.sh calls remote_run_sweep for --dry-run and --sweep, and for a command
-# when ENABLE_HOURLY_TREE_SWEEP is 0. A failed step exits the run with that step's status; 2 is this file's own check.
+# Sourced by run.sh after common.sh, build-hosts.sh and closed-trees.sh. The run-side decision is in this file: which trees
+# to ask each build host about, and what each answer does. The build host's age and removal checks are in remote-exec.pl,
+# and the entry-listing check is in closed-trees.sh. run.sh calls remote_run_sweep_hosts for --dry-run and --sweep, and for
+# a command when ENABLE_HOURLY_TREE_SWEEP is 0. A failed step exits the run with that step's status; 2 is this file's own
+# check.
 
-# The trees removed and kept by the last sweep. run.sh prints them for --sweep.
+# The trees removed and kept by the sweep of every listed host. run.sh prints them for --sweep.
 REMOTE_RUN_SWEEP_REMOVED=0
 REMOTE_RUN_SWEEP_KEPT=0
-# The trees a dry run selects, and their allocated bytes.
+# The trees a dry run selects on one host, and their allocated bytes.
 dry_run_selected_count=0
 dry_run_selected_bytes=0
+
+# remote_run_sweep_hosts <dry run 0|1> <retention days> <sync root, or empty> <tree name, or empty>
+#
+# Sweeps the trees of every listed build host, in order, and totals the removed and kept counts. A host whose check shows
+# a login link, or fails otherwise, is skipped and named (build-hosts.sh), and the sweep goes on to the next host, so one
+# host's approval does not hold up another host's trees. A host that answers gets its remote-exec copy and toolchain
+# checked, then its sweep; a failure there stops the run with its status. The caller decides the exit from the skipped
+# hosts (remote_run_exit_after_sweep).
+remote_run_sweep_hosts() {
+  local dry_run=$1 tree_retention_days=$2 sync_root=$3 tree_name=$4 host status
+  REMOTE_RUN_SWEEP_REMOVED=0
+  REMOTE_RUN_SWEEP_KEPT=0
+  REMOTE_RUN_SKIPPED=()
+  REMOTE_RUN_SKIP_STATUS=0
+  for host in "${REMOTE_RUN_HOSTS[@]}"; do
+    REMOTE_RUN_HOST=$host
+    printf 'remote-run: sweeping build host %s\n' "$host" >&2
+    status=0
+    remote_run_check_host || status=$?
+    if (( status != 0 )); then
+      remote_run_skip_host "$host" "$status"
+      continue
+    fi
+    remote_run_refresh_remote_exec
+    remote_run_toolchain_preflight
+    remote_run_sweep "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
+  done
+}
 
 # Prints one sweep outcome from remote-exec.pl, and adds a dry-run selection to the totals. Every outcome passes here,
 # so an outcome that remote-exec.pl adds fails the run rather than passing silently. The retention age is the fourth
@@ -90,7 +119,7 @@ remote_run_report_sweep_outcome() {
 
 # remote_run_sweep <dry run 0|1> <retention days> <sync root, or empty> <tree name, or empty>
 #
-# Sweeps every build host tree and owner record by name. The caller checks each recorded local root, then the build
+# Sweeps the trees and owner records of REMOTE_RUN_HOST by name. The caller checks each recorded local root, then the build
 # host decides under its owner lock whether the tree is removed. A current gone-root or closed-task tree takes the
 # immediate-removal rule after the entry check; every other tree, including a legacy path-only record and a tree with
 # no record, follows the retention age. Current records for other hosts stay untouched. A sync root and tree name come
@@ -103,8 +132,6 @@ remote_run_sweep() {
   local recorded_root root_state sweep_root_state outcome sweep_command sweep_now gib_tenths
   local -A last_use_epochs=()
 
-  REMOTE_RUN_SWEEP_REMOVED=0
-  REMOTE_RUN_SWEEP_KEPT=0
   dry_run_selected_count=0
   dry_run_selected_bytes=0
 

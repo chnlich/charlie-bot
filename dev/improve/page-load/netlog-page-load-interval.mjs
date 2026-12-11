@@ -101,6 +101,9 @@ export function requestsOf(netlog) {
 const bytesOf = (request) => (request.hasCoded ? request.codedBytes : request.filteredBytes);
 const sumOf = (values) => values.reduce((total, value) => total + value, 0);
 const isHtmlAnswer = (request) => request.status === 200 && request.mediaType === DOCUMENT_MEDIA_TYPE;
+// The body-less answers: no response headers, or the 204 that the product gives a navigation preload.
+const PRELOAD_NO_CONTENT = 204;
+const isBodylessAnswer = (request) => request.status === null || request.status === PRELOAD_NO_CONTENT;
 
 function requestBelongsToNavigation(request, navigation, correlation) {
   const devtoolsRequests = devtoolsRequestsFor(request, correlation);
@@ -118,10 +121,12 @@ function requestMatchesNavigation(request, navigation, correlation) {
 // A navigation's NetLog requests are the route requests from its main-frame start to the next main-frame start, or to
 // the end of the netlog for the last navigation. DevTools loader ids remove a late request from an earlier page from
 // that span. A route 200 HTML fetched by a service worker answers the navigation only when its main-frame Document
-// response came from that worker. A status-less navigation-preload leg is never the document, because NetLog holds no
-// response for it. When the worker answered that leg from its cache, the document is the cached response, which
-// DevTools reports with its own times (pairing-rule.mjs, part 2). Every navigation must resolve to exactly one
-// document. `correlation` holds each navigation's clock, in navigation order.
+// response came from that worker. The product answers a navigation preload with a body-less 204, and NetLog may or may
+// not record that response, depending on timing: it records the 204 when the preload's headers arrive before the leg is
+// cancelled, and holds no response for the leg otherwise. A navigation-preload leg with no status or a 204 is never the
+// document. When the worker answered that leg from its cache, the document is the cached response, which DevTools
+// reports with its own times (pairing-rule.mjs, part 2). Every navigation must resolve to exactly one document.
+// `correlation` holds each navigation's clock, in navigation order.
 function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
   const { devtoolsNavigations, clocks } = correlation;
   const mainFrame = routed.filter((request) => request.requestType === MAIN_FRAME);
@@ -145,7 +150,7 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
       }
       return request.requestType !== MAIN_FRAME && isHtmlAnswer(request) && devtoolsDocument.fromServiceWorker;
     });
-    const cachedDocuments = documents.length === 0 && navigation.status === null && isPreloadLeg(navigation)
+    const cachedDocuments = documents.length === 0 && isBodylessAnswer(navigation) && isPreloadLeg(navigation)
       && isServiceWorkerDocumentAnswer(devtoolsDocument, trace) ? [{
         href: documentHref, begin: devtoolsDocument.startMs + offsetMs, end: devtoolsDocument.endMs + offsetMs,
         devtoolsStartMs: devtoolsDocument.startMs, status: devtoolsDocument.status, hasCoded: false, codedBytes: 0,

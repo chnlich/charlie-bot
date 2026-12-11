@@ -44,7 +44,8 @@ const CONSTANTS = {
 // A netlog of URL requests: each has a path, its span in ms, its coded and filtered body bytes, its status, its media
 // type and its request type. A status of null is an answer with no response headers. An answer is HTML unless the
 // request names its type. The request type is 'main frame' for the route '/' and 'other' for the other paths, unless
-// the request names one.
+// the request names one. `preload: true` marks a navigation-preload leg: its send-headers event carries the preload
+// request header.
 function netlogOf(requests) {
   const events = [];
   requests.forEach((request, index) => {
@@ -56,6 +57,12 @@ function netlogOf(requests) {
     events.push({
       source, type: 6, phase: 1, time: time(request.begin), params: { method: 'GET', request_type: requestType },
     });
+    if (request.preload === true) {
+      events.push({
+        source, type: 240, phase: 0, time: time(request.begin),
+        params: { headers: ['Service-Worker-Navigation-Preload: true', 'Accept: */*'] },
+      });
+    }
     if (status !== null) {
       const mediaType = request.mediaType ?? 'text/html; charset=utf-8';
       events.push({
@@ -264,6 +271,64 @@ test('a preload 204 that starts first, then the service worker\'s 200 HTML: the 
   assert.equal(value.document_ms, 380 - 120);
   assert.equal(value.bytes, 359 + 300);
   assert.equal(value.last_path, '/');
+});
+
+test('a preload leg that NetLog recorded with its 204 is the cached document, as the status-less leg is', () => {
+  // The product answers a navigation preload with a body-less 204, and NetLog records it when the preload's headers
+  // arrive before the leg is cancelled. The worker answered from its cache, so DevTools reports one finished Document
+  // and no other request for the URL. Either record resolves to that cached answer, with the same interval.
+  const read = (status) => {
+    const netlog = netlogOf([
+      { path: '/', begin: 100, end: 117, status, preload: true },
+      { path: '/static/app.js', begin: 130, end: 370, filtered: 300 },
+    ]);
+    return readLoadFromNetlog(netlog, {
+      origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+      devtoolsNavigations: devtoolsNavigationsOf(netlog, { documentFromServiceWorker: true }),
+      clockToleranceMs: 0,
+    });
+  };
+  const statusless = read(null);
+  const recorded = read(204);
+  assert.deepEqual(recorded.sample, statusless.sample);
+  assert.equal(recorded.sample.interval_ms, 370 - 100);
+  assert.equal(recorded.sample.document_ms, 117 - 100);
+  assert.equal(recorded.sample.bytes, 300);
+  assert.equal(recorded.matches[0].match, 'devtools-cache');
+});
+
+test('a preload leg that answers 200 HTML is the document from its own response, not the cached answer', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 117, preload: true, filtered: 359 },
+    { path: '/static/app.js', begin: 130, end: 370, filtered: 300 },
+  ]);
+  const { sample, matches } = readLoadFromNetlog(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+    devtoolsNavigations: devtoolsNavigationsOf(netlog, { documentFromServiceWorker: true }),
+    clockToleranceMs: 0,
+  });
+  assert.notEqual(matches[0].match, 'devtools-cache');
+  assert.equal(sample.document_ms, 117 - 100);
+  assert.equal(sample.bytes, 359 + 300);
+});
+
+test('a preload leg with any answer other than HTML or a body-less 204 stays refused, cached or not', () => {
+  // Only the body-less answers widen the cached-answer clause: a preload leg that answers 200 with a non-HTML body, or
+  // 404, is refused although the worker answered the document from its cache.
+  for (const answer of [{ status: 200, mediaType: 'application/json' }, { status: 404 }]) {
+    const netlog = netlogOf([
+      { path: '/', begin: 100, end: 117, preload: true, ...answer },
+      { path: '/static/app.js', begin: 130, end: 370, filtered: 300 },
+    ]);
+    assert.throws(
+      () => readLoadFromNetlog(netlog, {
+        origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+        devtoolsNavigations: devtoolsNavigationsOf(netlog, { documentFromServiceWorker: true }),
+        clockToleranceMs: 0,
+      }),
+      /navigation 0 of \/ has 0 documents, not one/,
+    );
+  }
 });
 
 // The warm-0 documents of a base chat page (fixtures/navigations/warm-0-documents.json). A warm load's navigation
@@ -569,7 +634,7 @@ test('a DevTools request without the navigation loader cannot supply the counted
 
 test('a navigation preload 204 as the only candidate has no document and is refused by name', () => {
   const netlog = netlogOf([
-    { path: '/', begin: 100, end: 117, status: 204 },
+    { path: '/', begin: 100, end: 117, status: 204, preload: true },
     { path: '/static/app.js', begin: 130, end: 370, filtered: 300 },
   ]);
   assert.throws(

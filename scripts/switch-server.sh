@@ -42,10 +42,10 @@
 # selected or the server stops. Check A (the prior switch accounted for every run): the prior switch is the newest
 # switch record under CHARLIEBOT_LOG_DIR whose preflight passed, the switch that last moved the server. Each run in its
 # `.runs` file must be reattached on the server that served when that switch ended: a task_recovery_resume record for
-# it, with no task_run_launch_refused record for it after that. A task_run_error record for it after that refuses the
-# run too, except one that directly follows a task_run_quota_exhausted record for it: no other resume, quota, error or
-# refusal record of the run lies between the two. The server writes that pair for one quota end, and the failover then
-# retries the work in a run with its own id. Or it must end with outcome success in the switch's own log
+# it in that server's log, which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the
+# two apply one rule: a refusal, an error or a quota end after the resume does not un-account a reattached run, whatever
+# its later end. A run that kept running after the switch completed was reattached the same way. Or it must end with
+# outcome success in the switch's own log
 # (`readback: run <id> ended during the switch: outcome success`). Or it must end failed on its own quota end, with a
 # run of its session that the server started for it as a retry: `own_failure` reads that rule from the run's records,
 # and the readback applies the same rule. The server is the first server log that holds a launch at or after the prior
@@ -1514,42 +1514,6 @@ prior_switch_log() {
   return 1
 }
 
-# reattached_in_log LOG RUN: LOG holds a task_recovery_resume record for RUN, and after the last such resume RUN has no
-# task_run_launch_refused record and no task_run_error record, except a task_run_error that directly follows RUN's
-# task_run_quota_exhausted record (the header states the rule). A record's words are the runs of characters a run id
-# does not hold, so the match is the whole id, in the text form and in the JSON form that the server wrote before the
-# text form.
-reattached_in_log() {
-  awk -v run="$2" '{
-    line = $0
-    gsub(/[^0-9A-Za-z_-]+/, " ", line)
-    count = split(line, words, " ")
-    named = 0
-    kind = ""
-    for (i = 1; i <= count; i++) {
-      if (words[i] == run) named = 1
-      if (words[i] == "task_recovery_resume") kind = "resume"
-      if (words[i] == "task_run_quota_exhausted") kind = "quota"
-      if (words[i] == "task_run_error") kind = "error"
-      if (words[i] == "task_run_launch_refused") kind = "refused"
-    }
-    if (!named || kind == "") next
-    if (kind == "resume") {
-      resumed = 1
-      refused = 0
-      after_quota = 0
-    } else if (kind == "quota") {
-      after_quota = 1
-    } else if (kind == "error" && after_quota) {
-      after_quota = 0
-    } else {
-      after_quota = 0
-      if (resumed) refused = 1
-    }
-  }
-  END { exit !(resumed && !refused) }' "$1"
-}
-
 # check_prior_switch: check A of the standing switch rule. Each run that the prior switch recorded must be reattached on
 # the server that served when it ended, end with outcome success in its own log, or end failed on its own quota end with
 # the run its session continued in (own_failure). A run that is neither refuses the switch and is named.
@@ -1574,7 +1538,7 @@ check_prior_switch() {
       fi
     fi
     while IFS=$'\t' read -r _state session run _rest; do
-      if [ -n "$server" ] && reattached_in_log "$server" "$run"; then continue; fi
+      if [ -n "$server" ] && helper launch-has "$server" task_recovery_resume "run_id=$run"; then continue; fi
       if grep -Fq "readback: run $run ended during the switch: outcome success" "$prior"; then continue; fi
       facts="$(own_failure "$session" "$run")" || fail "cannot read the records of run $run"
       if [ -n "$facts" ]; then

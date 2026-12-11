@@ -714,9 +714,9 @@ fn test_prior_switch_killed_before_its_stop_names_the_gap() {
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_refuses_a_run_refused_or_errored_after_its_resume() {
-  // Each of these runs has a resume record, and a refusal or an error for the same run after it. Only the
-  // run that resumed with nothing after it counts as reattached.
+fn test_prior_switch_accepts_a_run_refused_or_errored_after_its_resume() {
+  // Each of these runs has a resume record, and a refusal or an error for the same run after it. A reattached run
+  // stays accounted whatever its later end, so all three pass.
   let world = World::new();
   world.seed_prior_switch(&[], &["run-refused", "run-errored", "run-resumed"]);
   world.seed_new_server_log(&[
@@ -730,8 +730,8 @@ fn test_prior_switch_refuses_a_run_refused_or_errored_after_its_resume() {
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
 
-  assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("unaccounted: run-refused run-errored;"), "{}", world.report(&run));
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
 }
 
 #[test]
@@ -757,26 +757,25 @@ fn test_prior_switch_accepts_a_quota_end_that_failed_over_after_its_resume() {
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_refuses_an_error_that_no_quota_end_of_its_own_directly_precedes() {
-  // A second error after a quota end's error has no quota record directly before it. A quota end for another run does
-  // not account for the error of a run that resumed with no quota record of its own.
+fn test_prior_switch_accepts_a_run_that_outlived_the_switch_and_ended_on_quota_with_no_successor() {
+  // The switch reattached the run on the server it started. The run then ran until its account's quota ended it: the
+  // server logged a launch refusal and an error for that end, and the session has no retry run. The resume accounts
+  // for the run, so the next switch does not stop on it.
   let world = World::new();
-  world.seed_prior_switch(&[], &["run-double-error", "run-neighbour-error"]);
+  world.seed_failed_run("run-outlived");
+  world.seed_quota_rejection("run-outlived");
+  world.seed_prior_switch(&[], &["run-outlived"]);
   world.seed_new_server_log(&[
-    ("task_recovery_resume", "run-double-error"),
-    ("task_run_quota_exhausted", "run-double-error"),
-    ("task_run_error", "run-double-error"),
-    ("task_run_error", "run-double-error"),
-    ("task_recovery_resume", "run-neighbour-error"),
-    ("task_run_quota_exhausted", "run-neighbour"),
-    ("task_run_error", "run-neighbour-error"),
+    ("task_recovery_resume", "run-outlived"),
+    ("task_run_launch_refused", "run-outlived"),
+    ("task_run_error", "run-outlived"),
   ]);
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
 
-  assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("unaccounted: run-double-error run-neighbour-error;"), "{}", world.report(&run));
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
 }
 
 #[test]
@@ -816,11 +815,14 @@ fn test_prior_switch_accepts_a_run_that_failed_over_on_its_quota_end() {
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_refuses_a_quota_end_with_no_successor() {
+fn test_prior_switch_refuses_a_run_the_switch_interrupted_that_ended_on_quota_with_no_successor() {
+  // The switch's readback found the run dead: no server resumed it, and no retry continued it. Its quota end with no
+  // successor is the same end that the accepted run above has, so only the missing resume decides the verdict.
   let world = World::new();
   world.seed_failed_run("run-stranded");
   world.seed_quota_rejection("run-stranded");
-  world.seed_prior_switch(&[], &["run-stranded"]);
+  world.seed_prior_switch(&["readback: run run-stranded died during the switch: outcome failed"], &["run-stranded"]);
+  world.seed_new_server_log(&[]);
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);

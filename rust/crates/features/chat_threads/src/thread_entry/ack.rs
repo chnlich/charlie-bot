@@ -1,6 +1,7 @@
 //! The thread ack: the session's read of the messages it names. An ack releases the 412 that listed them, so the session
 //! resends its reply in the same round. The ids an ack accepts are the ids the 412 judgment (`reply_list::judge`) lists.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -79,8 +80,7 @@ pub async fn ack_messages(
     Some((target, _)) => Some(target),
     None => None,
   };
-  let mut ids: Vec<String> =
-    message_ids.iter().cloned().collect::<std::collections::HashSet<_>>().into_iter().collect();
+  let mut ids: Vec<String> = message_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
   ids.sort_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b)));
   let Some(ceiling) = ids.last().cloned() else {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "message_ids is empty"));

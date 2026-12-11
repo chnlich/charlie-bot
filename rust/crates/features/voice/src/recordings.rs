@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::fs::File;
 use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -30,6 +32,7 @@ use nix::sys::stat::fstatat;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
+use time::format_description::FormatItem;
 
 use crate::wav;
 
@@ -57,7 +60,7 @@ static VOICE_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, BTreeSet<String>>>> =
 
 /// The session ids that hold a `voice/` directory under *sessions_dir*, built by one probe per session when the
 /// index for that directory is not there yet.
-fn voice_sessions(sessions_dir: &Path, sessions_root: &fs::File) -> io::Result<BTreeSet<String>> {
+fn voice_sessions(sessions_dir: &Path, sessions_root: &File) -> io::Result<BTreeSet<String>> {
   let mut index = VOICE_SESSIONS.lock().expect("the voice session index is not poisoned");
   if let Some(sessions) = index.get(sessions_dir) {
     return Ok(sessions.clone());
@@ -104,7 +107,7 @@ fn resolve_stem(voice_dir: &Path, run_id: &str) -> io::Result<PathBuf> {
   let mut stamps: Vec<String> = Vec::new();
   let entries = match fs::read_dir(voice_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(voice_dir.join(run_stem_now(run_id))),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(voice_dir.join(run_stem_now(run_id))),
     Err(error) => return Err(error),
   };
   for entry in entries {
@@ -133,7 +136,7 @@ fn resolve_stem(voice_dir: &Path, run_id: &str) -> io::Result<PathBuf> {
 
 /// The timestamp prefix of a recording stem: UTC to the millisecond, then `Z`. The format is
 /// `datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H%M%S.%f")[:-3] + "Z"`.
-fn voice_stem_format() -> Vec<time::format_description::FormatItem<'static>> {
+fn voice_stem_format() -> Vec<FormatItem<'static>> {
   time::macros::format_description!("[year]-[month]-[day]T[hour][minute][second].[subsecond digits:3]Z").to_vec()
 }
 
@@ -159,7 +162,7 @@ pub(crate) fn with_run_stem<T>(
 ) -> io::Result<T> {
   if !valid_run_id(run_id) {
     return Err(io::Error::new(
-      io::ErrorKind::InvalidInput,
+      ErrorKind::InvalidInput,
       format!("run id {} is not eight lowercase hex characters", text_lossy(run_id)),
     ));
   }
@@ -187,7 +190,7 @@ fn read_parts(stem: &Path) -> io::Result<Map<String, Value>> {
   let path = with_kind(stem, "json");
   let text = match fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       let run_id = stem_run_id(stem);
       let mut parts = Map::new();
       parts.insert(event_types::RUN_ID.to_string(), json!(run_id));
@@ -417,7 +420,7 @@ fn stem_shape(stem: &str) -> Option<(&str, &str)> {
 /// The probe answers for the path, not for its kind: the scan's `read_dir` is what rejects an entry that is not a
 /// directory. The lookup walks the session's own name under the descriptor instead of the whole sessions path, which
 /// a scan would otherwise walk again for every session of the home.
-fn voice_entry_exists(sessions: &fs::File, session_id: &str) -> io::Result<bool> {
+fn voice_entry_exists(sessions: &File, session_id: &str) -> io::Result<bool> {
   match fstatat(sessions, &Path::new(session_id).join("voice"), AtFlags::empty()) {
     Ok(_) => Ok(true),
     Err(Errno::ENOENT) => Ok(false),
@@ -434,9 +437,9 @@ pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Resul
   let sessions_dir = cfg.sessions_dir();
   let mut stems: Vec<(String, String, String)> = Vec::new();
   // The store owns the "no sessions directory is an empty store" convention, and so does this list.
-  let sessions_root = match fs::File::open(&sessions_dir) {
+  let sessions_root = match File::open(&sessions_dir) {
     Ok(sessions) => sessions,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error),
   };
   let with_voice = voice_sessions(&sessions_dir, &sessions_root)?;
@@ -444,7 +447,7 @@ pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Resul
     let voice_dir = sessions_dir.join(session_id).join("voice");
     let entries = match fs::read_dir(&voice_dir) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(error),
     };
     for entry in entries {
@@ -475,7 +478,7 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
   let stem_path = sessions_dir.join(session_id).join("voice").join(stem);
   let parts = match fs::metadata(with_kind(&stem_path, "json")) {
     Ok(_) => Some(read_parts(&stem_path)?),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+    Err(error) if error.kind() == ErrorKind::NotFound => None,
     Err(error) => return Err(error),
   };
   let audio = parts.as_ref().and_then(|parts| parts.get("audio")).filter(|audio| !audio.is_null());
@@ -490,12 +493,12 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
       let url = utf8_percent_encode(&with_kind(&stem_path, "wav").to_string_lossy(), path_encoding()).to_string();
       (Some(format!("/absolute_filepath{url}")), Some(duration_s), Some(digital_silence), peak_dbfs, rms_dbfs)
     }
-    Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None, None, None, None),
+    Err(error) if error.kind() == ErrorKind::NotFound => (None, None, None, None, None),
     Err(error) => return Err(error),
   };
   let transcript = match fs::read_to_string(with_kind(&stem_path, "txt")) {
     Ok(text) => Some(text),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+    Err(error) if error.kind() == ErrorKind::NotFound => None,
     Err(error) => return Err(error),
   };
   let (stamp, _) = stem_shape(stem).expect("the scan validated the stem shape");
@@ -528,7 +531,7 @@ fn session_name(session_dir: &Path) -> io::Result<Option<String>> {
   match metadata::read_metadata_object(&layout::metadata_path(session_dir)) {
     Ok(Some(object)) => Ok(object.get("name").and_then(Value::as_str).map(str::to_string)),
     Ok(None) => Ok(None),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(io::Error::other(error.to_string())),
   }
 }

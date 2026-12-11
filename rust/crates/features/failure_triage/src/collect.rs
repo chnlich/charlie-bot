@@ -10,9 +10,10 @@
 //! A failed run's events come from the log its record names: `events_ref`, else `result_ref`. A record that names
 //! neither has no events, and a named log that is missing fails the scan.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -20,21 +21,25 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_core::logline;
+use charliebot_core::logline::Row;
 use charliebot_core::pacific;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::timefmt;
 use charliebot_store::CompactValue;
-use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout::{chat_events_path, runs_dir};
 use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_logs;
+use charliebot_store::run_records::NewestFirstEvents;
 use charliebot_store::run_records::{
   self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME, RunOutcomeKind,
   STDERR_LOG_NAME, stop_requested_in_events,
 };
+use jiff::SignedDuration;
 use jiff::Timestamp;
-use jiff::civil;
+use jiff::civil::DateTime;
 use regex::Regex;
+use serde_json::Value;
 
 use crate::signature::{
   ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, record_error_cause, redact, run_signature,
@@ -69,7 +74,7 @@ impl ScanOptions {
         text.parse::<Timestamp>().map_err(|error| format!("--since is not an RFC 3339 timestamp: {error}"))?
       }
       None => until
-        .checked_sub(jiff::SignedDuration::from_secs(7 * 24 * 60 * 60))
+        .checked_sub(SignedDuration::from_secs(7 * 24 * 60 * 60))
         .map_err(|error| format!("--until leaves no seven-day window: {error}"))?,
     };
     if since >= until {
@@ -155,7 +160,7 @@ pub fn collect(options: &ScanOptions) -> Result<Vec<CollectedSignature>> {
       .into_values()
       .map(|group| {
         let mut examples = group.examples;
-        examples.sort_by_key(|example| std::cmp::Reverse(example.0));
+        examples.sort_by_key(|example| Reverse(example.0));
         examples.truncate(EXAMPLE_LIMIT);
         CollectedSignature {
           signature: group.signature,
@@ -192,12 +197,12 @@ struct RunFields {
 
 fn run_fields(path: &Path) -> Result<RunFields> {
   let value = run_records::read_run_metadata(path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
-  let Some(id) = value.get("id").and_then(serde_json::Value::as_str) else {
+  let Some(id) = value.get("id").and_then(Value::as_str) else {
     bail!("{} names no run id", path.display());
   };
   let ended_at = value
     .get(ENDED_AT_FIELD)
-    .and_then(serde_json::Value::as_str)
+    .and_then(Value::as_str)
     .filter(|text| !text.is_empty())
     .map(|text| {
       text.parse::<Timestamp>().with_context(|| format!("{}: ended_at {text} is not a timestamp", path.display()))
@@ -205,21 +210,21 @@ fn run_fields(path: &Path) -> Result<RunFields> {
     .transpose()?;
   Ok(RunFields {
     id: id.to_string(),
-    kind: value.get("kind").and_then(serde_json::Value::as_str).unwrap_or(RunKind::Work.as_str()).to_string(),
-    exit_code: value.get(EXIT_CODE_FIELD).and_then(serde_json::Value::as_i64).map(|code| code as i32),
-    backend: value.get("backend").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
+    kind: value.get("kind").and_then(Value::as_str).unwrap_or(RunKind::Work.as_str()).to_string(),
+    exit_code: value.get(EXIT_CODE_FIELD).and_then(Value::as_i64).map(|code| code as i32),
+    backend: value.get("backend").and_then(Value::as_str).unwrap_or("unknown").to_string(),
     event_log: named_event_log(&value),
     ended_at,
-    error: value.get("error").and_then(serde_json::Value::as_str).map(str::to_string),
+    error: value.get("error").and_then(Value::as_str).map(str::to_string),
   })
 }
 
 /// The event log a run record names: its `events_ref`, else its `result_ref`. The record's fields give the path, so no
 /// file name is joined onto the run directory.
-fn named_event_log(record: &serde_json::Value) -> Option<PathBuf> {
+fn named_event_log(record: &Value) -> Option<PathBuf> {
   [OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF]
     .into_iter()
-    .find_map(|key| record.get(key).and_then(serde_json::Value::as_str))
+    .find_map(|key| record.get(key).and_then(Value::as_str))
     .map(PathBuf::from)
 }
 
@@ -234,7 +239,7 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
   let sessions_root = sessions_dir_in(&options.home);
   let sessions = match fs::read_dir(&sessions_root) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => return Err(error).with_context(|| format!("reading {}", sessions_root.display())),
   };
   for session in sessions {
@@ -245,7 +250,7 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
     let runs_root = runs_dir(&session_dir);
     let runs = match fs::read_dir(&runs_root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(error).with_context(|| format!("reading {}", runs_root.display())),
     };
     let mut facts: Option<SessionFacts> = None;
@@ -257,7 +262,7 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let record_file = run_dir.join(RUN_METADATA_NAME);
       let modified = match fs::metadata(&record_file).and_then(|metadata| metadata.modified()) {
         Ok(modified) => modified,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
         Err(error) => return Err(error).with_context(|| format!("stating {}", record_file.display())),
       };
       let modified_at = Timestamp::try_from(modified)
@@ -324,7 +329,7 @@ fn load_session_facts(path: &Path) -> Result<SessionFacts> {
   let mut facts = SessionFacts::default();
   let lines = match chat_events::read_lines(path, LineRule::LossyLines) {
     Ok(lines) => lines,
-    Err(chat_events::LogReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(facts),
+    Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(facts),
     Err(error) => return Err(anyhow::Error::new(error)).with_context(|| format!("reading {}", path.display())),
   };
   let finished = event_types::RUN_FINISHED;
@@ -335,10 +340,10 @@ fn load_session_facts(path: &Path) -> Result<SessionFacts> {
       continue;
     }
     let Ok(event) = line.decode() else { continue };
-    let Some(kind) = event.get("type").and_then(serde_json::Value::as_str) else { continue };
+    let Some(kind) = event.get("type").and_then(Value::as_str) else { continue };
     if kind == finished {
-      let Some(run_id) = event.get(event_types::RUN_ID).and_then(serde_json::Value::as_str) else { continue };
-      let Some(outcome) = event.get("outcome").and_then(serde_json::Value::as_str) else { continue };
+      let Some(run_id) = event.get(event_types::RUN_ID).and_then(Value::as_str) else { continue };
+      let Some(outcome) = event.get("outcome").and_then(Value::as_str) else { continue };
       facts.finished.insert(run_id.to_string(), outcome.to_string());
     } else if kind == stop {
       facts.stop.push(CompactValue::from_value(&event));
@@ -376,11 +381,11 @@ fn read_named_events(log: Option<&Path>) -> Result<RunEvents> {
 fn read_run_events(path: &Path) -> Result<RunEvents> {
   let mut run = RunEvents::default();
   let mut newest_result_seen = false;
-  let mut events = run_records::NewestFirstEvents::open(path, &[event_types::ERROR, event_types::RESULT])?;
+  let mut events = NewestFirstEvents::open(path, &[event_types::ERROR, event_types::RESULT])?;
   for event in events.by_ref() {
-    match event.get("type").and_then(serde_json::Value::as_str) {
+    match event.get("type").and_then(Value::as_str) {
       Some(event_types::ERROR) => {
-        if let Some(content) = event.get("content").and_then(serde_json::Value::as_str) {
+        if let Some(content) = event.get("content").and_then(Value::as_str) {
           run.errors.push(content.to_string());
         }
         if run.errors.len() >= EVENT_LIMIT {
@@ -396,7 +401,7 @@ fn read_run_events(path: &Path) -> Result<RunEvents> {
         // The first result that carries a reason is the newest one, as the inventory's file-order loop leaves the last
         // non-empty reason in place.
         if run.terminal_reason.is_none()
-          && let Some(reason) = event.get("terminal_reason").and_then(serde_json::Value::as_str)
+          && let Some(reason) = event.get("terminal_reason").and_then(Value::as_str)
           && !reason.is_empty()
         {
           run.terminal_reason = Some(reason.to_string());
@@ -410,18 +415,18 @@ fn read_run_events(path: &Path) -> Result<RunEvents> {
 }
 
 /// The text a `result` event reports as its error: its `result` text when `is_error` is true and the text is not empty.
-fn reported_error(event: &serde_json::Value) -> Option<String> {
-  if event.get(event_types::IS_ERROR).and_then(serde_json::Value::as_bool) != Some(true) {
+fn reported_error(event: &Value) -> Option<String> {
+  if event.get(event_types::IS_ERROR).and_then(Value::as_bool) != Some(true) {
     return None;
   }
-  event.get("result").and_then(serde_json::Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+  event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
 }
 
 /// The last `max_bytes` of a file as text. A missing file reads as empty.
 fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
   let mut file = match File::open(path) {
     Ok(file) => file,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(String::new()),
     Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
   };
   let length = file.metadata().with_context(|| format!("stating {}", path.display()))?.len();
@@ -456,7 +461,7 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
   for path in files {
     let file = File::open(&path).with_context(|| format!("reading {}", path.display()))?;
     let mut contents = String::new();
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = BufReader::new(file);
     reader.read_to_string(&mut contents).with_context(|| format!("reading {}", path.display()))?;
     for line in contents.lines() {
       if !could_be_error(line) {
@@ -504,7 +509,7 @@ struct LogRecord {
 fn parse_log_line(line: &str) -> Option<LogRecord> {
   let trimmed = line.trim();
   if trimmed.starts_with('{') {
-    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let value: Value = serde_json::from_str(trimmed).ok()?;
     let instant = value.get("timestamp")?.as_str()?.parse::<Timestamp>().ok()?;
     let row = logline::parse(trimmed)?;
     let message = log_message(&row);
@@ -523,7 +528,7 @@ fn parse_log_line(line: &str) -> Option<LogRecord> {
   Some(LogRecord { instant, level: logline::level(&canonical)?, event: row.event, message, line: trimmed.to_string() })
 }
 
-fn log_message(row: &logline::Row) -> String {
+fn log_message(row: &Row) -> String {
   row.fields.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" ")
 }
 
@@ -539,7 +544,7 @@ fn parse_text_stamp(line: &str) -> Option<(Timestamp, &str)> {
     format!("{date}T{time}.{fraction}Z").parse::<Timestamp>().ok()?
   } else {
     let zone = pacific::zone().ok()?;
-    let local = format!("{date}T{time}.{fraction}").parse::<civil::DateTime>().ok()?;
+    let local = format!("{date}T{time}.{fraction}").parse::<DateTime>().ok()?;
     zone.to_zoned(local).ok()?.timestamp()
   };
   Some((instant, &line[whole.end()..]))

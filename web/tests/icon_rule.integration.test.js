@@ -234,12 +234,16 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/store/src/task_tree_tests.rs', [
     ['"{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2', CHAT_TEXT_REASON],
     ['"71. ▸ Waiting on you · session another-session · item fffffffffff', CHAT_TEXT_REASON],
-    ['lines.push("72. ▸ Waiting on you · session synthetic · item invali', CHAT_TEXT_REASON],
+    ['"72. ▸ Waiting on you · session synthetic · item invali', CHAT_TEXT_REASON],
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic · it', CHAT_TEXT_REASON],
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic · it', CHAT_TEXT_REASON],
+    ['1. ▸ Waiting on you · session synthetic · whole list', CHAT_TEXT_REASON],
+    ['1. ▸ Status · session synthetic', CHAT_TEXT_REASON],
+    ['1. ▸ Waiting on you · session another-session · item 0123456789abcdef', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/runtime/store/src/waiting_clicks.rs', [
-    ['erence)) = line.split_once(". ▸ Waiting on you · session ") else {', CHAT_TEXT_REASON],
+    ['const ANSWER_MARK: &str = "↳";', CHAT_TEXT_REASON],
+    ['line.split_once(". ▸ ")?;', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/runtime/tasks/src/handoff.rs', [
     ['format!("{}…", line.chars().take(MAX_SUMMARY_LINE_CHARS).collect::', PROSE_REASON],

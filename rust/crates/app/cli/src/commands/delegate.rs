@@ -41,7 +41,7 @@ fn delegate_epilog() -> String {
 
   ## Goal - one concise deliverable.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
-  For every spec, list only the active input files outside the repository's local copies; name repository files in the
+  For every spec, list only active input files outside the repository's local copies; name repository files in the
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
@@ -51,10 +51,10 @@ fn delegate_epilog() -> String {
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
-  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch, and the base
+  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch; the base
   moves only through the repository landing steps the spec names, or not at all.
 
-  The worker carries its task_base.md, worker.md, and loaded skill rules; the spec does not restate them.
+  The worker carries its task_base.md, worker.md and loaded skill rules; the spec does not restate them.
 
   --repo and --base-branch: give both, or omit both for a repo-less implement, quick-edit, or
   script-run task. verify forbids both. An implement naming a path in a checkout under
@@ -92,9 +92,9 @@ Requester Words:
   it: the words that asked the question, and each earlier user decision the task rests on, each
   quoted verbatim with its session id and event kind (user, agent, scheduled or thread).
   charliebot delegate checks each quote against its session's events of that kind; the section
-  also gives its worker the user-decisions rule, and a spec without it is accepted. A verify
+  also gives its worker the user-decisions rule; a spec without it is accepted. A verify
   spec names the sessions whose user replies extend the yardstick (kind user); verify reads
-  every user reply from those sessions, and only those.
+  every user reply from those sessions only.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
 Backend selection (--backend):
@@ -102,7 +102,7 @@ Backend selection (--backend):
   Pass --backend only when the user or the line's goal names a backend. Omitted, the router that
   backends.routing configures chooses the backend of implement, quick-edit, script-run, and verify;
   when routing is unset or the router gives no answer, each task type runs on its backends.calls key.
-  An unset key runs on the session backend; a pool key takes the next member that is not cooling, and
+  An unset key runs on the session backend; a pool key takes the next member not cooling, and
   verify skips the session backend. An explicit --backend replaces that routing for every task type,
   verify included. A pool id runs the work on the member the pool selects.
   A worker out of quota continues on the pool's next member in the same worktree.

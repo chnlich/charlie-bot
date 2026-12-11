@@ -1,7 +1,8 @@
 //! The usage ledger that a version 16 home holds: `usage_ledger.sqlite3` at the home's root, beside the sessions. The
 //! usage page reads its ledger at `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`, so a trial writes a copy of this ledger
 //! there, moved into the last Pacific week (`copy_seed_ledger`). A version 17 home adds the priced calls of the seeded
-//! week to the same file (`PRICED_CALLS`).
+//! week to the same file (`PRICED_CALLS`). A version 19 home leaves the calls of the unpriced model out of it
+//! (`holds`).
 //!
 //! The rows go through the usage feature's own writer (`UsageLedger::record_file_at`), so they hold the shape the capture
 //! writes. The writer takes each row's `captured_at` stamp as an argument, and this module passes `CAPTURED_AT`, so one
@@ -32,7 +33,8 @@ const HOST: &str = "mock-host";
 const SIGNATURE: &str = "synthetic-v16";
 /// The `captured_at` stamp of every seeded row.
 const CAPTURED_AT: &str = "2026-12-03T00:00:00+00:00";
-/// The model with no list price in the seeded calls. The usage page refuses a last week that holds it.
+/// The model with no list price in the seeded calls. The usage page refuses a last week that holds it, so version 19
+/// leaves its calls out (`holds`).
 pub const UNPRICED_MODEL: &str = "synthetic-model-unpriced";
 
 /// The Monday of the seeded week that holds the priced model's 24 November call, the unpriced model's 26 November call
@@ -148,6 +150,13 @@ fn calls(data_version: DataVersion) -> impl Iterator<Item = &'static Call> {
   CALLS.iter().chain(priced)
 }
 
+/// Whether a home of `data_version` holds `call`. Every call is held, except that version 19 leaves out the calls of
+/// the model with no list price (`keeps_unpriced_calls`). The filter runs after the record ids are numbered, so the
+/// other calls keep their ids.
+fn holds(call: &Call, data_version: DataVersion) -> bool {
+  data_version.keeps_unpriced_calls() || call.model != UNPRICED_MODEL
+}
+
 /// Writes the usage ledger of a home of `data_version` into `home` as `LEDGER_FILE`. The caller passes a fresh staging
 /// directory: a ledger that `home` already holds would take the rows too.
 pub(crate) fn write(home: &Path, data_version: DataVersion) -> Result<()> {
@@ -163,7 +172,7 @@ pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> R
   for (source, origin) in SOURCES {
     let records = calls(data_version)
       .enumerate()
-      .filter(|(_, call)| call.source == source)
+      .filter(|(_, call)| call.source == source && holds(call, data_version))
       .map(|(index, call)| {
         Ok(UsageRecord {
           record_id: format!("synthetic-{index}"),
@@ -340,6 +349,26 @@ mod tests {
     let seed_rows = read_usage_rows(&home.join(LEDGER_FILE));
     assert_eq!(seed_rows.len(), 6, "five Claude Code models and one Devin model");
     assert_eq!(read_usage_rows(&copy), seed_rows, "the trial copy holds other rows than the version 17 home");
+  }
+
+  /// A version 19 ledger holds every other call under the record id it has in version 18, and no call of the model with
+  /// no list price. The unpriced call is the only one that version 18 numbers 4, so its absence leaves a gap there.
+  #[test]
+  fn the_version_19_ledger_leaves_out_the_unpriced_model_and_keeps_the_other_record_ids() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("ledger.sqlite3");
+    write_shifted_to(&path, 0, DataVersion::V19).expect("the version 19 ledger");
+
+    let connection = rusqlite::Connection::open(&path).expect("the ledger opens");
+    let mut statement = connection.prepare("SELECT record_id FROM usage ORDER BY record_id").expect("the ids query");
+    let ids: Vec<String> = statement
+      .query_map([], |row| row.get(0))
+      .expect("the ids are read")
+      .collect::<rusqlite::Result<_>>()
+      .expect("ids");
+    let expected =
+      ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3", "synthetic-5", "synthetic-6", "synthetic-7"];
+    assert_eq!(ids, expected, "version 19 drops only the unpriced call, and the other calls keep their ids");
   }
 
   /// The token counts of each (source, model) row of the ledger at `path`. A trial moves the dates, so the rows leave

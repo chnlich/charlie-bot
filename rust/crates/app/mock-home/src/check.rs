@@ -27,6 +27,7 @@ use serde_json::Value;
 use tokio::runtime::Builder;
 
 use crate::Shape;
+use crate::declared_files;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession};
 use crate::rng::Rng;
 use crate::task_tree::is_imported_chat;
@@ -60,6 +61,7 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   let runtime = Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
   let counted_dirs = session_dirs_in(output)? - match_sets.len();
   let mut failures = session_count_field_mismatches(&manifest, counted_dirs);
+  failures.extend(declared_files::mismatches(output, &manifest));
   failures.extend(runtime.block_on(read_back(&manifest, &checked, base, &headers, &match_sets))?);
   if !failures.is_empty() {
     for failure in &failures {
@@ -349,6 +351,8 @@ mod tests {
       shape: Default::default(),
       language: Default::default(),
       cron_tasks: vec![ManifestCronTask { name: "fixture".to_string(), session_id: "a".to_string() }],
+      declared_files: Vec::new(),
+      total_bytes: None,
     }
   }
 
@@ -589,6 +593,8 @@ mod tests {
       shape,
       language: Language::Mixed,
       cron_tasks: Vec::new(),
+      declared_files: Vec::new(),
+      total_bytes: None,
     };
     for session in &manifest.sessions {
       write_metadata(&home.join(&session.id), &json!({"name": session.id, "status": "active"}));

@@ -359,6 +359,9 @@ const EXCEPTIONS = [
     ['{label: \'Edit schedule…\', onSelect:', PROSE_REASON],
     ['{label: \'Add schedule…\', onSelect:', PROSE_REASON],
   ]),
+  ...byFile('web/features/usage/static/ext_usage.js', [
+    ['chip.textContent = name + \' → \' + _formatLocalHM(', PROSE_REASON],
+  ]),
   ...byFile('web/static/js/sidebar/session-move.js', [
     ['heading.textContent = \'Move under…\';', PROSE_REASON],
   ]),

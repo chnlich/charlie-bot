@@ -60,9 +60,9 @@ fn delegate_epilog() -> String {
   script-run task. verify forbids both.
   --keep-worktree 1 keeps the worktree for long-running processes using it as WorkDir. Its branch
   is released at task end; 0 cleans up.
-  --request-id: replay id; the same id returns the original child. Default: derived from the
-  request content, so the same spec from the same session returns the existing child; pass an
-  explicit id for same-spec siblings. The `cron:` prefix belongs to scheduled rounds and is refused.
+  --request-id: replay id; the same id returns the original child while it is open. Default: derived from
+  the request content, so the same spec resolves to the same child; a finished child answers 409, so
+  pass a new id for a new worker. The `cron:` prefix belongs to scheduled rounds and is refused.
 
 Bound task (--bound-task <name>):
 

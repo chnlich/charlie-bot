@@ -134,9 +134,10 @@ fn event_type(event: &Value) -> Option<&str> {
   event.get("type").and_then(Value::as_str)
 }
 
-/// Whether `child` completed in an event before `index`. A delegation of a completed child is the server's withheld
-/// repeat (`launch withheld: task <child> is completed`): it starts no run, so it cannot move a completed check to a
-/// later place in the lineage.
+/// Whether `child` completed in an event before `index`. A repeat delegation of a completed child starts no run, so it
+/// cannot move a completed check to a later place in the lineage. The delegate route refuses such a repeat with 409 and
+/// records no delegation; a session's history may still hold a repeat whose launch the launcher withheld (`launch
+/// withheld: task <child> is completed`).
 fn completed_before(events: &[Value], index: usize, child: &str) -> bool {
   events[..index].iter().any(|event| {
     event_type(event) == Some(event_types::CHILD_REPORT)

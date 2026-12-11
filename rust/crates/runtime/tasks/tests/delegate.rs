@@ -1185,6 +1185,52 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
   Ok(())
 }
 
+/// A repeat of a finished worker's delegation, sent with the same spec and no request id, answers 409 Conflict naming
+/// the finished child and starts no run. A spec-only delegation derives its request id from the spec, so the repeat
+/// resolves to the finished child; the same spec with a new request id starts a new worker.
+#[tokio::test]
+#[ignore = "integration"]
+async fn delegate_repeat_of_finished_child_returns_409_and_starts_no_run() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let dir = tempfile::tempdir()?;
+  let (_origin, repo) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string()]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.features);
+
+  let body = delegate_body(&manager.id, &repo, "implement");
+  let (status, first) = post_delegate(&router, body.clone()).await?;
+  assert_eq!(status, StatusCode::OK, "{first}");
+  let child = text(&first, "session_id")?;
+  let lock = stack.store().control_lock().await;
+  let close = control_events::build_control_event(
+    "task_closed",
+    control_events::ACTOR_USER,
+    &child,
+    None,
+    None,
+    [("outcome".to_string(), json!("completed")), ("summary".to_string(), json!("finished"))],
+  );
+  stack.store().append_control_fact(&lock, &child, close).await?;
+  drop(lock);
+  let runs = stack.run_records(&child)?.len();
+
+  let (repeat_status, repeat) = post_delegate(&router, body).await?;
+  assert_eq!(repeat_status, StatusCode::CONFLICT, "{repeat}");
+  let detail = text(&repeat, "detail")?;
+  assert!(detail.contains(&child) && detail.contains("--request-id"), "{detail}");
+  assert_eq!(stack.run_records(&child)?.len(), runs);
+
+  let mut fresh = delegate_body(&manager.id, &repo, "implement");
+  fresh["request_id"] = json!("repeat-with-new-request");
+  let (fresh_status, fresh_response) = post_delegate(&router, fresh).await?;
+  assert_eq!(fresh_status, StatusCode::OK, "{fresh_response}");
+  assert_launched_in_pool(&stack, &guard, &fresh_response, BACKEND_ID).await?;
+  Ok(())
+}
+
 /// Dropping the HTTP client connection while `delegate_task` is mid-route does not cancel the spawned delegation:
 /// child creation, work-run registration, process launch, and `task_delegated` still complete.
 #[tokio::test]

@@ -689,23 +689,25 @@ async fn delegate_task_tree(
   features.store.runtime_gate(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
   let child = features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
+  // A finished child takes no launch, whether or not this request's work run exists: the launcher would withhold its
+  // run and report the withheld run to the parent as blocked. The repeat is refused here instead.
+  let state = features.store.task_state(&child.id)?;
+  if state != "open" {
+    tracing::info!(
+      target: "charliebot_tasks",
+      parent = %request.session_id,
+      child = %child.id,
+      state = %state,
+      "delegate_child_closed"
+    );
+    return Err(DelegateError::Refused(
+      StatusCode::CONFLICT,
+      format!("delegated child {} is {state}; pass a new --request-id to delegate a new worker", child.id),
+    ));
+  }
   let run_id = control_events::stable_run_id(&child.id, &format!("{request_id}:work"));
   let existing = features.store.read_run_sync(&child.id, &run_id)?;
   if existing.is_none() {
-    let state = features.store.task_state(&child.id)?;
-    if state != "open" {
-      tracing::info!(
-        target: "charliebot_tasks",
-        parent = %request.session_id,
-        child = %child.id,
-        state = %state,
-        "delegate_child_closed"
-      );
-      return Err(DelegateError::Refused(
-        StatusCode::CONFLICT,
-        format!("delegated child {} is {state}; pass a new --request-id to delegate a new worker", child.id),
-      ));
-    }
     if let Some(route) = route {
       let slot_fields = serde_json::Map::from_iter([("route".to_string(), json!(route))]);
       features

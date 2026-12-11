@@ -9,6 +9,7 @@ use charliebot_session_api::Handles;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, ThreadSlot, validate_thread_slot};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
+use serde_json::Value;
 
 use crate::channel_service::ChannelService;
 use crate::listener::hook::ChannelListenerHook;
@@ -35,10 +36,7 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
       owner: "discord",
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
-      fields: [THREAD_SLOT.origin_field]
-        .into_iter()
-        .map(|name| SlotField { name, default: serde_json::Value::Null })
-        .collect(),
+      fields: [THREAD_SLOT.origin_field].into_iter().map(|name| SlotField { name, default: Value::Null }).collect(),
     },
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;

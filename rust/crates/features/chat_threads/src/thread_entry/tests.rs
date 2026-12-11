@@ -1277,6 +1277,10 @@ async fn a_notice_posts_once_and_is_recorded_after_its_post() {
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
   let notices = home.events("s1").into_iter().filter(|event| event.get("fakechat_notice").is_some()).count();
   assert_eq!(notices, 1);
+  // The recorded no-reply decision closes the summon's 👀 once, with its notice.
+  settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
+  let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
+  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"})]);
 }
 
 #[tokio::test]
@@ -1431,6 +1435,80 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
   let reply =
     home.events("s1").into_iter().find(|event| event["type"] == reply_type()).expect("the reply is persisted");
   assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1}));
+}
+
+/// A reply clears the 👀 of the follow-up mention its running turn received, as it clears a summon's. The follow-up's
+/// block carries the platform's mention key, which names the mention whose ack it clears.
+#[tokio::test]
+async fn a_reply_to_a_follow_up_mention_clears_its_ack() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  let follow_up = home
+    .append(
+      "s1",
+      json!({"type": event_types::AGENT_MESSAGE, "content": "a follow-up question",
+             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m2"}}),
+    )
+    .await;
+  let follow_up_id = follow_up["id"].as_str().expect("an appended event carries its id").to_string();
+  let started = follow_up["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  home.launch_run("s1", "follow-up-run", &[follow_up_id.as_str()], &started);
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect("the thread reply posts");
+
+  settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
+  let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
+  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m2"})]);
+}
+
+/// The turn that ends clears the 👀 of each summon it received, on every platform that adds one, whether or not a reply
+/// was posted. A summon the turn did not receive keeps its ack.
+#[tokio::test]
+async fn a_turn_end_clears_the_ack_of_each_summon_it_received_on_every_platform() {
+  let platforms: [&'static ThreadPlatform; 4] = [
+    &FAKECHAT,
+    &crate::platforms::slack::thread_contract::SLACK,
+    &crate::platforms::discord::thread_contract::DISCORD,
+    &crate::platforms::feishu::thread_contract::FEISHU,
+  ];
+  for platform in platforms {
+    let home = Home::new();
+    home.thread_session("s1", origin()).await;
+    let summon = home
+      .append(
+        "s1",
+        json!({"type": event_types::AGENT_MESSAGE, "content": "a summon",
+               (platform.name): {"channel_id": "c1", "thread_ts": "t1", (platform.mention_key): "m1"}}),
+      )
+      .await;
+    home
+      .append(
+        "s1",
+        json!({"type": event_types::AGENT_MESSAGE, "content": "a later summon",
+               (platform.name): {"channel_id": "c1", "thread_ts": "t1", (platform.mention_key): "m9"}}),
+      )
+      .await;
+    let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
+    let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+    home.launch_run("s1", "turn-run", &[summon_id.as_str()], &started);
+    let adapter = FakeAdapter::on_platform(platform, &[], false);
+    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+    clear_turn_acks(&dyn_adapter, &home.features, "s1").expect("the turn's acks clear");
+
+    settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
+    let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
+    assert_eq!(
+      removed,
+      [json!({"channel_id": "c1", "thread_ts": "t1", (platform.mention_key): "m1"})],
+      "{}",
+      platform.name
+    );
+  }
 }
 
 /// A thread reply with a bare taste id is refused before it posts: the gloss check names the id, and no reply reaches

@@ -2056,6 +2056,16 @@ pub trait TurnContribution: Send + Sync {
     Box::pin(async { Err(anyhow::anyhow!("this contribution owns no turn-end notices")) })
   }
 
+  /// Settles the session's turn that is ending, on every turn of the session, before the run's master_done is written:
+  /// the turn's inputs are still the events after the last master_done. A failed turn gets it too.
+  fn after_turn_end<'a>(
+    &'a self,
+    _features: &'a Arc<FeatureContext>,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
   /// Handles the contribution's existing errored-turn behavior after the run's master_done is persisted.
   fn after_failed_turn<'a>(
     &'a self,

@@ -538,6 +538,19 @@ impl MasterQueue {
         }
       }
     };
+    // The turn is over, failed or not. Each contribution settles it while the turn's inputs are still
+    // the events after the last master_done (`after_turn_end`).
+    let turn_metadata = item.session_metadata();
+    for contribution in item.callbacks.features.registry.turn_contributions_for(&turn_metadata) {
+      if let Err(error) = contribution.after_turn_end(&item.callbacks.features, session_id).await {
+        tracing::error!(
+          target: "charliebot_tasks",
+          session = %session_id,
+          error = %error,
+          "turn-end contribution failed"
+        );
+      }
+    }
     arm_idle_after_round(self, item, session_id, ran_backend).await;
 
     let still_thinking = self
@@ -852,6 +865,8 @@ mod tests {
   use crate::master_state::{TaskFinishCallback, TaskRunBinding};
   use crate::test_fixtures;
 
+  mod turn_end_tests;
+
   struct SyntheticUsageResolver;
 
   impl UsageResolver for SyntheticUsageResolver {
@@ -883,6 +898,7 @@ mod tests {
   fn context_features(home: &Path) -> Arc<FeatureContext> {
     let mut registry = Registry::new();
     registry.register_package("tests.synthetic_usage", register_synthetic_usage).unwrap();
+    registry.register_package("tests.turn_end_spy", turn_end_tests::register_turn_end_spy).unwrap();
     let registry = Arc::new(registry);
     let mut config = registry.load_config(home).unwrap();
     config.backends.options.push(BackendOption {

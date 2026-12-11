@@ -66,6 +66,17 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     })
   }
 
+  fn after_turn_end<'a>(
+    &'a self,
+    features: &'a Arc<FeatureContext>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async move {
+      let adapter = D::adapter(features);
+      thread_entry::clear_turn_acks(&adapter, features, session_id)
+    })
+  }
+
   fn after_failed_turn<'a>(
     &'a self,
     features: &'a Arc<FeatureContext>,

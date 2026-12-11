@@ -83,6 +83,8 @@ pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
 mod ack;
 pub use ack::ack_messages;
+mod turn_end;
+pub use turn_end::clear_turn_acks;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";

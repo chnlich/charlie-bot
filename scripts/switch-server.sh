@@ -98,21 +98,23 @@
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
-# anything. The probe passes once the run records its first assistant
-# output (a message or a tool call) or ends success. The archive then stops every run of the session that has not ended,
-# and repeats the stop and the archive while the server answers 409: a follow-up run, such as the web reply nudge, can
-# start after the turn. It reads run states and message roles only, so the model's text cannot fail a healthy server.
+# anything. The probe passes once its run ends success with an assistant message, within PROBE_WAIT_S of the message. A
+# run that records its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
+# otherwise, that ends success with no assistant message, or that does not end within the wait, fails the probe. The
+# archive then stops every run of the session that has not ended, and repeats the stop and the archive while the server
+# answers 409: a follow-up run, such as the web reply nudge, can start after the turn. It reads run states and message
+# roles only, so the model's text cannot fail a healthy server.
 #
 # The delegation check runs after the probe turn. The probe proves that the server answers. The check proves that the
 # server creates a worktree on a repository and that the worker's shell runs there and returns output, which the probe
 # does not exercise. The check opens a session of its own, then delegates one script-run task on the runtime clone, with
-# base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for a pass. The run's event
-# log gives the first tool result. While the run is going, the check passes as soon as that result is a Bash command
-# that did not error, printed output and ran in a worktree of the runtime clone. Once the run has ended, it passes only
-# when the run ends success, that command passed and the worktree the record names exists. A run that ends failed fails
-# the check. When the wait ends first, a backend whose event log holds no init cwd or no tool result fails it, and the
-# log names the backend. Pass or fail, it stops the run, removes the worktree and its branch unless a live run still
-# uses the worktree, and archives its session.
+# base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for its run to end. The
+# run's event log gives the first tool result, and the check passes only when the run ends success with an assistant
+# message, that first command was a Bash command that did not error, printed output and ran in a worktree of the runtime
+# clone, and the worktree the record names exists. A run that ends failed fails the check. When the wait ends first, the
+# check fails: a backend whose event log holds no init cwd or no tool result is named with its backend. Pass or fail, it
+# stops any run that is still open, removes the worktree and its branch unless a live run still uses the worktree, and
+# archives its session.
 #
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
@@ -122,7 +124,7 @@
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
 # CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 30 s and 60 s probe waits.
-# CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 80 s delegation wait. The tests shorten the stop, ready, probe and
+# CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The tests shorten the stop, ready, probe and
 # delegation waits. CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
 # CHARLIEBOT_SWITCH_DISK_SAMPLE_S replace the disk preflight's 40 MB/s threshold, 15 min bound and 10 s sample window;
 # CHARLIEBOT_SWITCH_DISKSTATS, CHARLIEBOT_SWITCH_MOUNTINFO, CHARLIEBOT_SWITCH_CGROUP_ROOT and CHARLIEBOT_SWITCH_PROC
@@ -191,19 +193,22 @@ CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"
 STOP_WAIT_S="${CHARLIEBOT_SWITCH_STOP_WAIT_S:-60}"
 READY_WAIT_S="${CHARLIEBOT_SWITCH_READY_WAIT_S:-900}"
-# The probe turn's wait for its run's first output. It was 300 s, longer than any check the switch runs. The measured
-# turns since 2026-10-30 took 8.7 s at the median and 10.0 s at p90 (findings.md §1); 30 s is three times the p90, so a
-# slow model call passes and a hung turn fails the check.
+# The probe turn's wait for its run to answer and end. It was 300 s, longer than any check the switch runs. The measured
+# turns since 2026-10-30 took 8.7 s at the median and 10.0 s at p90 to the first output (findings.md §1). The probe used
+# to stop each run at its first output, so no probe run has been measured to its end; 30 s is three times the p90 to
+# the answer, so a slow model call passes and a hung turn fails the check.
 PROBE_WAIT_S="${CHARLIEBOT_SWITCH_PROBE_WAIT_S:-30}"
 PROBE_CANCEL_WAIT_S="${CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S:-60}"
 # Dispatch persists a failed run before it appends the assistant_error event to the session. Give that event one second
 # to land before classifying a failure whose run log is empty.
 SESSION_ERROR_WAIT_S=1
-# The delegation check's wait for its run. It was 300 s, which held a switch on a hung check for five minutes. The
-# measured checks since 2026-10-30 took 9.3 s at the median, 13.4 s at p90 and 65.6 s at their longest (findings.md
-# §1); 80 s leaves the longest about 14 s of room. With the probe's bound, a release whose checks both hang is switched
-# back about 2 minutes after server_ready: 30 s + 80 s of waits and the switch back's stop, start and readback.
-DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-80}"
+# The delegation check's wait for its run to end. It was 300 s, which held a switch on a hung check for five minutes.
+# The measured checks since 2026-10-30 took 9.3 s at the median, 13.4 s at p90 and 65.6 s at their longest, measured to
+# the first command (findings.md §1). The check now waits for the run to end, and the end is not in findings.md: runs of
+# this task that ended on their own took 7.7 s at the median, 16.3 s at p95, and one of 92 took 112 s. 150 s leaves that
+# longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 3 minutes
+# after server_ready: 30 s + 150 s of waits and the switch back's stop, start and readback.
+DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-150}"
 # The disk preflight. The threshold and bound are the values the switch runbook has used live; the sample window
 # follows one boot's cold-read burst, about 36 s, so a sample responds within it.
 DISK_QUIET_MB="${CHARLIEBOT_SWITCH_DISK_QUIET_MB:-40}"
@@ -670,41 +675,48 @@ assistant_messages() {
   helper assistant-messages "$WORK/body"
 }
 
-# probe_wait_output: succeeds once the run records its first assistant output or ends success. It fails when the run
-# ends without output, or when PROBE_WAIT_S passes first. The run is read before the messages, so output recorded
-# before a failure still counts.
+# check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. A
+# bootstrap that does not answer 200 fails the check.
+check_read_outputs() {
+  api GET "/api/sessions/$CHECK_SESSION/bootstrap"
+  [ "$API_STATUS" = 200 ] || {
+    log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
+    return 1
+  }
+  CHECK_OUTPUTS="$(assistant_messages)" || return 1
+}
+
+# probe_wait_output: succeeds once the run ends success with an assistant message. It fails when the run ends otherwise,
+# or ends success with none, or when PROBE_WAIT_S passes first. The run is read before the messages, so output recorded
+# before a failure still counts. The wait does not stop the run: a run that answers and then ends success closes by
+# itself. A run still open at the bound fails the probe, and the log names its assistant message count.
 probe_wait_output() {
-  local end=$(($(check_clock) + PROBE_WAIT_S * 1000000)) outputs
+  local end=$(($(check_clock) + PROBE_WAIT_S * 1000000))
   while :; do
     check_read_run || return 1
+    check_read_outputs || return 1
     if [ "$CHECK_STATE" = success ]; then
-      check_log "run ended success"
-      return 0
-    fi
-    api GET "/api/sessions/$CHECK_SESSION/bootstrap"
-    [ "$API_STATUS" = 200 ] || {
-      log "probe: the bootstrap answered $API_STATUS"
-      return 1
-    }
-    outputs="$(assistant_messages)" || return 1
-    if [ "$outputs" -gt 0 ]; then
-      check_log "first output"
+      [ "$CHECK_OUTPUTS" -gt 0 ] || {
+        check_log "run ended success with no assistant message"
+        return 1
+      }
+      check_log "run ended success, with $CHECK_OUTPUTS assistant message(s)"
       return 0
     fi
     if run_ended "$CHECK_STATE"; then
-      check_log "run ended $CHECK_STATE before its first output"
+      check_log "run ended $CHECK_STATE before success, with $CHECK_OUTPUTS assistant message(s)"
       check_note_model_error "$CHECK_STATE" || return 1
       return 1
     fi
     if [ "$(check_clock)" -ge "$end" ]; then
-      check_log "no output within ${PROBE_WAIT_S}s"
+      check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
       return 1
     fi
     sleep 0.2
   done
 }
 
-# probe_run_stages: sends the message and waits for the run's first output. check_archive stops the run if it is open.
+# probe_run_stages: sends the message and waits for the run to end success. check_archive stops the run if it is open.
 probe_run_stages() {
   api POST "/api/chat/$CHECK_SESSION/message" "{\"content\":\"Reply with the single word HELLO.\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
   [ "$API_STATUS" = 202 ] || {
@@ -1023,10 +1035,6 @@ delegation_run() {
     check_read_run || return 1
     delegation_read_first_command || return 1
     run_ended "$CHECK_STATE" && break
-    if delegation_first_command_passed; then
-      check_log "first command succeeded in $FIRST_CWD"
-      return 0
-    fi
     if [ "$(check_clock)" -ge "$end" ]; then
       delegation_no_pass "did not end within ${DELEGATION_WAIT_S}s"
       return 1
@@ -1048,6 +1056,11 @@ delegation_run() {
     delegation_fail run "run $CHECK_RUN ended $CHECK_STATE; the server's error: ${error:-none recorded}"
     return 1
   fi
+  check_read_outputs || return 1
+  [ "$CHECK_OUTPUTS" -gt 0 ] || {
+    delegation_fail run "run $CHECK_RUN ended success with no assistant message"
+    return 1
+  }
   delegation_first_command_passed || {
     delegation_no_pass "ended success"
     return 1
@@ -1081,11 +1094,12 @@ delegation_cleanup() {
 }
 
 # delegation_check: delegates one script-run task on the runtime clone, from a session of its own, and judges the task
-# by its run's event log and record. The check passes when the first command succeeds in a worktree of the clone, or
-# when the run ended success, its record names the runtime clone, and the worktree it names exists. keep_worktree keeps
-# that directory past the run, so its presence afterwards shows that it existed during the run. Pass or fail, the check
-# then stops the run, removes the worktree and its branch unless a live run still uses the worktree, and archives its
-# session.
+# by its run's event log and record. The check passes when the run ends success with an assistant message, its first
+# command succeeded in a worktree of the clone, and its record names the runtime clone and the worktree it names exists.
+# keep_worktree keeps that directory past the run, so its presence afterwards shows that it existed during the run. A
+# run that answers is left to end on its own; a run still open at the wait's bound fails the check. Pass or fail, the
+# check then stops any run still open, removes the worktree and its branch unless a live run still uses the worktree,
+# and archives its session.
 delegation_check() {
   local verdict=0
   CHECK_LABEL=delegation

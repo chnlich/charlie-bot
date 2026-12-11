@@ -20,15 +20,42 @@ const SLOW_LISTING: &str = "GET /api/sessions/probe-session/runs?limit=500";
 
 #[test]
 #[ignore = "integration"]
-fn test_probe_passes_on_first_output_then_stops_the_run_and_archives() {
+fn test_probe_passes_on_its_answer_when_the_run_ends_success_without_a_stop() {
+  // The run answers HELLO, then ends success on its own. The probe used to stop the run at its first output, which
+  // archived the answered run as interrupted; it must not stop it.
   let world = World::new();
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("running")),
     ("output", json!("message")),
     ("output_after_polls", json!(1)),
-    ("cancel", json!("settles")),
   ]);
   assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_fails_and_stops_the_run_when_its_answer_does_not_end_within_the_wait() {
+  // The run answers, then stays open. The probe fails at its wait's bound and the archive stops the run.
+  let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("running")),
+    ("output", json!("message")),
+    ("probe_run_settles", json!(false)),
+    ("cancel", json!("settles")),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stage_line(
+      &run,
+      &format!(r"probe: run did not end success within {EXPIRING_WAIT_S}s, with 1 assistant message\(s\)")
+    ),
+    "{}",
+    run.describe()
+  );
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
   assert_stage_lines(&run);
@@ -36,10 +63,13 @@ fn test_probe_passes_on_first_output_then_stops_the_run_and_archives() {
 
 #[test]
 #[ignore = "integration"]
-fn test_probe_passes_without_a_cancel_when_the_run_ends_success() {
+fn test_probe_fails_when_the_run_ends_success_with_no_assistant_message() {
+  // A run that ends success without an answer leaves the probe with nothing to show the server answers. The probe
+  // fails on that, and the archive stops nothing, since the run has ended.
   let world = World::new();
   let (run, calls) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
-  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(stage_line(&run, "probe: run ended success with no assistant message"), "{}", run.describe());
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
   assert_stage_lines(&run);
@@ -74,9 +104,14 @@ fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
 #[ignore = "integration"]
 fn test_probe_fails_when_the_stop_does_not_settle_within_its_wait() {
   let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
   world.expire_wait(PROBE_CANCEL_WAIT);
-  let (run, calls) =
-    world.probe_turn(&[("run_state", json!("running")), ("output", json!("tool")), ("cancel", json!("hangs"))]);
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("running")),
+    ("output", json!("tool")),
+    ("probe_run_settles", json!(false)),
+    ("cancel", json!("hangs")),
+  ]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_stage_lines(&run);
@@ -89,7 +124,7 @@ fn test_probe_archive_stops_the_follow_up_run_that_refuses_the_archive() {
   let world = World::new();
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("success")),
-    ("output", json!("none")),
+    ("output", json!("message")),
     ("followup", json!("nudge")),
     ("cancel", json!("settles")),
   ]);
@@ -117,7 +152,7 @@ fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
   world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("success")),
-    ("output", json!("none")),
+    ("output", json!("message")),
     ("followup", json!("nudge")),
     ("cancel", json!("hangs")),
   ]);
@@ -159,7 +194,7 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
   let start = Instant::now();
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("success")),
-    ("output", json!("none")),
+    ("output", json!("message")),
     ("archive_runs_delay", json!(listing_answer.as_secs())),
   ]);
   let elapsed = start.elapsed();
@@ -184,10 +219,12 @@ fn test_probe_archive_names_the_run_when_its_listing_answers_after_the_wait() {
   // timeout with the run it waited for, as the clock check at the top of a pass does. The listing answers six waits
   // after its request, so the wait ends during it.
   let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
   world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.probe_turn(&[
     ("run_state", json!("running")),
     ("output", json!("message")),
+    ("probe_run_settles", json!(false)),
     ("cancel", json!("hangs")),
     ("archive_runs_delay", json!(6 * EXPIRING_WAIT_S)),
     ("archive_runs_delay_after", json!(1)),
@@ -216,7 +253,7 @@ fn stage_line(run: &Run, pattern: &str) -> bool {
 fn test_probe_create_names_the_probe_backend_the_config_names() {
   let world = World::new();
 
-  let (run, _) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
+  let (run, _) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("message"))]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   // The create request names the backend `backends.calls.probe` of the home's config, so the probe cannot run on the

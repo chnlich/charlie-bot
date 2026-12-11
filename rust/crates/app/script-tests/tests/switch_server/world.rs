@@ -1640,6 +1640,10 @@ fn behavior_defaults() -> Map<String, Value> {
     "probe_error": "",
     "probe_chat_error": "",
     "failover_after_clear": "none",
+    "probe_run_settles": true,
+    "task_settles": true,
+    "task_settles_after_reads": 1,
+    "task_assistant_messages": 1,
   }) else {
     unreachable!("an object literal");
   };

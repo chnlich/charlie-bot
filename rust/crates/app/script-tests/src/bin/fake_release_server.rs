@@ -112,6 +112,18 @@ struct Behavior {
   /// the server does when a quota failure moves a run to another backend. `unreadable` answers every later listing
   /// of the session with a server error, and `garbled` with a 200 body that is not a runs page.
   failover_after_clear: String,
+  /// Whether the probe run ends success once its answer is out, as a chat turn ends after its reply. `false` leaves
+  /// the run open until the probe's wait or a stop ends it.
+  probe_run_settles: bool,
+  /// Whether the delegated task ends success once its first command passed, as a script-run ends after its answer.
+  /// `false` leaves the task open until a stop ends it.
+  task_settles: bool,
+  /// How many newest-first listings of the delegated session answer the task still running before it settles. The
+  /// listing after that one answers success.
+  task_settles_after_reads: u64,
+  /// How many assistant messages the delegated session's bootstrap holds, as the task's run leaves them in the
+  /// session's transcript. A healthy run leaves one.
+  task_assistant_messages: u64,
 }
 
 /// One run of the probe session, in the order the server created it.
@@ -127,6 +139,10 @@ struct State {
   runs: Vec<RunRecord>,
   bootstrap_reads: u64,
   run_listings: u64,
+  /// The newest-first listings of the delegated session, which the task's settle counts.
+  task_reads: u64,
+  /// Whether the probe's bootstrap has shown its answer. The probe run settles on the first listing after this.
+  probe_answered: bool,
   task: Option<Value>,
   failover: Option<Value>,
   child_broken_answer: Option<(u16, Value)>,
@@ -443,9 +459,15 @@ impl Server {
         thread::sleep(Duration::from_secs_f64(self.behavior.archive_runs_delay));
       }
     }
-    let mut items: Vec<Value> = self.lock().runs.iter().map(|run| json!({"id": run.id, "state": run.state})).collect();
+    let mut state = self.lock();
+    let mut items: Vec<Value> = state.runs.iter().map(|run| json!({"id": run.id, "state": run.state})).collect();
     if newest_first {
       items.reverse();
+    }
+    // The run ends success after the first listing that follows its answer: that listing still shows it open, as a
+    // turn that is still finishing does, so a stop sent in the meantime finds it open.
+    if state.probe_answered {
+      self.settle_probe_run(&mut state);
     }
     (200, json!({"items": items, (paging::NEXT_CURSOR): null}))
   }
@@ -462,8 +484,10 @@ impl Server {
     if reads > self.behavior.output_after_polls {
       if self.behavior.output == "message" {
         messages.push(json!({"role": "assistant", "content": "HELLO", "id": "probe-reply"}));
+        self.lock().probe_answered = true;
       } else if self.behavior.output == "tool" {
         draft = json!({"role": "assistant", "content": "", "tools": [{"name": SHELL_TOOL}]});
+        self.lock().probe_answered = true;
       }
     }
     json!({
@@ -473,6 +497,19 @@ impl Server {
       (session_routes::OLDEST_MESSAGE_ORDINAL_FIELD): 0,
       (session_routes::HAS_MORE_FIELD): false,
     })
+  }
+
+  /// The probe run ends success once its answer is out, as a chat turn ends after its reply. A run that already ended
+  /// keeps its state.
+  fn settle_probe_run(&self, state: &mut State) {
+    if !self.behavior.probe_run_settles {
+      return;
+    }
+    if let Some(run) = state.runs.iter_mut().find(|run| run.id == "probe-run")
+      && !TERMINAL.contains(&run.state.as_str())
+    {
+      run.state = "success".to_string();
+    }
   }
 
   fn cancel_probe_run(&self, run_id: &str) -> (u16, Value) {
@@ -522,6 +559,9 @@ impl Server {
         }),
       ));
     }
+    if method == "GET" && path == route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[CHILD_SESSION]) {
+      return Ok((200, self.task_bootstrap()));
+    }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[CHILD_SESSION]) {
       return Ok(self.child_runs(path_and_query));
     }
@@ -553,6 +593,9 @@ impl Server {
     if let Some((status, body)) = &state.child_broken_answer {
       return (*status, body.clone());
     }
+    if newest_first {
+      self.settle_task(&mut state);
+    }
     let mut items: Vec<Value> = state.task.iter().chain(state.failover.iter()).cloned().collect();
     if newest_first {
       items.reverse();
@@ -570,6 +613,39 @@ impl Server {
       }
     }
     (200, json!({"items": items, (paging::NEXT_CURSOR): null}))
+  }
+
+  /// The delegated session's bootstrap: the delegating user message, then the task run's assistant messages.
+  fn task_bootstrap(&self) -> Value {
+    let user = json!({"role": "user", "content": "delegated task", "id": "task-user"});
+    let replies = (0..self.behavior.task_assistant_messages)
+      .map(|_| json!({"role": "assistant", "content": "", "id": "task-reply"}));
+    let messages: Vec<Value> = std::iter::once(user).chain(replies).collect();
+    json!({
+      "messages": messages,
+      (PENDING_DRAFT_FIELD): Value::Null,
+      (EVENT_COUNT_FIELD): messages.len(),
+      (session_routes::OLDEST_MESSAGE_ORDINAL_FIELD): 0,
+      (session_routes::HAS_MORE_FIELD): false,
+    })
+  }
+
+  /// The delegated task ends success once its first command passed, as a script-run ends after its answer. Each
+  /// newest-first listing counts, and the listing after `task_settles_after_reads` of them answers success. A task
+  /// whose first command did not pass stays as its behavior says.
+  fn settle_task(&self, state: &mut State) {
+    if !self.behavior.task_settles || self.behavior.first_command != "ok" {
+      return;
+    }
+    state.task_reads += 1;
+    if state.task_reads <= self.behavior.task_settles_after_reads {
+      return;
+    }
+    if let Some(task) = state.task.as_mut()
+      && task["state"] == "running"
+    {
+      task["state"] = json!("success");
+    }
   }
 
   /// The task's run record. A created worktree is a real worktree of the repository, as the server makes one. A task

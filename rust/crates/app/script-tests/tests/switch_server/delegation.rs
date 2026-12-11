@@ -418,21 +418,76 @@ fn test_switch_switches_back_and_exits_2_when_the_delegation_check_fails_on_the_
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_passes_the_delegation_on_the_first_command_while_the_run_still_runs() {
-  // The worker's first command succeeds in its worktree, then the run sends nothing more and does not end. The check
-  // passes on that command and stops the run it passed on.
+fn test_switch_passes_the_delegation_when_the_answered_run_ends_success_without_a_stop() {
+  // The shape of the interrupted delegation runs of 2026-12-04 to 12-11 (INC-010, INC-016, INC-040): the worker's first
+  // command succeeds in its worktree, and the run then ends success on its own. The check used to pass on that command
+  // and stop the run, which the server archived as interrupted and reported to the check's parent.
   let mut world = World::new();
-  let run = switch_to_new_release(
-    &mut world,
-    &[("task_state", json!("running")), ("first_command", json!("ok")), ("cancel", json!("settles"))],
-  );
+  let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("ok"))]);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(world.report(&run).contains("delegation: first command succeeded in "), "{}", world.report(&run));
   let new_sha = world.new_sha.clone();
-  assert!(release_calls(&world, &new_sha).contains(&DELEGATION_CANCEL.to_string()), "{}", world.report(&run));
+  assert!(!release_calls(&world, &new_sha).contains(&DELEGATION_CANCEL.to_string()), "{}", world.report(&run));
+  assert!(
+    world.report(&run).contains("delegation: passed: run task-run ended success; worktree "),
+    "{}",
+    world.report(&run)
+  );
   assert!(world.serves_release(&new_sha), "{}", world.report(&run));
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_and_stops_the_run_when_its_answered_run_does_not_end_within_the_wait() {
+  // The worker's first command succeeds, then the run stays open. The check does not pass on the command: it fails at
+  // its wait's bound, and the cleanup stops the run and removes its worktree.
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("running")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("task_settles", json!(false)),
+    ("cancel", json!("settles")),
+  ]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; its first tool result was command-ok in "
+    )),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("passed:"), "{}", run.describe());
+  assert!(calls.contains(&DELEGATION_CANCEL.to_string()), "{calls:?}");
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_run_ends_success_with_no_assistant_message() {
+  // The run ends success and its first command passed, but its session holds no assistant message. The check fails on
+  // the missing message, and the cleanup removes the worktree and archives the session.
+  let world = World::new();
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("first_command", json!("ok")),
+    ("task_assistant_messages", json!(0)),
+  ]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: step run failed: run task-run ended success with no assistant message"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("passed:"), "{}", run.describe());
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
 }
 
 #[test]

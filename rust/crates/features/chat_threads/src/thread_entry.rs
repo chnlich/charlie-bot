@@ -35,15 +35,15 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::Future;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
 use axum::http::StatusCode;
-use charliebot_agents::backend_pool;
-use charliebot_compat::file_urls;
+use charliebot_agents::backend_pool::{self, BackendRoute, RouteTarget, RoutedRequest};
+use charliebot_compat::file_urls::{self, FileLinkForm, ScanContext};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
@@ -63,9 +63,11 @@ use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::{TextReadError, read_text};
 use charliebot_tasks::turn_hooks::received_receipts;
+use chrono::Utc;
 use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::archive_policy;
@@ -109,17 +111,17 @@ const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server resta
 pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an answer is still being prepared, it \
   will be posted in this thread; otherwise mention me again for a thread answer.";
 static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
-static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> =
   LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Return the process-local lock shared by reply, summon, and audit work for one session.
-pub fn session_lock_for(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub fn session_lock_for(session_id: &str) -> Arc<Mutex<()>> {
   let mut locks = SESSION_LOCKS.lock().expect("thread session lock map is not poisoned");
   locks.retain(|_, lock| lock.strong_count() > 0);
   if let Some(lock) = locks.get(session_id).and_then(Weak::upgrade) {
     return lock;
   }
-  let lock = Arc::new(tokio::sync::Mutex::new(()));
+  let lock = Arc::new(Mutex::new(()));
   locks.insert(session_id.to_string(), Arc::downgrade(&lock));
   lock
 }
@@ -147,7 +149,7 @@ fn load_scope_doc(
   match read_text(&host_path) {
     Ok(text) => Ok((str_methods::strip(&text).to_string(), host_path.display().to_string())),
     // Only an absent host file falls back to the repo default. The same absence `host_supplement` treats as no file.
-    Err(TextReadError::Io(error)) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+    Err(TextReadError::Io(error)) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
       let doc = load_prompt_doc(
         repo,
         platform.scope_doc,
@@ -596,7 +598,7 @@ pub async fn post_reply_to_thread(
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let scan_context = file_urls::ScanContext {
+  let scan_context = ScanContext {
     server_port: config.server.port,
     charliebot_home: config.charliebot_home.clone(),
     session_dir: features.store.session_dir(session_id),
@@ -1178,7 +1180,7 @@ async fn route_thread_session(
   handles: &Handles,
   session_id: &str,
   origin: &Value,
-) -> Result<(Option<String>, Option<backend_pool::BackendRoute>), ThreadReplyError> {
+) -> Result<(Option<String>, Option<BackendRoute>), ThreadReplyError> {
   let features = &handles.features;
   let cfg = features.config.get().map_err(ThreadReplyError::failure)?;
   if cfg.backends.routing.is_none() {
@@ -1206,12 +1208,12 @@ async fn route_thread_session(
     Ok(answer) => pool.decide(&cfg, CallClass::Thread.key(), answer).map_err(ThreadReplyError::failure)?,
     Err(error) => {
       tracing::warn!(event = "thread_route_failed", session = session_id, error = %error);
-      backend_pool::RoutedRequest::failed(&error)
+      RoutedRequest::failed(&error)
     }
   };
   let backend = match decided.target {
-    backend_pool::RouteTarget::NotRouted | backend_pool::RouteTarget::Cooling(_) => unrouted_backend(&cfg),
-    backend_pool::RouteTarget::Backend(backend_id) => Some(backend_id),
+    RouteTarget::NotRouted | RouteTarget::Cooling(_) => unrouted_backend(&cfg),
+    RouteTarget::Backend(backend_id) => Some(backend_id),
   };
   Ok((backend, Some(decided.route)))
 }
@@ -1391,16 +1393,13 @@ pub async fn accept_summon(
 /// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers
 /// cannot open (`assert_no_file_server_links`). The first such finding is refused with 422, and the detail names the
 /// `charliebot publish` command whose printed URL replaces it.
-pub fn assert_no_file_server_links(
-  text: &str,
-  scan_context: Option<&file_urls::ScanContext>,
-) -> Result<(), ThreadReplyError> {
+pub fn assert_no_file_server_links(text: &str, scan_context: Option<&ScanContext>) -> Result<(), ThreadReplyError> {
   for finding in file_urls::scan_file_links(text, scan_context).map_err(ThreadReplyError::failure)? {
-    if finding.form != file_urls::FileLinkForm::Canonical && !finding.dead() {
+    if finding.form != FileLinkForm::Canonical && !finding.dead() {
       continue;
     }
     let publish_path = finding.path.as_ref().map_or_else(|| finding.link.clone(), |path| path.display().to_string());
-    let reason = if finding.form == file_urls::FileLinkForm::Canonical {
+    let reason = if finding.form == FileLinkForm::Canonical {
       "reply links a CharlieBot file-server URL, which opens only behind the access key"
     } else {
       "reply links a retired or local file path that thread readers cannot open"
@@ -1500,7 +1499,7 @@ fn event_id(event: &Value) -> &str {
 
 /// The house-timezone wall clock of a session name: `YYYY-MM-DD HH:MM`.
 fn local_time() -> String {
-  chrono::Utc::now().with_timezone(&HOUSE_TIMEZONE).format("%Y-%m-%d %H:%M").to_string()
+  Utc::now().with_timezone(&HOUSE_TIMEZONE).format("%Y-%m-%d %H:%M").to_string()
 }
 
 #[cfg(test)]

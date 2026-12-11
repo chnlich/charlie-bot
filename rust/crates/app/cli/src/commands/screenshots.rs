@@ -11,6 +11,7 @@
 //! change, and its reason is printed. `sizes` prints each window size, one `WIDTHxHEIGHT` per line, which is how
 //! `scripts/live-capture.sh` reads the set for its live capture without a second copy of it. `resolve` asks the live
 //! server whether it resolves one View line's view, which the capture stage checks before it captures that view.
+//! For a `View (not-found):` line it answers whether the server does not know the session, and no capture is taken.
 //!
 //! Exit codes: 0 passed, 1 a missing or mismatched screenshot, a view the live server does not resolve, or a web page
 //! change that needs `--dir`, 2 a usage error, 3 a protected path in the classification.

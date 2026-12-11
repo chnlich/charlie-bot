@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The live capture stage: capture the live page of each `View:` or `View (not-found):` trailer that a commit in OLD..NEW
-# carries, at every
-# window size, then have the `judge` backend check each commit's screenshots. The release switch runs this stage once
-# its new release serves, and a rerun runs it against the server that runs now. The stage stops, starts and moves
-# nothing, so the server keeps serving while it runs.
+# The live capture stage: capture the live page of each `View:` trailer that a commit in OLD..NEW carries, at every
+# window size, then have the `judge` backend check each commit's screenshots. A `View (not-found):` trailer is neither
+# captured nor judged: its commit is recorded `not-visible`. The release switch runs this stage once its new release
+# serves, and a rerun runs it against the server that runs now. The stage stops, starts and moves nothing, so the
+# server keeps serving while it runs.
 #
 #   scripts/live-capture.sh [--release DIR] [--name NAME] <old commit> <new commit>
 #
@@ -15,7 +15,9 @@
 #
 # Each commit fails on its own. A View line the live server does not resolve, a capture that fails (live-shot.mjs
 # names the failed page, such as the access-key login page), or a verdict other than `shows` fails that commit with a
-# reason. A commit whose captures all pass is judged even when another commit failed. A failed commit gets no verdict.
+# reason. A `View (not-found):` line whose session the live server does not know fails its commit `not-visible`, with
+# a reason that names the session. A commit whose captures all pass is judged even when another commit failed. A failed
+# commit gets no verdict.
 # The stage prints one line per failed commit with its reason, and exits 7 when any commit failed. It exits 0 when
 # every commit with a View line passed, and 2 on a usage error. It exits 1 when it cannot start, such as a missing
 # release or config. A capture that fails leaves no PNG; a failed commit's passing sizes stay on disk as captures only.
@@ -70,6 +72,11 @@ commit_view_lines() {
   done <<< "$views"
 }
 
+# not_found_view LINE: whether a View line carries the `View (not-found):` marker.
+not_found_view() {
+  [[ "$1" == "View (not-found):"* ]]
+}
+
 # commits_with_views OLD NEW: the full sha of each commit in OLD..NEW that carries a View trailer, oldest first.
 commits_with_views() {
   local shas sha views
@@ -91,9 +98,10 @@ view_slug() {
   printf '%s-%s' "$prefix" "$hash"
 }
 
-# capture_commit SHORT LINES: the PNG of each View line's URL at each window size, from the server on 127.0.0.1. A View
-# line the live server does not resolve as its marker says is refused before any picture of it is taken. A capture
-# that fails leaves no PNG.
+# capture_commit SHORT LINES: the PNG of each `View:` line's URL at each window size, from the server on 127.0.0.1. A
+# View line the live server does not resolve as its marker says is refused before any picture of it is taken. A
+# `View (not-found):` line gets no picture, since the live server does not know its session. A capture that fails
+# leaves no PNG.
 capture_commit() {
   local short=$1 lines=$2 line view resolved size width height dir path err
   dir="$STAGE_DIR/$short"
@@ -106,6 +114,9 @@ capture_commit() {
       resolved="${resolved//$'\n'/ }"
       log "live screenshot: commit $short: $resolved"
       fail_commit "$short" "$resolved"
+      continue
+    fi
+    if not_found_view "$line"; then
       continue
     fi
     for size in $SIZES; do
@@ -221,16 +232,33 @@ check_live_view_verdicts() {
   [ "$failed" -eq 0 ]
 }
 
-# judge_commit SHA SHORT LINES: the `judge` backend checks the commit's screenshots, with the caller's run token unset
-# so the home's access key authenticates the run. A judge failure or a verdict that fails the commit is recorded. The
-# judge reads each View line's URL, without its prefix.
+# record_not_visible SHORT LINE: the commit fails `not-visible` on its `View (not-found):` LINE. The changed state opens
+# only for a session the live server does not know, so no capture of the server shows it and no judge reads it.
+record_not_visible() {
+  local short=$1 view reason
+  view="${2#*: }"
+  reason="the session in $view is not on the live server, so no live capture shows the change;"
+  reason+=" confirm it from the screenshots its landing names"
+  log "live view check: commit $short view $view not-visible: $reason"
+  fail_commit "$short" "view $view not-visible: $reason"
+}
+
+# judge_commit SHA SHORT LINES: each `View (not-found):` line of the commit is recorded `not-visible`. The `judge`
+# backend then checks the commit's `View:` screenshots, with the caller's run token unset so the home's access key
+# authenticates the run; a commit with no `View:` line is not judged. A judge failure or a verdict that fails the commit
+# is recorded. The judge reads each `View:` line's URL, without its prefix.
 judge_commit() {
   local sha=$1 short=$2 lines=$3 dir err line views=""
   dir="$STAGE_DIR/$short"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
+    if not_found_view "$line"; then
+      record_not_visible "$short" "$line"
+      continue
+    fi
     views+="${line#*: }"$'\n'
   done <<< "$lines"
+  [ -n "$views" ] || return 0
   if ! write_live_view_task "$PROMPT" "$sha" "$short" "$dir" "$views" "$SIZES"; then
     log "live view check: commit $short: failed to write task file in $dir"
     fail_commit "$short" "cannot write its task file in $dir"

@@ -1539,8 +1539,9 @@ pub fn touch_size() -> (u32, u32) {
 
 /// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port from the
 /// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
-/// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names, `screenshots resolve` passes the views
-/// listed in `known-views.txt` beside it, and `backend run` judges each View of its task file as shown.
+/// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names,
+/// `screenshots resolve` passes each view listed in `known-views.txt` beside it, and a `View (not-found):` line only
+/// when that list does not name its view. `backend run` judges each View of its task file as shown.
 const CAPTURE_CLI_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
   "switch-helper home-helper")
@@ -1553,7 +1554,12 @@ case "$1 $2" in
     esac ;;
   "screenshots sizes") cat "$(dirname "$0")/screenshot-sizes.txt" ;;
   "screenshots resolve")
-    if grep -Fqx -- "${3#*: }" "$(dirname "$0")/known-views.txt"; then exit 0; fi
+    known=0
+    grep -Fqx -- "${3#*: }" "$(dirname "$0")/known-views.txt" && known=1
+    case "$3" in
+      "View (not-found):"*) [ "$known" = 0 ] && exit 0 ;;
+      *) [ "$known" = 1 ] && exit 0 ;;
+    esac
     echo "the View line \"$3\" must name a view on the live server" >&2
     exit 1 ;;
   "backend run")

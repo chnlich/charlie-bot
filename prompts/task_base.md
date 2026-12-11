@@ -104,8 +104,9 @@ comments or catch bindings, and that the caller confirms, needs no screenshots.
 
 After the release switch, compare each live screenshot that `scripts/switch-server.sh` prints for a commit with the demo
 before you report the change delivered. When the switch exits 7 with `not-visible` on a commit whose change only opens
-through interaction, confirm that change from the screenshots its landing named, and name those screenshots and the
-check's reason in the delivery report; a `broken` verdict or failed check requires a fix instead.
+through interaction or only for a session the live server does not know, confirm that change from the screenshots its
+landing named, and name those screenshots and the check's reason in the delivery report; a `broken` verdict or failed
+check requires a fix instead.
 
 <!-- section: skills_discovery -->
 ## Skills Discovery

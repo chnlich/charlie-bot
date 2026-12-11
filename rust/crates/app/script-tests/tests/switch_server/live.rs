@@ -160,6 +160,45 @@ fn test_an_unresolvable_middle_view_fails_only_its_commit_and_the_others_are_cap
   assert!(run.stdout.contains("1 of 3 View commit(s) failed"), "{}", world.report(&run));
 }
 
+/// A plain View commit and a `View (not-found):` commit. The plain one is captured and judged as before. The other is
+/// neither captured nor judged: the stage records it `not-visible`, with a reason that names its session, and no
+/// verdict is `broken`.
+#[test]
+#[ignore = "integration"]
+fn test_a_not_found_view_is_recorded_not_visible_and_a_plain_view_keeps_its_judge_verdict() {
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Show the plans\n\nView: /plans"]);
+  let plain = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let session = "/?session=049e4acf-4c5a-450a-88ba-66f5763cfc58";
+  world.git(
+    &world.clone,
+    &["commit", "-q", "--allow-empty", "-m", &format!("Open the removed session\n\nView (not-found): {session}")],
+  );
+  let not_found = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let (width, height) = desktop_size();
+
+  let (run, captures) = world.live_capture(&before, &head, "/plans");
+
+  assert_eq!(run.code, 7, "{}", world.report(&run));
+  assert_eq!(captures, vec![format!("/plans {width}x{height}")], "{}", world.report(&run));
+  assert!(run.stdout.contains(&format!("live view check: commit {plain} view /plans shows")), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains(&format!("live view check: commit {not_found} view {session} not-visible: the session in")),
+    "{}",
+    world.report(&run)
+  );
+  assert!(
+    run.stdout.contains(&format!("live capture stage: commit {not_found} failed: view {session} not-visible: ")),
+    "{}",
+    world.report(&run)
+  );
+  assert!(!run.stdout.contains("broken"), "{}", world.report(&run));
+  assert!(!run.stdout.contains(&format!("commit {plain} failed")), "{}", world.report(&run));
+  assert!(run.stdout.contains("1 of 2 View commit(s) failed"), "{}", world.report(&run));
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_a_stage_with_nothing_to_capture_runs_on_a_release_that_predates_the_access_key_read() {

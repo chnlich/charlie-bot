@@ -73,13 +73,13 @@
 # switch switches back. A check that hangs fails the same way, on its wait's bound.
 #
 # After the checks pass and before it reports SWITCH COMPLETE, the forward switch runs the live capture stage,
-# `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` or
-# `View (not-found):` trailer a commit carries at every window size, from the new server on 127.0.0.1, and judges each
-# commit whose captures all
-# pass. A commit fails on its own: a view the live server does not resolve, a capture that is not the app (the
-# access-key login page, for one), or a verdict other than `shows` fails that commit only, and the other commits keep
-# their captures and verdicts. The stage names each failed commit with its reason. The switch then keeps the new
-# release serving, switches nothing back, and exits 7. The captures stay under
+# `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` trailer a commit
+# carries at every window size, from the new server on 127.0.0.1, and judges each commit whose captures all pass. A
+# `View (not-found):` trailer is neither captured nor judged: its commit fails `not-visible` when the live server does
+# not know its session. A commit fails on its own: a view the live server does not resolve, a capture that is not the
+# app (the access-key login page, for one), or a verdict other than `shows` fails that commit only, and the other
+# commits keep their captures and verdicts. The stage names each failed commit with its reason. The switch then keeps
+# the new release serving, switches nothing back, and exits 7. The captures stay under
 # CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/.
 #
 # The switch back is a switch to the previous release, run by that release's own scripts tree: the forward switch

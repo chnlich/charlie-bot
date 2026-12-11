@@ -59,6 +59,7 @@ async function postChatMessageWithRetry(sessionId, content, extra, requestId) {
       reportSendStep('response', requestId, {ok: false});
       const error = new Error(String(response.status));
       error.status = response.status;
+      error.detail = await refusalDetail(response);
       throw error;
     }
     if (!response.ok) {
@@ -72,6 +73,17 @@ async function postChatMessageWithRetry(sessionId, content, extra, requestId) {
 
 function waitForSendRetry(delay) {
   return new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+// The sentence a refused send's JSON body names in `detail`, or null when the body names none.
+async function refusalDetail(response) {
+  try {
+    const body = await response.json();
+    return typeof body.detail === 'string' ? body.detail : null;
+  } catch (error) {
+    console.error('Refused send ' + response.status + ' has no JSON body: ' + error);
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +194,7 @@ async function submitUserMessage(sessionId, content, extra, requestId, optimisti
     pendingUserRequestIds.delete(requestId);
     setMessageDeliveryStatus(optimisticMessage, 'Failed');
     appendMessage('system', 'Failed to send message');
+    if (error.detail) appendMessage('system', error.detail);
     return false;
   }
 }

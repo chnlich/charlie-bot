@@ -440,8 +440,26 @@ test('a 4xx stops retries, marks the bubble failed, and shows the existing failu
   assert.equal(stopped, 1, 'the send that started the thinking round ends it on refusal');
   assert.deepEqual(statusUpdates, ['Failed']);
   assert.equal(messages.filter((message) => message.role === 'user')[0].delivery_status, 'Failed');
-  assert.equal(messages.filter((message) => message.content === 'Failed to send message').length, 1);
+  const systemLines = messages.filter((message) => message.role === 'system').map((message) => message.content);
+  assert.deepEqual(systemLines, ['Failed to send message'], 'a refusal without a reason body adds no reason line');
   assert.deepEqual([...h.context.__pendingRequestIds()], []);
+});
+
+test('a message refused by a finished worker shows the server reason after the failure line', async () => {
+  const h = buildLockHarness();
+  const {messages} = captureSendMessages(h);
+  const reason = 'worker task w-finished has finished (completed) and takes no new messages; ' +
+      'new work goes through its parent manager session';
+  h.fetchImpl = async (url) => {
+    if (String(url).includes('/message')) return jsonResponse({detail: reason}, 403);
+    return jsonResponse({});
+  };
+  h.elements.get('msg-input').value = 'sent to a finished worker';
+
+  await h.context.sendMessage();
+
+  const systemLines = messages.filter((message) => message.role === 'system').map((message) => message.content);
+  assert.deepEqual(systemLines, ['Failed to send message', reason]);
 });
 
 test('a 202 dispatch_error keeps the bubble sent and adds one system line without retry', async () => {

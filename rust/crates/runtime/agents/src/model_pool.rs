@@ -17,6 +17,7 @@ use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde_json::{Map, Value, json};
 
 use crate::backend_pool::BackendPool;
+use crate::slot_reservation::session_hold_key;
 use crate::slot_scoring::Tier;
 use crate::slot_selector::{
   self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, log_switch, selection_pool_for_id,
@@ -187,7 +188,9 @@ fn decide_turn(
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
   let pool = selection_pool_for_id(cfg, &meta.backend)?;
-  let ctx = session_selection(meta, now);
+  // A dispatch that advances the turn writes the session's pending hold, so the launch that follows takes it over.
+  let mut ctx = session_selection(meta, now);
+  ctx.pending_hold_key = advance.then(|| session_hold_key(&meta.id));
   let current = cfg.backends.pool(&meta.backend).and_then(|_| {
     meta
       .extra(POOL_MEMBER_FIELD)

@@ -12,6 +12,7 @@ use anyhow::anyhow;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::model_pool::{self, MemberChange};
 use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label};
+use charliebot_agents::slot_reservation::session_hold_key;
 use charliebot_agents::slot_selector::{SelectionContext, SwitchMode, format_minutes, log_switch};
 use charliebot_core::slot::Slot;
 use charliebot_services::hooks::FeatureContext;
@@ -77,6 +78,7 @@ pub async fn switch_member(
   let excluded = crate::spawner_backends::switch_exclusions(&cfg, &features.store, session).await?;
   ctx.excluded_options.extend(excluded.iter().cloned());
   ctx.excluded_options.extend(left.iter().cloned());
+  ctx.pending_hold_key = Some(session_hold_key(&session.id));
   let selection = selector.select(pool_id, &ctx)?;
   let Some(choice) = selection.choice else {
     return Ok(MemberSwitch::Exhausted(

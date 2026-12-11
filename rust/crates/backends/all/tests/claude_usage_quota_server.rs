@@ -330,7 +330,7 @@ fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_i
 
   // The refused login keeps its access token on disk, so the pool still judges it healthy.
   let mut entry = Map::new();
-  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
+  invite.annotate(&mut entry, UtcDateTime::now()).unwrap();
   assert!(!entry.contains_key("login_required"));
 
   fixture
@@ -347,7 +347,7 @@ fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_i
       UtcDateTime::now(),
     )
     .unwrap();
-  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
+  invite.annotate(&mut entry, UtcDateTime::now()).unwrap();
   assert_eq!(entry["login_required"], json!(fixture.login_dir.display().to_string()));
 }
 

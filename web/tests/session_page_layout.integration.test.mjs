@@ -53,8 +53,8 @@ const USAGE = {
       provider_label: 'Claude',
       account: 'main',
       windows: [
-        {window_minutes: 300, utilization: 42.0, resets_at: iso(2 * HOUR)},
-        {window_minutes: 10080, utilization: 10.0, resets_at: iso(3 * DAY)},
+        {window_minutes: 300, utilization: 42.0, resets_at: iso(2 * HOUR), bar_tone: 'ok'},
+        {window_minutes: 10080, utilization: 10.0, resets_at: iso(3 * DAY), bar_tone: 'ok'},
       ],
       fetched_at: iso(-60 * 1000),
     },
@@ -105,9 +105,11 @@ const CROWDED_USAGE = {
       account: 'team-b',
       plan_type: 'max',
       windows: [
-        {window_minutes: 300, utilization: 68.0, resets_at: iso(2 * HOUR)},
-        {window_minutes: 10080, utilization: 63.0, resets_at: iso(3 * DAY)},
-        {window_minutes: 10080, utilization: 100.0, resets_at: iso(3 * DAY), scope_label: 'Fable'},
+        {window_minutes: 300, utilization: 68.0, resets_at: iso(2 * HOUR), bar_tone: 'warn'},
+        {window_minutes: 10080, utilization: 63.0, resets_at: iso(3 * DAY), bar_tone: 'warn'},
+        {
+          window_minutes: 10080, utilization: 100.0, resets_at: iso(3 * DAY), scope_label: 'Fable', bar_tone: 'near_full',
+        },
       ],
       fetched_at: iso(-60 * 1000),
     },

@@ -1,16 +1,17 @@
 //! The quota-panel accounts of the drivers. A round-based account implements [`QuotaRound`]; [`PanelAccount`] serves the
 //! round to the panel as a `QuotaAccount`. Usage endpoints are read through [`usage_client`] and [`send_usage`].
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::usage::{DEFAULT_ACCOUNT_LABEL, QuotaAccount};
+use charliebot_services::usage::{DEFAULT_ACCOUNT_LABEL, FetchOutcome, QuotaAccount};
 use futures_util::future::BoxFuture;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 
 /// One panel round of a quota account. The round records its own failure, which `last_error` reads back.
 pub trait QuotaRound: Send + Sync + 'static {
@@ -26,13 +27,24 @@ pub trait QuotaRound: Send + Sync + 'static {
   /// One round: the panel entry it reads, or `None` when it reads none.
   fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>>;
 
-  /// The entry as one emit shows it at `now`, without writing into `entry`. The default shows the stored entry.
-  fn mark_expired(&self, entry: &Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    Ok(entry.clone())
+  /// One round's outcome. The default reads through `fetch_round`, where `None` is a failure.
+  fn fetch_outcome(&self) -> BoxFuture<'_, anyhow::Result<FetchOutcome>> {
+    Box::pin(async move { Ok(self.fetch_round().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
   }
 
-  /// Sets or clears the `login_required` flag after each fetch. The default changes nothing.
-  fn mark_login_required(&self, _entry: &mut Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<()> {
+  /// Whether a round is followed by the pace gap. The default is true.
+  fn needs_pace_gap(&self) -> bool {
+    true
+  }
+
+  /// The notifier that the round's live state wakes. The default has none.
+  fn change_notifier(&self) -> Option<Arc<Notify>> {
+    None
+  }
+
+  /// Marks one emitted copy of the stored entry at `now`, without writing into the stored entry. The default marks
+  /// nothing.
+  fn annotate(&self, _entry: &mut Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<()> {
     Ok(())
   }
 }
@@ -61,12 +73,20 @@ impl<R: QuotaRound> QuotaAccount for PanelAccount<R> {
     self.0.fetch_round()
   }
 
-  fn mark_login_required(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
-    self.0.mark_login_required(entry, now)
+  fn fetch_outcome<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<FetchOutcome>> {
+    self.0.fetch_outcome()
   }
 
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    self.0.mark_expired(entry, now)
+  fn needs_pace_gap(&self) -> bool {
+    self.0.needs_pace_gap()
+  }
+
+  fn change_notifier(&self) -> Option<Arc<Notify>> {
+    self.0.change_notifier()
+  }
+
+  fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
+    self.0.annotate(entry, now)
   }
 }
 

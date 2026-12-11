@@ -2,8 +2,8 @@
 //! whose usage and cooldowns constrain it.
 //!
 //! A bucket key is a JSON map key in `state/quota_ledger.json`, so each key has one canonical text form:
-//! `account:<provider>:<account>:<scope>` or `option:<option_id>`. Each part of that text is non-empty and holds no
-//! `:`, so the text parses back to the same key.
+//! `account:<provider>:<account>:<scope>`, `option:<option_id>` or `endpoint:<provider>:<endpoint>`. Each part of that
+//! text is non-empty and holds no `:`, so the text parses back to the same key.
 
 use serde::de::Error as _;
 use serde::ser::Error as _;
@@ -29,6 +29,8 @@ pub enum QuotaBucketKey {
   Account { provider: String, account: String, scope: String },
   /// The cooldown of one option that draws on no account quota, such as a pay-as-you-go option.
   Option { option_id: String },
+  /// A cooldown or backoff of one endpoint of a provider, such as the OAuth refresh endpoint that Claude logins share.
+  Endpoint { provider: String, endpoint: String },
 }
 
 impl QuotaBucketKey {
@@ -39,6 +41,7 @@ impl QuotaBucketKey {
         Ok(format!("account:{}:{}:{}", part(provider)?, part(account)?, part(scope)?))
       }
       Self::Option { option_id } => Ok(format!("option:{}", part(option_id)?)),
+      Self::Endpoint { provider, endpoint } => Ok(format!("endpoint:{}:{}", part(provider)?, part(endpoint)?)),
     }
   }
 
@@ -54,9 +57,17 @@ impl QuotaBucketKey {
         _ => Err(format!("quota bucket key {text:?} is not account:<provider>:<account>:<scope>")),
       };
     }
+    if let Some(rest) = text.strip_prefix("endpoint:") {
+      return match rest.splitn(2, ':').collect::<Vec<_>>().as_slice() {
+        [provider, endpoint] => {
+          Ok(Self::Endpoint { provider: part(provider)?.to_string(), endpoint: part(endpoint)?.to_string() })
+        }
+        _ => Err(format!("quota bucket key {text:?} is not endpoint:<provider>:<endpoint>")),
+      };
+    }
     match text.strip_prefix("option:") {
       Some(option_id) => Ok(Self::Option { option_id: part(option_id)?.to_string() }),
-      None => Err(format!("quota bucket key {text:?} starts with neither account: nor option:")),
+      None => Err(format!("quota bucket key {text:?} starts with none of account:, option: or endpoint:")),
     }
   }
 }
@@ -129,5 +140,17 @@ mod tests {
     assert!(QuotaBucketKey::parse("account:claude:main").is_err());
     assert!(QuotaBucketKey::parse("bucket:claude:main:*").is_err());
     assert!(serde_json::from_str::<QuotaBucketKey>("\"option\"").is_err());
+  }
+
+  #[test]
+  fn an_endpoint_key_round_trips_and_refuses_an_empty_or_colon_part() {
+    let refresh = QuotaBucketKey::Endpoint { provider: "claude".into(), endpoint: "oauth_refresh".into() };
+    assert_eq!(refresh.canonical().unwrap(), "endpoint:claude:oauth_refresh");
+    assert_eq!(QuotaBucketKey::parse("endpoint:claude:oauth_refresh").unwrap(), refresh);
+
+    assert!(QuotaBucketKey::parse("endpoint:claude").is_err(), "an endpoint names both parts");
+    assert!(QuotaBucketKey::parse("endpoint:claude:a:b").is_err(), "a colon in the endpoint is refused");
+    assert!(QuotaBucketKey::parse("endpoint::oauth_refresh").is_err(), "an empty provider is refused");
+    assert!(QuotaBucketKey::Endpoint { provider: "claude".into(), endpoint: "".into() }.canonical().is_err());
   }
 }

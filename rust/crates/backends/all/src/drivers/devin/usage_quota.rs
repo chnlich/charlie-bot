@@ -120,9 +120,10 @@ impl QuotaRound for DevinQuotaAccount {
     Box::pin(self.read_round())
   }
 
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
+  fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
-    Ok(mark_expired_windows(entry, sampled, now))
+    *entry = mark_expired_windows(entry, sampled, now);
+    Ok(())
   }
 }
 
@@ -345,7 +346,8 @@ mod tests {
     let pending = Map::from_iter([("pending".to_string(), Value::Bool(true))]);
 
     for entry in [&success, &error, &pending] {
-      let marked = account.mark_expired(entry, sampled).unwrap();
+      let mut marked = entry.clone();
+      account.annotate(&mut marked, sampled).unwrap();
       assert!(!marked.contains_key(PANEL_STATUS_ROWS), "{marked:?}");
     }
   }

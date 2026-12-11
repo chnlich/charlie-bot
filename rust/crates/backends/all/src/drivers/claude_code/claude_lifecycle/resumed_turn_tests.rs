@@ -37,6 +37,7 @@ fn survivor_fixture(root: &Path) -> (PoolFixture, PathBuf, PathBuf, Arc<charlieb
     &fixture.cfg,
     &claude_pool::login_slot(&option_of(&fixture), "survivor"),
     "other-run",
+    None,
     now,
   )
   .unwrap();

@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
-
 use charliebot_services::usage::PANEL_EXPIRED;
 
 use super::*;
@@ -14,43 +12,6 @@ fn backoff_starts_at_sixty_seconds_doubles_and_caps_at_thirty_minutes() {
     ladder.push(seconds);
   }
   assert_eq!(ladder, [60.0, 120.0, 240.0, 480.0, 960.0, 1800.0, 1800.0]);
-}
-
-#[test]
-fn renewed_credentials_publish_privately_in_one_step() {
-  let root = tempfile::tempdir().unwrap();
-  let path = root.path().join(".credentials.json");
-  fs::write(&path, r#"{"claudeAiOauth":{"accessToken":"old","refreshToken":"r","expiresAt":1},"kept":true}"#).unwrap();
-
-  write_renewed_credentials(&path, "new-access", Value::String("new-refresh".to_string()), Some(42)).unwrap();
-
-  let published: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-  assert_eq!(published["claudeAiOauth"]["accessToken"], "new-access");
-  assert_eq!(published["claudeAiOauth"]["refreshToken"], "new-refresh");
-  assert_eq!(published["claudeAiOauth"]["expiresAt"], 42);
-  assert_eq!(published["kept"], true);
-  assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-  // No staged sibling survives the swap.
-  assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-}
-
-#[test]
-fn a_renewed_expiry_reads_absolute_seconds_milliseconds_or_a_relative_span() {
-  let seconds: Map<String, Value> = serde_json::from_str(r#"{"expires_at": 1700000000}"#).unwrap();
-  assert_eq!(expires_at_ms(&seconds), Some(1_700_000_000_000));
-  let millis: Map<String, Value> = serde_json::from_str(r#"{"expires_at": 1700000000000}"#).unwrap();
-  assert_eq!(expires_at_ms(&millis), Some(1_700_000_000_000));
-  let flag: Map<String, Value> = serde_json::from_str(r#"{"expires_at": true}"#).unwrap();
-  assert_eq!(expires_at_ms(&flag), None);
-  let relative: Map<String, Value> = serde_json::from_str(r#"{"expires_in": 3600}"#).unwrap();
-  let stamp = expires_at_ms(&relative).unwrap();
-  assert!((stamp as f64 - (now_seconds() + 3600.0) * 1000.0).abs() < 60_000.0);
-}
-
-#[test]
-fn abspath_resolves_dot_segments_lexically() {
-  assert_eq!(abspath(Path::new("/a/b/../c/./d/")).unwrap(), PathBuf::from("/a/c/d"));
-  assert_eq!(abspath(Path::new("/../a")).unwrap(), PathBuf::from("/a"));
 }
 
 #[test]
@@ -96,6 +57,22 @@ fn the_transform_sorts_scoped_windows_and_skips_what_it_cannot_identify() {
   assert_eq!(windows[1].get(PANEL_RESETS_AT), Some(&json!("")));
   assert_eq!(usage[PANEL_PROVIDER], json!("claude"));
   assert!(usage[PANEL_FETCHED_AT].as_str().unwrap().ends_with("+00:00"));
+}
+
+#[test]
+fn extra_usage_keys_are_not_windows_and_raise_no_shape_warning() {
+  let raw = json!({
+    "five_hour": {"utilization": 12.0, "resets_at": "2026-07-29T23:00:00+00:00"},
+    "extra_usage": {"utilization": 40.0, "is_enabled": true},
+    "extraUsage": {"utilization": 41.0},
+  });
+  let state = QuotaState::default();
+
+  let usage = transform_response(&raw, "main", &state).unwrap();
+
+  // The two plan windows are always present; the extra-usage keys add none.
+  assert_eq!(usage[PANEL_WINDOWS].as_array().unwrap().len(), 2);
+  assert!(state.warned.lock().unwrap().limit_shapes.is_empty());
 }
 
 #[test]
@@ -154,7 +131,7 @@ fn a_login_that_stays_keeps_its_account_and_backoff_and_a_dropped_one_is_forgott
   let with_invite = pool_config(root.path(), &[("invite-1", &invite_dir)]);
   accounts.derive(&host, &with_invite).unwrap();
   let invite = accounts.by_dir.lock().unwrap().get(&invite_dir).cloned().unwrap();
-  invite.0.arm_backoff();
+  invite.0.arm_backoff(None);
   let armed_until = invite.0.round.lock().unwrap().backoff_until;
 
   accounts.derive(&host, &with_invite).unwrap();
@@ -177,8 +154,7 @@ fn a_pool_login_without_credentials_is_marked_and_expired_windows_mark_only_the_
   let host = host_at(root.path());
   let pool_dir = root.path().join(".claude-invite-1");
   let cfg = pool_config(root.path(), &[("invite-1", &pool_dir)]);
-  let accounts = accounts();
-  let logins = accounts.derive(&host, &cfg).unwrap();
+  let logins = accounts().derive(&host, &cfg).unwrap();
   let (main, invite) = (&logins[0], &logins[1]);
   let entry_json = json!({
     "provider": "claude",
@@ -189,23 +165,27 @@ fn a_pool_login_without_credentials_is_marked_and_expired_windows_mark_only_the_
       {"window_minutes": 10080, "utilization": 6.0, "resets_at": "2026-01-07T00:00:00+00:00"},
     ],
   });
-  let mut entry = entry_json.as_object().unwrap().clone();
+  let entry = entry_json.as_object().unwrap().clone();
 
-  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
-  assert_eq!(entry["login_required"], json!(pool_dir.display().to_string()));
+  let mut emitted = entry.clone();
+  invite.annotate(&mut emitted, UtcDateTime::now()).unwrap();
+  assert_eq!(emitted["login_required"], json!(pool_dir.display().to_string()));
   fs::create_dir_all(&pool_dir).unwrap();
   fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
-  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
-  assert!(!entry.contains_key("login_required"));
+  let mut emitted = entry.clone();
+  invite.annotate(&mut emitted, UtcDateTime::now()).unwrap();
+  assert!(!emitted.contains_key("login_required"));
 
-  let emitted = invite.mark_expired(&entry, UtcDateTime::parse("2026-01-02T00:00:00+00:00").unwrap()).unwrap();
+  let mut expired = entry.clone();
+  invite.annotate(&mut expired, UtcDateTime::parse("2026-01-02T00:00:00+00:00").unwrap()).unwrap();
   let marks: Vec<Option<&Value>> =
-    emitted[PANEL_WINDOWS].as_array().unwrap().iter().map(|window| window.get(PANEL_EXPIRED)).collect();
+    expired[PANEL_WINDOWS].as_array().unwrap().iter().map(|window| window.get(PANEL_EXPIRED)).collect();
   assert_eq!(marks, vec![Some(&Value::Bool(true)), None]);
   assert!(entry[PANEL_WINDOWS].as_array().unwrap().iter().all(|window| window.get(PANEL_EXPIRED).is_none()));
 
-  main.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
-  assert!(!entry.contains_key("login_required"));
+  let mut main_emitted = entry.clone();
+  main.annotate(&mut main_emitted, UtcDateTime::now()).unwrap();
+  assert!(!main_emitted.contains_key("login_required"));
 }
 
 #[test]
@@ -220,9 +200,9 @@ fn the_login_mark_follows_the_credentials_and_the_reason_of_an_active_all_models
   let hold = account_bucket("invite-1", ALL_MODELS);
   let now = UtcDateTime::now();
   let is_marked = || {
-    let mut entry = Map::new();
-    invite.mark_login_required(&mut entry, now).unwrap();
-    entry.contains_key("login_required")
+    let mut emitted = Map::new();
+    invite.annotate(&mut emitted, now).unwrap();
+    emitted.contains_key("login_required")
   };
 
   assert!(is_marked(), "absent credentials need a login");
@@ -248,4 +228,96 @@ fn the_login_mark_follows_the_credentials_and_the_reason_of_an_active_all_models
   let past = UtcDateTime::parse("2000-01-01T00:00:00+00:00").unwrap();
   ledger.record(hold.clone(), CooldownReason::AuthRefused, "authentication refused", Some(past), now).unwrap();
   assert!(!is_marked(), "a refused authentication that has passed its cooldown needs no login");
+}
+
+#[test]
+fn only_a_quota_hold_lists_as_a_cooldown_and_only_a_refused_authentication_marks_the_login() {
+  let root = tempfile::tempdir().unwrap();
+  let host = host_at(root.path());
+  let pool_dir = root.path().join(".claude-invite-1");
+  let cfg = pool_config(root.path(), &[("invite-1", &pool_dir)]);
+  let logins = accounts().derive(&host, &cfg).unwrap();
+  let invite = &logins[1];
+  fs::create_dir_all(&pool_dir).unwrap();
+  fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
+  let ledger = QuotaLedger::open(root.path());
+  let hold = account_bucket("invite-1", ALL_MODELS);
+  let now = UtcDateTime::now();
+  let emit = || {
+    let mut emitted = Map::new();
+    invite.annotate(&mut emitted, now).unwrap();
+    emitted
+  };
+
+  for (reason, listed) in [
+    (CooldownReason::QuotaError, true),
+    (CooldownReason::AccessRefused, false),
+    (CooldownReason::Timeout, false),
+    (CooldownReason::IterationFailure, false),
+  ] {
+    ledger.record(hold.clone(), reason, "synthetic", None, now).unwrap();
+    let emitted = emit();
+    assert_eq!(emitted.contains_key("cooldowns"), listed, "{reason:?}");
+    assert!(!emitted.contains_key("login_required"), "{reason:?}");
+    ledger.clear(&hold).unwrap();
+  }
+
+  ledger.record(hold.clone(), CooldownReason::AuthRefused, "authentication refused", None, now).unwrap();
+  let emitted = emit();
+  assert!(emitted.contains_key("login_required"));
+  assert!(!emitted.contains_key("cooldowns"));
+}
+
+#[test]
+fn a_stale_reading_names_the_refresh_refusal_that_keeps_it_or_says_stale() {
+  let root = tempfile::tempdir().unwrap();
+  let host = host_at(root.path());
+  let pool_dir = root.path().join(".claude-invite-1");
+  let cfg = pool_config(root.path(), &[("invite-1", &pool_dir)]);
+  let accounts = accounts();
+  let logins = accounts.derive(&host, &cfg).unwrap();
+  let invite = accounts.by_dir.lock().unwrap().get(&pool_dir).cloned().unwrap();
+  let entry = json!({
+    "provider": "claude",
+    "account": "invite-1",
+    "fetched_at": "2026-01-01T00:00:00+00:00",
+    "windows": [],
+  })
+  .as_object()
+  .unwrap()
+  .clone();
+  let stale_reason_at = |at: &str| {
+    let mut emitted = entry.clone();
+    logins[1].annotate(&mut emitted, UtcDateTime::parse(at).unwrap()).unwrap();
+    emitted.get("stale_reason").cloned()
+  };
+
+  assert_eq!(stale_reason_at("2026-01-01T00:09:00+00:00"), None, "a reading under ten minutes old is fresh");
+  assert_eq!(stale_reason_at("2026-01-01T00:11:00+00:00"), Some(json!("stale")));
+  invite.0.set_refresh_failure(Some("refresh 429".to_string()));
+  assert_eq!(
+    stale_reason_at("2026-01-01T00:09:00+00:00"),
+    Some(json!("refresh 429")),
+    "a refusal explains the kept reading whatever its age"
+  );
+  invite.0.set_refresh_failure(None);
+  assert_eq!(stale_reason_at("2026-01-01T00:11:00+00:00"), Some(json!("stale")), "a success clears the refusal");
+}
+
+#[tokio::test]
+async fn a_token_that_a_peer_already_renewed_is_reused_without_a_refresh_call() {
+  let root = tempfile::tempdir().unwrap();
+  let path = root.path().join(CREDENTIALS_FILE);
+  fs::write(&path, r#"{"claudeAiOauth":{"accessToken":"renewed-by-peer","refreshToken":"r"}}"#).unwrap();
+  let account = ClaudeQuotaAccount::new(
+    "invite-1",
+    path,
+    Arc::new(ClaudeAccountState::default()),
+    Arc::new(QuotaLedger::open(root.path())),
+    Arc::new(test_support::quota_http()),
+  );
+
+  let access = account.reauthenticate("stale-token").await.unwrap();
+
+  assert_eq!(access, Some("renewed-by-peer".to_string()));
 }

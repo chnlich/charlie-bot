@@ -964,6 +964,7 @@ async fn improve_children_keep_the_requested_or_session_backend() -> anyhow::Res
     Some("other"),
     SubagentRole::Improve,
     &test_pool(),
+    None,
   )
   .await?;
   assert_eq!(subagent.session_backend, "other");
@@ -990,6 +991,7 @@ async fn improve_children_keep_the_requested_or_session_backend() -> anyhow::Res
     None,
     SubagentRole::Improve,
     &test_pool(),
+    None,
   )
   .await?;
   assert_eq!(subagent.session_backend, "fake");

@@ -44,7 +44,8 @@ fn bound(fixture: &PoolFixture) -> ClaudeCodeLifecycle {
 /// The placement of `account` for `ctx`: the login with the reservation a placement takes on it.
 fn placed(fixture: &PoolFixture, ctx: &LaunchContext, account: charliebot_core::accounts::ClaudeAccount) -> Placement {
   let slot = claude_pool::login_slot(&ctx.option, &account.label);
-  let handle = claude_pool::reserve(&fixture.pool, &fixture.cfg, &slot, "placed-run", UtcDateTime::now()).unwrap();
+  let handle =
+    claude_pool::reserve(&fixture.pool, &fixture.cfg, &slot, "placed-run", None, UtcDateTime::now()).unwrap();
   Placement { account, handle, skipped: Vec::new() }
 }
 

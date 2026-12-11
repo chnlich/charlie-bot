@@ -6,13 +6,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use charliebot_services::usage::{PANEL_PROVIDER, PANEL_PROVIDER_LABEL, POLL_ERROR_EVENT, QuotaAccount};
+use charliebot_services::usage::{
+  FetchOutcome, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOWS,
+  POLL_ERROR_EVENT, QuotaAccount, bar_tone,
+};
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
 
-/// The sleep after each fetch, and the sleep of a round with no accounts.
+/// The sleep after each paced fetch, and the sleep of a round that fetched nothing or had no accounts.
 pub const EXT_USAGE_ROUND_GAP: Duration = Duration::from_secs(60);
+/// The wait between a live change and its broadcast. Changes inside the wait share one broadcast.
+const CHANGE_BROADCAST_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// The panel the poller writes and `GET /api/ext-usage` reads. Process-wide, shared by every caller.
 static PANEL: LazyLock<Arc<Panel>> = LazyLock::new(Arc::default);
@@ -42,6 +48,8 @@ pub trait PollHost: Send + Sync {
 #[derive(Default)]
 pub struct Panel {
   state: Mutex<PanelState>,
+  /// Signalled at each round's start, when the accounts (and so the change notifiers) may have changed.
+  accounts_listed: Notify,
 }
 
 #[derive(Default)]
@@ -72,23 +80,21 @@ impl Panel {
         .unwrap_or_else(|| json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}));
       cached.entry(key).or_insert(entry);
     }
+    drop(state);
+    // A stored permit, not a notification to current waiters: the change loop may not be waiting at this instant.
+    self.accounts_listed.notify_one();
   }
 
-  /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch keeps a real reading,
-  /// and otherwise writes the error entry. The account then sets or clears its login mark on the stored entry.
-  fn record_fetch(
-    &self,
-    account: &dyn QuotaAccount,
-    reading: Option<Map<String, Value>>,
-    now: UtcDateTime,
-  ) -> anyhow::Result<()> {
+  /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch (`None`) keeps a real
+  /// reading, and otherwise writes the error entry. The live fields are not stored: [`Panel::annotated`] adds them.
+  fn record_fetch(&self, account: &dyn QuotaAccount, reading: Option<Map<String, Value>>) {
     let key = cache_key(account);
     let mut state = self.lock();
     let cached = &mut state.cached;
     match reading {
       Some(mut reading) => {
         reading.insert("account".to_string(), Value::String(account.label().to_string()));
-        cached.insert(key.clone(), Value::Object(reading));
+        cached.insert(key, Value::Object(reading));
       }
       None => {
         let keeps_reading = cached
@@ -97,19 +103,16 @@ impl Panel {
           .is_some_and(|previous| !previous.contains_key("error") && !previous.contains_key("pending"));
         if !keeps_reading {
           cached.insert(
-            key.clone(),
+            key,
             json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "error": account.last_error()}),
           );
         }
       }
     }
-    let entry = cached.get_mut(&key).and_then(Value::as_object_mut).expect("the round wrote this entry");
-    account.mark_login_required(entry, now)?;
-    Ok(())
   }
 
-  /// The entries as one emit shows them at `now`: each account's expiry marks judged on a copy, plus its provider's
-  /// display label. Nothing is written back into the cache.
+  /// The entries as one emit shows them at `now`. Each emitted copy is annotated by its account, then gets the bar tone
+  /// of each live window and its provider's display label. Nothing is written back into the cache.
   pub fn annotated(&self, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
     let state = self.lock();
     state
@@ -117,12 +120,25 @@ impl Panel {
       .iter()
       .map(|(key, entry)| {
         let account = state.accounts.get(key).expect("every cached key has its round's account");
-        let entry = entry.as_object().expect("a cache entry is an object");
-        let mut marked = account.mark_expired(entry, now)?;
+        let mut marked = entry.as_object().expect("a cache entry is an object").clone();
+        account.annotate(&mut marked, now)?;
+        mark_bar_tones(&mut marked, now);
         marked.insert(PANEL_PROVIDER_LABEL.to_string(), Value::String(account.provider_label().to_string()));
         Ok((key.clone(), Value::Object(marked)))
       })
       .collect()
+  }
+
+  /// The change notifiers of the latest round's accounts, each shared notifier once.
+  fn change_notifiers(&self) -> Vec<Arc<Notify>> {
+    let state = self.lock();
+    let mut notifiers: Vec<Arc<Notify>> = Vec::new();
+    for notifier in state.accounts.values().filter_map(|account| account.change_notifier()) {
+      if !notifiers.iter().any(|known| Arc::ptr_eq(known, &notifier)) {
+        notifiers.push(notifier);
+      }
+    }
+    notifiers
   }
 
   fn cache_keys(&self) -> Vec<String> {
@@ -130,21 +146,54 @@ impl Panel {
   }
 }
 
+/// Sets `bar_tone` on each window of an emitted entry that carries a number and has not expired, judged at `now`.
+fn mark_bar_tones(entry: &mut Map<String, Value>, now: UtcDateTime) {
+  let Some(Value::Array(windows)) = entry.get_mut(PANEL_WINDOWS) else {
+    return;
+  };
+  for window in windows.iter_mut().filter_map(Value::as_object_mut) {
+    if window.get(PANEL_EXPIRED) == Some(&Value::Bool(true)) {
+      continue;
+    }
+    let Some(utilization) = window.get(PANEL_UTILIZATION).and_then(Value::as_f64) else {
+      continue;
+    };
+    let resets_at = window
+      .get(PANEL_RESETS_AT)
+      .and_then(Value::as_str)
+      .and_then(|text| UtcDateTime::parse(text).ok())
+      .map(UtcDateTime::into_inner);
+    let tone = bar_tone(utilization, resets_at, now.into_inner());
+    window.insert("bar_tone".to_string(), json!(tone));
+  }
+}
+
 fn cache_key(account: &dyn QuotaAccount) -> String {
   format!("{}:{}", account.provider(), account.label())
 }
 
-/// The poll loop that rounds forever. A round that fails logs once, then sleeps one round gap before the next round.
+/// The poll loop, for its whole life: the rounds, and the debounced broadcasts of live changes. Both branches loop
+/// forever, so the loop ends only when its task is cancelled, which drops both at once.
 pub async fn poll_loop(panel: Arc<Panel>, host: Arc<dyn PollHost>) {
+  tokio::select! {
+    () = poll_rounds(&panel, host.as_ref()) => {}
+    () = change_broadcasts(&panel, host.as_ref()) => {}
+  }
+}
+
+/// The rounds. A round that fails logs once, then sleeps one round gap before the next round.
+async fn poll_rounds(panel: &Panel, host: &dyn PollHost) {
   loop {
-    if let Err(error) = poll_round(&panel, host.as_ref()).await {
+    if let Err(error) = poll_round(panel, host).await {
       tracing::error!(error = %format!("{error:#}"), "{}", POLL_ERROR_EVENT);
       tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
     }
   }
 }
 
-/// One round: the accounts are derived once, then each is fetched and broadcast in turn, with a sleep after each.
+/// One round: the accounts are derived once, then each is fetched and broadcast in turn. A skipped account is neither
+/// broadcast nor paced. A round that paces no account still waits one round gap, so that a round of skipped or local
+/// accounts does not spin.
 async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
   let cycle = host.quota_accounts()?;
   panel.begin_round(&cycle);
@@ -152,9 +201,10 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
     tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
     return Ok(());
   }
+  let mut paced = false;
   for account in &cycle {
-    let reading = match account.fetch().await {
-      Ok(reading) => reading,
+    let outcome = match account.fetch_outcome().await {
+      Ok(outcome) => outcome,
       Err(error) => {
         tracing::error!(
           provider = account.provider(),
@@ -163,16 +213,54 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
           "{}",
           POLL_ERROR_EVENT
         );
-        None
+        FetchOutcome::Failed
       }
     };
-    panel.record_fetch(account.as_ref(), reading, host.now())?;
-    host.broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?})).await?;
+    if matches!(outcome, FetchOutcome::Skipped) {
+      continue;
+    }
+    let reading = match outcome {
+      FetchOutcome::Reading(reading) => Some(reading),
+      FetchOutcome::Failed | FetchOutcome::Skipped => None,
+    };
+    panel.record_fetch(account.as_ref(), reading);
+    broadcast_panel(panel, host).await?;
     // `providers` lists every cached key, the pending placeholders of the round included; `fetched` names this account.
     tracing::info!(fetched = %cache_key(account.as_ref()), providers = ?panel.cache_keys(), "ext_usage_fetched");
+    if account.needs_pace_gap() {
+      tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
+      paced = true;
+    }
+  }
+  if !paced {
     tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
   }
   Ok(())
+}
+
+/// The live changes. A change of any account's live state starts a debounce; the panel is broadcast when it ends, and
+/// the changes inside it share that one broadcast. The accounts' notifiers are read again after each broadcast. With no
+/// notifier there is no change to watch, so the branch waits for the next round to list its accounts, which is the
+/// only point at which a notifier can appear. It never polls on a timer.
+async fn change_broadcasts(panel: &Panel, host: &dyn PollHost) {
+  loop {
+    let notifiers = panel.change_notifiers();
+    if notifiers.is_empty() {
+      panel.accounts_listed.notified().await;
+      continue;
+    }
+    let changes = notifiers.iter().map(|notifier| Box::pin(notifier.notified()));
+    futures_util::future::select_all(changes).await;
+    tokio::time::sleep(CHANGE_BROADCAST_DEBOUNCE).await;
+    if let Err(error) = broadcast_panel(panel, host).await {
+      tracing::error!(error = %format!("{error:#}"), "{}", POLL_ERROR_EVENT);
+    }
+  }
+}
+
+/// One broadcast of the whole panel, as it shows at the host's clock.
+async fn broadcast_panel(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
+  host.broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?})).await
 }
 
 #[cfg(test)]
@@ -189,13 +277,16 @@ mod tests {
 
   type Outcome = Result<Option<Map<String, Value>>, String>;
 
-  /// A quota account whose fetches follow a script. Its `mark_expired` marks each window whose reset has passed.
+  /// A quota account whose fetches follow a script. A skipping account reports `Skipped` and reads nothing. Its
+  /// `annotate` marks each window whose reset has passed.
   struct StubAccount {
     provider: &'static str,
     provider_label: &'static str,
     label: &'static str,
     last_error: &'static str,
     script: Mutex<VecDeque<Outcome>>,
+    skipping: bool,
+    changed: Option<Arc<Notify>>,
   }
 
   impl QuotaAccount for StubAccount {
@@ -220,9 +311,19 @@ mod tests {
       Box::pin(async move { outcome.map_err(anyhow::Error::msg) })
     }
 
-    fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-      let mut marked = entry.clone();
-      if let Some(Value::Array(windows)) = marked.get_mut(PANEL_WINDOWS) {
+    fn fetch_outcome<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<FetchOutcome>> {
+      if self.skipping {
+        return Box::pin(async { Ok(FetchOutcome::Skipped) });
+      }
+      Box::pin(async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
+    }
+
+    fn change_notifier(&self) -> Option<Arc<Notify>> {
+      self.changed.clone()
+    }
+
+    fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
+      if let Some(Value::Array(windows)) = entry.get_mut(PANEL_WINDOWS) {
         for window in windows {
           let resets_at = window.get(PANEL_RESETS_AT).and_then(Value::as_str).filter(|reset| !reset.is_empty());
           if resets_at.is_some_and(|reset| UtcDateTime::parse(reset).unwrap() <= now) {
@@ -230,7 +331,25 @@ mod tests {
           }
         }
       }
-      Ok(marked)
+      Ok(())
+    }
+  }
+
+  fn stub(
+    provider: &'static str,
+    provider_label: &'static str,
+    label: &'static str,
+    last_error: &'static str,
+    script: Vec<Outcome>,
+  ) -> StubAccount {
+    StubAccount {
+      provider,
+      provider_label,
+      label,
+      last_error,
+      script: Mutex::new(script.into()),
+      skipping: false,
+      changed: None,
     }
   }
 
@@ -241,7 +360,12 @@ mod tests {
     last_error: &'static str,
     script: Vec<Outcome>,
   ) -> Arc<dyn QuotaAccount> {
-    Arc::new(StubAccount { provider, provider_label, label, last_error, script: Mutex::new(script.into()) })
+    Arc::new(stub(provider, provider_label, label, last_error, script))
+  }
+
+  /// An account whose every round is skipped, and whose live changes wake `changed`.
+  fn skipping_account(changed: Option<Arc<Notify>>) -> Arc<dyn QuotaAccount> {
+    Arc::new(StubAccount { skipping: true, changed, ..stub("claude", "Claude", "main", "no data", Vec::new()) })
   }
 
   fn reading(utilization: f64, resets_at: &str) -> Outcome {
@@ -529,5 +653,81 @@ mod tests {
     assert!(providers(&frames[0])["claude:main"]["windows"][0].get(PANEL_EXPIRED).is_none());
     assert_eq!(providers(&frames[1])["claude:main"]["windows"][0][PANEL_EXPIRED], true);
     assert!(panel.lock().cached["claude:main"]["windows"][0].get(PANEL_EXPIRED).is_none());
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn an_all_skipped_round_broadcasts_nothing_and_waits_one_round_gap() {
+    let main = skipping_account(None);
+    let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main)]), "2026-01-01T00:00:00Z");
+    let panel = Arc::new(Panel::default());
+    let mut poll = start_loop(&panel, &host);
+    let start = Instant::now();
+
+    run_until(&mut poll, start, Duration::from_secs(30)).await;
+    assert_eq!(host.derivations(), 1);
+
+    run_until(&mut poll, start, Duration::from_secs(90)).await;
+    assert_eq!(host.derivations(), 2);
+    assert!(host.frames().is_empty());
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_live_change_broadcasts_once_after_the_debounce() {
+    let changed = Arc::new(Notify::new());
+    let main = skipping_account(Some(Arc::clone(&changed)));
+    let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main)]), "2026-01-01T00:00:00Z");
+    let panel = Arc::new(Panel::default());
+    let mut poll = start_loop(&panel, &host);
+    let start = Instant::now();
+
+    run_until(&mut poll, start, Duration::from_secs(10)).await;
+    changed.notify_one();
+    run_until(&mut poll, start, Duration::from_secs(11)).await;
+    assert!(host.frames().is_empty(), "the change waits out the debounce");
+
+    run_until(&mut poll, start, Duration::from_secs(13)).await;
+    let frames = host.frames();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(keys(frames[0].as_object().unwrap()), ["type", "providers"]);
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn no_change_notifier_waits_for_a_round_without_timer_wakes() {
+    // No Claude login is configured, so no round lists an account and no account supplies a notifier.
+    let host = StubHost::new(|_| Ok(Vec::new()), "2026-01-01T00:00:00Z");
+    let panel = Arc::new(Panel::default());
+    assert!(panel.change_notifiers().is_empty());
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let mut changes = Box::pin(change_broadcasts(&panel, host.as_ref()));
+    let counted = {
+      let polls = Arc::clone(&polls);
+      futures_util::future::poll_fn(move |cx| {
+        polls.fetch_add(1, Ordering::SeqCst);
+        changes.as_mut().poll(cx)
+      })
+    };
+
+    assert!(tokio::time::timeout(Duration::from_secs(600), counted).await.is_err(), "the branch never completes");
+    // The timeout polls the branch at its start and once more when it fires. A timer-driven loop would poll it every 2 s.
+    assert_eq!(polls.load(Ordering::SeqCst), 2, "the branch is polled at start and at the deadline, never between");
+    assert!(host.frames().is_empty(), "no live change means no broadcast");
+  }
+
+  #[test]
+  fn annotated_marks_each_live_window_with_its_bar_tone_on_every_provider() {
+    let now = UtcDateTime::parse("2026-01-01T00:00:00Z").unwrap();
+    let claude = account("claude", "Claude", "main", "no data", Vec::new());
+    let codex = account("codex", "Codex", "main", "no data", Vec::new());
+    let panel = Panel::default();
+    panel.begin_round(&[Arc::clone(&claude), Arc::clone(&codex)]);
+    let sample = |utilization| reading(utilization, "").unwrap().unwrap();
+    panel.record_fetch(claude.as_ref(), Some(sample(95.0)));
+    panel.record_fetch(codex.as_ref(), Some(sample(30.0)));
+
+    let providers = panel.annotated(now).unwrap();
+
+    assert_eq!(providers["claude:main"]["windows"][0]["bar_tone"], "warn");
+    assert_eq!(providers["codex:main"]["windows"][0]["bar_tone"], "ok");
   }
 }

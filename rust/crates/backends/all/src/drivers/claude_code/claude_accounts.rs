@@ -12,14 +12,18 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 use tokio::sync::OnceCell;
 
 use anyhow::{Context, anyhow};
+use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED};
+use charliebot_core::event_types::{
+  RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
+};
 use charliebot_core::fsutil;
 use charliebot_core::model_id;
 use charliebot_core::paths;
@@ -73,6 +77,8 @@ struct Readings {
 pub struct QuotaState {
   pub(super) user_agent: OnceCell<String>,
   pub(super) warned: std::sync::Mutex<Warned>,
+  /// The refresh endpoint's run of consecutive 429s, which every login's refresh shares.
+  pub(super) refresh_streak: super::oauth_refresh::RefreshStreak,
 }
 
 #[derive(Default)]
@@ -93,11 +99,32 @@ pub struct ClaudeAccountState {
   readings: std::sync::Mutex<Readings>,
   pub(super) pool_choice: tokio::sync::Mutex<()>,
   pub quota: QuotaState,
+  /// Woken after each change to a login's live usage, rejection or refused authentication, so the usage panel can
+  /// broadcast the change without waiting for its next poll.
+  pub changed: Arc<tokio::sync::Notify>,
+  /// The reservation table of the backend pool, bound at startup. The usage panel reads each login's reserved share from
+  /// it, the same table the selection reads.
+  reservations: OnceLock<Arc<ReservationTable>>,
 }
 
 impl ClaudeAccountState {
   pub fn new() -> Self {
     Self::default()
+  }
+
+  /// Bind the reservation table of the backend pool. Binding the table already bound is a no-op, and binding another
+  /// table is refused.
+  pub fn bind_reservations(&self, table: Arc<ReservationTable>) -> anyhow::Result<()> {
+    if let Some(bound) = self.reservations.get() {
+      anyhow::ensure!(Arc::ptr_eq(bound, &table), "the Claude login reservations are already bound to another pool");
+      return Ok(());
+    }
+    self.reservations.set(table).map_err(|_| anyhow!("the Claude login reservations are already bound"))
+  }
+
+  /// The reservation table of the backend pool, once bound.
+  pub fn reservations(&self) -> Option<&Arc<ReservationTable>> {
+    self.reservations.get()
   }
 }
 
@@ -255,9 +282,9 @@ pub fn observe_rate_limit(
     return None;
   }
   let utilization = values.into_iter().reduce(f64::max).unwrap_or(1.0);
-  let mut readings = state.readings.lock().expect("Claude account state is not poisoned");
   let reading = RateLimitReading { at: moment, utilization, five_hour, windows };
-  readings.event.insert(label.to_string(), reading.clone());
+  state.readings.lock().expect("Claude account state is not poisoned").event.insert(label.to_string(), reading.clone());
+  state.changed.notify_one();
   Some(reading)
 }
 
@@ -270,22 +297,22 @@ pub struct Rejection {
   pub resets_at: Option<UtcDateTime>,
 }
 
-/// The rejection a rate-limit event for `model` states, or `None` when the event is not a rejection. A rejection whose
-/// reading is the login's whole window (1.0) holds every model out; any other holds the model's family.
+/// The rejection a rate-limit event for `model` states, or `None` when the event is not a rejection. A rejection holds the
+/// whole login only when the login's five-hour or weekly window is spent. Otherwise, including a rejection of one model's
+/// own window, it holds the model's family, so the other models of the login stay selectable.
 pub fn rejection_of(info: &Value, model: Option<&str>) -> Option<Rejection> {
   let rejected = info.get(RATE_LIMIT_STATUS).and_then(Value::as_str) == Some(RATE_LIMIT_STATUS_REJECTED);
   if !rejected {
     return None;
   }
-  let utilization = info
-    .get("unifiedWindows")
-    .and_then(Value::as_object)
-    .into_iter()
-    .flat_map(|windows| ["five_hour", "seven_day"].into_iter().filter_map(move |name| windows.get(name)))
-    .filter_map(|window| window.get("utilization").and_then(Value::as_f64))
-    .reduce(f64::max)
-    .unwrap_or(1.0);
-  let scope = if utilization >= 1.0 { ALL_MODELS.to_string() } else { rejection_key(model) };
+  let whole_login = match info.get("unifiedWindows").and_then(Value::as_object).filter(|windows| !windows.is_empty()) {
+    Some(windows) => ["five_hour", "seven_day"]
+      .into_iter()
+      .filter_map(|name| windows.get(name)?.get("utilization")?.as_f64())
+      .any(|utilization| utilization >= 1.0),
+    None => matches!(info.get(RATE_LIMIT_TYPE).and_then(Value::as_str), None | Some("five_hour" | "seven_day")),
+  };
+  let scope = if whole_login { ALL_MODELS.to_string() } else { rejection_key(model) };
   let resets_at = info.get(RATE_LIMIT_RESETS_AT).and_then(Value::as_f64).map(unix_seconds);
   Some(Rejection { scope, resets_at })
 }
@@ -294,6 +321,12 @@ pub fn rejection_of(info: &Value, model: Option<&str>) -> Option<Rejection> {
 fn rejection_key(model: Option<&str>) -> String {
   let family = model_id::family(model);
   if family.is_empty() { ALL_MODELS.to_string() } else { family }
+}
+
+/// Whether a model-scoped window's `scope` names the model `family`. The account-wide scope names no family, and an
+/// empty family matches nothing.
+pub(crate) fn family_scope_matches(scope: &str, family: &str) -> bool {
+  scope != ALL_MODELS && !family.is_empty() && scope.to_lowercase().contains(family)
 }
 
 /// One login's panel sample and windows, with the time of its latest live usage event.
@@ -332,7 +365,7 @@ fn panel_scope_matches(window: &Value, family: &str) -> bool {
     .and_then(Value::as_str)
     .map_or_else(|| scope.expect("the early return above leaves the label present").to_string(), str::to_string)
     .to_lowercase();
-  !family.is_empty() && scope.contains(family)
+  family_scope_matches(&scope, family)
 }
 
 fn live_windows<'a>(reading: &'a PanelReading, model: Option<&str>, now: UtcDateTime) -> Vec<&'a Value> {
@@ -718,6 +751,21 @@ mod tests {
 
   fn timestamp(value: &str) -> UtcDateTime {
     UtcDateTime::parse(value).unwrap()
+  }
+
+  #[test]
+  fn only_a_spent_whole_login_window_locks_every_model_and_a_model_rejection_locks_its_family() {
+    let sonnet = Some("claude-sonnet-5-5");
+    let rejected = |windows: Value| json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "seven_day", "unifiedWindows": windows});
+    let whole = rejected(json!({"seven_day": {"utilization": 1.0}}));
+    assert_eq!(rejection_of(&whole, sonnet).unwrap().scope, ALL_MODELS);
+    let opus_window = rejected(json!({"seven_day": {"utilization": 0.4}, "opus_daily": {"utilization": 1.0}}));
+    assert_eq!(rejection_of(&opus_window, sonnet).unwrap().scope, "sonnet", "a model's own window holds its family");
+    let bare_absent = json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "seven_day"});
+    assert_eq!(rejection_of(&bare_absent, sonnet).unwrap().scope, ALL_MODELS, "an absent window list reads the type");
+    let other = json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "opus_daily"});
+    assert_eq!(rejection_of(&other, sonnet).unwrap().scope, "sonnet");
+    assert!(rejection_of(&json!({"status": "allowed"}), sonnet).is_none());
   }
 
   fn window(utilization: f64) -> Value {

@@ -4,8 +4,8 @@
 //! login directory (label `main`) followed by the `accounts.claude` pool. Every derivation reads the live config, and an
 //! account whose login directory stays keeps its object, and with it its backoff.
 //!
-//! An account records its panel reading in the shared [`ClaudeAccountState`], keeps the User-Agent probe's result there
-//! too, and marks its cached entry with `login_required` and the expired windows.
+//! Each emitted copy of its entry is annotated at emit time with the live fields and the expired windows; the stored
+//! reading is never written.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
@@ -19,30 +19,30 @@ use anyhow::{Context, bail};
 use backon::{BackoffBuilder, ExponentialBuilder};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::fsutil;
 use charliebot_core::headers::bearer_value;
-use charliebot_core::oauth::{
-  ACCESS_TOKEN_FIELD, CLIENT_ID_FIELD, EXPIRES_IN_FIELD, GRANT_TYPE_FIELD, REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
-};
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT,
+  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT,
   PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
   WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use regex::Regex;
-use reqwest::header::{AUTHORIZATION, USER_AGENT};
+use reqwest::header::{AUTHORIZATION, RETRY_AFTER, USER_AGENT};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
+use super::oauth_refresh::{self, Renewal};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
@@ -54,7 +54,6 @@ pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The OAuth token endpoint that renews an access token.
 pub const TOKEN_REFRESH_URL: &str = "https://platform.claude.com/v1/oauth/token";
 
-const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const ANTHROPIC_BETA: &str = "oauth-2025-04-20";
 /// The User-Agent when the installed CLI's version cannot be probed.
 const USER_AGENT_FALLBACK: &str = "claude-code/2.1.219";
@@ -63,6 +62,8 @@ const EXT_USAGE_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The backoff ladder after a failed round: 60 seconds first, doubling, capped at 30 minutes.
 const BACKOFF_MIN_DELAY: Duration = Duration::from_secs(60);
 const BACKOFF_CAP_SECONDS: f64 = 30.0 * 60.0;
+/// A reading older than this is `stale`, unless a refresh refusal explains it.
+const STALE_AFTER: time::Duration = time::Duration::minutes(10);
 
 const PROVIDER_LABEL: &str = "Claude";
 const NO_DATA: &str = "no data";
@@ -70,6 +71,8 @@ const NO_DATA: &str = "no data";
 /// The plan windows the response names by field: `(camel name, snake name, window length in minutes)`.
 const CLAUDE_WINDOW_FIELDS: [(&str, &str, i64); 2] =
   [("fiveHour", "five_hour", FIVE_HOUR_WINDOW_MINUTES as i64), ("sevenDay", "seven_day", WEEKLY_WINDOW_MINUTES)];
+/// The response keys that are not plan windows and carry no shape the panel reads. The extra-usage bill is one.
+const IGNORED_USAGE_FIELDS: [&str; 2] = ["extra_usage", "extraUsage"];
 /// The window length of each `limits[].group` the response reports. Any other group is skipped with a warning.
 const LIMIT_GROUP_WINDOW_MINUTES: [(&str, i64); 2] =
   [("session", FIVE_HOUR_WINDOW_MINUTES as i64), ("weekly", WEEKLY_WINDOW_MINUTES)];
@@ -98,16 +101,18 @@ impl QuotaHttp {
   }
 }
 
-/// What one account carries between rounds: why its last fetch returned nothing, and its backoff.
+/// What one account carries between rounds: why its last fetch returned nothing, its backoff, and the refresh refusal
+/// that its last token renewal met, if the refusal still holds.
 struct Round {
   last_error: String,
   backoff_seconds: f64,
   backoff_until: f64,
+  refresh_failure: Option<String>,
 }
 
 impl Default for Round {
   fn default() -> Self {
-    Self { last_error: NO_DATA.to_string(), backoff_seconds: 0.0, backoff_until: 0.0 }
+    Self { last_error: NO_DATA.to_string(), backoff_seconds: 0.0, backoff_until: 0.0, refresh_failure: None }
   }
 }
 
@@ -226,15 +231,21 @@ impl ClaudeQuotaAccount {
     self.round.lock().expect("the account round is not poisoned").backoff_seconds
   }
 
-  /// Advances the backoff ladder and starts the new backoff now.
-  fn arm_backoff(&self) {
+  /// Advances the backoff ladder and starts the new backoff now. The backoff lasts at least `floor`, the wait that the
+  /// server's `Retry-After` names.
+  fn arm_backoff(&self, floor: Option<Duration>) {
     let mut round = self.round.lock().expect("the account round is not poisoned");
     round.backoff_seconds = next_backoff_seconds(round.backoff_seconds);
-    round.backoff_until = now_seconds() + round.backoff_seconds;
+    let floor = floor.map_or(0.0, |floor| floor.as_secs_f64());
+    round.backoff_until = now_seconds() + round.backoff_seconds.max(floor);
   }
 
   fn clear_backoff(&self) {
     self.round.lock().expect("the account round is not poisoned").backoff_seconds = 0.0;
+  }
+
+  fn set_refresh_failure(&self, reason: Option<String>) {
+    self.round.lock().expect("the account round is not poisoned").refresh_failure = reason;
   }
 
   /// One round. The usage is fetched. A 401 renews the token once and retries once. A second 401, a 429 or a 5xx backs
@@ -250,13 +261,13 @@ impl ClaudeQuotaAccount {
     let (mut response, mut opened) = self.get_usage(&credentials.access_token).await?;
     if response.status() == StatusCode::UNAUTHORIZED {
       let Some(access_token) = self.reauthenticate(&credentials.access_token).await? else {
-        self.arm_backoff();
+        self.arm_backoff(None);
         return Ok(None);
       };
       (response, opened) = self.get_usage(&access_token).await?;
       if response.status() == StatusCode::UNAUTHORIZED {
         self.set_error("auth rejected");
-        self.arm_backoff();
+        self.arm_backoff(None);
         tracing::warn!(
           target: AGENTS_LOG_TARGET,
           account = %self.label,
@@ -268,7 +279,8 @@ impl ClaudeQuotaAccount {
     }
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
       self.set_error("rate limited");
-      self.arm_backoff();
+      let header = response.headers().get(RETRY_AFTER).and_then(|value| value.to_str().ok());
+      self.arm_backoff(oauth_refresh::retry_after(header, OffsetDateTime::now_utc()));
       tracing::warn!(
         target: AGENTS_LOG_TARGET,
         account = %self.label,
@@ -281,6 +293,7 @@ impl ClaudeQuotaAccount {
       return self.server_error(response, opened);
     }
     self.clear_backoff();
+    self.set_refresh_failure(None);
     let response = raise_for_status(response)?;
     let raw: Value = response.json().await.context("the usage response is not JSON")?;
     let usage = transform_response(&raw, &self.label, &self.state.quota)?;
@@ -313,18 +326,21 @@ impl ClaudeQuotaAccount {
     let status = response.status();
     let error = raise_for_status(response).expect_err("a 5xx status is always an error");
     self.set_error(&format!("usage endpoint {}", status.as_u16()));
-    self.arm_backoff();
+    self.arm_backoff(None);
     if opens { Err(error) } else { Ok(None) }
   }
 
   /// A usable access token after a 401. The credentials file is shared with the Claude CLI, which rotates the refresh
-  /// token whenever it renews. A file that already holds another access token is used before any refresh call.
+  /// token whenever it renews. The login's refresh lock is taken first and the file is read under it, so a token that
+  /// another process already renewed is used before any refresh call.
   async fn reauthenticate(&self, failed_token: &str) -> anyhow::Result<Option<String>> {
+    let _refresh = oauth_refresh::lock(&self.credentials_path).await?;
     let Some(credentials) = read_credentials(&self.state.quota, &self.credentials_path)? else {
       self.set_error("credentials not found");
       return Ok(None);
     };
     if credentials.access_token != failed_token {
+      self.set_refresh_failure(None);
       return Ok(Some(credentials.access_token));
     }
     let Some(refresh_token) = credentials.refresh_token else {
@@ -332,81 +348,103 @@ impl ClaudeQuotaAccount {
       self.set_error("token refresh failed");
       return Ok(None);
     };
-    match self.refresh_access_token(&refresh_token).await? {
-      Some(access_token) => Ok(Some(access_token)),
-      None => {
+    let user_agent = user_agent(&self.state.quota).await;
+    let renewal = oauth_refresh::renew(
+      &self.http.client,
+      &self.http.token_url,
+      &self.ledger,
+      &self.state.quota.refresh_streak,
+      &self.credentials_path,
+      &refresh_token,
+      &user_agent,
+      UtcDateTime::now(),
+    )
+    .await?;
+    match renewal {
+      Renewal::Renewed(access_token) => {
+        self.set_refresh_failure(None);
+        Ok(Some(access_token))
+      }
+      Renewal::Refused(reason) => {
+        self.set_refresh_failure(Some(reason));
         self.set_error("token refresh failed");
         Ok(None)
       }
     }
   }
 
-  /// Renews the access token and writes the renewed credentials to the account's file. A refusal or a transport failure
-  /// is logged and returns `None`. Only the refusal's status and a prefix of its body are logged, never a token.
-  async fn refresh_access_token(&self, refresh_token: &str) -> anyhow::Result<Option<String>> {
-    let path = self.credentials_path.as_path();
-    let user_agent = user_agent(&self.state.quota).await;
-    let response = match self
-      .http
-      .client
-      .post(&self.http.token_url)
-      .json(&json!({
-        (GRANT_TYPE_FIELD): REFRESH_TOKEN_GRANT,
-        (REFRESH_TOKEN_FIELD): refresh_token,
-        (CLIENT_ID_FIELD): CLIENT_ID
-      }))
-      .header(USER_AGENT, user_agent)
-      .timeout(HTTP_OAUTH_TIMEOUT)
-      .send()
-      .await
+  /// The cooldowns of this login that a quota error holds, as `{scope, until}` in key order. Auth, access and endpoint
+  /// holds are left out: the login-required mark and the stale reason report those.
+  fn cooldowns(&self, now: UtcDateTime) -> anyhow::Result<Vec<Value>> {
+    Ok(
+      self
+        .ledger
+        .active_for_account(PROVIDER_ID, &self.label, now)?
+        .into_iter()
+        .filter(|(_, hold)| hold.reason == CooldownReason::QuotaError)
+        .filter_map(|(key, hold)| match key {
+          QuotaBucketKey::Account { scope, .. } => Some(json!({"scope": scope, "until": hold.out_until.to_str()})),
+          QuotaBucketKey::Option { .. } | QuotaBucketKey::Endpoint { .. } => None,
+        })
+        .collect(),
+    )
+  }
+
+  /// Whether the login needs a login: its credentials are absent, or an all-models hold in the ledger records a refused
+  /// authentication. A quota, access, timeout or iteration hold does not count.
+  fn login_required(&self, login_dir: &str, now: UtcDateTime) -> anyhow::Result<bool> {
+    let account = ClaudeAccount { label: self.label.clone(), config_dir: login_dir.to_string() };
+    let auth_refused = self
+      .ledger
+      .active(&account_bucket(&self.label, ALL_MODELS), now)?
+      .is_some_and(|hold| hold.reason == CooldownReason::AuthRefused);
+    Ok(auth_refused || !claude_accounts::credentials_present(&account))
+  }
+
+  /// The live windows that a rate-limit event reports newer than the panel's reading. Each matching window takes the
+  /// event's utilization and reset, and the entry's sample time becomes the event's time. Works on the caller's copy.
+  fn overlay_live_windows(&self, entry: &mut Map<String, Value>) {
+    let Some(event) = claude_accounts::event_reading(&self.state, &self.label) else {
+      return;
+    };
+    let fetched = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok());
+    if fetched.is_some_and(|fetched| event.at <= fetched) {
+      return;
+    }
+    let Some(Value::Array(windows)) = entry.get_mut(PANEL_WINDOWS) else {
+      return;
+    };
+    let mut overlaid = false;
+    for window in windows.iter_mut().filter_map(Value::as_object_mut) {
+      let minutes = window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64);
+      let scope =
+        window.get(PANEL_SCOPE_LABEL).and_then(Value::as_str).map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
+      let live = event
+        .windows
+        .iter()
+        .find(|live| live.window_minutes.map(i64::from) == minutes && live.scope.to_lowercase() == scope);
+      let Some(live) = live else {
+        continue;
+      };
+      window.insert(PANEL_UTILIZATION.to_string(), json!(live.utilization * 100.0));
+      window.insert(PANEL_RESETS_AT.to_string(), json!(live.resets_at.map_or_else(String::new, UtcDateTime::to_str)));
+      overlaid = true;
+    }
+    if overlaid {
+      entry.insert(PANEL_FETCHED_AT.to_string(), json!(event.at.to_str()));
+    }
+  }
+
+  /// The reason the entry's reading is stale. A reading kept while a refresh is refused carries that refusal's reason,
+  /// whatever its age. Otherwise a reading older than [`STALE_AFTER`] is `stale`.
+  fn stale_reason(&self, entry: &Map<String, Value>, now: UtcDateTime) -> Option<String> {
+    if entry.contains_key(PANEL_WINDOWS)
+      && let Some(reason) = self.round.lock().expect("the account round is not poisoned").refresh_failure.clone()
     {
-      Ok(response) => response,
-      Err(error) => {
-        tracing::error!(
-          target: AGENTS_LOG_TARGET,
-          path = %path.display(),
-          error = %error,
-          "ext_usage_token_refresh_failed"
-        );
-        return Ok(None);
-      }
-    };
-    let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
-      let body = response.text().await.context("reading the token refusal")?;
-      tracing::warn!(
-        target: AGENTS_LOG_TARGET,
-        path = %path.display(),
-        status_code = status.as_u16(),
-        body = %body.chars().take(200).collect::<String>(),
-        "ext_usage_token_refresh_failed"
-      );
-      return Ok(None);
+      return Some(reason);
     }
-    let token: Value = response.json().await.context("the token response is not JSON")?;
-    let token = token.as_object().context("the token response is not a JSON object")?;
-    let new_access = token
-      .get(ACCESS_TOKEN_FIELD)
-      .and_then(Value::as_str)
-      .context("the token response names no access_token")?
-      .to_string();
-    let new_refresh = match token.get(REFRESH_TOKEN_FIELD) {
-      Some(value) => value.clone(),
-      None => json!(refresh_token),
-    };
-    let new_expires = expires_at_ms(token);
-    if new_expires.is_none() {
-      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_renewal_without_expiry");
-    }
-    let credentials_path = self.credentials_path.clone();
-    let access = new_access.clone();
-    tokio::task::spawn_blocking(move || {
-      write_renewed_credentials(&credentials_path, &access, new_refresh, new_expires)
-    })
-    .await
-    .context("the credentials write task failed")??;
-    tracing::info!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_token_refreshed");
-    Ok(Some(new_access))
+    let fetched = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok())?;
+    (now.into_inner() - fetched.into_inner() > STALE_AFTER).then(|| "stale".to_string())
   }
 }
 
@@ -426,28 +464,45 @@ impl QuotaRound for ClaudeQuotaAccount {
     Box::pin(self.read_round())
   }
 
-  /// Marks the entry when the login needs a login: its credentials are absent, or an active all-models hold in the
-  /// quota ledger records a refused authentication. A quota, access, timeout or iteration hold leaves the mark off.
-  fn mark_login_required(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
-    let Some(login_dir) = self.login_dir() else {
-      return Ok(());
-    };
-    let account = ClaudeAccount { label: self.label.clone(), config_dir: login_dir.clone() };
-    let auth_refused = self
-      .ledger
-      .active(&account_bucket(&self.label, ALL_MODELS), now)?
-      .is_some_and(|hold| hold.reason == CooldownReason::AuthRefused);
-    if claude_accounts::credentials_present(&account) && !auth_refused {
-      entry.remove("login_required");
-    } else {
-      entry.insert("login_required".to_string(), Value::String(login_dir));
-    }
-    Ok(())
+  /// A backing-off login is skipped: its read would return nothing and its round waits no pace gap.
+  fn fetch_outcome(&self) -> BoxFuture<'_, anyhow::Result<FetchOutcome>> {
+    Box::pin(async move {
+      if self.in_backoff() {
+        return Ok(FetchOutcome::Skipped);
+      }
+      Ok(self.read_round().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading))
+    })
   }
 
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
+  fn change_notifier(&self) -> Option<Arc<Notify>> {
+    Some(Arc::clone(&self.state.changed))
+  }
+
+  /// Annotates one emitted copy of the entry at `now`. The order matters: the live streamed windows overlay the reading
+  /// first, so the expiry marks judge the windows that the panel will show.
+  fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
+    self.overlay_live_windows(entry);
     let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok());
-    Ok(mark_expired_windows(entry, sampled, now))
+    *entry = mark_expired_windows(entry, sampled, now);
+    let cooldowns = self.cooldowns(now)?;
+    if !cooldowns.is_empty() {
+      entry.insert("cooldowns".to_string(), Value::Array(cooldowns));
+    }
+    if let Some(login_dir) = self.login_dir()
+      && self.login_required(&login_dir, now)?
+    {
+      entry.insert("login_required".to_string(), Value::String(login_dir));
+    }
+    let reserved =
+      self.state.reservations().map_or(0, |table| table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now));
+    if reserved > 0 {
+      // Each run that holds headroom reserves 5% of the login's five-hour window.
+      entry.insert("reserved_pct".to_string(), json!(reserved * 5));
+    }
+    if let Some(reason) = self.stale_reason(entry, now) {
+      entry.insert("stale_reason".to_string(), json!(reason));
+    }
+    Ok(())
   }
 }
 
@@ -636,39 +691,6 @@ async fn probe_cli_version() -> Option<String> {
   CLI_VERSION.find(&String::from_utf8_lossy(&output.stdout)).map(|version| version.as_str().to_string())
 }
 
-/// The renewed token's expiry as the millisecond stamp the CLI's file uses. An absolute `expires_at` may be in
-/// seconds. Otherwise `expires_in` is relative to now. Nothing reads the stamp back.
-fn expires_at_ms(token: &Map<String, Value>) -> Option<i64> {
-  if let Some(absolute) = token.get("expires_at").and_then(Value::as_f64) {
-    return Some(if absolute > 1e11 { absolute as i64 } else { (absolute * 1000.0) as i64 });
-  }
-  token.get(EXPIRES_IN_FIELD).and_then(Value::as_f64).map(|relative| ((now_seconds() + relative) * 1000.0) as i64)
-}
-
-/// Replaces the renewed tokens in a credentials file. The file is read again and its other keys are kept in place.
-/// The new file replaces the old in one step.
-fn write_renewed_credentials(
-  path: &Path,
-  access_token: &str,
-  refresh_token: Value,
-  expires_at: Option<i64>,
-) -> anyhow::Result<()> {
-  let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-  let mut data: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-  let oauth = data
-    .get_mut("claudeAiOauth")
-    .and_then(Value::as_object_mut)
-    .with_context(|| format!("{} holds no claudeAiOauth object", path.display()))?;
-  oauth.insert("accessToken".to_string(), json!(access_token));
-  oauth.insert("refreshToken".to_string(), refresh_token);
-  if let Some(expires_at) = expires_at {
-    oauth.insert("expiresAt".to_string(), json!(expires_at));
-  }
-  let text = serde_json::to_string_pretty(&data).context("serializing the renewed credentials")?;
-  // The token never sits at its final path readable by anyone but the owner.
-  fsutil::atomic_write_mode(path, text.as_bytes(), 0o600).with_context(|| format!("writing {}", path.display()))
-}
-
 /// The window length of a plan window, or of a scoped one, with the scope label it sorts by (empty for a plan window).
 struct Window {
   window_minutes: i64,
@@ -687,7 +709,10 @@ pub fn transform_response(raw: &Value, account: &str, quota: &QuotaState) -> any
   windows.extend(scoped_windows(raw, account, quota)?);
   windows.sort_by_key(|window| (window.window_minutes, window.scope_label.clone()));
 
-  let known = |key: &str| CLAUDE_WINDOW_FIELDS.iter().any(|(camel, snake, _)| key == *camel || key == *snake);
+  let known = |key: &str| {
+    CLAUDE_WINDOW_FIELDS.iter().any(|(camel, snake, _)| key == *camel || key == *snake)
+      || IGNORED_USAGE_FIELDS.contains(&key)
+  };
   for (key, value) in raw {
     if !known(key) && value.as_object().is_some_and(|object| object.contains_key("utilization")) {
       warn_limit_shape(quota, account, LimitSlot::Name(key), "unrecognized window field");

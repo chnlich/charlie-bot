@@ -219,19 +219,19 @@ test('renderExtUsage shows a dash for metered credits without a balance', () => 
 // for; segments run tightest percentage first, then readings without one.
 test('renderExtUsage merges the collapsed summary into one segment per provider', () => {
   const { context, strip } = loadExtUsageScript();
-  const week = (utilization) => [{ window_minutes: 10080, utilization: utilization, resets_at: _iso(3 * DAY) }];
+  const fiveHour = (utilization) => [{ window_minutes: 300, utilization: utilization, resets_at: _iso(HOUR) }];
 
   context.renderExtUsage({
     providers: {
       // Payload order is deliberately not the reading order.
-      'claude:main': _claudePayload({ account: 'main', windows: week(62.0) }),
+      'claude:main': _claudePayload({ account: 'main', windows: fiveHour(62.0) }),
       'devin:main': {
         provider: 'devin', provider_label: 'Devin', account: 'main', plan_type: 'Pro',
         windows: [{ window_minutes: 1440, utilization: 0, resets_at: _iso(HOUR) }],
       },
-      'claude:ext-2': _claudePayload({ account: 'ext-2', windows: week(60.0) }),
+      'claude:ext-2': _claudePayload({ account: 'ext-2', windows: fiveHour(60.0) }),
       'codex:main': _codexPayload({ windows: [], credits: { unlimited: false, balance: 692 }, plan_type: 'ent26' }),
-      'claude:ext-1': _claudePayload({ account: 'ext-1', windows: week(71.0) }),
+      'claude:ext-1': _claudePayload({ account: 'ext-1', windows: fiveHour(71.0) }),
       'opencode:main': {
         provider: 'opencode', provider_label: 'OpenCode Go', account: 'main', error: 'credentials not found',
       },
@@ -241,13 +241,14 @@ test('renderExtUsage merges the collapsed summary into one segment per provider'
   const summary = strip.children[0];
   const segments = summary.children.filter((c) => c.getAttribute('data-summary-account') !== null);
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
-      ['claude:ext-1', 'devin:main', 'codex:main', 'opencode:main'],
+      ['claude:pool', 'devin:main', 'codex:main', 'opencode:main'],
       'segments run by percentage, tightest first, then the readings without a percentage');
 
   const [claude, devin, codex, opencode] = segments;
-  assert.equal(_field(claude, 'summary-pct').textContent, '71%', 'the tightest Claude account keeps the segment');
-  assert.ok(_walk(claude, (el) => el.textContent === 'ext-1'), 'the kept account is named');
-  assert.equal(_field(claude, 'summary-count').textContent, '\u00d73', 'the Claude segment counts its three accounts');
+  assert.equal(_field(claude, 'summary-pct').textContent, '3/3 ok', 'all three Claude logins are healthy');
+  assert.equal(_field(claude, 'summary-lowest').textContent, '60%', 'the healthy login with the lowest use keeps the segment');
+  assert.equal(_field(claude, 'summary-label').textContent, '(ext-2)', 'the kept login is named');
+  assert.equal(_field(claude, 'summary-count'), null, 'the pool reading counts its logins in N/M, with no \u00d7N');
   assert.equal(_field(devin, 'summary-count'), null, 'a single-account segment carries no count');
   assert.equal(_field(devin, 'summary-pct').textContent, '0% \u00b7 Pro', 'a 0% reading is still a percentage');
   assert.equal(_field(codex, 'summary-pct').textContent, 'cr 692 \u00b7 ent26', 'credits follow the percentages');
@@ -263,7 +264,7 @@ test('renderExtUsage merges the collapsed summary into one segment per provider'
 // percentage keeps the payload's first account.
 test('renderExtUsage keeps payload order on ties and for providers without a percentage', () => {
   const { context, strip } = loadExtUsageScript();
-  const half = [{ window_minutes: 10080, utilization: 50.0, resets_at: _iso(3 * DAY) }];
+  const half = [{ window_minutes: 300, utilization: 50.0, resets_at: _iso(HOUR) }];
 
   context.renderExtUsage({
     providers: {
@@ -281,10 +282,12 @@ test('renderExtUsage keeps payload order on ties and for providers without a per
   const summary = strip.children[0];
   const segments = summary.children.filter((c) => c.getAttribute('data-summary-account') !== null);
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
-      ['claude:second', 'devin:main', 'codex:b'],
+      ['claude:pool', 'devin:main', 'codex:b'],
       'equal percentages keep payload order; the no-percentage provider follows them');
-  assert.equal(_field(segments[0], 'summary-count').textContent, '\u00d72',
-      'the first Claude account stands for both');
+  assert.equal(_field(segments[0], 'summary-pct').textContent, '2/2 ok', 'both Claude logins are healthy');
+  assert.equal(_field(segments[0], 'summary-lowest').textContent, '50%', 'the pool shows the lowest 5-hour use');
+  assert.equal(_field(segments[0], 'summary-label').textContent, '(second)',
+      'the first healthy login at the lowest use is named');
   assert.equal(_field(segments[2], 'summary-pct').textContent, 'no cap');
   assert.equal(_field(segments[2], 'summary-count').textContent, '\u00d72',
       'the first Codex account stands for both');
@@ -662,8 +665,8 @@ test('renderExtUsage scoped bucket carries no reset element', () => {
 
 test('scoped and plan-wide weekly bars share the threshold colour function', () => {
   const { context, strip } = loadExtUsageScript();
-  // Which colour 85% maps to is _barColor's business, not this test's; only that
-  // both bars land on the same one, given equal percents, matters here.
+  // Which colour 85% maps to is the server's bar_tone rule, not this test's; only that
+  // both bars land on the same one, given equal percents and tones, matters here.
   const pct = 85.0;
 
   context.renderExtUsage({
@@ -835,4 +838,184 @@ test('a quota group error is shown beside the retained reading', () => {
   } } });
   const row = _rowByKey(strip, 'antigravity:main:status:0');
   assert.equal(_field(row, 'member-state').textContent, 'model matched no quota group');
+});
+
+// The Claude pool's folded health: N/M ok counts the logins the server reports as healthy, and the lowest
+// healthy 5-hour use names the login that keeps the segment.
+function _fiveHourWindow(utilization, resetsAt = _iso(2 * HOUR)) {
+  return [{ window_minutes: 300, utilization: utilization, resets_at: resetsAt }];
+}
+
+function _hhmm(iso) {
+  const d = new Date(iso);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+test('the pool counts N/M ok from the server fields, excluding each unhealthy login from N and keeping it in M', () => {
+  const { context, strip } = loadExtUsageScript();
+  const claude = (account, extra) => _claudePayload({ account, windows: _fiveHourWindow(20.0), ...extra });
+
+  context.renderExtUsage({
+    providers: {
+      'claude:ext-4': claude('ext-4', { windows: _fiveHourWindow(21.0) }),
+      'claude:ext-3': claude('ext-3', { windows: _fiveHourWindow(88.0) }),
+      'claude:invite-1': claude('invite-1', { windows: _fiveHourWindow(95.0, _iso(24 * MINUTE)) }),
+      'claude:ext-5': claude('ext-5', { windows: _fiveHourWindow(60.0), reserved_pct: 40 }),
+      'claude:ext-1': claude('ext-1', { cooldowns: [{ scope: '*', until: _iso(HOUR) }] }),
+      'claude:ext-2': claude('ext-2', { windows: _fiveHourWindow(97.0, _iso(2 * HOUR)) }),
+      'claude:ext-6': { provider: 'claude', provider_label: 'Claude', account: 'ext-6', error: 'usage endpoint 500' },
+      'claude:ext-7': claude('ext-7', { login_required: '/home/u/.claude-ext-7' }),
+    },
+  });
+
+  const seg = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:pool'));
+  assert.equal(_field(seg, 'summary-pct').textContent, '3/8 ok',
+      'ext-4, ext-3 and invite-1 are healthy; ext-5 (60 + 40 reserved), ext-1, ext-2, ext-6 and ext-7 are not');
+  assert.equal(_field(seg, 'summary-lowest').textContent, '21%', 'the lowest healthy 5-hour use');
+  assert.equal(_field(seg, 'summary-label').textContent, '(ext-4)', 'names the healthy login at that use');
+  assert.ok(_field(seg, 'summary-pct').classList.contains('text-green-400'), 'the ok tone colours the count');
+});
+
+test('a pool with no healthy login reads 0/M ok in red and states no lowest', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'claude:ext-1': _claudePayload({ account: 'ext-1', windows: _fiveHourWindow(97.0, _iso(2 * HOUR)) }),
+      'claude:ext-2': _claudePayload({ account: 'ext-2', cooldowns: [{ scope: '*', until: _iso(HOUR) }] }),
+    },
+  });
+
+  const seg = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:pool'));
+  assert.equal(_field(seg, 'summary-pct').textContent, '0/2 ok');
+  assert.ok(_field(seg, 'summary-pct').classList.contains('text-red-400'));
+  assert.equal(_field(seg, 'summary-lowest'), null, 'no healthy login, so no lowest');
+});
+
+test('a Codex row keeps its cr, spend and as-of layout, and its 85% bar takes the warn tone', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'codex:main': _codexPayload({
+        windows: [{ window_minutes: 10080, utilization: 85.0, resets_at: _iso(2 * HOUR) }],
+        spend: { last_24h_usd: 0.16, last_7d_usd: 32.1 },
+      }),
+    },
+  });
+
+  const row = _rowByKey(strip, 'codex:main');
+  assert.ok(_field(row, '7d-bar').classList.contains('bg-yellow-500'), 'the bar takes the warn fill');
+  assert.ok(_field(row, '7d-pct').classList.contains('text-yellow-400'), 'the percentage takes the warn text');
+  assert.equal(_field(row, 'spend-24h').textContent, '$0.16');
+  assert.equal(_field(row, 'spend-7d').textContent, '$32.10');
+  assert.ok(_field(row, 'as-of').textContent.startsWith('as of '), 'the as-of slot is kept for Codex');
+  assert.ok(_field(row, 'as-of').classList.contains('text-slate-500'),
+    'a reading that is not stale keeps its muted text');
+});
+
+test('cooldown chips name the whole login or one model family, with the clock the hold lifts at', () => {
+  const { context, strip } = loadExtUsageScript();
+  const until = _iso(3 * HOUR);
+  context.renderExtUsage({
+    providers: {
+      'claude:ext-1': _claudePayload({
+        account: 'ext-1',
+        cooldowns: [{ scope: '*', until: until }, { scope: 'opus', until: until }],
+      }),
+      'claude:ext-2': _claudePayload({ account: 'ext-2', login_required: '/home/u/.claude-ext-2' }),
+    },
+  });
+
+  const row = _rowByKey(strip, 'claude:ext-1');
+  const chips = _walk(row, (el) => el.classList.contains('cooldown-chip'));
+  assert.ok(chips, 'the cooldown renders as a chip');
+  const texts = [];
+  _walk(row, (el) => {
+    if (el.classList.contains('cooldown-chip')) texts.push(el.textContent);
+    return false;
+  });
+  assert.deepEqual(texts, ['cooldown → ' + _hhmm(until), 'opus cooldown → ' + _hhmm(until)]);
+  assert.equal(_field(row, 'login-required'), null, 'a quota hold shows no re-login note');
+
+  const relogin = _rowByKey(strip, 'claude:ext-2');
+  assert.equal(_field(relogin, 'login-required').textContent, 're-login needed: /home/u/.claude-ext-2');
+});
+
+test('an imminent reset shows a chip that reads only the minutes left, with no ok suffix', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'claude:invite-1': _claudePayload({
+        account: 'invite-1',
+        windows: _fiveHourWindow(95.0, _iso(24 * MINUTE + 30000)),
+      }),
+    },
+  });
+
+  const row = _rowByKey(strip, 'claude:invite-1');
+  const chip = _field(row, '5h-soon');
+  assert.ok(chip.classList.contains('reset-soon-chip'));
+  assert.equal(chip.textContent, 'resets 24m', 'the chip names the minutes left and nothing more');
+  assert.ok(_field(row, '5h-pct').classList.contains('text-imminent-reset'), 'the percentage takes the imminent text');
+  assert.ok(_field(row, '5h-bar').classList.contains('bar-imminent-reset'), 'the bar takes the imminent fill');
+});
+
+test('a stale row keeps its reason across the countdown repaint', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'claude:ext-3': _claudePayload({
+        account: 'ext-3',
+        windows: _fiveHourWindow(40.0),
+        fetched_at: _iso(-9 * HOUR),
+        stale_reason: 'refresh 429',
+      }),
+    },
+  });
+
+  const row = _rowByKey(strip, 'claude:ext-3');
+  const asOf = _field(row, 'as-of');
+  assert.equal(asOf.textContent, 'as of 9h ago · refresh 429');
+  assert.ok(asOf.classList.contains('stale-chip') && asOf.classList.contains('warn'),
+    'a named refresh failure is amber');
+  assert.equal(_field(row, '5h-pct').textContent, '40%', 'the prior reading stays visible');
+
+  context._refreshResetTimers();
+  assert.equal(asOf.textContent, 'as of 9h ago · refresh 429', 'the repaint keeps the stale reason');
+});
+
+test('a generic stale reading is a muted stale chip', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'claude:ext-4': _claudePayload({ account: 'ext-4', fetched_at: _iso(-15 * MINUTE), stale_reason: 'stale' }),
+    },
+  });
+
+  const asOf = _field(_rowByKey(strip, 'claude:ext-4'), 'as-of');
+  assert.equal(asOf.textContent, 'as of 15m ago · stale');
+  assert.ok(asOf.classList.contains('stale-chip') && !asOf.classList.contains('warn'));
+});
+
+test('each bar tone paints its own fill and percentage text', () => {
+  const { context, strip } = loadExtUsageScript();
+  context.renderExtUsage({
+    providers: {
+      'claude:ok': _claudePayload({ account: 'ok', windows: _fiveHourWindow(10.0) }),
+      'claude:warn': _claudePayload({ account: 'warn', windows: _fiveHourWindow(60.0) }),
+      'claude:near': _claudePayload({ account: 'near', windows: _fiveHourWindow(97.0, _iso(2 * HOUR)) }),
+      'claude:imminent': _claudePayload({ account: 'imminent', windows: _fiveHourWindow(95.0, _iso(20 * MINUTE)) }),
+    },
+  });
+
+  const expected = [
+    ['claude:ok', 'bg-emerald-500', 'text-green-400'],
+    ['claude:warn', 'bg-yellow-500', 'text-yellow-400'],
+    ['claude:near', 'bg-red-500', 'text-red-400'],
+    ['claude:imminent', 'bar-imminent-reset', 'text-imminent-reset'],
+  ];
+  for (const [key, barClass, textClass] of expected) {
+    const row = _rowByKey(strip, key);
+    assert.ok(_field(row, '5h-bar').classList.contains(barClass), key + ' fill is ' + barClass);
+    assert.ok(_field(row, '5h-pct').classList.contains(textClass), key + ' text is ' + textClass);
+  }
 });

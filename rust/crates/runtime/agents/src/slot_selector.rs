@@ -6,9 +6,10 @@
 //! credentials are absent, the buckets the [`QuotaLedger`] holds out, the logins short of the keyed token life, and the
 //! slots whose usage is spent. The rule of the pool picks one slot from the rest.
 //!
-//! A priority pool takes subscription slots first, the healthy tier before the near-full one, then the option whose
-//! login resets soonest, then the login the weekly score ranks first. Pay-as-you-go slots follow in declared order, and
-//! only when no subscription slot is selectable. A rotate pool walks its members from a position it keeps in memory.
+//! A priority pool takes subscription slots first, the healthy tier before the near-full one, then the login the weekly
+//! score ranks first across every member. Pay-as-you-go slots follow in declared order, when no subscription slot is
+//! selectable or when every subscription slot is in the overflow tier. A rotate pool walks its members from a position
+//! it keeps in memory.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,9 @@ pub struct SelectionContext {
   pub require_measured: bool,
   /// When set, a login's headroom ignores the reservations that runs hold on it. A relay's cap judges raw headroom.
   pub ignore_reservations: bool,
+  /// The key of the pending hold this selection writes on the slot it takes, when the caller launches that slot under the
+  /// same key. The selection leaves out the pending hold of its own key, so a dispatch never penalizes its own launch.
+  pub pending_hold_key: Option<String>,
 }
 
 impl SelectionContext {
@@ -66,6 +70,7 @@ impl SelectionContext {
       min_token_ttl: None,
       require_measured: false,
       ignore_reservations: false,
+      pending_hold_key: None,
     }
   }
 
@@ -186,8 +191,9 @@ struct Candidate {
   subscription: bool,
   tier: Tier,
   resets_at: Option<UtcDateTime>,
-  nearest_reset: Option<UtcDateTime>,
   effective: f64,
+  /// The reservation held on the slot's login when the slot was screened, which discounts its weekly score.
+  reserved: f64,
   reading: Option<AccountUsageReading>,
 }
 
@@ -252,14 +258,33 @@ impl<'a> SlotSelector<'a> {
     Ok(buckets)
   }
 
-  /// The slot a call on `backend_id` runs on, moving the rotate position past it.
+  /// The slot a call on `backend_id` runs on, moving the rotate position past it. Under the selection lock, a selection
+  /// with a pending-hold key writes that key's pending hold on the slot it takes, so the next selection reads it.
   pub fn select(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<Selection> {
+    let _selecting = self.reservations.lock_selection();
     let plan = self.plan(backend_id, ctx)?;
     let (picked, next) = choose(&plan, ctx);
     if let Some(next) = next {
       self.positions.set(&plan.pool.id, next);
     }
+    if let (Some(index), Some(key)) = (picked, ctx.pending_hold_key.as_deref()) {
+      self.hold_pending(&plan.candidates[index].slot, key, ctx.now)?;
+    }
     Ok(self.selection(&plan, picked))
+  }
+
+  /// Write the pending hold of `key` on the first bucket of `slot`, when the slot's provider reserves five-hour headroom.
+  /// A provider that reserves none never launches through the reservation, so it writes no hold.
+  fn hold_pending(&self, slot: &Slot, key: &str, now: UtcDateTime) -> anyhow::Result<()> {
+    let option = self.option(&slot.option_id)?;
+    let reserves = self.provider_of(option).is_some_and(|provider| provider.reserves_five_hour_headroom());
+    if !reserves {
+      return Ok(());
+    }
+    if let Some(bucket) = self.buckets(slot)?.first() {
+      self.reservations.upsert_pending(bucket, key.to_string(), now);
+    }
+    Ok(())
   }
 
   /// The slot the next call on `backend_id` would run on, without moving any position.
@@ -494,7 +519,7 @@ impl<'a> SlotSelector<'a> {
     }
     let reserved = match (&provider, buckets.first()) {
       (Some(provider), Some(bucket)) if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() => {
-        self.reservations.reserved_headroom(bucket, now)
+        self.reservations.reserved_headroom_excluding(bucket, ctx.pending_hold_key.as_deref(), now)
       }
       _ => 0.0,
     };
@@ -507,11 +532,11 @@ impl<'a> SlotSelector<'a> {
       return Ok(Err(left_out(&slot, &reason, QUOTA_REASON_QUOTA_ERROR, headroom.binding_reset)));
     }
     Ok(Ok(Candidate {
-      nearest_reset: slot_scoring::nearest_reset(reading.as_ref(), now),
       subscription: option.billing == Some(PoolBilling::Subscription),
       tier: headroom.tier(now),
       resets_at: headroom.binding_reset,
       effective: headroom.effective,
+      reserved,
       reading,
       slot,
       member,
@@ -533,26 +558,22 @@ fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>)
   }
 }
 
-/// A priority pool's pick. Subscription candidates come first: the best tier, then the option whose login resets soonest,
-/// then the login the weekly score ranks first. Otherwise the first pay-as-you-go candidate in declared order.
+/// A priority pool's pick. The subscription candidates of the best tier rank across every member by weekly score, so no
+/// member is locked by its reset. When no subscription candidate is selectable, or the best subscription tier is overflow
+/// and a pay-as-you-go candidate is selectable, the first pay-as-you-go candidate in declared order takes the run. With
+/// no pay-as-you-go candidate the overflow subscription logins remain the fallback.
 fn choose_priority(candidates: &[Candidate], ctx: &SelectionContext) -> Option<usize> {
+  let payg = candidates.iter().position(|candidate| !candidate.subscription);
   let subscriptions = candidates.iter().enumerate().filter(|(_, candidate)| candidate.subscription).collect::<Vec<_>>();
-  if subscriptions.is_empty() {
-    return candidates.iter().position(|candidate| !candidate.subscription);
+  let Some(tier) = subscriptions.iter().map(|(_, candidate)| candidate.tier).min() else {
+    return payg;
+  };
+  if tier == Tier::Overflow && payg.is_some() {
+    return payg;
   }
-  let tier = subscriptions.iter().map(|(_, candidate)| candidate.tier).min()?;
-  let in_tier = subscriptions.into_iter().filter(|(_, candidate)| candidate.tier == tier).collect::<Vec<_>>();
-  let member = in_tier.iter().map(|(_, candidate)| candidate.member).min_by_key(|&member| {
-    let nearest = in_tier
-      .iter()
-      .filter(|(_, candidate)| candidate.member == member)
-      .filter_map(|(_, candidate)| candidate.nearest_reset)
-      .min();
-    (nearest.is_none(), nearest, member)
-  })?;
-  let logins =
-    in_tier.iter().filter(|(_, candidate)| candidate.member == member).map(|(index, _)| *index).collect::<Vec<_>>();
-  pick_login(candidates, &logins, ctx)
+  let in_tier =
+    subscriptions.iter().filter(|(_, candidate)| candidate.tier == tier).map(|(index, _)| *index).collect::<Vec<_>>();
+  pick_login(candidates, &in_tier, ctx)
 }
 
 /// A rotate pool's pick: the first member from `start` with a selectable slot, its best login in its best tier. The
@@ -596,7 +617,7 @@ fn pick_login(candidates: &[Candidate], logins: &[usize], ctx: &SelectionContext
       Contender {
         index,
         weight: weekly_weight(reading, candidate.effective),
-        score: weekly_score(reading, candidate.effective, ctx.now),
+        score: weekly_score(reading, candidate.effective, candidate.reserved, ctx.now),
         read_at: reading.and_then(|reading| reading.last_event_at),
       }
     })

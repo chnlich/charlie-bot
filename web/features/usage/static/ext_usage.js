@@ -100,6 +100,10 @@ function _formatLocalHMS(ms) {
   return hh + ':' + mm + ':' + ss;
 }
 
+function _formatLocalHM(ms) {
+  return _formatLocalHMS(ms).slice(0, 5);
+}
+
 function _formatAge(ms) {
   const elapsed = ms > 0 ? ms : 0;
   const minutes = Math.floor(elapsed / 60000);
@@ -113,6 +117,14 @@ function _asOfText(providerData) {
   const sampled = _sampledAtMs(providerData);
   if (!Number.isFinite(sampled)) return '';
   return 'as of ' + _formatAge(Date.now() - sampled) + ' ago';
+}
+
+// The as-of slot's full text: the reading age, then the stale reason when the server judged the reading stale. The
+// repaint and the first render share this, so the reason survives each countdown refresh.
+function _asOfLabel(providerData) {
+  const text = _asOfText(providerData);
+  if (!providerData.stale_reason) return text;
+  return text + ' · ' + providerData.stale_reason;
 }
 
 // Short windows reset too often for a countdown to mean anything, so they show
@@ -145,25 +157,24 @@ function _formatWindowReset(providerData, win) {
   return _formatCountdown(win);
 }
 
-function _barColor(pct) {
-  if (pct > 80) return 'bg-red-500';
-  if (pct >= 50) return 'bg-yellow-500';
-  return 'bg-emerald-500';
-}
-
-// Text-colour sibling of the bar thresholds. The summary percentage maps each
-// bar hue to a -400 text class: red and yellow keep their hue, and the emerald
-// bar uses green.
-// (Class-name literals must stay out of this comment: the Tailwind scanner
-// reads comments as candidate tokens.)
-const _BAR_TEXT_COLORS = {
-  'bg-red-500': 'text-red-400',
-  'bg-yellow-500': 'text-yellow-400',
-  'bg-emerald-500': 'text-green-400',
+// The server's bar_tone is the one colour source: it judges each window once, and these two maps only name the
+// classes that paint each tone, the bar fill and the percentage text. An unknown tone fails the render.
+const _TONE_BAR_CLASS = {
+  ok: 'bg-emerald-500',
+  warn: 'bg-yellow-500',
+  near_full: 'bg-red-500',
+  imminent_reset: 'bar-imminent-reset',
+};
+const _TONE_TEXT_CLASS = {
+  ok: 'text-green-400',
+  warn: 'text-yellow-400',
+  near_full: 'text-red-400',
+  imminent_reset: 'text-imminent-reset',
 };
 
-function _barTextColor(pct) {
-  return _BAR_TEXT_COLORS[_barColor(pct)];
+function _toneClass(map, tone) {
+  if (!Object.hasOwn(map, tone)) throw new Error('ext_usage: unknown bar_tone ' + tone);
+  return map[tone];
 }
 
 function _formatSpendUsd(value) {
@@ -206,9 +217,17 @@ function _paintBucket(refs, win, providerData) {
   }
   const pct = win.utilization;
   refs.bar.style.width = Math.min(pct, 100).toFixed(1) + '%';
-  refs.bar.className = PROGRESS_BAR_FILL_CLASS + ' ' + _barColor(pct);
+  refs.bar.className = PROGRESS_BAR_FILL_CLASS + ' ' + _toneClass(_TONE_BAR_CLASS, win.bar_tone);
+  refs.pctEl.className = _toneClass(_TONE_TEXT_CLASS, win.bar_tone);
   refs.pctEl.textContent = Math.round(pct) + '%';
   if (refs.resetEl) refs.resetEl.textContent = _formatWindowReset(providerData, win);
+  if (refs.soonEl) refs.soonEl.textContent = 'resets ' + _minutesUntilReset(win) + 'm';
+}
+
+// Whole minutes until the window resets, for the imminent-reset chip. The chip never shows a negative count.
+function _minutesUntilReset(win) {
+  const diff = _parseTimestampMs(win.resets_at) - Date.now();
+  return Math.max(0, Math.floor(diff / 60000));
 }
 
 function _bucketFieldPrefix(displayLabel) {
@@ -242,9 +261,17 @@ function _buildBucket(row, win, providerData) {
     resetEl.setAttribute('data-field', fieldPrefix + '-reset');
     group.appendChild(resetEl);
   }
+  // A window about to reset shows a countdown chip after its reading. The field name avoids the "-reset" suffix,
+  // which the narrow layout hides, so the countdown stays on small screens.
+  let soonEl = null;
+  if (win.bar_tone === 'imminent_reset') {
+    soonEl = _el('span', 'reset-soon-chip');
+    soonEl.setAttribute('data-field', fieldPrefix + '-soon');
+    group.appendChild(soonEl);
+  }
   row.appendChild(group);
 
-  const refs = {bar: bar, pctEl: pctEl, resetEl: resetEl};
+  const refs = {bar: bar, pctEl: pctEl, resetEl: resetEl, soonEl: soonEl};
   _paintBucket(refs, win, providerData);
   return refs;
 }
@@ -345,6 +372,32 @@ function _buildStatusRows(key, providerData) {
   });
 }
 
+function _cooldowns(providerData) {
+  return Array.isArray(providerData.cooldowns) ? providerData.cooldowns : [];
+}
+
+// A limit hold on the login, shown as the clock it lifts at. The whole login reads "cooldown"; one model family reads
+// "<scope> cooldown".
+function _buildCooldownChip(cooldown) {
+  const chip = _el('span', 'cooldown-chip');
+  chip.setAttribute('data-field', 'cooldown');
+  const name = cooldown.scope === '*' ? 'cooldown' : cooldown.scope + ' cooldown';
+  chip.textContent = name + ' → ' + _formatLocalHM(_parseTimestampMs(cooldown.until));
+  return chip;
+}
+
+// The as-of slot. A reading the server judged stale shows a chip: the generic "stale" marker is muted, and a named
+// refresh failure is amber. A reading that is not stale keeps the muted text.
+function _buildAsOfEl(providerData, text) {
+  const reason = providerData.stale_reason;
+  let className = 'text-slate-500';
+  if (reason) className = reason === 'stale' ? 'stale-chip' : 'stale-chip warn';
+  const el = _el('span', className);
+  el.setAttribute('data-field', 'as-of');
+  el.textContent = text;
+  return el;
+}
+
 function _buildRow(key, providerData) {
   if (providerData.pending) return _buildStatusRow(key, providerData, 'pending', 'loading');
   if (providerData.error) return _buildStatusRow(key, providerData, 'error', providerData.error);
@@ -364,6 +417,9 @@ function _buildRow(key, providerData) {
     note.setAttribute('data-field', 'login-required');
     note.textContent = 're-login needed: ' + providerData.login_required;
     row.appendChild(note);
+  }
+  for (const cooldown of _cooldowns(providerData)) {
+    row.appendChild(_buildCooldownChip(cooldown));
   }
 
   const windows = Array.isArray(providerData.windows) ? providerData.windows : [];
@@ -395,12 +451,10 @@ function _buildRow(key, providerData) {
     badge.textContent = providerData.state_label;
     row.appendChild(badge);
   }
-  if ('token_count_observed_at' in providerData) {
-    const asOf = _asOfText(providerData);
+  if ('token_count_observed_at' in providerData || providerData.stale_reason) {
+    const asOf = _asOfLabel(providerData);
     if (asOf) {
-      asOfEl = _el('span', 'text-slate-500');
-      asOfEl.setAttribute('data-field', 'as-of');
-      asOfEl.textContent = asOf;
+      asOfEl = _buildAsOfEl(providerData, asOf);
       row.appendChild(asOfEl);
     }
   }
@@ -453,18 +507,64 @@ function _summaryReading(providerData) {
   for (const win of windows) {
     if (_isExpiredReading(win)) continue;
     if (typeof win.utilization !== 'number' || !Number.isFinite(win.utilization)) continue;
-    if (worst === null || win.utilization > worst) worst = win.utilization;
+    if (worst === null || win.utilization > worst.utilization) worst = win;
   }
   if (worst === null) return { text: '—' + plan, pct: null };
-  const pct = Math.round(worst);
-  return { text: pct + '%' + plan, pct: pct };
+  const pct = Math.round(worst.utilization);
+  return { text: pct + '%' + plan, pct: pct, tone: worst.bar_tone };
 }
 
-// One segment per provider for the collapsed summary. The account with the
-// highest _summaryReading percentage keeps the segment. A provider without a
-// percentage keeps its first account's credit or state reading. Segments run
-// tightest percentage first, then the readings without a percentage in payload
-// order. A segment standing for several accounts carries ×N after its name.
+function _hasWindows(providerData) {
+  return Array.isArray(providerData.windows) && providerData.windows.length > 0;
+}
+
+// The live 5-hour window of a login: a 300-minute window with a number that has not expired. Null when there is none.
+const FIVE_HOUR_WINDOW_MINUTES = 300;
+
+function _fiveHourWindow(providerData) {
+  const windows = Array.isArray(providerData.windows) ? providerData.windows : [];
+  return windows.find(win => win.window_minutes === FIVE_HOUR_WINDOW_MINUTES && !_isExpiredReading(win)
+    && typeof win.utilization === 'number' && Number.isFinite(win.utilization)) || null;
+}
+
+// A login is healthy when the server reports a live reading that no refusal, whole-login cooldown, near-full window
+// or 5-hour-plus-reserved share has taken out of service. These are the routing tiers' rules, applied to the fields the
+// server emits: the pool's N/M ok counts the healthy logins.
+function _isHealthyLogin(providerData) {
+  if (providerData.pending || providerData.error || providerData.login_required) return false;
+  if (_cooldowns(providerData).some(cooldown => cooldown.scope === '*')) return false;
+  const windows = Array.isArray(providerData.windows) ? providerData.windows : [];
+  if (windows.some(win => win.bar_tone === 'near_full')) return false;
+  const fiveHour = _fiveHourWindow(providerData);
+  const fiveHourPct = fiveHour ? fiveHour.utilization : null;
+  return (fiveHourPct ?? 0) + (providerData.reserved_pct ?? 0) < 100;
+}
+
+// The folded reading of a multi-account provider: how many of its logins are healthy out of all of them, and the
+// healthy login with the lowest raw 5-hour use, with that window and the login's label.
+function _poolReading(accounts) {
+  const healthy = accounts.filter(account => _isHealthyLogin(account.providerData));
+  let lowest = null;
+  for (const account of healthy) {
+    const fiveHour = _fiveHourWindow(account.providerData);
+    if (fiveHour && (lowest === null || fiveHour.utilization < lowest.win.utilization)) {
+      lowest = {win: fiveHour, label: account.providerData.account || account.key};
+    }
+  }
+  return {healthy: healthy.length, total: accounts.length, lowest: lowest};
+}
+
+// The pool's sort key: an empty pool is the tightest, and otherwise its lowest healthy 5-hour use stands for it.
+function _poolSortPct(pool) {
+  if (pool.healthy === 0) return 100;
+  return pool.lowest ? Math.round(pool.lowest.win.utilization) : null;
+}
+
+// One segment per provider for the collapsed summary. A multi-account provider with windows (the Claude pool) folds
+// into its pool reading. Any other provider's account with the highest _summaryReading percentage keeps the segment,
+// and a provider without a percentage keeps its first account's credit or state reading. Segments run tightest
+// percentage first, then the readings without a percentage in payload order. A segment standing for several accounts
+// carries ×N after its name.
 function _summarySegments(providers) {
   const groups = new Map();
   for (const [key, providerData] of Object.entries(providers)) {
@@ -473,13 +573,28 @@ function _summarySegments(providers) {
     groups.get(provider).push({key: key, providerData: providerData, reading: _summaryReading(providerData)});
   }
   const segments = [];
-  for (const accounts of groups.values()) {
+  for (const [provider, accounts] of groups) {
+    if (accounts.length > 1 && accounts.some(account => _hasWindows(account.providerData))) {
+      const pool = _poolReading(accounts);
+      segments.push({
+        summaryKey: provider + ':pool',
+        providerData: accounts[0].providerData,
+        pool: pool,
+        reading: {pct: _poolSortPct(pool)},
+      });
+      continue;
+    }
     let kept = accounts[0];
     for (const account of accounts) {
       if (account.reading.pct === null) continue;
       if (kept.reading.pct === null || account.reading.pct > kept.reading.pct) kept = account;
     }
-    segments.push({key: kept.key, providerData: kept.providerData, reading: kept.reading, count: accounts.length});
+    segments.push({
+      summaryKey: kept.key,
+      providerData: kept.providerData,
+      reading: kept.reading,
+      count: accounts.length,
+    });
   }
   // Array#sort is stable, so a tie and the state segments keep payload order.
   segments.sort((a, b) => {
@@ -489,6 +604,34 @@ function _summarySegments(providers) {
     return b.reading.pct - a.reading.pct;
   });
   return segments;
+}
+
+// The pool's folded reading: "N/M ok" in the tone of the lowest healthy login, red when no login is healthy.
+// Then, when a healthy login has a 5-hour window, "· lowest U%" in that tone and the login's label.
+function _appendPoolReading(seg, pool) {
+  const healthyEl = _el('span', '');
+  healthyEl.setAttribute('data-field', 'summary-pct');
+  healthyEl.textContent = pool.healthy + '/' + pool.total + ' ok';
+  seg.appendChild(healthyEl);
+  if (pool.healthy === 0) {
+    healthyEl.className = 'text-red-400';
+    return;
+  }
+  const tone = pool.lowest ? pool.lowest.win.bar_tone : 'ok';
+  const toneClass = _toneClass(_TONE_TEXT_CLASS, tone);
+  healthyEl.className = toneClass;
+  if (!pool.lowest) return;
+  const sep = _el('span', 'text-slate-400');
+  sep.textContent = '· lowest';
+  seg.appendChild(sep);
+  const lowestEl = _el('span', toneClass);
+  lowestEl.setAttribute('data-field', 'summary-lowest');
+  lowestEl.textContent = Math.round(pool.lowest.win.utilization) + '%';
+  seg.appendChild(lowestEl);
+  const label = _el('span', 'text-slate-500');
+  label.setAttribute('data-field', 'summary-label');
+  label.textContent = '(' + pool.lowest.label + ')';
+  seg.appendChild(label);
 }
 
 // Summary row: the strip's first child on every render with providers, shown
@@ -515,10 +658,15 @@ function _buildSummaryRow(providers) {
     }
     first = false;
     const seg = _el('span', 'inline-flex items-center gap-1.5');
-    seg.setAttribute('data-summary-account', segment.key);
+    seg.setAttribute('data-summary-account', segment.summaryKey);
     seg.appendChild(_providerPill(segment.providerData));
+    if (segment.pool) {
+      _appendPoolReading(seg, segment.pool);
+      row.appendChild(seg);
+      continue;
+    }
     const name = _el('span', 'text-slate-300 font-medium');
-    name.textContent = segment.providerData.account || segment.key;
+    name.textContent = segment.providerData.account || segment.summaryKey;
     seg.appendChild(name);
     if (segment.count > 1) {
       const countEl = _el('span', 'text-slate-400');
@@ -531,7 +679,7 @@ function _buildSummaryRow(providers) {
     // ("loading", "error"), "no cap", a credit balance and the unknown-credit dash
     // all take this branch. On the strip, slate-400 renders 6.0:1, where slate-500
     // rendered 3.1:1.
-    const pctEl = _el('span', reading.pct === null ? 'text-slate-400' : _barTextColor(reading.pct));
+    const pctEl = _el('span', reading.pct === null ? 'text-slate-400' : _toneClass(_TONE_TEXT_CLASS, reading.tone));
     pctEl.setAttribute('data-field', 'summary-pct');
     pctEl.textContent = reading.text;
     seg.appendChild(pctEl);
@@ -577,7 +725,7 @@ function _refreshResetTimers() {
       _paintBucket(bucket.refs, bucket.win, entry.providerData);
     }
     if (entry.asOfEl) {
-      entry.asOfEl.textContent = _asOfText(entry.providerData);
+      entry.asOfEl.textContent = _asOfLabel(entry.providerData);
     }
   }
 }

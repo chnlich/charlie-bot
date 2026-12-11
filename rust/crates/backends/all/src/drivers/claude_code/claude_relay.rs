@@ -146,6 +146,7 @@ impl LaunchWatchTrait for RelayWatch {
             moment,
           )
           .expect("the quota ledger records a login's rejection");
+          self.state.changed.notify_one();
         }
         match info.get(RATE_LIMIT_STATUS).and_then(Value::as_str) {
           Some(RATE_LIMIT_STATUS_REJECTED) => {

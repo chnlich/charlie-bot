@@ -22,6 +22,7 @@ pub mod factory;
 pub mod login_dirs;
 pub mod master_cc_relay;
 pub mod midturn_delivery;
+mod oauth_refresh;
 pub mod options;
 pub mod setup_check;
 #[cfg(any(test, feature = "test-support"))]

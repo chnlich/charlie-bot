@@ -82,12 +82,18 @@ impl QuotaRound for CodexQuotaAccount {
     Box::pin(async move { inner.fetch().await })
   }
 
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
+  /// The reading comes from local rollout files, so a round waits no pace gap.
+  fn needs_pace_gap(&self) -> bool {
+    false
+  }
+
+  fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let sampled = text_of(entry, "token_count_observed_at")
       .and_then(parse_iso_utc)
       .or_else(|| text_of(entry, PANEL_FETCHED_AT).and_then(parse_iso_utc))
       .map(UtcDateTime::from);
-    Ok(mark_expired_windows(entry, sampled, now))
+    *entry = mark_expired_windows(entry, sampled, now);
+    Ok(())
   }
 }
 

@@ -41,7 +41,8 @@ pub async fn resumed_turn_placement(pool: &BackendPool, ctx: &LaunchContext) -> 
   let account = option_login(&ctx.cfg, &ctx.option)?;
   let slot = claude_pool::login_slot(&ctx.option, &account.label);
   let run_key = claude_accounts::run_key(ctx);
-  let handle = claude_pool::reserve(pool, &ctx.cfg, &slot, &run_key, claude_accounts::now_or(None)).map_err(refused)?;
+  let handle =
+    claude_pool::reserve(pool, &ctx.cfg, &slot, &run_key, None, claude_accounts::now_or(None)).map_err(refused)?;
   if holder.label != account.label {
     master_cc_relay::move_transcript_to_login(ctx, session_id, &holder, &account).await?;
   }

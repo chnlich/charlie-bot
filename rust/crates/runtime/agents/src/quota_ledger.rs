@@ -164,10 +164,32 @@ impl QuotaLedger {
     Ok(self.stored(key)?.filter(|entry| entry.out_until > now))
   }
 
+  /// The active account buckets of one login of `provider` at `now`, each with its entry, in key order. Option and
+  /// endpoint buckets are not account buckets and are left out.
+  pub fn active_for_account(
+    &self,
+    provider: &str,
+    label: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Vec<(QuotaBucketKey, LedgerEntry)>> {
+    Ok(
+      self
+        .read()?
+        .into_iter()
+        .filter(|(key, entry)| {
+          entry.out_until > now
+            && matches!(key, QuotaBucketKey::Account { provider: bucket_provider, account, .. }
+              if bucket_provider == provider && account == label)
+        })
+        .collect(),
+    )
+  }
+
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
   ///
   /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. A bucket that
-  /// is already out until a later instant keeps that entry: the later end wins.
+  /// is already out until a later instant keeps that entry: the later end wins. Entries whose cooldown has passed are
+  /// pruned on each write, so the file holds only the cooldowns still in force.
   pub fn record(
     &self,
     key: QuotaBucketKey,
@@ -179,10 +201,17 @@ impl QuotaLedger {
     let out_until = resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
+    let before = buckets.len();
+    buckets.retain(|_, entry| entry.out_until > now);
+    let pruned = buckets.len() != before;
     if let Some(stored) = buckets.get(&key)
       && stored.out_until > out_until
     {
-      return Ok(stored.clone());
+      let kept = stored.clone();
+      if pruned {
+        self.write(buckets)?;
+      }
+      return Ok(kept);
     }
     let entry = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
     buckets.insert(key, entry.clone());
@@ -320,6 +349,52 @@ mod tests {
       ledger.record(bucket(0), CooldownReason::AccessRefused, "later", Some(at("2026-12-04T20:00:00Z")), now).unwrap();
     assert_eq!(later.out_until, at("2026-12-04T20:00:00Z"));
     assert_eq!(later.reason, CooldownReason::AccessRefused);
+  }
+
+  #[test]
+  fn a_write_prunes_the_cooldowns_that_have_passed() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    ledger.record(bucket(0), CooldownReason::QuotaError, "expired", Some(at("2026-12-04T09:00:00Z")), now).unwrap();
+    ledger.record(bucket(1), CooldownReason::QuotaError, "active", Some(at("2026-12-04T19:00:00Z")), now).unwrap();
+    assert!(ledger.stored(&bucket(0)).unwrap().is_none(), "the record of the next write removes the passed cooldown");
+    assert!(ledger.stored(&bucket(1)).unwrap().is_some());
+  }
+
+  #[test]
+  fn active_for_account_lists_only_the_live_account_buckets_of_that_login() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let login =
+      |scope: &str| QuotaBucketKey::Account { provider: "claude".into(), account: "ext-3".into(), scope: scope.into() };
+    ledger.record(login("*"), CooldownReason::QuotaError, "all", Some(at("2026-12-04T11:00:00Z")), now).unwrap();
+    ledger.record(login("opus"), CooldownReason::QuotaError, "opus", Some(at("2026-12-04T12:00:00Z")), now).unwrap();
+    ledger
+      .record(login("sonnet"), CooldownReason::QuotaError, "passed", Some(at("2026-12-04T09:30:00Z")), now)
+      .unwrap();
+    ledger.record(bucket(0), CooldownReason::QuotaError, "other login", Some(at("2026-12-04T11:00:00Z")), now).unwrap();
+    ledger
+      .record(
+        QuotaBucketKey::Endpoint { provider: "claude".into(), endpoint: "oauth_refresh".into() },
+        CooldownReason::QuotaError,
+        "refresh",
+        Some(at("2026-12-04T11:00:00Z")),
+        now,
+      )
+      .unwrap();
+
+    let active = ledger.active_for_account("claude", "ext-3", now).unwrap();
+    let scopes = active
+      .iter()
+      .map(|(key, entry)| match key {
+        QuotaBucketKey::Account { scope, .. } => (scope.as_str(), entry.reason),
+        other => panic!("only account buckets are listed, got {other:?}"),
+      })
+      .collect::<Vec<_>>();
+    assert_eq!(scopes, [("*", CooldownReason::QuotaError), ("opus", CooldownReason::QuotaError)]);
+    assert!(ledger.active_for_account("claude", "ext-3", at("2026-12-04T11:00:00Z")).unwrap().len() == 1);
   }
 
   #[test]

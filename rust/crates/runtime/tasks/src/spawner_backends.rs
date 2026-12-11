@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_reservation::session_hold_key;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_store::Store;
@@ -167,6 +168,9 @@ pub(crate) fn session_current_member(cfg: &CharlieBotConfig, meta: &SessionMetad
 ///
 /// A `backends.pools` id, whether requested or named by `backends.calls`, selects its member now and keeps the pool id on
 /// the child session. A verify or cold read leaves the initiating session's current member out of every selection.
+///
+/// `child_session_id` names the child task that the selection dispatches: its pending hold is keyed by it, so the child's
+/// launch takes over the hold. `None` writes no pending hold.
 pub async fn resolve_requested_subagent_backend_model(
   cfg: &CharlieBotConfig,
   store: &Store,
@@ -174,6 +178,7 @@ pub async fn resolve_requested_subagent_backend_model(
   requested_backend: Option<&str>,
   role: SubagentRole,
   pool: &BackendPool,
+  child_session_id: Option<&str>,
 ) -> anyhow::Result<SubagentBackend> {
   let meta = store.require_session(session_id).await.map_err(|error| match error {
     StoreError::NotFound(_) => value_error(format!("session '{session_id}' not found")),
@@ -189,7 +194,8 @@ pub async fn resolve_requested_subagent_backend_model(
       None | Some(CallTarget::Session) => inherited_backend_id(cfg, &meta)?,
     },
   };
-  let ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+  let mut ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+  ctx.pending_hold_key = child_session_id.map(session_hold_key);
   let Some(member) = selector.select(&backend_id, &ctx)?.choice.map(|choice| choice.option) else {
     return Err(value_error(selector.exhausted_message(&backend_id, &SelectionContext::new(ctx.now))?));
   };
@@ -322,10 +328,17 @@ mod tests {
       .await
       .unwrap();
 
-    let subagent =
-      resolve_requested_subagent_backend_model(&cfg, &store, &session.id, Some(POOL_ID), SubagentRole::Improve, &pool)
-        .await
-        .unwrap();
+    let subagent = resolve_requested_subagent_backend_model(
+      &cfg,
+      &store,
+      &session.id,
+      Some(POOL_ID),
+      SubagentRole::Improve,
+      &pool,
+      None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(subagent.session_backend, POOL_ID, "the child keeps the pool id");
     assert_eq!(subagent.run_backend, "synthetic", "the run names the member the pool selected");
@@ -338,6 +351,7 @@ mod tests {
       Some("synthetic"),
       SubagentRole::Improve,
       &pool,
+      None,
     )
     .await
     .unwrap();
@@ -355,6 +369,7 @@ mod tests {
         Some(backend_id),
         SubagentRole::Improve,
         &pool,
+        None,
       )
       .await
       .unwrap_err()

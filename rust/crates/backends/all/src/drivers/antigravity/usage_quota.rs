@@ -120,17 +120,18 @@ impl QuotaRound for AntigravityQuotaAccount {
     Box::pin(self.read_round())
   }
 
-  fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
+  fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
-    let mut marked = mark_expired_windows(entry, sampled, now);
     let state = self.state.lock();
-    if state.last_error.starts_with("Antigravity model ") && !entry.contains_key("error") {
-      marked.insert(
+    let group_error = state.last_error.starts_with("Antigravity model ") && !entry.contains_key("error");
+    *entry = mark_expired_windows(entry, sampled, now);
+    if group_error {
+      entry.insert(
         PANEL_STATUS_ROWS.to_string(),
         json!([{ "name": "Antigravity", "state": "error", "message": state.last_error }]),
       );
     }
-    Ok(marked)
+    Ok(())
   }
 }
 
@@ -375,7 +376,8 @@ mod tests {
     let host = CliHost { path: String::new(), home: std::path::PathBuf::new() };
     let account = PanelAccount(AntigravityQuotaAccount::new(host, state));
     let entry = Map::from_iter([(PANEL_WINDOWS.to_string(), json!([]))]);
-    let marked = account.mark_expired(&entry, UtcDateTime::now()).unwrap();
+    let mut marked = entry.clone();
+    account.annotate(&mut marked, UtcDateTime::now()).unwrap();
     assert_eq!(marked[PANEL_WINDOWS], json!([]));
     assert_eq!(marked[PANEL_STATUS_ROWS][0]["message"], "Antigravity model \"unknown\" matched no quota group");
   }

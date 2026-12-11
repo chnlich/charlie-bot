@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::anyhow;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT};
-use charliebot_agents::slot_reservation::ReservationHandle;
+use charliebot_agents::slot_reservation::{ReservationHandle, session_hold_key};
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SelectionContext, Skip};
 use charliebot_core::accounts::ClaudeAccount;
@@ -68,13 +68,25 @@ pub struct PlaceRequest<'a> {
   pub preferred_tier: Option<Tier>,
   /// Whether the placement takes only a login that a usage reading has measured. A warning relay sets it.
   pub require_measured: bool,
+  /// The key of the pending hold that the placement's dispatch wrote, which the launch promotes into the run's handle.
+  /// `None` for a placement that no dispatch keyed, so it promotes no pending hold.
+  pub pending_hold_key: Option<String>,
   pub now: UtcDateTime,
 }
 
 impl<'a> PlaceRequest<'a> {
   /// A placement of a run that leaves nothing out.
   pub fn new(run_id: &'a str, keyed: bool, now: UtcDateTime) -> Self {
-    Self { run_id, keyed, excluded: Vec::new(), same_option: false, preferred_tier: None, require_measured: false, now }
+    Self {
+      run_id,
+      keyed,
+      excluded: Vec::new(),
+      same_option: false,
+      preferred_tier: None,
+      require_measured: false,
+      pending_hold_key: None,
+      now,
+    }
   }
 }
 
@@ -89,6 +101,7 @@ pub fn place(
   let mut ctx = SelectionContext::new(request.now).with_keyed(request.keyed);
   ctx.excluded_slots = request.excluded.clone();
   ctx.require_measured = request.require_measured;
+  ctx.pending_hold_key = request.pending_hold_key.clone();
   if request.same_option {
     ctx.same_option = Some(option.id.clone());
   }
@@ -109,7 +122,7 @@ pub fn place(
   match selection.choice {
     Some(choice) => {
       let account = account_of(cfg, &choice.slot)?;
-      let handle = reserve(pool, cfg, &choice.slot, request.run_id, request.now)?;
+      let handle = reserve(pool, cfg, &choice.slot, request.run_id, request.pending_hold_key.as_deref(), request.now)?;
       Ok(Ok(Placement { account, handle, skipped }))
     }
     None => {
@@ -147,11 +160,13 @@ pub fn account_of(cfg: &CharlieBotConfig, slot: &Slot) -> anyhow::Result<ClaudeA
 }
 
 /// Reserve the headroom a run takes on `slot`: its first quota bucket. The handle holds the reservation while it lives.
+/// The pending hold of `pending_hold_key`, when one is named, is promoted into that handle.
 pub fn reserve(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   slot: &Slot,
   run_id: &str,
+  pending_hold_key: Option<&str>,
   now: UtcDateTime,
 ) -> anyhow::Result<Arc<ReservationHandle>> {
   let bucket = pool
@@ -160,7 +175,7 @@ pub fn reserve(
     .into_iter()
     .next()
     .ok_or_else(|| anyhow!("login {:?} has no quota bucket", slot.account_label))?;
-  Ok(pool.reservations().reserve(&bucket, run_id, now))
+  Ok(pool.reservations().reserve_promoting(&bucket, run_id, pending_hold_key, now))
 }
 
 /// The hold a run that outlived a restart keeps on `label`: the login's first bucket, held by `run_id` at its reattach.
@@ -332,10 +347,15 @@ pub fn choose_turn(
   {
     let account = claude_accounts::account_by_label(cfg, Some(&current))?
       .ok_or_else(|| anyhow!("login '{current}' is not in accounts.claude"))?;
-    let handle = reserve(pool, cfg, &login_slot(option, &current), run_id, now)?;
+    let handle = reserve(pool, cfg, &login_slot(option, &current), run_id, None, now)?;
     return Ok(Ok((Placement { account, handle, skipped: Vec::new() }, cold)));
   }
-  Ok(place(pool, cfg, option, &PlaceRequest::new(run_id, false, now))?.map(|placement| (placement, cold)))
+  // A cold turn launches the dispatch its session made, so the launch promotes the session's pending hold.
+  let request = PlaceRequest {
+    pending_hold_key: Some(session_hold_key(&session_meta.id)),
+    ..PlaceRequest::new(run_id, false, now)
+  };
+  Ok(place(pool, cfg, option, &request)?.map(|placement| (placement, cold)))
 }
 
 /// Whether `current`'s latest reading sits under the warning line, or no reading is held yet.

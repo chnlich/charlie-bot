@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::slot_reservation::ReservationHandle;
+use charliebot_agents::slot_reservation::{ReservationHandle, session_hold_key};
 use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
@@ -179,7 +179,9 @@ impl ClaudeCodeLifecycle {
   /// Bind the process-wide backend pool the lifecycle reads its accounts from. The wiring calls this once, after it
   /// builds the pool from the hooks that already hold this lifecycle.
   pub fn bind_pool(&self, pool: Arc<BackendPool>) -> anyhow::Result<()> {
-    self.pool.set(pool).map_err(|_| anyhow::anyhow!("the Claude backend pool is already bound"))
+    let reservations = pool.reservations();
+    self.pool.set(pool).map_err(|_| anyhow::anyhow!("the Claude backend pool is already bound"))?;
+    self.state.bind_reservations(reservations)
   }
 
   fn launch_args(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map<String, Value>> {
@@ -288,7 +290,9 @@ impl ClaudeCodeLifecycle {
     let held = ctx.held_native_id.as_deref().filter(|value| !value.is_empty());
     let now = claude_accounts::now_or(None);
     let run_key = claude_accounts::run_key(ctx);
-    let request = PlaceRequest::new(&run_key, keyed, now);
+    // The launch promotes the pending hold that the session's dispatch wrote under its own key.
+    let session_key = session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
+    let request = PlaceRequest { pending_hold_key: Some(session_key), ..PlaceRequest::new(&run_key, keyed, now) };
     let placement = match claude_pool::place(&pool, &ctx.cfg, &ctx.option, &request)
       .map_err(|error| refused(error, MemberFailure::Other, None))?
     {
@@ -474,6 +478,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         master_cc_relay::report_login_failure(&pool, ctx, &ctx.option, &pooled.account)
           .await
           .map_err(|error| refused(error, MemberFailure::Other, None))?;
+        self.state.changed.notify_one();
       }
       if let Some(cap_refusal) =
         claude_relay::relay_cap_refusal(&pool, &ctx.cfg, &ctx.option, pooled.relays, &decision, &pooled.used, now)

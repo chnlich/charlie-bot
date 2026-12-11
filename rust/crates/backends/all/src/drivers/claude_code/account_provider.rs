@@ -130,21 +130,27 @@ impl AccountProvider for ClaudeAccounts {
   fn read_usage(
     &self,
     cfg: &CharlieBotConfig,
-    _option: &BackendOption,
+    option: &BackendOption,
     label: &str,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>> {
     let panel = claude_accounts::observations(&self.state, label);
     let event = claude_accounts::event_reading(&self.state, label);
+    // A model family reads the account-wide windows and its own family windows. A sibling family's window is another
+    // bucket of the login, so it neither reads nor constrains this option.
+    let family = model_id::family(Some(option.model.as_str()));
+    let of_family =
+      |scope: &str| scope.is_empty() || scope == ALL_MODELS || claude_accounts::family_scope_matches(scope, &family);
     let mut windows = match &panel {
       Some((sampled_at, panel_windows)) => quota_windows(panel_windows, *sampled_at, now, window_scope)?,
       None => Vec::new(),
     };
+    windows.retain(|window| of_family(&window.scope));
     // A streamed observation newer than the panel's sample states its windows before the panel samples them.
     if let Some(event) = &event
       && panel.as_ref().is_none_or(|(sampled_at, _)| event.at > *sampled_at)
     {
-      for streamed in &event.windows {
+      for streamed in event.windows.iter().filter(|streamed| of_family(&streamed.scope)) {
         match windows
           .iter_mut()
           .find(|window| window.window_minutes == streamed.window_minutes && window.scope == streamed.scope)
@@ -336,7 +342,7 @@ accounts:
   }
 
   #[test]
-  fn a_reading_keeps_the_account_wide_and_family_windows_and_drops_the_reset_ones() {
+  fn a_fable_reading_keeps_the_account_wide_windows_and_drops_the_reset_and_opus_ones() {
     let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cfg = config(&accounts_yaml(main.path(), ext.path()));
     let (provider, state) = provider();
@@ -358,8 +364,9 @@ accounts:
     assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
     let scopes =
       reading.windows.iter().map(|window| (window.scope.as_str(), window.window_minutes)).collect::<Vec<_>>();
-    assert_eq!(scopes, [("*", Some(10080)), ("opus", Some(10080))]);
-    assert!((reading.windows[1].utilization - 0.60).abs() < 1e-12);
+    // Fable ignores the Opus window, and the five-hour window passed its reset.
+    assert_eq!(scopes, [("*", Some(10080))]);
+    assert!((reading.windows[0].utilization - 0.20).abs() < 1e-12);
     assert!(!reading.credentials_present, "the login directory holds no credentials");
     assert_eq!(reading.token_ttl_seconds, None);
     assert_eq!(reading.last_event_at, None);
@@ -435,7 +442,7 @@ accounts:
   }
 
   #[test]
-  fn a_cold_streamed_event_keeps_all_windows_and_classifies_its_weekly_tier() {
+  fn a_cold_streamed_event_keeps_the_fable_windows_and_classifies_its_weekly_tier() {
     let root = tempfile::tempdir().unwrap();
     let main = root.path().join("main");
     let ext = root.path().join("ext-1");
@@ -476,15 +483,14 @@ accounts:
 
     let provider = ClaudeAccounts::new(Arc::clone(&fixture.state));
     let usage = provider.read_usage(&fixture.cfg, option, "main", now).unwrap().unwrap();
-    assert_eq!(usage.windows.len(), 3);
+    // Fable keeps the account-wide windows and drops the Opus one the event also states.
+    assert_eq!(usage.windows.len(), 2);
+    assert!(usage.windows.iter().all(|window| window.scope != "opus"));
     let five_hour = usage.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
     assert_eq!(five_hour.utilization, 0.20);
     let seven_day = usage.windows.iter().find(|window| window.window_minutes == Some(10_080)).unwrap();
     assert_eq!(seven_day.utilization, 0.98);
     assert_eq!(seven_day.resets_at, Some(weekly_reset));
-    let opus_daily = usage.windows.iter().find(|window| window.scope == "opus").unwrap();
-    assert_eq!(opus_daily.window_minutes, Some(1440));
-    assert_eq!(opus_daily.resets_at, Some(extra_reset));
 
     let selector = fixture.pool.selector(&fixture.cfg);
     let mut context = SelectionContext::new(now);

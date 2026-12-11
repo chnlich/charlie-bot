@@ -91,3 +91,40 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
   #ext-usage-strip div:has(> [data-field^="7d-"]) { display: none; }
   #ext-usage-strip .w-24 { width: 3rem; }
 }
+/* The state classes that bar_tone and the chips paint. Their hues sit outside the compiled Tailwind palette (tailwind.css
+   has no sky-400), so each is a class of its own. The strip's dark surface is slate-800. */
+.bar-imminent-reset { background: #38bdf8; }
+.text-imminent-reset { color: #38bdf8; }
+/* A window about to reset: the countdown in a sky chip. */
+.reset-soon-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+/* A limit hold on a login, in an amber chip. */
+.cooldown-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+/* The as-of slot of a stale reading. The generic "stale" reason is muted, and a named refresh failure is amber. */
+.stale-chip {
+  font-size: 11px;
+  color: #94a3b8;
+}
+.stale-chip.warn {
+  color: #fbbf24;
+  font-weight: 500;
+}

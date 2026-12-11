@@ -443,6 +443,8 @@ async fn run_delegation(
   } else {
     None
   };
+  // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
+  let child_session_id = control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
   let resolved = if let Some(routed_backend) = routed_backend {
     crate::spawner_backends::resolve_requested_subagent_backend_model(
       &cfg,
@@ -451,6 +453,7 @@ async fn run_delegation(
       Some(&routed_backend),
       request.task_type.into(),
       &pool,
+      Some(&child_session_id),
     )
     .await
     .map(Some)
@@ -472,6 +475,7 @@ async fn run_delegation(
       named_backend,
       request.task_type.into(),
       &pool,
+      Some(&child_session_id),
     )
     .await
     .map(Some)

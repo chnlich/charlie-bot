@@ -240,7 +240,7 @@ test('collapse state stays internally consistent across render and toggle sequen
   _assertCollapseConsistent(harness, expect, 'summary click while expanded is inert');
 });
 
-test('summary keeps one segment per provider at its tightest live reading', () => {
+test('summary folds each multi-account provider with windows into its pool reading', () => {
   const { context, strip } = loadExtUsageScript();
   const accounts = {
     'claude:main': _claudePayload({
@@ -280,45 +280,43 @@ test('summary keeps one segment per provider at its tightest live reading', () =
   assert.equal(summary.getAttribute('data-field'), 'summary', 'summary row leads the strip');
   const segments = summary.children.filter((c) => c.getAttribute('data-summary-account') !== null);
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
-      ['codex:main', 'claude:main'],
-      'one segment per provider: the 96% Codex account first, the 51% Claude account second');
-  assert.equal(segments[segments.length - 1].getAttribute('data-summary-account'), 'claude:main',
+      ['claude:pool', 'codex:pool'],
+      'one segment per multi-account provider with windows: the Claude pool at its 42% lowest use, then Codex');
+  assert.equal(segments[segments.length - 1].getAttribute('data-summary-account'), 'codex:pool',
       'summary row ends at its last provider reading');
   assert.equal(_field(summary, 'summary-chevron'), null,
       'summary row draws no second disclosure arrow beside the floating chip');
 
-  // The threshold hues are _barColor's business; only the bg→text sibling
-  // mapping is restated here. The text classes must come from the committed
-  // stylesheet (which carries no plain text-emerald-400), so pin that too.
-  const TEXT_BY_BAR_COLOR = {
-    'bg-red-500': 'text-red-400',
-    'bg-yellow-500': 'text-yellow-400',
-    'bg-emerald-500': 'text-green-400',
-  };
+  // The summary's colour is the lowest healthy login's bar_tone text class, so those classes must exist in the
+  // committed stylesheet (which carries no plain text-emerald-400).
   const committedCss = fs.readFileSync(
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/css/tailwind.css'), 'utf8');
-  for (const textClass of Object.values(TEXT_BY_BAR_COLOR)) {
+  for (const textClass of ['text-red-400', 'text-yellow-400', 'text-green-400']) {
     assert.ok(committedCss.includes('.' + textClass + ' {'),
         'committed tailwind.css carries .' + textClass + ' — the summary colour must exist in the build');
   }
 
-  // Codex keeps its live 96%; the expired 96%, the 12% and the states are
-  // folded into the count. Claude keeps its live 51%, not the error account.
-  for (const [key, wantPct, wantCount] of [['codex:main', 96, '×6'], ['claude:main', 51, '×2']]) {
+  // Claude: the errored login counts in M but not N, so 1 of 2 is healthy, and the healthy 42% login is ok.
+  // Codex: the 96% login is near-full and the pending one is loading, so 4 of 6 are healthy. Its windows name no 5-hour
+  // window, so the pool states no lowest.
+  const pools = [
+    ['claude:pool', '1/2 ok', '42%', '(main)', 'text-green-400'],
+    ['codex:pool', '4/6 ok', null, null, 'text-green-400'],
+  ];
+  for (const [key, wantCount, wantLowest, wantLabel, wantColor] of pools) {
     const seg = _walk(summary, _byAttr('data-summary-account', key));
     assert.ok(seg, key + ': summary segment rendered');
-    const detailRow = _rowByKey(strip, key);
     const pill = seg.children.find((c) => c.classList.contains('provider-pill'));
-    const detailPill = detailRow.children.find((c) => c.classList.contains('provider-pill'));
-    assert.ok(pill && detailPill, key + ': both rows carry a provider pill');
-    assert.equal(pill.textContent, detailPill.textContent, key + ': summary pill matches the detail pill');
-    const pctEl = _field(seg, 'summary-pct');
-    assert.equal(pctEl.textContent, wantPct + '%', key + ': summary shows the provider\'s tightest live reading');
-    const wantColor = TEXT_BY_BAR_COLOR[context._barColor(wantPct)];
-    assert.ok(wantColor, key + ': _barColor(' + wantPct + ') has a text sibling');
-    assert.ok(pctEl.classList.contains(wantColor),
-        key + ': summary colour tracks _barColor(' + wantPct + ')');
-    assert.equal(_field(seg, 'summary-count').textContent, wantCount, key + ': segment counts its accounts');
+    assert.ok(pill, key + ': the segment carries its provider pill');
+    const countEl = _field(seg, 'summary-pct');
+    assert.equal(countEl.textContent, wantCount, key + ': the pool states its healthy count');
+    assert.ok(countEl.classList.contains(wantColor), key + ': the count takes the lowest healthy login\'s tone');
+    if (wantLowest === null) {
+      assert.equal(_field(seg, 'summary-lowest'), null, key + ': no 5-hour window, so no lowest');
+    } else {
+      assert.equal(_field(seg, 'summary-lowest').textContent, wantLowest, key + ': the lowest 5-hour use');
+      assert.equal(_field(seg, 'summary-label').textContent, wantLabel, key + ': names the lowest login');
+    }
   }
 
   // The readings the summary folded away stay in the opened strip: one row per
@@ -336,3 +334,30 @@ test('summary keeps one segment per provider at its tightest live reading', () =
   }
 });
 
+
+test('the strip paints from bar_tone alone, every colour class it names is compiled, and usage.css styles the states by class', () => {
+  const staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../features/usage/static');
+  const js = fs.readFileSync(path.join(staticDir, 'ext_usage.js'), 'utf8');
+  const css = fs.readFileSync(path.join(staticDir, 'usage.css'), 'utf8');
+  const committedCss = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/css/tailwind.css'), 'utf8');
+
+  assert.ok(!/_barColor|_BAR_TEXT_COLORS/.test(js), 'the old threshold helpers are gone, code and comments alike');
+
+  // Colour classes in the script, bar and text, must exist in the committed Tailwind build.
+  const utilities = new Set(js.match(/\b(?:bg|text)-[a-z]+-\d{3}\b/g));
+  assert.ok(utilities.size > 0, 'the script names colour utilities');
+  for (const name of utilities) {
+    assert.ok(committedCss.includes('.' + name + ' {'), name + ' must be compiled into tailwind.css');
+  }
+
+  // The state classes are class selectors only: no rule that names one of them may carry an attribute selector.
+  const stateClasses = ['bar-imminent-reset', 'text-imminent-reset', 'reset-soon-chip', 'cooldown-chip', 'stale-chip'];
+  for (const name of stateClasses) {
+    assert.ok(css.includes('.' + name), name + ' is defined as a class selector in usage.css');
+  }
+  for (const [selector] of css.matchAll(/([^{}]+)\{/g)) {
+    if (!stateClasses.some((name) => selector.includes('.' + name))) continue;
+    assert.ok(!selector.includes('['), 'usage.css state rule must not use an attribute selector: ' + selector.trim());
+  }
+});

@@ -862,14 +862,16 @@ fn a_payg_slot_is_taken_only_when_no_subscription_slot_is_selectable() {
 }
 
 #[test]
-fn across_subscription_options_the_login_that_resets_soonest_comes_first() {
+fn across_subscription_options_the_weekly_pace_ranks_and_the_nearest_reset_does_not_lock() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main"]);
   logins("codex-a", &["main"]);
-  set_reading("haiku", "main", reading(&[(0.20, Some(300), Some("2026-12-04T08:00:00Z"))], None));
-  set_reading("codex-a", "main", reading(&[(0.20, Some(300), Some("2026-12-04T04:00:00Z"))], None));
+  // haiku's week resets in 20 hours: 0.90 * 168 / 20 = 7.56. codex-a's week resets in 168 hours: 0.90 * 168 / 168 = 0.90.
+  // The faster weekly pace ranks first, across options as within one.
+  set_reading("haiku", "main", reading(&[(0.10, Some(10_080), Some("2026-12-04T23:00:00Z"))], None));
+  set_reading("codex-a", "main", reading(&[(0.10, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
   let selection = fixture.selector().select("duo", &fixture.ctx()).unwrap();
-  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")), "the nearer reset wins across options");
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")), "the faster weekly pace wins across options");
 }
 
 #[test]
@@ -888,7 +890,8 @@ fn among_one_options_logins_the_weekly_score_ranks() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main", "ext-1"]);
   // Both logins have 10% of their week used. `main` resets in 20 hours, `ext-1` has no weekly reset.
-  // main: 0.90 * 168 / 20 = 7.56; ext-1: 0.90 * 168 / 168 = 0.90. The gap is wider than the tie band (3.36), so main wins.
+  // main: 0.90 * 168 / 20 = 7.56; ext-1: 0.90 * 168 / 168 = 0.90. The gap is wider than the absolute tie band (0.02), so
+  // main wins.
   set_reading("haiku", "main", reading(&[(0.10, Some(10_080), Some("2026-12-04T23:00:00Z"))], None));
   set_reading("haiku", "ext-1", reading(&[(0.10, Some(10_080), None)], None));
   let selector = fixture.selector();
@@ -896,22 +899,22 @@ fn among_one_options_logins_the_weekly_score_ranks() {
 }
 
 #[test]
-fn logins_inside_the_tie_band_go_to_the_heavier_weight() {
+fn logins_inside_the_absolute_tie_band_go_to_the_heavier_weight() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main", "ext-1"]);
-  // main: 0.60 * 168 / 168 = 0.60 and ext-1: 0.90 * 168 / 168 = 0.90. Both are within 3.36 of the best score, so the
-  // heavier weight, ext-1, wins the tie.
-  set_reading("haiku", "main", reading(&[(0.40, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
-  set_reading("haiku", "ext-1", reading(&[(0.10, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
+  // main: weight 0.61 over 168 hours scores 0.61. ext-1: weight 0.60 over 162 hours scores 0.622. The scores are 0.012
+  // apart, inside the absolute band of 0.02, so the tie goes to the heavier weight, main, though ext-1 scores higher.
+  set_reading("haiku", "main", reading(&[(0.39, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
+  set_reading("haiku", "ext-1", reading(&[(0.40, Some(10_080), Some("2026-12-10T21:00:00Z"))], None));
   let selection = fixture.selector().select("auto", &fixture.ctx()).unwrap();
-  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "ext-1")));
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
 }
 
 #[test]
 fn a_required_measurement_leaves_an_unmeasured_login_out_for_a_measured_one() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["fresh", "main"]);
-  // No reading has measured `fresh`, so its full headroom outranks `main`'s half: the tie goes to the heavier weight.
+  // No reading has measured `fresh`, so its full headroom outranks `main`'s half.
   set_reading("haiku", "fresh", reading(&[], None));
   set_reading("haiku", "main", reading(&[(0.50, Some(300), Some("2026-12-04T08:00:00Z"))], None));
   let selector = fixture.selector();
@@ -950,7 +953,7 @@ fn an_overflow_login_is_taken_only_when_no_healthy_or_near_full_login_is() {
   // `main` has 4% left: its reservation of 5% overflows it. `ext-1` is healthy and takes the run.
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
   set_reading("haiku", "ext-1", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
   let selection = fixture.selector().select("haikus", &fixture.ctx()).unwrap();
   assert_eq!(chosen(&selection), Some(sub_slot("haiku", "ext-1")));
 }
@@ -961,7 +964,7 @@ fn a_lone_overflow_login_is_the_last_resort_and_reports_its_overflow_tier() {
   set_reservations(true);
   logins("haiku", &["main"]);
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
   let choice = fixture.selector().select("haikus", &fixture.ctx()).unwrap().choice.expect("overflow stays selectable");
   assert_eq!(choice.slot, sub_slot("haiku", "main"));
   assert_eq!(choice.tier, Tier::Overflow);
@@ -973,14 +976,14 @@ fn switching_the_herd_reservation_off_zeroes_its_five_hour_headroom() {
   set_reservations(true);
   logins("haiku", &["main"]);
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
   // 0.04 left less the 0.05 reservation is overflow.
   let on = fixture.selector().select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(on.tier, Tier::Overflow);
 
   // With the switch off, the same live run holds nothing: 0.04 left is near full, not overflow.
   let off = ReservationTable::new(false);
-  let _off_hold = off.reserve(&main_login_key(), "run-1", at(NOW));
+  let _off_hold = off.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
   let selector = SlotSelector::new(
     &fixture.cfg,
     Arc::clone(&fixture.registry),
@@ -990,6 +993,54 @@ fn switching_the_herd_reservation_off_zeroes_its_five_hour_headroom() {
   );
   let choice = selector.select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(choice.tier, Tier::NearFull);
+}
+
+#[test]
+fn a_subscription_pool_that_is_all_overflow_falls_back_to_the_first_payg_in_config_order() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let selection = fixture.selector().select("cheap", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(payg_slot("payg-1")), "overflow gives way to the first payg in config order");
+}
+
+#[test]
+fn a_keyed_pick_holds_its_login_so_a_second_dispatch_takes_another_and_its_own_key_is_not_penalized() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main", "ext-1"]);
+  set_reading("haiku", "main", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  set_reading("haiku", "ext-1", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let keyed = |key: &str| {
+    let mut ctx = fixture.ctx();
+    ctx.pending_hold_key = Some(key.to_string());
+    ctx
+  };
+
+  let first = chosen(&fixture.selector().select("haikus", &keyed("session:s1")).unwrap());
+  assert_eq!(first, Some(sub_slot("haiku", "main")));
+  let second = chosen(&fixture.selector().select("haikus", &keyed("session:s2")).unwrap());
+  assert_eq!(second, Some(sub_slot("haiku", "ext-1")), "the pending hold of s1 steers s2 to another login");
+  let repeat = chosen(&fixture.selector().select("haikus", &keyed("session:s1")).unwrap());
+  assert_eq!(repeat, Some(sub_slot("haiku", "main")), "s1 does not penalize its own pending hold");
+  assert_eq!(fixture.reservations.reserved_count(&main_login_key(), at(NOW)), 1, "one pending hold, not two");
+}
+
+#[test]
+fn a_peek_and_an_unkeyed_select_leave_no_pending_hold() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let mut keyed = fixture.ctx();
+  keyed.pending_hold_key = Some("session:s1".to_string());
+
+  fixture.selector().peek("haikus", &keyed).unwrap();
+  assert_eq!(fixture.reservations.reserved_count(&main_login_key(), at(NOW)), 0, "peek is read-only");
+  fixture.selector().select("haikus", &fixture.ctx()).unwrap();
+  assert_eq!(fixture.reservations.reserved_count(&main_login_key(), at(NOW)), 0, "an unkeyed select holds nothing");
 }
 
 #[test]

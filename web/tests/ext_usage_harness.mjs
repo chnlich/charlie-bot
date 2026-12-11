@@ -136,6 +136,33 @@ function makeThrowingStorage() {
   return { getItem: denied('getItem'), setItem: denied('setItem'), removeItem: denied('removeItem') };
 }
 
+// The server stamps each live window with bar_tone (rust/crates/runtime/services/src/usage.rs, bar_tone). A fixture
+// window that names no tone gets the same rule here, so a test states a tone itself only when its case turns on one.
+const NEAR_EXHAUSTION_MS = 45 * 60000;
+function _barToneOf(win, nowMs) {
+  const utilization = win.utilization;
+  if (utilization >= 100) return 'near_full';
+  if (utilization >= 90) {
+    const resetMs = win.resets_at ? Date.parse(win.resets_at) : NaN;
+    if (!Number.isFinite(resetMs)) return 'warn';
+    const untilReset = resetMs - nowMs;
+    if (untilReset > NEAR_EXHAUSTION_MS) return 'near_full';
+    return untilReset > 0 ? 'imminent_reset' : 'warn';
+  }
+  return utilization >= 50 ? 'warn' : 'ok';
+}
+
+function _stampBarTones(data) {
+  const nowMs = Date.now();
+  for (const provider of Object.values((data && data.providers) || {})) {
+    for (const win of provider.windows || []) {
+      if (win.bar_tone !== undefined || win.expired === true || typeof win.utilization !== 'number') continue;
+      win.bar_tone = _barToneOf(win, nowMs);
+    }
+  }
+  return data;
+}
+
 function loadExtUsageScript(options = {}) {
   const strip = new FakeElement('div', 'hidden flex items-center gap-4');
   const chip = new FakeElement('button', 'hidden absolute');
@@ -194,6 +221,8 @@ function loadExtUsageScript(options = {}) {
     scriptSource + '\nglobalThis._peekExtUsageCollapsed = () => _extUsageCollapsed;',
     context,
     { filename: scriptPath });
+  const renderExtUsage = context.renderExtUsage;
+  context.renderExtUsage = (data) => renderExtUsage(_stampBarTones(data));
 
   return {
     context,

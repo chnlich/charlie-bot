@@ -9,6 +9,7 @@ use super::claude_accounts::ClaudeAccountState;
 use super::claude_pool::{self, PlaceRequest, Placement};
 use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_reservation::relay_hold_key;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SwitchMode, log_switch};
 use charliebot_core::accounts::ClaudeAccount;
@@ -307,6 +308,7 @@ pub async fn prepare_relay(
     same_option: true,
     preferred_tier: warning.then_some(Tier::Healthy),
     require_measured: warning,
+    pending_hold_key: Some(relay_hold_key(&run_key)),
     ..PlaceRequest::new(&run_key, false, now)
   };
   let next = match claude_pool::place(pool, &ctx.cfg, &ctx.option, &request)

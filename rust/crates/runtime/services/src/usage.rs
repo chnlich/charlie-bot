@@ -15,6 +15,7 @@ use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
+use tokio::sync::Notify;
 
 /// Keys of the quota panel payload and of one window in it (`usage_sources.PANEL_*`). The producers, the usage page
 /// and the browser share them.
@@ -42,6 +43,28 @@ pub const WARNING_UTILIZATION: f64 = 0.90;
 /// A login is near exhaustion when a window at or above the 90% line resets more than this far ahead. A window with no
 /// stated reset is never near exhaustion.
 pub const NEAR_EXHAUSTION_RESET_HORIZON: time::Duration = time::Duration::minutes(45);
+
+/// The utilization, as a share, at and above which a usage bar turns amber.
+pub const BAR_WARN_UTILIZATION: f64 = 0.50;
+
+/// The tone of one usage bar at `now`, from the window's utilization in percent and its reset.
+///
+/// A bar at 100% is `near_full`. A bar at the warning line is `near_full` while its reset lies more than
+/// [`NEAR_EXHAUSTION_RESET_HORIZON`] ahead, `imminent_reset` while the reset lies within it, and `warn` when no reset is
+/// stated or the reset has passed. A bar from the amber line to the warning line is `warn`, and a lower bar is `ok`.
+pub fn bar_tone(utilization_pct: f64, resets_at: Option<OffsetDateTime>, now: OffsetDateTime) -> &'static str {
+  if utilization_pct >= 100.0 {
+    return "near_full";
+  }
+  if utilization_pct >= WARNING_UTILIZATION * 100.0 {
+    return match resets_at.map(|reset| reset - now) {
+      Some(until_reset) if until_reset > NEAR_EXHAUSTION_RESET_HORIZON => "near_full",
+      Some(until_reset) if until_reset > time::Duration::ZERO => "imminent_reset",
+      Some(_) | None => "warn",
+    };
+  }
+  if utilization_pct >= BAR_WARN_UTILIZATION * 100.0 { "warn" } else { "ok" }
+}
 
 /// The length of the weekly quota window, in minutes: the seven-day window each backend's quota panel states with
 /// `PANEL_WINDOW_MINUTES`.
@@ -323,8 +346,19 @@ impl UsageRecord {
   }
 }
 
+/// What one fetch of a quota account produced.
+#[derive(Debug, PartialEq)]
+pub enum FetchOutcome {
+  /// A new reading of the account's entry.
+  Reading(Map<String, Value>),
+  /// The fetch was not made, because the account is backing off. The stored entry stands and nothing changed.
+  Skipped,
+  /// The fetch read no entry. The account's `last_error` says why.
+  Failed,
+}
+
 /// One account of a source on the quota panel, kept by the source between rounds (`QuotaAccount`). `provider` and
-/// `label` form the cache key `<provider>:<label>`. The poller awaits one `fetch` at a time.
+/// `label` form the cache key `<provider>:<label>`. The poller awaits one fetch at a time.
 pub trait QuotaAccount: Send + Sync {
   fn provider(&self) -> &str;
   fn provider_label(&self) -> &str;
@@ -332,13 +366,23 @@ pub trait QuotaAccount: Send + Sync {
   /// Why the last `fetch` returned `Ok(None)`.
   fn last_error(&self) -> String;
   fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>>;
-  /// The `login_required` flag on the cached entry, set or cleared after each fetch of this account.
-  fn mark_login_required(&self, _entry: &mut Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<()> {
-    Ok(())
+  /// One fetch and its outcome. The default reads through `fetch`, where `None` is a failure.
+  fn fetch_outcome<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<FetchOutcome>> {
+    Box::pin(async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
   }
-  /// The entry as one emit shows it at `now`. Never writes into `entry`.
-  fn mark_expired(&self, entry: &Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    Ok(entry.clone())
+  /// Whether the poller waits the pace gap after a fetch of this account. A local source reads no remote endpoint and
+  /// waits nothing.
+  fn needs_pace_gap(&self) -> bool {
+    true
+  }
+  /// Woken when the account's live state changes between fetches, so the panel can broadcast the change at once.
+  fn change_notifier(&self) -> Option<Arc<Notify>> {
+    None
+  }
+  /// Marks one emitted copy of the stored entry at `now`: its expired windows and the live fields that the stored entry
+  /// does not hold. Panel emits pass a clone, so the stored entry is never written.
+  fn annotate(&self, _entry: &mut Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<()> {
+    Ok(())
   }
 }
 
@@ -418,6 +462,50 @@ impl SweepScope {
       }
     }
     backend_sessions
+  }
+}
+
+#[cfg(test)]
+mod bar_tone_tests {
+  use time::macros::datetime;
+
+  use super::*;
+
+  #[test]
+  fn a_full_bar_is_near_full_whatever_its_reset() {
+    let now = datetime!(2026-12-04 10:00 UTC);
+    assert_eq!(bar_tone(100.0, Some(now + time::Duration::minutes(20)), now), "near_full");
+    assert_eq!(bar_tone(100.0, None, now), "near_full");
+  }
+
+  #[test]
+  fn a_bar_at_the_warning_line_is_warn_without_a_reset_and_split_by_the_horizon_with_one() {
+    let now = datetime!(2026-12-04 10:00 UTC);
+    assert_eq!(bar_tone(95.0, None, now), "warn", "no stated reset is never near full");
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(24)), now), "imminent_reset");
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(45)), now), "imminent_reset", "45 minutes is inside");
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(46)), now), "near_full");
+  }
+
+  #[test]
+  fn a_bar_whose_reset_has_passed_is_warn_not_imminent() {
+    let now = datetime!(2026-12-04 10:00 UTC);
+    assert_eq!(bar_tone(95.0, Some(now), now), "warn");
+  }
+
+  #[test]
+  fn a_scoped_window_follows_the_same_rule() {
+    let now = datetime!(2026-12-04 10:00 UTC);
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(10)), now), "imminent_reset");
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::hours(2)), now), "near_full");
+  }
+
+  #[test]
+  fn the_amber_band_is_warn_and_the_low_band_is_ok() {
+    let now = datetime!(2026-12-04 10:00 UTC);
+    assert_eq!(bar_tone(49.9, None, now), "ok");
+    assert_eq!(bar_tone(50.0, None, now), "warn");
+    assert_eq!(bar_tone(89.9, None, now), "warn");
   }
 }
 

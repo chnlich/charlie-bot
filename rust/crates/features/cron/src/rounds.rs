@@ -23,6 +23,7 @@ use futures_util::future::BoxFuture;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
 use crate::firing::{input_prefix, round_request_id, round_request_task};
+use crate::loader::CronSnapshot;
 use crate::steps::StepMember;
 use crate::{host_gate, loader, steps};
 
@@ -298,7 +299,7 @@ fn event_id(event: &CompactValue) -> &str {
   event.get("id").and_then(CompactValue::as_str).unwrap_or_default()
 }
 
-fn find_task<'a>(snapshot: &'a crate::loader::CronSnapshot, name: &str) -> Option<&'a ScheduledTaskConfig> {
+fn find_task<'a>(snapshot: &'a CronSnapshot, name: &str) -> Option<&'a ScheduledTaskConfig> {
   snapshot.tasks.iter().find(|task| task.name == name)
 }
 

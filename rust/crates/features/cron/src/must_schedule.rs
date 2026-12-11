@@ -6,6 +6,7 @@
 //! handler; the loader reports that file on its own.
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
@@ -60,7 +61,7 @@ fn named_handlers(directory: &Path) -> anyhow::Result<BTreeSet<String>> {
   let mut named = BTreeSet::new();
   let entries = match std::fs::read_dir(directory) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(named),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(named),
     Err(error) => return Err(error).with_context(|| format!("listing {}", directory.display())),
   };
   for entry in entries {

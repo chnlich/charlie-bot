@@ -206,42 +206,9 @@
         "events": [
           "{\"id\": \"$ID_15\", \"type\": \"task_created\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker\", \"task_parent_id\": \"$ID_1\", \"task_spec_hash\": null}",
           "{\"id\": \"$ID_16\", \"type\": \"agent_message\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_5\", \"content\": \"parent instruction\", \"from_session\": \"$ID_1\", \"from_session_name\": \"Root\"}",
-          "{\"id\": \"$ID_6\", \"type\": \"task_closed\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker-close\", \"outcome\": \"completed\", \"summary\": \"synthetic close\", \"result_refs\": [], \"run_ids\": [], \"report_to\": \"$ID_1\"}",
-          "{\"id\": \"$ID_17\", \"type\": \"task_reopened\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker-input\", \"closed_event_id\": \"$ID_6\", \"reason\": \"user message\"}",
-          "{\"id\": \"worker-input\", \"type\": \"user\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_5\", \"content\": \"restore worker\"}",
-          "{\"id\": \"$ID_18\", \"type\": \"run_finished\", \"timestamp\": \"$TIME\", \"actor\": \"system\", \"source_session_id\": \"$ID_5\", \"run_id\": \"run-2\", \"input_event_ids\": [\"worker-input\"], \"outcome\": \"success\"}"
+          "{\"id\": \"$ID_6\", \"type\": \"task_closed\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker-close\", \"outcome\": \"completed\", \"summary\": \"synthetic close\", \"result_refs\": [], \"run_ids\": [], \"report_to\": \"$ID_1\"}"
         ],
-        "runs": [
-          {
-            "id": "run-2",
-            "session_id": "$ID_5",
-            "kind": "work",
-            "input_event_ids": [
-              "worker-input"
-            ],
-            "task_spec_hash": null,
-            "task_spec_ref": null,
-            "prompt_snapshot_ref": null,
-            "retry_of_run_id": null,
-            "review_of_run_id": null,
-            "backend": null,
-            "model": null,
-            "native_session_id": null,
-            "pid": null,
-            "pid_start": null,
-            "started_at": null,
-            "ended_at": "$TIME",
-            "exit_code": null,
-            "repo_path": null,
-            "base_branch": null,
-            "branch_name": null,
-            "worktree_path": null,
-            "sequence_ref": null,
-            "raw_log_ref": null,
-            "events_ref": null,
-            "result_ref": null
-          }
-        ]
+        "runs": []
       },
       {
         "node": "lost",

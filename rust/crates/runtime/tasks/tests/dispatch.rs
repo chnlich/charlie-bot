@@ -602,6 +602,72 @@ async fn machine_input_to_a_closed_node_is_archived_and_does_not_dispatch() {
   assert!(harness.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
 }
 
+/// A user message to a worker that finished is refused at admission: nothing is queued and the worker stays finished.
+/// A user message to an open worker is admitted.
+#[tokio::test]
+async fn user_message_to_a_finished_worker_is_refused_at_admission() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let finished = harness.create_task("finished", Some(&root.id), TaskProfile::Worker, "Finished").await;
+  let open = harness.create_task("open", Some(&root.id), TaskProfile::Worker, "Open").await;
+  harness.close_task(&finished.id, "close-finished", None).await;
+
+  let refused = harness
+    .dispatcher
+    .admit_input(&finished.id, event_types::USER, "after the finish", "user", json!({"input_id": "after-finish"}))
+    .await;
+  assert!(matches!(
+    refused,
+    Err(StoreError::Forbidden(message)) if message.contains(&finished.id) && message.contains("parent manager session")
+  ));
+  assert_eq!(harness.store.task_state(&finished.id).unwrap(), "completed", "the refusal does not reopen the worker");
+  assert!(harness.dispatcher.pending_inputs(&finished.id).unwrap().is_empty());
+  assert!(harness.store.load_all_facts(&finished.id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+
+  let admitted = harness
+    .dispatcher
+    .admit_input(&open.id, event_types::USER, "work", "user", json!({"input_id": "open-input"}))
+    .await
+    .unwrap();
+  assert_eq!(admitted["id"], "open-input");
+  assert_eq!(harness.dispatcher.pending_inputs(&open.id).unwrap().len(), 1);
+}
+
+/// A retry of a user message admitted before its worker finished returns the admitted event and reopens nothing.
+#[tokio::test]
+async fn retried_user_message_to_a_worker_that_then_finished_returns_its_event() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  let admitted = harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "work", "user", json!({"request_id": "send-before-finish"}))
+    .await
+    .unwrap();
+  harness.close_task(&worker.id, "close-worker", None).await;
+  let retried = harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "work", "user", json!({"request_id": "send-before-finish"}))
+    .await
+    .unwrap();
+  assert_eq!(retried["id"], admitted["id"]);
+  assert_eq!(harness.store.task_state(&worker.id).unwrap(), "completed");
+}
+
+/// A user message still reopens a finished manager, as it did before the worker refusal.
+#[tokio::test]
+async fn user_message_still_reopens_a_finished_manager() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  harness.close_task(&root.id, "close-root", None).await;
+  harness
+    .dispatcher
+    .admit_input(&root.id, event_types::USER, "again", "user", json!({"input_id": "again"}))
+    .await
+    .unwrap();
+  assert_eq!(harness.store.task_state(&root.id).unwrap(), "open");
+}
+
 /// Records the run id each launch names; it reserves nothing.
 #[derive(Default)]
 struct RecordingLaunches(std::sync::Mutex<Vec<Option<String>>>);

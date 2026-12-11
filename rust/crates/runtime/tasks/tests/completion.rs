@@ -1917,6 +1917,29 @@ async fn restore_of_open_node_is_noop_and_operator_only() {
   );
 }
 
+/// A user message to a worker that finished gets the refusal over the chat route, with no input queued.
+#[tokio::test]
+async fn user_message_to_a_finished_worker_is_refused_over_the_chat_route() {
+  let h = CompletionHarness::new();
+  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  h.base.close_task(&worker.id, "close-worker", None).await;
+
+  let request = Request::builder()
+    .method(Method::POST)
+    .uri(format!("/api/chat/{}/message", worker.id))
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(json!({"content":"after the finish","request_id":"finished-user-send"}).to_string()))
+    .unwrap();
+  let response = routes::routes(&Arc::clone(&h.features)).oneshot(request).await.unwrap();
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
+  assert!(detail.contains(&worker.id) && detail.contains("parent manager session"), "{detail}");
+  assert!(h.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
+  assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "completed");
+}
+
 #[tokio::test]
 async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input() {
   let h = CompletionHarness::new();

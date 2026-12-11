@@ -27,7 +27,6 @@ async fn write_the_same_dispatch_facts() {
     &harness.dispatcher,
     vec![
       RunOutcomeKind::Success,
-      RunOutcomeKind::Success,
       RunOutcomeKind::Failed,
       RunOutcomeKind::Success,
       RunOutcomeKind::Success,
@@ -80,11 +79,14 @@ async fn write_the_same_dispatch_facts() {
   ));
 
   harness.close_task(&worker.id, "worker-close", Some(&root.id)).await;
-  harness
-    .dispatcher
-    .admit_input(&worker.id, event_types::USER, "restore worker", "user", json!({"input_id":"worker-input"}))
-    .await
-    .unwrap();
+  // A user message to a finished worker is refused at admission: the fixture records no reopen and no run for it.
+  assert!(matches!(
+    harness
+      .dispatcher
+      .admit_input(&worker.id, event_types::USER, "after the finish", "user", json!({"input_id":"worker-input"}))
+      .await,
+    Err(charliebot_store::StoreError::Forbidden(_))
+  ));
   harness.dispatcher.dispatch_pending(&root.id).await.unwrap();
   harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
 
@@ -185,7 +187,7 @@ async fn write_the_same_dispatch_facts() {
       .iter()
       .map(|node| node["events"].as_array().unwrap().len())
       .sum::<usize>(),
-    29
+    26
   );
 }
 

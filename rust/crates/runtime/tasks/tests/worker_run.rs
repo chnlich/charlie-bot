@@ -1827,8 +1827,11 @@ async fn interrupted_worker_run(
 }
 
 /// Admit the review feedback to `worker` and finish its revision run `run-revision` as failed on `backend`. Returns the
-/// run's id.
+/// run's id. A finished worker takes no user message, so the operator restore reopens it first; an open worker is
+/// unchanged by that restore.
 async fn revision_run_on_quota(stack: &Stack, worker: &str, backend: &str) -> anyhow::Result<String> {
+  let operator = CallerIdentity::Operator { session_id: None };
+  stack.completion.restore_task(worker, &format!("revise-{worker}"), "review revision", &operator).await?;
   let feedback = stack.dispatch.admit_input(worker, event_types::USER, REVIEW_FEEDBACK, "user", json!({})).await?;
   let input = feedback["id"].as_str().expect("an admitted input has an id").to_string();
   let record = RunRecord {

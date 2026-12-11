@@ -56,6 +56,7 @@ use serde_json::{Map, Value, json};
 use crate::artifact_cards::{self, CardNode};
 use crate::bubble_and_pending;
 use crate::cron::{self, BOUND_SESSIONS};
+use crate::declared_files;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
@@ -1183,7 +1184,9 @@ pub(crate) fn write_home(
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
     total += log.bytes + replies.added_bytes + card_bytes;
   }
-  if let Some(fixture) = bubble_and_pending::write_session(data_version, staging)? {
+  let fixture = bubble_and_pending::write_session(data_version, staging)?;
+  let fixture_id = fixture.as_ref().map(|fixture| fixture.id.clone());
+  if let Some(fixture) = fixture {
     let listed = ManifestSession { id: fixture.id, event_log_bytes: fixture.event_log_bytes, last_message: None };
     manifest_sessions.push(listed);
     total += fixture.event_log_bytes;
@@ -1192,6 +1195,7 @@ pub(crate) fn write_home(
   let cron_tasks = cron::write_fixture(staging, &cron_bound_sessions(&plan)?)?;
   write_marker_seed(staging, &plan)?;
   write_live_runs(staging, &plan)?;
+  let declaration = declared_files::declare(staging, data_version, fixture_id.as_deref())?;
   let manifest = Manifest {
     data_version: Some(data_version.as_str().to_string()),
     seed,
@@ -1201,6 +1205,8 @@ pub(crate) fn write_home(
     shape,
     language,
     cron_tasks,
+    declared_files: declaration.files,
+    total_bytes: declaration.total_bytes,
   };
   session::write_json(&staging.join(MANIFEST_NAME), &manifest, b" ")?;
   Ok(total)

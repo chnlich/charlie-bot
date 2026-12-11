@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 /// The data version of a home: the bytes it holds, which its manifest names. Version 14 holds no voice recordings;
 /// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`); version 17 adds the
 /// priced calls of the seeded week to that ledger; version 18 adds one synthetic serve session with the
-/// artifact-comment bubble and an open sudo request (`bubble_and_pending`).
+/// artifact-comment bubble and an open sudo request (`bubble_and_pending`). Version 19 copies version 18 and changes
+/// only the files it declares: the ledger leaves out the calls of the model with no list price, the home holds a
+/// synthetic Claude credential (`claude_credential`), the fixture session holds the artifact page its bubble names, and
+/// the manifest declares those files with their total byte count (`declared_files`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -20,6 +23,8 @@ pub enum DataVersion {
   V17,
   #[value(name = "18")]
   V18,
+  #[value(name = "19")]
+  V19,
 }
 
 impl DataVersion {
@@ -31,6 +36,7 @@ impl DataVersion {
       DataVersion::V16 => "16",
       DataVersion::V17 => "17",
       DataVersion::V18 => "18",
+      DataVersion::V19 => "19",
     }
   }
 
@@ -52,6 +58,27 @@ impl DataVersion {
   /// Whether the serve home holds the artifact-comment bubble and the open sudo request (`bubble_and_pending`).
   pub(crate) fn seeds_bubble_and_pending(self) -> bool {
     self >= DataVersion::V18
+  }
+
+  /// Whether the usage ledger holds the calls of the model with no list price (`usage_ledger::UNPRICED_MODEL`). Version
+  /// 19 leaves them out, so the usage page reads a last week whose every model has a price.
+  pub(crate) fn keeps_unpriced_calls(self) -> bool {
+    self < DataVersion::V19
+  }
+
+  /// Whether the home holds the synthetic Claude credential at its root (`claude_credential`).
+  pub(crate) fn seeds_claude_credential(self) -> bool {
+    self >= DataVersion::V19
+  }
+
+  /// Whether the fixture session holds the artifact page that its bubble names (`bubble_and_pending`).
+  pub(crate) fn seeds_fixture_artifact_page(self) -> bool {
+    self >= DataVersion::V19
+  }
+
+  /// Whether the manifest declares the files beside the sessions and their total byte count (`declared_files`).
+  pub(crate) fn declares_files(self) -> bool {
+    self >= DataVersion::V19
   }
 }
 

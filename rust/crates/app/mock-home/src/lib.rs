@@ -15,16 +15,20 @@
 //! `plan_material` adds the plan registries of the selected manager sessions, written by the server's own writer.
 //! `voice_recordings` adds the voice recording runs of the serve shape, in the layout the voice feature stores.
 //! `usage_ledger` writes the usage ledger that a version 16 home holds, and the priced calls that a version 17 home
-//! adds to it, through the usage feature's own writer. A trial copies the ledger into the last Pacific week.
-//! `bubble_and_pending` adds the synthetic serve session, with its artifact-comment bubble and open sudo request, that
-//! a version 18 serve home holds.
+//! adds to it, through the usage feature's own writer, and a version 19 home leaves the unpriced model's calls out of
+//! it. A trial copies the ledger into the last Pacific week. `bubble_and_pending` adds the synthetic serve session,
+//! with its artifact-comment bubble and open sudo request, that a version 18 serve home holds. A version 19 home adds
+//! to it the artifact page that the bubble names, a synthetic Claude credential (`claude_credential`), and the
+//! manifest's declared files and total (`declared_files`).
 
 mod artifact_cards;
 mod artifact_pages;
 mod bubble_and_pending;
 pub mod check;
+mod claude_credential;
 mod constants;
 mod cron;
+mod declared_files;
 pub mod generate;
 mod manifest;
 mod options;

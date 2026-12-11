@@ -4,7 +4,8 @@
 //! applicable contribution that answers it (`TurnContribution::run_turn_end_check`), from the shared `TurnInput`. A
 //! session can have several applicable contributions, and each answers only the names it lists. A check passes, passes
 //! with a notice, or blocks with a reason. A check that returns an error, or runs past `ENTRY_TIMEOUT`, is an `error`:
-//! it is shown, and the turn ends without continuing. A name that no contribution answers fails the checkpoint.
+//! it is shown, and the turn ends without continuing. A name that no applicable contribution answers passes: a list
+//! shared by the manager and worker sessions names checks that only one of them serves.
 //!
 //! A checkpoint runs every name in list order and writes one `turn_hooks` event with all the results. Each block's
 //! reason is shown in the session, and the same conversation continues with the reasons, at most `MAX_CONTINUATIONS`
@@ -24,12 +25,13 @@ use charliebot_services::FeatureContext;
 use charliebot_services::colleague_gate;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::MessageProvenance;
-use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::Receipt;
 use serde_json::{Value, json};
 
 use crate::completion::TaskCompletion;
 use crate::session_turn::RECEIVED_AT_FIELD;
+use crate::turn_handbacks::HANDED_BACK_TO;
 
 /// The file that holds the turn-end check list, relative to the served repo.
 pub const HOOKS_FILE: &str = "hooks/turn_end.json";
@@ -198,9 +200,10 @@ fn pending_block(turn: &[Value]) -> Option<usize> {
   (!continued).then_some(index)
 }
 
-/// How many blocks the turn recorded before `turn`'s last event: the cap counts the block records.
-fn blocks_before(turn: &[Value], end: usize) -> usize {
-  turn[..end].iter().filter(|event| is_block_record(event)).count()
+/// How many blocks of run `run_id` continued its turn: the block records that name the run in `HANDED_BACK_TO`. The cap
+/// counts these, so a run's handbacks are its own, also in a session whose log has no `master_done` between its runs.
+fn continued_blocks(turn: &[Value], run_id: &str) -> usize {
+  turn.iter().filter(|event| is_block_record(event) && event[HANDED_BACK_TO].as_str() == Some(run_id)).count()
 }
 
 /// The continuation prompt for a block record: each blocked entry's reason, opened by its name.
@@ -293,8 +296,12 @@ pub(crate) async fn checkpoint(
 ) -> anyhow::Result<Checkpoint> {
   let log = read_log(features, session_id)?;
   let contributions = features.hooks.turn_contributions_for(meta);
-  if let Some(index) = pending_block(&log.turn) {
-    return resume_block(features, session_id, &log, index, has_conversation).await;
+  // A worker's run resumes through its own process follow, and its continuation writes its output to the run's events,
+  // not the session's log. So a worker turn has no pending block to replay.
+  if meta.profile != TaskProfile::Worker
+    && let Some(index) = pending_block(&log.turn)
+  {
+    return resume_block(features, session_id, run_id, &log, index, has_conversation).await;
   }
 
   let checkout = features.services.repo_root.clone();
@@ -304,11 +311,12 @@ pub(crate) async fn checkpoint(
   }
   let input = TurnInput {
     session_id: session_id.to_string(),
+    run_id: run_id.to_string(),
     colleague_read_only: colleague_gate::run_read_only(features, session_id, run_id).await,
     parent_approved: meta.parent_approved(),
     exit_code,
     // Past the pending check, a block in this turn has run its continuation, and this checkpoint judges that run.
-    continuation_failed: exit_code != 0 && log.turn.iter().any(is_block_record),
+    continuation_failed: exit_code != 0 && continued_blocks(&log.turn, run_id) > 0,
     status: log.status.clone(),
     status_checked_at: log.status_checked_at.clone(),
     status_checks: status_checks_of(meta)?,
@@ -325,8 +333,15 @@ pub(crate) async fn checkpoint(
     }
   }
   let results: Vec<Value> = ran.iter().map(result_json).collect();
-  let record =
-    features.store.persist_and_broadcast(session_id, json!({"type": TURN_HOOKS, "results": results})).await?;
+  let errored = ran.iter().any(|run| matches!(run.outcome, Outcome::Error { .. }));
+  let blocked = ran.iter().any(|run| matches!(run.outcome, Outcome::Block { .. }));
+  let under_cap = continued_blocks(&log.turn, run_id) < MAX_CONTINUATIONS;
+  let continues = !errored && blocked && under_cap && has_conversation;
+  let mut record_event = json!({"type": TURN_HOOKS, "results": results});
+  if continues {
+    record_event[HANDED_BACK_TO] = json!(run_id);
+  }
+  let record = features.store.persist_and_broadcast(session_id, record_event).await?;
   record["id"].as_str().context("the persisted turn_hooks record carries its id")?;
   let record_value = record.to_value();
   // The blocks show their reasons before an error ends the turn, so a block that an error follows is not lost.
@@ -339,10 +354,7 @@ pub(crate) async fn checkpoint(
     show_error(features, session_id, &text).await?;
     return Ok(Checkpoint::Finish);
   }
-  if !ran.iter().any(|run| matches!(run.outcome, Outcome::Block { .. })) {
-    return Ok(Checkpoint::Finish);
-  }
-  if blocks_before(&log.turn, log.turn.len()) >= MAX_CONTINUATIONS {
+  if !blocked || !under_cap {
     return Ok(Checkpoint::Finish);
   }
   if !has_conversation {
@@ -358,6 +370,7 @@ pub(crate) async fn checkpoint(
 async fn resume_block(
   features: &Arc<FeatureContext>,
   session_id: &str,
+  run_id: &str,
   log: &SessionLog,
   index: usize,
   has_conversation: bool,
@@ -366,7 +379,7 @@ async fn resume_block(
   let record_id = record["id"].as_str().context("a turn_hooks record carries its id")?;
   let shown = log.turn[index + 1..].iter().filter(|event| shows_reason_of(event, record_id)).count();
   show_reasons(features, session_id, record, shown).await?;
-  if blocks_before(&log.turn, index) >= MAX_CONTINUATIONS {
+  if continued_blocks(&log.turn[..index], run_id) >= MAX_CONTINUATIONS {
     return Ok(Checkpoint::Finish);
   }
   if !has_conversation {

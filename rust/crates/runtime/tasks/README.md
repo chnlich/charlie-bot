@@ -186,6 +186,10 @@ tracked and never awaited, so the boot pass does not wait on the queue. The resu
 resume is queued behind the session's turns, so a run that ends first is dropped when its item dequeues: the item writes
 no checkpoint, `master_done` or message.
 
+A worker run's turn ends at the turn-end checkpoint in `worker/turns.rs`. The `expected-outputs` check there hands a
+missing declared output back to the run in the same turn (`expected_outputs_turn.rs`, at most `MAX_CONTINUATIONS`
+handbacks); the close checks the outputs again as the final gate.
+
 A re-attached or drained worker run ends through the end handling its first launch uses: `execute_worker_run` and
 `resume_worker_run` both call `TaskExecutionAdapter::end_worker_run`, which records the run's end and then takes the
 first-launch follow-up, either the pool failover or the parent report. A re-attached process still alive when its

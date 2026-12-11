@@ -12,6 +12,8 @@ pub use crate::hooks::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnInput {
   pub session_id: String,
+  /// The run whose turn is ending. A check that reads the run's record reads it through this id.
+  pub run_id: String,
   /// Whether the turn's run is read-only: its inputs are not all the operator's, and a thread it concerns holds a message
   /// the operator did not send. Such a run's requests to start, queue or schedule agent work are refused; its web reply and
   /// status set are not, so the web checks judge it. The pending-wake check stands down for it, since a wake is agent work.

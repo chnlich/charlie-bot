@@ -1035,6 +1035,7 @@ fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_seco
     "content": DISCORD.summon_line, "discord": block, "received_at": "2026-01-01T00:00:01Z"});
   let mut input = TurnInput {
     session_id: "discord-session".to_string(),
+    run_id: "synthetic-run".to_string(),
     colleague_read_only: false,
     parent_approved: false,
     exit_code: 0,

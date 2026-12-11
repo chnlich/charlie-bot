@@ -406,6 +406,7 @@ mod tests {
   ) -> TurnInput {
     TurnInput {
       session_id: session_id.to_string(),
+      run_id: "synthetic-run".to_string(),
       colleague_read_only,
       parent_approved: false,
       exit_code,

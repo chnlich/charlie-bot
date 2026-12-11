@@ -14,7 +14,7 @@ impl TaskExecutionAdapter {
     let run_id = run.id.as_str();
     let run_dir = self.features.store.run_dir(session_id, run_id);
     let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
-    let native_session_id = self.native_session_id(&raw_path, option).await?;
+    let native_session_id = crate::native_session::native_session_id(&self.features, &raw_path, option).await?;
     let outcome = if error.is_empty() {
       self.worker_outcome(&run_dir, option).await?
     } else {

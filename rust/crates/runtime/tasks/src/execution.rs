@@ -357,7 +357,10 @@ impl TaskExecutionAdapter {
     let run_dir = self.features.store.run_dir(session_id, run_id);
     let held_native_id = match run.native_session_id.as_deref() {
       Some(native_id) => Some(native_id.to_string()),
-      None => self.native_session_id(&run_dir.join(run_records::RAW_LOG_NAME), option).await?,
+      None => {
+        crate::native_session::native_session_id(&self.features, &run_dir.join(run_records::RAW_LOG_NAME), option)
+          .await?
+      }
     };
     if run.native_session_id.is_none()
       && let Some(native_id) = held_native_id.as_deref()
@@ -390,6 +393,7 @@ impl TaskExecutionAdapter {
         session_meta: Some(meta.clone()),
         held_native_id,
         run_kind: run.kind,
+        completion: Arc::clone(&self.completion),
       },
     )?;
     let store = Arc::clone(&self.features.store);

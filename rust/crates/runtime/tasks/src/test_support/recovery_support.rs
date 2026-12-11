@@ -378,6 +378,8 @@ fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> 
   // The `pool_member` session slot, which the server registers at startup: a pool-chosen delegation writes it.
   charliebot_agents::model_pool::register(&mut registry)?;
   registry.add_page_package("features.model_pool")?;
+  // The worker's turn-end outputs check, which the tasks package registers at startup.
+  crate::expected_outputs_turn::register(&mut registry)?;
   // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
   super::passing_taste::register(&mut registry)?;
   registry.add_page_package("tests.taste")?;

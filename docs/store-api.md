@@ -262,7 +262,7 @@ the write still succeeds.
 session has an open one. A session without one takes the append alone: it builds no aggregator and does not load
 the live log into the parsed events cache, as `announce_appended_event` skips it. The turn paths prime the aggregator
 before they append, so their events reach the session's subscribers live. The master queue runs the repository's
-turn-end hook list before it writes `master_done`. Stream deltas are
+turn-end hook list before it writes `master_done`, and a worker run runs it at the end of each turn. Stream deltas are
 coalesced per channel over 200 ms, with a leading frame and the latest trailing frame; message and
 error frames discard a pending preview. The control-sink two-phase path primes before the tree lock,
 appends under the lock, then announces after release only when its epoch still matches. Feature event

@@ -35,6 +35,7 @@ mod tests {
   fn input(status: Value, status_checked_at: Option<&str>) -> TurnInput {
     TurnInput {
       session_id: "web-session".to_string(),
+      run_id: "synthetic-run".to_string(),
       colleague_read_only: false,
       parent_approved: false,
       exit_code: 0,

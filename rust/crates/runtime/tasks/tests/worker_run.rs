@@ -4792,3 +4792,114 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   assert_eq!(AgentBackend::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
   Ok(())
 }
+
+/// A quick-edit task whose spec declares `output` as its one Expected Outputs line.
+fn spec_declaring(output: &Path) -> TaskSpec {
+  TaskSpec {
+    goal: format!("Write the report.\n\n## Expected Outputs\n- {}\n", output.display()),
+    task_type: Some(TaskType::QuickEdit),
+    ..TaskSpec::default()
+  }
+}
+
+/// Lists the outputs check in the stack's served hook list. The test fixtures write an empty list, which runs no check.
+fn list_outputs_check(stack: &Stack) -> anyhow::Result<()> {
+  let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+  std::fs::write(list, json!(["expected-outputs"]).to_string())?;
+  Ok(())
+}
+
+/// One turn of a worker: it pins the native conversation `native-1`, writes `write` when given, and ends with `text`.
+fn turn_script(write: Option<&Path>, text: &str) -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let write = write
+    .map(|path| {
+      format!(
+        "mkdir -p '{}' && printf 'report\\n' > '{}'; ",
+        path.parent().expect("an output has a parent").display(),
+        path.display()
+      )
+    })
+    .unwrap_or_default();
+  format!("{write}printf '%s\\n' '{init}'; {}", result_script(text))
+}
+
+/// A worker whose turn ends without its declared output is handed the missing line in that turn. The continuation
+/// writes the file, and the task closes completed with one report to its manager, from one run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let scripts =
+    Scripts::new(vec![turn_script(None, "the report is in my reply"), turn_script(Some(&output), "written")]);
+  let stack = scripted_stack(&scripts).await?;
+  list_outputs_check(&stack)?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+  let builds = scripts.builds();
+  assert_eq!(builds.len(), 2, "the handback continues the turn in one more process");
+  assert!(builds[1].prompt_contains(&output.display().to_string()), "the continuation names the missing line");
+  assert!(output.is_file(), "the continuation wrote the declared output");
+  assert_eq!(stack.run_ids_of_kind(&worker.id, RunKind::Work)?, [run], "the handback adds no run");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  Ok(())
+}
+
+/// A turn that never writes its declared output is handed the line eight times, then ends. The task closes blocked, and
+/// its report names the missing line and the eight handbacks.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let turns = (0..9).map(|turn| turn_script(None, &format!("turn {turn} ended without the file")));
+  let scripts = Scripts::new(turns.collect());
+  let stack = scripted_stack(&scripts).await?;
+  list_outputs_check(&stack)?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+  assert_eq!(scripts.builds().len(), 9, "the first turn and eight handbacks, then the turn ends");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
+  assert!(summary.contains(&format!("missing expected output: {}", output.display())), "{summary}");
+  assert!(summary.contains(&format!("expected output handbacks in run {run}: 8")), "{summary}");
+  Ok(())
+}
+
+/// A turn whose declared output is present when it ends is not handed back: one process, one completed report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_present_declared_output_is_not_handed_back() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let scripts = Scripts::new(vec![turn_script(Some(&output), "written")]);
+  let stack = scripted_stack(&scripts).await?;
+  list_outputs_check(&stack)?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+  assert_eq!(scripts.builds().len(), 1, "a present output ends the turn with no handback");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  Ok(())
+}

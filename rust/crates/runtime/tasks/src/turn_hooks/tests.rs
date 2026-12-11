@@ -11,6 +11,7 @@ use crate::task_runtime::TaskRuntime;
 fn input(turn: Vec<Value>) -> TurnInput {
   TurnInput {
     session_id: "synthetic-session".to_string(),
+    run_id: "synthetic-run".to_string(),
     colleague_read_only: false,
     parent_approved: false,
     exit_code: 0,
@@ -230,11 +231,16 @@ fn a_later_list_run_after_a_continuation_is_not_a_pending_block() {
 }
 
 #[test]
-fn the_cap_counts_the_block_records_before_the_turn_ends() {
-  let block = record("r", json!([block_result("web-reply", "answer")]));
-  let turn: Vec<Value> = (0..MAX_CONTINUATIONS).map(|_| block.clone()).collect();
-  assert_eq!(blocks_before(&turn, turn.len()), MAX_CONTINUATIONS);
-  assert_eq!(blocks_before(&turn, 0), 0);
+fn the_cap_counts_only_the_blocks_each_run_handed_back() {
+  let handed_to = |run: &str| {
+    let mut event = record("r", json!([block_result("web-reply", "answer")]));
+    event[HANDED_BACK_TO] = json!(run);
+    event
+  };
+  let turn: Vec<Value> = (0..MAX_CONTINUATIONS).map(|_| handed_to("run-a")).chain([handed_to("run-b")]).collect();
+  assert_eq!(continued_blocks(&turn, "run-a"), MAX_CONTINUATIONS);
+  assert_eq!(continued_blocks(&turn, "run-b"), 1);
+  assert_eq!(continued_blocks(&turn[..0], "run-a"), 0);
 }
 
 #[test]

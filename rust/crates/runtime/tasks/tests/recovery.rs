@@ -1187,6 +1187,49 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
   Ok(())
 }
 
+/// A worker run that re-attaches after a restart and ends its turn without its declared output is handed the missing
+/// line in that turn. The continuation writes the file, and the task closes completed with one report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattached_worker_run_is_handed_its_missing_output_in_the_same_turn() -> anyhow::Result<()> {
+  const RUN_ID: &str = "run-reattached";
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "the report is in my reply"});
+  let continuation = format!(
+    "mkdir -p '{}' && printf 'report\\n' > '{}'\n{}",
+    output.parent().context("an output has a parent")?.display(),
+    output.display(),
+    events_script(&[init.clone(), result.clone()], 0)
+  );
+  let stack = Stack::start(&continuation).await?;
+  let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+  std::fs::write(list, json!(["expected-outputs"]).to_string())?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let record = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&worker.id, RUN_ID, RunKind::Work)
+  };
+  stack.register_with_task_spec(record, &format!("## Expected Outputs\n- {}\n", output.display())).await?;
+  stack.launch(&worker.id, RUN_ID, DEAD_PID, DEAD_PID_START).await?;
+  // The process ended before the restart, having named its conversation and ended its turn without the file.
+  let run_dir = stack.store().run_dir(&worker.id, RUN_ID);
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(run_dir.join(RAW_LOG_NAME), format!("{init}\n{result}\n"))?;
+
+  stack.node_pass(&worker.id).await?;
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+  assert!(output.is_file(), "the continuation wrote the declared output");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // A run whose process ended on an API error ends through every entry
 // ---------------------------------------------------------------------------

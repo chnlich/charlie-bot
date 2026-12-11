@@ -545,6 +545,7 @@ impl Setup {
       session_meta,
       held_native_id: None,
       run_kind: charliebot_store::run_records::RunKind::Work,
+      completion: self.tasks.completion.clone(),
     })
   }
 

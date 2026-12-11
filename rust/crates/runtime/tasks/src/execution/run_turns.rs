@@ -17,14 +17,13 @@ use crate::task_input_prompt::compose_input_prompt;
 use crate::worker::{self, Worker, WorkerSpec};
 use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool;
-use charliebot_agents::backend_types;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::switch_after_reason;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::git::remote_ref;
 use charliebot_core::text_repr;
-use charliebot_services::backend::{LaunchArgs, LaunchRefused};
+use charliebot_services::backend::LaunchRefused;
 use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType, ThreadMetadata, UtcDateTime};
@@ -37,7 +36,6 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::fs;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -357,6 +355,7 @@ impl TaskExecutionAdapter {
         session_meta: Some(meta.clone()),
         held_native_id,
         run_kind: run.kind,
+        completion: Arc::clone(&self.completion),
       },
     )?;
     let store = Arc::clone(&self.features.store);
@@ -649,7 +648,7 @@ impl TaskExecutionAdapter {
   pub(super) async fn result_succeeded(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<bool> {
     let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
     if raw_path.is_file() {
-      let translate = self.fresh_translate(option, Some(run_dir));
+      let translate = crate::native_session::fresh_translate(&self.features, option, Some(run_dir));
       let (_, result, _) = charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
       if result.as_ref().is_some_and(result_success) {
         return Ok(true);
@@ -666,69 +665,5 @@ impl TaskExecutionAdapter {
       }
     }
     Ok(false)
-  }
-
-  pub(super) async fn native_session_id(
-    &self,
-    raw_path: &Path,
-    option: &BackendOption,
-  ) -> anyhow::Result<Option<String>> {
-    if !raw_path.is_file() {
-      return Ok(None);
-    }
-    let mut translate = self.fresh_translate(option, raw_path.parent());
-    let raw_path = raw_path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-      let raw = fs::File::open(&raw_path).with_context(|| format!("reading raw run log {}", raw_path.display()))?;
-      for line in std::io::BufReader::new(raw).split(b'\n') {
-        let line = line.with_context(|| format!("reading raw run log {}", raw_path.display()))?;
-        for event in charliebot_agents::transport::recovery::parse_raw_lines(&line) {
-          if event.get("type").and_then(Value::as_str) == Some("system")
-            && event.get("subtype").and_then(Value::as_str) == Some("init")
-            && let Some(session_id) = event.get("session_id")
-          {
-            return Ok(Some(text_repr::value_str(session_id)));
-          }
-          for translated in translate(event)? {
-            if translated.get("type").and_then(Value::as_str) == Some(event_types::SESSION_ATTACHED)
-              && let Some(session_id) = translated.get("session_id")
-            {
-              return Ok(Some(text_repr::value_str(session_id)));
-            }
-          }
-        }
-      }
-      Ok(None)
-    })
-    .await
-    .context("joining native session id reader")?
-  }
-
-  pub(super) fn fresh_translate(
-    &self,
-    option: &BackendOption,
-    log_dir: Option<&Path>,
-  ) -> Box<dyn FnMut(Value) -> anyhow::Result<Vec<Value>> + Send> {
-    let cfg = match self.features.config.get() {
-      Ok(cfg) => cfg,
-      Err(error) => {
-        tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
-        return Box::new(|event| Ok(vec![event]));
-      }
-    };
-    let launch = LaunchArgs { log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
-    match backend_types::build_backend(Arc::clone(&self.features.hooks), option, &cfg, launch) {
-      Ok(built) => match crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), log_dir) {
-        Ok(translate) => translate,
-        Err(error) => {
-          tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
-          Box::new(|event| Ok(vec![event]))
-        }
-      },
-      Err(error) => {
-        tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
-        Box::new(|event| Ok(vec![event]))
-      }
-    }
   }
 }

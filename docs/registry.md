@@ -164,13 +164,13 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
   passes the same `repo` to each contribution in registration order. Two contributions that render the same event type
   fail.
 - Example: `registry.turn_contribution("memory", Arc::new(MemoryTurn))?;`
-- Turn-end ownership: `turn_kind(meta)` names the session kind whose checks the contribution serves. The registry
-  selects the first contribution that claims the session. `master_queue::process_item` runs the names in
-  `hooks/turn_end.json` before it writes `master_done`. The turn owner answers each name it lists in process
-  (`turn_end_check_names`, `run_turn_end_check`) from the same `TurnInput`; a name it does not list passes, and a name
-  that no contribution answers fails the checkpoint. `show_turn_notice` delivers a passing check's notice.
-  `after_failed_turn` preserves the contribution's existing behavior for a failure or quota handoff, after `master_done`
-  is persisted.
+- Turn-end ownership: `applies_to_turn(meta)` says whether the contribution's checks serve a session's turn. Each check
+  runs on each applicable contribution that names it. `master_queue::process_item` runs the names in
+  `hooks/turn_end.json` before it writes `master_done`; a worker run runs them at the end of each of its turns, before
+  its close (`worker/turns.rs`). The turn owner answers each name it lists in process (`turn_end_check_names`,
+  `run_turn_end_check`) from the same `TurnInput`. A name it does not list passes, and so does a name that no applicable
+  contribution answers. `show_turn_notice` delivers a passing check's notice. `after_failed_turn` preserves the
+  contribution's existing behavior for a failure or quota handoff, after `master_done` is persisted.
 - Context: the cron sequence controllers take the task objects through a late cell (`Late<TaskRuntime>`), which the
   wiring fills once it builds the task objects over the feature context, before the lifespan starts.
 

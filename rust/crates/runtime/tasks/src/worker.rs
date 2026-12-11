@@ -47,10 +47,12 @@ use time::OffsetDateTime;
 use charliebot_services::hooks::FeatureContext;
 
 use crate::backend_retry;
+use crate::completion::TaskCompletion;
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
 
+mod turns;
 mod watchdog;
 
 /// The stash-guard `git` wrapper directory, under the checkout. It rides first on every child's PATH.
@@ -148,6 +150,8 @@ pub struct WorkerSpec {
   pub session_meta: Option<SessionMetadata>,
   pub held_native_id: Option<String>,
   pub run_kind: RunKind,
+  /// The task execution's completion, which the turn-end checkpoint of each turn reads through.
+  pub completion: Arc<TaskCompletion>,
 }
 
 /// The process manager of one task run. A run is one process, or a chain of processes when the backend lifecycle relays
@@ -175,6 +179,9 @@ pub struct Worker {
   relays: AtomicUsize,
   active: Mutex<Option<Arc<AgentRunner>>>,
   last: Mutex<Option<LastProcess>>,
+  completion: Arc<TaskCompletion>,
+  /// The prompt that a turn-end continuation sends: the next launch takes it, and a launch's own prompt wins.
+  turn_prompt: Mutex<Option<String>>,
 }
 
 /// What the last process of a run left behind, which the terminal events read.
@@ -211,6 +218,8 @@ impl Worker {
       relays: AtomicUsize::new(0),
       active: Mutex::new(None),
       last: Mutex::new(None),
+      completion: spec.completion,
+      turn_prompt: Mutex::new(None),
     })
   }
 
@@ -251,18 +260,7 @@ impl Worker {
         };
         process.run(&launch, None, 0).await?;
       }
-      Some(option) => {
-        let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
-        let context = self.launch_context(option, lifecycle.as_ref(), &sink)?;
-        launch_loop::run_launches(
-          &context,
-          lifecycle.as_ref(),
-          &mut process,
-          || self.thread_native_id(lifecycle.as_ref()),
-          |relays| self.relays.store(relays, Ordering::Release),
-        )
-        .await?;
-      }
+      Some(option) => self.run_turns(&mut process, &sink, option).await?,
     }
     let last = self
       .last
@@ -341,16 +339,7 @@ impl Worker {
     };
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
-        let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
-        let context = self.launch_context(option, lifecycle.as_ref(), &sink)?;
-        launch_loop::run_launches(
-          &context,
-          lifecycle.as_ref(),
-          &mut process,
-          || self.thread_native_id(lifecycle.as_ref()),
-          |relays| self.relays.store(relays, Ordering::Release),
-        )
-        .await?;
+        self.run_turns(&mut process, &sink, option).await?
       }
       _ => {
         let launch = Launch {
@@ -742,7 +731,8 @@ impl Worker {
       relays,
       "worker_starting"
     );
-    let prompt = launch.prompt.clone().unwrap_or_else(|| self.task_description.clone());
+    let turn_prompt = self.turn_prompt.lock().expect("turn prompt mutex is not poisoned").take();
+    let prompt = launch.prompt.clone().or(turn_prompt).unwrap_or_else(|| self.task_description.clone());
     let (on_event, mut receiver) = stream_event_channel("event consumer stopped", "event acknowledgement stopped");
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
     let mut request = RunRequest::new(

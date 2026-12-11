@@ -19,6 +19,9 @@ pub const ACCEPTED_FORMS: &str = concat!(
   "ref:refs/<full ref> with no space; or only - (none)"
 );
 
+/// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.
+pub const TURN_END_CHECK: &str = "expected-outputs";
+
 fn section_format() -> String {
   format!("task spec requires ## Expected Outputs with one '- ' line per output, each one of: {ACCEPTED_FORMS}")
 }
@@ -208,7 +211,7 @@ pub enum Unmet {
 
 impl Unmet {
   /// The line that reports this bullet, without a run prefix.
-  fn line(&self) -> String {
+  pub fn line(&self) -> String {
     match self {
       Unmet::Absent(entry) => format!("missing expected output: {entry}"),
       Unmet::DirectoriesOnly(entry) => {
@@ -414,6 +417,20 @@ pub async fn assess_automatic_delivery(
   assessment
 }
 
+/// The outputs of run `run` that the close does not find, checked the way the close checks them.
+pub async fn unmet_for_run(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Vec<Unmet>> {
+  Ok(check_expected_outputs(store, meta, run).await?.unmet)
+}
+
+/// The turn-end block that hands the missing outputs of a run back to it: each missing line, then the accepted forms.
+pub fn handback_reason(unmet: &[Unmet]) -> String {
+  let lines = unmet.iter().map(Unmet::line).collect::<Vec<_>>();
+  format!(
+    "{}\nWrite each missing output before this turn ends; each Expected Outputs line must be one of: {ACCEPTED_FORMS}",
+    lines.join("\n")
+  )
+}
+
 /// Inspect the outputs the run's declaring spec names and the run's own conclusion.
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
@@ -425,7 +442,12 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
       if check.declaration_missing {
         notes.push("task spec has no ## Expected Outputs section; treated as no declared outputs".to_string());
       }
-      check.unmet.iter().map(Unmet::line).collect::<Vec<_>>()
+      let lines = check.unmet.iter().map(Unmet::line).collect::<Vec<_>>();
+      if !lines.is_empty() {
+        let handbacks = crate::turn_handbacks::handbacks(store, &meta.id, &run.id, TURN_END_CHECK)?;
+        notes.push(format!("expected output handbacks in run {}: {handbacks}", run.id));
+      }
+      lines
     }
     Err(error) => vec![format!("checking expected outputs failed: {error:#}")],
   };

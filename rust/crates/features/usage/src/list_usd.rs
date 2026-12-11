@@ -190,19 +190,23 @@ fn place(row: &CountedRow, kept: &HashSet<String>) -> Placed {
   };
   let claude = price.cache_write_1h.is_some();
   let tokens = row.tokens();
+  // An unknown split is listed whether the row is whole or per call; `tokens` already reads it as zero.
+  let unknown_split = claude && row.cache_write > 0 && row.cache_write_1h.is_none();
   if row.is_whole() {
     let base = price.base_usd(tokens);
     if kept.contains(&row.record_id) {
       return listed(Why::KeptWhole, base);
+    }
+    if unknown_split {
+      return listed(Why::UnknownSplit, base);
     }
     if price.long_prompt.is_some() && !claude {
       return listed(Why::TieredWhole, base);
     }
     return Placed::Total(base);
   }
-  if claude && row.cache_write > 0 && row.cache_write_1h.is_none() {
-    let five_minute = TokenCounts { cache_write_1h: 0.0, ..tokens };
-    return listed(Why::UnknownSplit, price.usd(five_minute));
+  if unknown_split {
+    return listed(Why::UnknownSplit, price.usd(tokens));
   }
   Placed::Total(price.usd(tokens))
 }
@@ -374,6 +378,17 @@ mod tests {
     unknown.cache_write = 100_000;
     unknown.cache_write_1h = None;
     match place(&unknown, &HashSet::new()) {
+      Placed::Listed(Why::UnknownSplit, usd) => assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12),
+      other => panic!("expected an unknown-split listing, got {:?}", priced(other)),
+    }
+  }
+
+  #[test]
+  fn a_whole_claude_run_whose_split_is_unknown_is_listed_at_the_five_minute_rate() {
+    let mut run = row("run:u", "claude-haiku-5-5");
+    run.cache_write = 100_000;
+    run.cache_write_1h = None;
+    match place(&run, &HashSet::new()) {
       Placed::Listed(Why::UnknownSplit, usd) => assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12),
       other => panic!("expected an unknown-split listing, got {:?}", priced(other)),
     }

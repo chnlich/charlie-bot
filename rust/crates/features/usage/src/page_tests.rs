@@ -996,16 +996,37 @@ fn list_price_equivalent_stops_the_week_at_a_model_the_table_cannot_price() {
 }
 
 #[test]
-fn a_week_before_with_no_priced_tokens_reads_its_change_as_n_a() {
+fn a_week_before_with_no_priced_total_reads_its_change_as_n_a() {
   let last = vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])];
-  // The week before holds only an unsplit input, which is left out, so it has no priced tokens.
+  // The week before holds only an unsplit input, which is left out, so it has no priced total.
   let previous = vec![row(CC, "claude-opus-5-5", [0, 0, 0, 300_000, 50_000], vec![])];
   let context = priced_week(last, previous);
   let week = &context["ctx"]["week"];
 
   assert_eq!(week["usd_previous"], "$0.00");
-  assert!(week["usd_change"].is_null(), "no priced tokens the week before, so no change");
-  assert!(week["usd_change_pct"].is_null(), "no priced tokens the week before, so no percent");
+  assert!(week["usd_change"].is_null(), "no priced total the week before, so no change");
+  assert!(week["usd_change_pct"].is_null(), "no priced total the week before, so no percent");
+}
+
+#[test]
+fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
+  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under 未计入,
+  // so the week's total is zero, and a change from zero has no percent.
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let last =
+    week_records(vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])], LAST_WEEK_TS, "last");
+  let previous =
+    UsageRecord { cache_write: 5_000, ..record("prev-0", CC, "claude-opus-5-5", PREVIOUS_WEEK_TS, 10_000, "acct-a") };
+  add_records(home.path(), "/logs/last.jsonl", "sig-last", &last);
+  add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &[previous]);
+  let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
+  let context = token_usage_context(&read, &features.registry).expect("the context builds");
+  let week = &context["ctx"]["week"];
+
+  assert_eq!(week["usd_previous"], "$0.00");
+  assert!(week["usd_change"].is_null(), "no priced total the week before, so no change");
+  assert!(week["usd_change_pct"].is_null(), "no priced total the week before, so no percent");
 }
 
 #[test]

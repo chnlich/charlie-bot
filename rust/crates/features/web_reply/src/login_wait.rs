@@ -16,6 +16,7 @@ use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_F
 use charliebot_registry::FeatureContext;
 use charliebot_registry::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
 use charliebot_registry::registry::{HostRowCheckFn, SudoIsPendingFn};
+use charliebot_store::ClickRecord;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -84,10 +85,14 @@ fn is_panel_row(link: Option<&str>) -> bool {
   login_target_name(link).is_some() || sudo_target_id(link).is_some()
 }
 
-/// Whether a stored list holds a Waiting on you item that no click answered and that is not a panel row. The sidebar's
-/// mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none.
-pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[String]) -> bool {
-  items.iter().any(|item| !is_panel_row(item.link.as_deref()) && !clicked.contains(&waiting_id::item_id(item)))
+/// Whether a stored list holds a Waiting on you item that no done click answered and that is not a panel row. The
+/// sidebar's mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none. A
+/// click with another button leaves its item unanswered.
+pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[ClickRecord]) -> bool {
+  items.iter().any(|item| {
+    !is_panel_row(item.link.as_deref())
+      && !clicked.iter().any(|click| click.is_done() && click.item_id == waiting_id::item_id(item))
+  })
 }
 
 /// The login row that a write's link names, checked against the configured rows. A link on the host-auth page must name

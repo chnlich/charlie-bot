@@ -33,13 +33,12 @@ use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
 use crate::metadata::TASK_STATE;
 use crate::run_facts::RunFacts;
 use crate::task_tree_state::{
-  EventIdIndex, LineDecoder, LivePromptChanges, MAX_CLICKED_WAITING_ITEMS, NodeFacts, PrefixIndex, TaskFacts,
-  event_id_hash,
+  EventIdIndex, LineDecoder, LivePromptChanges, NodeFacts, PrefixIndex, TaskFacts, event_id_hash,
 };
-use crate::waiting_item_id::valid_item_id;
+use crate::waiting_clicks::{MAX_CLICKED_WAITING_ITEMS, clicked_from_value, clicked_value};
 
 /// The format version of the checkpoint file. A file of another version is not read.
-const CHECKPOINT_VERSION: u64 = 5;
+const CHECKPOINT_VERSION: u64 = 6;
 /// The bytes of each end of the covered prefix whose digest the checkpoint keeps. A rewrite that leaves both windows
 /// and the length intact would have to reproduce the prefix's ends, which no writer here does.
 pub(crate) const WINDOW_BYTES: usize = 4096;
@@ -372,7 +371,7 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
   let mut delivered_reports: Vec<Vec<String>> =
     facts.delivered_reports.iter().map(|(child, event)| vec![child.clone(), event.clone()]).collect();
   delivered_reports.sort();
-  let clicked: Vec<Value> = facts.clicked.iter().map(|id| json!(id)).collect();
+  let clicked = clicked_value(&facts.clicked);
   json!({
     TASK_STATE: facts.task_state,
     "run_outcomes": run_outcomes,
@@ -421,11 +420,7 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
       _ => None,
     })
     .collect::<Option<std::collections::HashSet<_>>>()?;
-  let clicked = field("clicked")?
-    .as_array()?
-    .iter()
-    .map(|id| id.as_str().filter(|id| valid_item_id(id)).map(str::to_string))
-    .collect::<Option<Vec<_>>>()?;
+  let clicked = clicked_from_value(field("clicked")?)?;
   if clicked.len() > MAX_CLICKED_WAITING_ITEMS {
     return None;
   }

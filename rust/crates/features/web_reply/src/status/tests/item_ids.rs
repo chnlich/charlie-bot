@@ -139,6 +139,72 @@ async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_chang
   assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
 }
 
+/// The first Waiting on you item of the session's own status read.
+async fn own_item(home: &Home, session_id: &str) -> Value {
+  read_status(&home.features, session_id).await.expect("the status reads")["web_status"]["waiting"][0].clone()
+}
+
+#[tokio::test]
+async fn a_click_with_another_button_marks_its_item_sent_and_only_a_done_click_answers_it() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string())
+    .await
+    .expect("the set stores");
+  let initial = own_item(&home, &sid).await;
+  let item_id = initial["item_id"].as_str().unwrap().to_string();
+  let since = initial["since"].as_str().unwrap().to_string();
+  let flag =
+    || WebReplySidebar.row_flags(&home.features.store, &sid).into_iter().find(|(name, _)| *name == HAS_WAITING_ITEMS);
+
+  home.append(&sid, waiting_click_as(&sid, &item_id, &since, "Rewrite")).await;
+  let rewritten = own_item(&home, &sid).await;
+  assert_eq!(rewritten["answered"], json!(false));
+  assert_eq!(rewritten["sent"]["label"], json!("Rewrite"));
+  assert!(rewritten["sent"]["at"].is_string(), "the sent mark carries the click's time");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "a click with another button keeps the sidebar mark");
+
+  home.append(&sid, waiting_click_as(&sid, &item_id, &since, "Explain")).await;
+  assert_eq!(own_item(&home, &sid).await["sent"]["label"], json!("Explain"), "the latest other click replaces it");
+
+  confirm_status(&home.features, &sid).await.expect("the status confirms");
+  let confirmed = own_item(&home, &sid).await;
+  assert_eq!(confirmed["item_id"], json!(item_id), "a confirmation keeps the item id");
+  assert_eq!(confirmed["since"], json!(since), "a confirmation keeps the since time that the click line names");
+  assert_eq!(confirmed["sent"]["label"], json!("Explain"), "a confirmation keeps the sent mark");
+
+  let changed = json!({
+    "text": "Pick a layout",
+    "context": "The user has not reviewed the revised layout yet.",
+    "link": home.decision_link(),
+    "kind": "takeoff",
+  });
+  record_item_check(
+    &home.features,
+    &sid,
+    cold_read::ASK,
+    &changed,
+    "synthetic-haiku",
+    "The revised layout is ready.\nKIND: takeoff\nCODES: none",
+  )
+  .await
+  .expect("the changed item cold read records");
+  set_status(&home.features, &sid, &json!({"waiting": [changed]}).to_string()).await.expect("the context edit stores");
+  let after_edit = own_item(&home, &sid).await;
+  let changed_id = after_edit["item_id"].as_str().unwrap().to_string();
+  let changed_since = after_edit["since"].as_str().unwrap().to_string();
+  assert_ne!(changed_id, item_id);
+  assert!(after_edit.get("sent").is_none(), "an edit to the item clears its sent mark");
+
+  home.append(&sid, waiting_click_as(&sid, &changed_id, &changed_since, "Done")).await;
+  home.append(&sid, waiting_click_as(&sid, &changed_id, &changed_since, "Rewrite")).await;
+  let done = own_item(&home, &sid).await;
+  assert_eq!(done["answered"], json!(true), "a done click answers the item");
+  assert!(done.get("sent").is_none(), "a done record shows no sent mark");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)), "the done click lifts the sidebar mark");
+}
+
 /// A parent status read uses exact archived lifecycle and click facts for an open descendant without reopening its
 /// archive. The descendant's newest lifecycle event is itself archived.
 #[tokio::test]

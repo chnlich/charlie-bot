@@ -15,6 +15,7 @@ use crate::events::LiveHistory;
 use crate::fact_checkpoint::ArchiveMark;
 use crate::lock::lock;
 use crate::task_tree_state::{NodeFacts, NodeFactsKey};
+use crate::waiting_clicks::ClickRecord;
 use crate::{Store, StoreError, StoreResult};
 
 /// The state one status read captured under the session lock.
@@ -31,8 +32,8 @@ impl Store {
     Ok(self.status_facts(session_id)?.task()?.task_state.clone())
   }
 
-  /// The clicked waiting-item ids without folding archived history during a status request.
-  pub fn status_clicked(&self, session_id: &str) -> StoreResult<Vec<String>> {
+  /// The click records of the waiting items without folding archived history during a status request.
+  pub fn status_clicked(&self, session_id: &str) -> StoreResult<Vec<ClickRecord>> {
     Ok(self.status_facts(session_id)?.task()?.clicked.clone())
   }
 

@@ -19,8 +19,8 @@ use charliebot_core::event_types::{
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_registry::FeatureContext;
-use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
+use charliebot_store::{ClickRecord, Store};
 use charliebot_tasks::{cold_read, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde::Serialize;
@@ -47,6 +47,7 @@ use crate::status_record::{
 use crate::waiting_id;
 use crate::waiting_kind;
 
+mod click_marks;
 mod confirmation;
 mod isolation;
 mod stored;
@@ -96,10 +97,10 @@ pub fn stored_goal(meta: &SessionMetadata) -> anyhow::Result<Option<String>> {
   Ok(status.and_then(|status| status.goal))
 }
 
-/// Whether the session stores a Waiting on you item that no click answered. The sidebar's waiting flag and the
-/// Status view's done checkboxes read this one rule: an item is answered when a click names its id, and an edit to the
-/// item itself gives it a new id, so the click no longer names it. An unreadable status is the failure
-/// this package raises for it.
+/// Whether the session stores a Waiting on you item that no done click answered. The sidebar's waiting flag and the
+/// Status view's done checkboxes read this one rule: an item is answered when its done click names its id, and an edit
+/// to the item itself gives it a new id, so the click no longer names it. A click with another button marks the item
+/// sent, not answered. An unreadable status is the failure this package raises for it.
 pub(crate) fn has_unanswered_waiting(store: &Store, meta: &SessionMetadata) -> anyhow::Result<bool> {
   let status = stored_status(meta).map_err(status_failure)?;
   let Some(status) = status.filter(|status| !status.waiting.is_empty()) else {
@@ -281,14 +282,12 @@ pub fn parse_item(raw: &Value) -> Result<WaitingItem, WebReplyError> {
 const ITEM_DIGEST_JSON: JsonStyle =
   JsonStyle { ensure_ascii: false, sort_keys: true, item_separator: ", ", key_separator: ": ", indent: None };
 
-/// Add each item's answered mark to the status payload: an item is answered when the fold holds its id.
-fn status_payload_with_clicked(status: &WebStatus, clicked: &[String]) -> Value {
+/// Add each item's click marks to the status payload: `answered` for its done click, `sent` for its other click.
+fn status_payload_with_clicked(status: &WebStatus, clicked: &[ClickRecord]) -> Value {
   let mut payload = status_payload(status);
   let waiting = payload[WAITING_FIELD].as_array_mut().expect("a status payload has a waiting list");
   for item in waiting.iter_mut() {
-    let answered =
-      item["item_id"].as_str().is_some_and(|id| clicked.iter().any(|clicked_id| clicked_id.as_str() == id));
-    item["answered"] = json!(answered);
+    click_marks::set_marks(item, clicked);
   }
   payload
 }

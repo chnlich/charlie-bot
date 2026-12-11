@@ -892,6 +892,7 @@ mod tests {
   use super::*;
   use crate::metadata::{SessionMetadata, TaskProfile};
   use crate::store::test_support::{make_test_store, open_test_store};
+  use crate::waiting_clicks::{ClickRecord, clicked_value};
 
   /// A scan taken outside the session lock seals only while the log keeps the identity it scanned and the cache is cold.
   #[test]
@@ -1134,7 +1135,7 @@ mod tests {
       "close_request_ids": sorted_strings(&task.close_request_ids),
       "first_close_by_request": first_close,
       "delivered_reports": delivered,
-      "clicked": task.clicked,
+      "clicked": clicked_value(&task.clicked),
       "events": events,
       "covered": task.covered,
     })
@@ -1188,6 +1189,11 @@ mod tests {
     let path = store.chat_events_path("synthetic");
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(&event_lines(events)).unwrap();
+  }
+
+  /// The click record of a done click whose fixture message carries no time.
+  fn done_click(item_id: &str) -> ClickRecord {
+    ClickRecord { item_id: item_id.to_string(), label: "Done".to_string(), at: None }
   }
 
   fn set_checkpoint_version(path: &Path, version: u64) {
@@ -1266,11 +1272,11 @@ mod tests {
     let facts = resumed.facts.task().unwrap();
     assert_eq!(facts.run_outcomes.get("run-1").map(String::as_str), Some("success"));
     assert!(facts.confirmed_input_ids.contains("ask"));
-    assert_eq!(facts.clicked, ["0123456789abcdef".to_string()]);
+    assert_eq!(facts.clicked, [done_click("0123456789abcdef")]);
     let checkpoint = std::fs::read(writer.fact_checkpoint_path("synthetic")).unwrap();
     let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
     let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-    assert_eq!(header["version"], json!(5));
+    assert_eq!(header["version"], json!(6));
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
       let store = open();
@@ -1282,30 +1288,32 @@ mod tests {
   }
 
   #[test]
-  fn a_version_three_checkpoint_runs_a_cold_scan_and_is_rewritten_as_the_current_version() {
-    let (home, writer) = make_test_store();
-    let log_bytes = write_events(
-      &writer,
-      [json!({
-        "id": "click",
-        "type": "user",
-        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
-      })],
-    );
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
-    open().scan_live_facts("synthetic").unwrap().expect("the initial scan writes a checkpoint");
-    let checkpoint_path = writer.fact_checkpoint_path("synthetic");
-    set_checkpoint_version(&checkpoint_path, 3);
+  fn an_older_checkpoint_version_runs_a_cold_scan_and_is_rewritten_as_the_current_version() {
+    for old_version in [3, 5] {
+      let (home, writer) = make_test_store();
+      let log_bytes = write_events(
+        &writer,
+        [json!({
+          "id": "click",
+          "type": "user",
+          "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
+        })],
+      );
+      let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+      open().scan_live_facts("synthetic").unwrap().expect("the initial scan writes a checkpoint");
+      let checkpoint_path = writer.fact_checkpoint_path("synthetic");
+      set_checkpoint_version(&checkpoint_path, old_version);
 
-    let migrated = open().scan_live_facts("synthetic").unwrap().expect("the old checkpoint triggers a full scan");
+      let migrated = open().scan_live_facts("synthetic").unwrap().expect("the old checkpoint triggers a full scan");
 
-    assert_eq!(migrated.read_bytes(), log_bytes);
-    assert_eq!(migrated.checkpoint_bytes(), 0);
-    assert_eq!(migrated.facts.task().unwrap().clicked, ["0123456789abcdef".to_string()]);
-    let checkpoint = std::fs::read(checkpoint_path).unwrap();
-    let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
-    let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-    assert_eq!(header["version"], json!(5));
+      assert_eq!(migrated.read_bytes(), log_bytes, "version {old_version} is not read");
+      assert_eq!(migrated.checkpoint_bytes(), 0);
+      assert_eq!(migrated.facts.task().unwrap().clicked, [done_click("0123456789abcdef")]);
+      let checkpoint = std::fs::read(checkpoint_path).unwrap();
+      let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
+      let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
+      assert_eq!(header["version"], json!(6));
+    }
   }
 
   #[test]
@@ -1336,7 +1344,7 @@ mod tests {
 
     assert_eq!(cold.read_bytes(), log_bytes);
     assert_eq!(cold.checkpoint_bytes(), 0);
-    assert_eq!(cold.facts.task().unwrap().clicked, ["0123456789abcdef".to_string()]);
+    assert_eq!(cold.facts.task().unwrap().clicked, [done_click("0123456789abcdef")]);
     eprintln!("checkpoint v3 cold scan: {log_bytes} fixture bytes in {} ms", elapsed.as_millis());
   }
 

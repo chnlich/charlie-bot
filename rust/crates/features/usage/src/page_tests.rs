@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use charliebot_core::list_price;
+use charliebot_core::list_price::{self, TokenCounts};
 use charliebot_registry::templating::Templating;
 use charliebot_registry::usage::{NativeCacheRead, RecordKind, UsageRecord, UsageSource};
 use charliebot_registry::{FeatureContext, Registry, RegistryError};
@@ -22,7 +22,7 @@ use super::{LedgerRead, read_ledger, read_ledger_at, render, routes, token_usage
 use crate::capture::host_name;
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
-use crate::list_usd::{WindowUsd, one_request_each};
+use crate::list_usd::{UsdMap, WindowUsd};
 use crate::pacific::{self, Week};
 use crate::page_rows::compact;
 use crate::test_support::{feature_context, registry};
@@ -1031,4 +1031,31 @@ fn list_price_equivalent_prices_claude_opus_5_and_gemini_4_neon() {
   assert_usd(models["claude-opus-5"]["usd"].as_f64().unwrap(), 36.75, "Claude Opus 5");
   // Neon at $3 input, $0.15 cache read and $15 output per million tokens.
   assert_usd(models["gemini-4-neon"]["usd"].as_f64().unwrap(), 18.15, "Gemini 4 Neon");
+}
+
+/// The figures of `rows` with each account's counts priced as one request. Tests build rows by hand and have no ledger
+/// to read the requests from.
+#[cfg(test)]
+fn one_request_each(rows: &[LedgerRow]) -> UsdMap {
+  let mut map = UsdMap::default();
+  for row in rows {
+    for account in &row.accounts {
+      let request = if account.in_unsplit.as_f64() > 0.0 {
+        Ok(0.0)
+      } else {
+        list_price::usd_of(
+          &row.model,
+          TokenCounts {
+            input: account.in_fresh.as_f64(),
+            cache_read: account.cache_read.as_f64(),
+            cache_write: account.cache_write.as_f64(),
+            cache_write_1h: 0.0,
+            output: account.output.as_f64(),
+          },
+        )
+      };
+      UsdMap::add(map.slot(&row.source, &row.model, &account.name), &request);
+    }
+  }
+  map
 }

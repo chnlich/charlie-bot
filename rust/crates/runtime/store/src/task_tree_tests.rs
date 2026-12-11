@@ -1484,20 +1484,68 @@ fn fact_fold_keeps_only_the_newest_64_status_click_references_for_this_session()
   let mut lines = vec!["[Status · Waiting on you]".to_string()];
   for index in 0..70 {
     lines.push(format!(
-      "{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2026-11-06T16:50:57.752710Z",
+      "{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2026-11-06T16:50:57.752710Z\n   ↳ Done",
       index + 1,
       index
     ));
   }
   lines.push(
-    "71. ▸ Waiting on you · session another-session · item ffffffffffffffff · since 2026-11-06T16:50:57Z".to_string(),
+    "71. ▸ Waiting on you · session another-session · item ffffffffffffffff · since 2026-11-06T16:50:57Z\n   ↳ Done"
+      .to_string(),
   );
-  lines.push("72. ▸ Waiting on you · session synthetic · item invalid · since 2026-11-06T16:50:57Z".to_string());
+  lines.push(
+    "72. ▸ Waiting on you · session synthetic · item invalid · since 2026-11-06T16:50:57Z\n   ↳ Done".to_string(),
+  );
   let facts = fold_task_facts(&[json!({"id": "clicks", "type": "user", "content": lines.join("\n")})]).unwrap();
 
   assert_eq!(facts.clicked.len(), 64);
-  assert_eq!(facts.clicked.first(), Some(&format!("{:016x}", 6)));
-  assert_eq!(facts.clicked.last(), Some(&format!("{:016x}", 69)));
+  assert_eq!(facts.clicked.first().map(|click| click.item_id.clone()), Some(format!("{:016x}", 6)));
+  assert_eq!(facts.clicked.last().map(|click| click.item_id.clone()), Some(format!("{:016x}", 69)));
+}
+
+/// A status click message whose item line names `item` and whose first answer line is `label`.
+fn item_click(id: &str, timestamp: &str, item: &str, label: &str) -> Value {
+  json!({
+    "id": id,
+    "type": "user",
+    "timestamp": timestamp,
+    "content": format!(
+      "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item {item} · since 2026-11-06T16:50:57Z\n   ↳ {label}"
+    )
+  })
+}
+
+#[test]
+fn a_status_click_records_its_button_and_only_a_done_click_keeps_its_item() {
+  let facts = fold_task_facts(&[
+    item_click("rewrite", "2026-12-11T02:10:00+00:00", "0123456789abcdef", "Rewrite"),
+    item_click("explain", "2026-12-11T02:11:00+00:00", "0123456789abcdef", "Explain"),
+    item_click("done", "2026-12-11T02:12:00+00:00", "ffffffffffffffff", "Done"),
+    item_click("rewrite-after-done", "2026-12-11T02:13:00+00:00", "ffffffffffffffff", "Rewrite"),
+  ])
+  .unwrap();
+
+  // The newest other-button click replaces the older one; the later Rewrite leaves the done click as it is.
+  assert_eq!(facts.clicked.len(), 2);
+  assert_eq!(facts.clicked[0].item_id, "0123456789abcdef");
+  assert_eq!(facts.clicked[0].label, "Explain");
+  assert_eq!(facts.clicked[0].at.map(|at| at.to_str()), Some("2026-12-11T02:11:00Z".to_string()));
+  assert_eq!(facts.clicked[1].item_id, "ffffffffffffffff");
+  assert_eq!(facts.clicked[1].label, "Done");
+  assert_eq!(facts.clicked[1].at.map(|at| at.to_str()), Some("2026-12-11T02:12:00Z".to_string()));
+}
+
+#[test]
+fn a_status_click_that_names_no_item_or_has_no_answer_records_nothing() {
+  let facts = fold_task_facts(&[
+    json!({"id": "whole", "type": "user", "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · whole list\n   ↳ Consolidate"}),
+    json!({"id": "status", "type": "user", "content": "[Status · Waiting on you]\n1. ▸ Status · session synthetic\n   ↳ Update"}),
+    json!({"id": "other", "type": "user", "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session another-session · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"}),
+    json!({"id": "bare", "type": "user", "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z"}),
+  ])
+  .unwrap();
+
+  assert!(facts.clicked.is_empty());
 }
 
 #[test]
@@ -1517,7 +1565,7 @@ fn a_clone_start_clears_status_click_references() {
   ])
   .unwrap();
 
-  assert_eq!(facts.clicked, ["ffffffffffffffff".to_string()]);
+  assert_eq!(facts.clicked.iter().map(|click| click.item_id.as_str()).collect::<Vec<_>>(), ["ffffffffffffffff"]);
 }
 
 #[test]

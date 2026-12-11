@@ -113,10 +113,15 @@ fn settle_checks(home: &Home, session_id: &str) -> Vec<Value> {
 }
 
 fn waiting_click(session_id: &str, item_id: &str, since: &str) -> Value {
+  waiting_click_as(session_id, item_id, since, "Done")
+}
+
+/// A status click on the item whose first answer line is `label`, the button the user pressed.
+fn waiting_click_as(session_id: &str, item_id: &str, since: &str, label: &str) -> Value {
   json!({
     "type": "user",
     "content": format!(
-      "[Status · Waiting on you]\n1. ▸ Waiting on you · session {session_id} · item {item_id} · since {since}\n   ↳ Done"
+      "[Status · Waiting on you]\n1. ▸ Waiting on you · session {session_id} · item {item_id} · since {since}\n   ↳ {label}"
     )
   })
 }

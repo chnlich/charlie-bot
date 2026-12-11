@@ -29,7 +29,7 @@ impl UsdMap {
   }
 
   /// The slot of `source`, `model` and `account`, created at zero dollars when it is new.
-  fn slot(&mut self, source: &str, model: &str, account: &str) -> &mut UsdFigure {
+  pub(crate) fn slot(&mut self, source: &str, model: &str, account: &str) -> &mut UsdFigure {
     if !self.0.contains_key(source) {
       self.0.insert(source.to_string(), HashMap::new());
     }
@@ -45,7 +45,7 @@ impl UsdMap {
   }
 
   /// Adds one request's figure to a slot. The first error of a slot stays, and a later request adds nothing to it.
-  fn add(slot: &mut UsdFigure, request: &UsdFigure) {
+  pub(crate) fn add(slot: &mut UsdFigure, request: &UsdFigure) {
     match (&mut *slot, request) {
       (Ok(sum), Ok(usd)) => *sum += usd,
       (Ok(_), Err(error)) => *slot = Err(error.clone()),
@@ -119,33 +119,6 @@ pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_dat
   }
   let [all, week, previous, to_date] = maps;
   Ok(WindowUsd { all, week, previous, to_date })
-}
-
-/// The figures of `rows` with each account's counts priced as one request. Tests build rows by hand and have no ledger
-/// to read the requests from.
-#[cfg(test)]
-pub(crate) fn one_request_each(rows: &[crate::ledger::LedgerRow]) -> UsdMap {
-  let mut map = UsdMap::default();
-  for row in rows {
-    for account in &row.accounts {
-      let request = if account.in_unsplit.as_f64() > 0.0 {
-        Ok(0.0)
-      } else {
-        list_price::usd_of(
-          &row.model,
-          TokenCounts {
-            input: account.in_fresh.as_f64(),
-            cache_read: account.cache_read.as_f64(),
-            cache_write: account.cache_write.as_f64(),
-            cache_write_1h: 0.0,
-            output: account.output.as_f64(),
-          },
-        )
-      };
-      UsdMap::add(map.slot(&row.source, &row.model, &account.name), &request);
-    }
-  }
-  map
 }
 
 #[cfg(test)]

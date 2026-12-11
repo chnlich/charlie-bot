@@ -120,3 +120,4 @@ pub use task_tree::{
   TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity, TaskTreePage, TaskTreeRow,
   TaskTreeSnapshot,
 };
+pub use waiting_clicks::ClickRecord;

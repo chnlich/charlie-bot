@@ -39,13 +39,13 @@ pub(crate) use crate::task_tree_state::{
   CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTreePage, EventIdIndex, NodeFactsKey,
   NodeStateKey, TreeIndex, TreeIndexInput,
 };
-use crate::task_tree_state::{
-  MAX_CLICKED_WAITING_ITEMS, TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of,
-  structural_line, task_below_caller, within_caller_subtree,
-};
 pub use crate::task_tree_state::{NodeFacts, TaskFacts, TaskState, TaskTreeActivity, TaskTreeRow};
+use crate::task_tree_state::{
+  TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of, structural_line, task_below_caller,
+  within_caller_subtree,
+};
 use crate::trigger_files;
-use crate::waiting_clicks::status_waiting_clicks;
+use crate::waiting_clicks::fold_click_message;
 use crate::waiting_item_id::web_status_item_ids;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
@@ -3141,15 +3141,7 @@ fn fold_task_facts_from(
       ChatEventType::Thinking => {}
       ChatEventType::ToolResult => {}
       ChatEventType::ToolUse => {}
-      ChatEventType::User => {
-        for click in status_waiting_clicks(event, session_id) {
-          facts.clicked.push(click);
-        }
-        if facts.clicked.len() > MAX_CLICKED_WAITING_ITEMS {
-          let expired = facts.clicked.len() - MAX_CLICKED_WAITING_ITEMS;
-          facts.clicked.drain(..expired);
-        }
-      }
+      ChatEventType::User => fold_click_message(&mut facts.clicked, event, session_id)?,
       ChatEventType::WebReply => {}
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
@@ -3157,7 +3149,7 @@ fn fold_task_facts_from(
         // A click stays while its item stays on the list. An item that was removed, or whose own text, context or
         // link changed, has a new id, so its click leaves the facts here.
         let current = web_status_item_ids(event);
-        facts.clicked.retain(|id| current.contains(id));
+        facts.clicked.retain(|record| current.contains(&record.item_id));
       }
       ChatEventType::TurnHooks => {}
       ChatEventType::ContinuationRan => {}

@@ -3,6 +3,7 @@
 //! isolation all use, so that none of them imports the status module back.
 
 use charliebot_core::event_types::{WEB_REPLY, WEB_STATUS};
+use charliebot_store::ClickRecord;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
@@ -25,7 +26,7 @@ pub(super) struct StatusDescendant {
   pub(super) session_id: String,
   pub(super) metadata: SessionMetadata,
   pub(super) status: WebStatus,
-  pub(super) clicked: Vec<String>,
+  pub(super) clicked: Vec<ClickRecord>,
   /// The compact `Pool → Member` label the row shows, for a session whose backend is a pool; `None` for one option.
   pub(super) backend_label: Option<String>,
 }

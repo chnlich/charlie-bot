@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
 
 use crate::backup::config;
 use crate::backup::run_snapshot;
@@ -17,7 +18,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// The handler: one snapshot and its retention pass off the async runtime, then a DM to the host owner when either
 /// fails. A successful run sends nothing.
-fn run_backup(context: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<String>> {
+fn run_backup(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let features = Arc::clone(&context);
     let result = tokio::task::spawn_blocking(move || run_snapshot(&features)).await.expect("the backup task panicked");

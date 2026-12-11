@@ -338,6 +338,16 @@ both stay unverified until the first run. Abort is a proxy: it counts an `ERR_AB
 not the page's decision to abort. Worker restart is partial: it counts a second service-worker target of the origin,
 and a version update creates one too.
 
+## Stream frame record (scenario 6)
+
+Scenario 6's rep (`stream`, row 6) holds two fields for the reply's window, from its send to its `master_done`
+frame. `frameTexts` has one row per socket frame, `{type, bytes, text}`, as the socket delivered it.
+`frameRouteSummary` has one entry per frame, `{route, bytes}`, sorted by `bytes` with the largest first. Its `route`
+is the key the byte records give that frame: the socket's connection template, written as the byte keys write it, or
+`no-url visible WebSocket` when no socket of the tab matches the frame. No frame is left out, so the entries' bytes
+sum to the rep's `socketBytes`, and no entry holds a URL value, a frame text or a credential. The rep always holds
+the field; no switch sets it.
+
 ## Scenarios 4 to 7 have no background
 
 Scenarios 1 to 3 share one repetition: the background load runs, the proxy counts its bytes, and the switch and the

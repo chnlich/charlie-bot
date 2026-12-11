@@ -20,6 +20,7 @@ import {
   arrivedBytes,
   assertNoCredentialTexts,
   clickRecord,
+  frameRouteSummaryOf,
   frameTextRecords,
   routeBytes,
   routeKbPerMin,
@@ -544,6 +545,46 @@ test('frameTextRecords keeps each frame\'s type, bytes and text, and no other fi
   const text = JSON.stringify({ type: 'message', message: { role: 'agent_message', content: 'synthetic reply' } });
   const frames = [{ at: 1, bytes: Buffer.byteLength(text), type: 'message', text, requestId: 'socket' }];
   assert.deepEqual(frameTextRecords(frames), [{ type: 'message', bytes: Buffer.byteLength(text), text }]);
+});
+
+// The sockets of a stream tab: one on the session route and one on the bench's route, each with the token that the
+// route key drops, as Tab keeps the url with its token redacted.
+const STREAM_SOCKETS = [
+  { at: 0, url: `wss://front.test/ws/sessions/${UUID}?cursor=1&token=REDACTED`, requestId: 'session-socket' },
+  { at: 0, url: 'wss://front.test/ws?token=REDACTED', requestId: 'bench-socket' },
+];
+const sumBytes = (entries) => entries.reduce((total, { bytes }) => total + bytes, 0);
+
+test('the stream frame summary lists each frame by its socket route and bytes, largest first', () => {
+  const frames = [
+    { at: 1, bytes: 50, type: 'message', text: 'synthetic small', requestId: 'session-socket' },
+    { at: 2, bytes: 300, type: 'task_tree_changed', text: 'synthetic large', requestId: 'bench-socket' },
+    { at: 3, bytes: 120, type: 'stream', text: 'synthetic middle', requestId: 'session-socket' },
+  ];
+  const tab = sourceOf('visible', { frames, sockets: STREAM_SOCKETS });
+  const context = contextOf([tab]);
+  assert.deepEqual(frameRouteSummaryOf(tab, frames, context), [
+    { route: 'WS /ws', bytes: 300 },
+    { route: 'WS /ws/sessions/{id}', bytes: 120 },
+    { route: 'WS /ws/sessions/{id}', bytes: 50 },
+  ]);
+  assert.equal(sumBytes(frameRouteSummaryOf(tab, frames, context)), sumBytes(frameTextRecords(frames)));
+  // The summary's routes are the keys the byte records give the same frames.
+  assert.deepEqual(routeBytes(context, 0, Infinity), { 'WS /ws': 300, 'WS /ws/sessions/{id}': 170 });
+});
+
+test('a stream frame that matches no socket keeps the no-url key, and the summary total equals the frame total', () => {
+  const frames = [
+    { at: 1, bytes: 40, type: 'message', text: 'synthetic matched', requestId: 'bench-socket' },
+    { at: 2, bytes: 80, type: 'message', text: 'synthetic unmatched', requestId: 'closed-socket' },
+  ];
+  const tab = sourceOf('visible', { frames, sockets: STREAM_SOCKETS });
+  const summary = frameRouteSummaryOf(tab, frames, contextOf([tab]));
+  assert.deepEqual(summary, [
+    { route: 'no-url visible WebSocket', bytes: 80 },
+    { route: 'WS /ws', bytes: 40 },
+  ]);
+  assert.equal(sumBytes(summary), sumBytes(frameTextRecords(frames)));
 });
 
 // The synthetic values, one per class. Each is built at run time from pieces, so no literal in this file reads as a

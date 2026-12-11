@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { startTaskTreeDriver, startTriggerChurn, startTurnChurn } from './api.mjs';
 import { backgroundRows } from './background-rows.mjs';
-import { assertNoCredentialTexts, frameTextRecords, windowBytes } from './byte-records.mjs';
+import { assertNoCredentialTexts, frameRouteSummaryOf, frameTextRecords, windowBytes } from './byte-records.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
@@ -842,6 +842,7 @@ export async function longStreamRep(ctx, repetition) {
       replyTextBytes: ctx.replyBytes + noticeBytes,
       frameBreakdown: tab.frameBreakdown(sentAt, finished.at),
       frameTexts: frameTextRecords(frames),
+      frameRouteSummary: frameRouteSummaryOf(tab, frames, tab.recordContext()),
     };
   });
 }

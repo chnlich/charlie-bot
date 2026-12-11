@@ -12,7 +12,7 @@
 // host:port. This is the one place the rule is stated. Each key passes the credential check of secret-scan.mjs before
 // its rep returns, and the tests of this module, tabs.mjs and proxy.mjs check the keys of synthetic records. The worker
 // lists of worker-records.mjs (workerTransfers, workerRequestSummary and workerLifecycle) follow the same rule with
-// that module's closed sets.
+// that module's closed sets. The stream frame summary (frameRouteSummaryOf) follows it too.
 //
 // A transfer the harness answered from its assets is keyed `harness <route template>`. It is attributed, and it never
 // crosses the link, so the tunnel side does not hold it.
@@ -127,6 +127,15 @@ function chunkKey(source, chunk, context) {
 function frameKey(source, frame, context) {
   const socket = source.sockets.find((entry) => entry.requestId === frame.requestId);
   return socket ? transferKey(source.name, socket.url, null, context.origin) : `no-url ${source.name} WebSocket`;
+}
+
+// One entry per frame of `frames` that `source` received, as {route, bytes}, largest bytes first. Each route is the key
+// that frameKey gives the frame, so an entry names the key the byte records hold for it. A frame that matches no socket
+// keeps its `no-url` key, and no frame is left out.
+export function frameRouteSummaryOf(source, frames, context) {
+  const entries = frames.map((frame) => ({ route: frameKey(source, frame, context), bytes: frame.bytes }));
+  assertNoCredentialTexts('frameRouteSummary route', entries.map(({ route }) => route));
+  return entries.sort((left, right) => right.bytes - left.bytes);
 }
 
 // Throws when a response's chunks sum past its loading total, which is a negative header residual. The message names

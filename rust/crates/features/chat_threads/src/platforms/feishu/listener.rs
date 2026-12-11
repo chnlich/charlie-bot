@@ -14,6 +14,7 @@ use crate::thread_entry::ThreadAdapter;
 use anyhow::{Context, bail};
 use charliebot_compat::ws_client::{self, Message as WsMessage, Receiver, Sender};
 use charliebot_session_api::Handles;
+use reqwest::Url;
 use serde_json::Value;
 
 use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
@@ -191,7 +192,7 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
 
 /// The service id the endpoint URL names in its `service_id` query parameter.
 fn service_id_of(url: &str) -> anyhow::Result<i32> {
-  let parsed = reqwest::Url::parse(url).context("the endpoint URL does not parse")?;
+  let parsed = Url::parse(url).context("the endpoint URL does not parse")?;
   let value = parsed
     .query_pairs()
     .find(|(name, _)| name == "service_id")

@@ -14,7 +14,7 @@ use crate::platforms::discord::listener_intake::thread_message;
 use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, IdOrdering, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
-use crate::thread_read;
+use crate::thread_read::{self, ThreadRead};
 use axum::http::StatusCode;
 use charliebot_core::text_repr;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ impl Bot {
       &self.handles,
       session_id,
       &thread,
-      thread_read::ThreadRead {
+      ThreadRead {
         messages: &thread_messages,
         unread_ids: &unread_ids,
         pending: &pending,

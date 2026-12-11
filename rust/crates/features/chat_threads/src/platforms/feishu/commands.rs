@@ -11,7 +11,7 @@ use crate::listener::arrival;
 use crate::listener::reply_list;
 use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, ThreadMessage, ThreadReplyError};
-use crate::thread_read;
+use crate::thread_read::{self, ThreadRead};
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
 use charliebot_core::paths;
@@ -98,7 +98,7 @@ impl Bot {
       &self.handles,
       session_id,
       &thread,
-      thread_read::ThreadRead {
+      ThreadRead {
         messages: &thread_messages,
         unread_ids: &unread_ids,
         pending: &pending,

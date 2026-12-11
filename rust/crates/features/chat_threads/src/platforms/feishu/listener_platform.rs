@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use charliebot_services::FeatureContext;
 use charliebot_services::listener::ResolvedPlace;
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 
 use crate::platforms::feishu::adapter::{client_from, composite_id};
 use crate::platforms::feishu::api_base::api_base_of;
@@ -124,7 +125,7 @@ async fn newest_in_topic(client: &FeishuClient, thread_id: &str) -> Result<Optio
 }
 
 /// The newest composite id of a list of messages, or None for an empty list.
-fn newest_of(items: &[serde_json::Value]) -> Result<Option<String>> {
+fn newest_of(items: &[Value]) -> Result<Option<String>> {
   let mut newest: Option<String> = None;
   for item in items {
     let create_time =

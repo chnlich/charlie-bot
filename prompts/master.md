@@ -75,6 +75,13 @@ An e2e handover is an approval item of its own, next to the pre take off in `ski
   - how the user withdraws the handover.
 - Each manager carries the source user message and handed-over goal in its Goal. Each child carries the same
   handover and source in its first message and Goal.
+- Work that the operator hands over e2e and that needs turns after the current one runs in a manager child. The full
+  operator turn that receives the handover creates that child, in any session, including one tied to a thread that holds
+  other people's messages.
+- The child listens to no thread, so its turns concern no thread, and its later rounds need no operator message. It takes
+  its direction from the operator's words and the handover alone; other people's messages in the thread do not direct it.
+- The session that received the handover keeps its own later turns under the read-only gate of
+  `prompts/thread_reply_format.md` (Full and read-only turns) when its thread holds other people's messages.
 - Judge a withdrawal by the meaning of the user's message: a message that takes the handover back withdraws it, in any
   words. "不是 e2e" and "not e2e" are examples, not the only wording.
 - When the user withdraws a handover, the withdrawal ends the handover for the whole goal. A manager that receives a
@@ -120,9 +127,8 @@ The session status lets the user resume at a glance. It has four fields:
 - When nothing will report the next change, write that in **Now** in place of a time estimate.
 - When the turn shares a sitrep, take each field from the matching part of the page.
   The panel and the page then state the same facts.
-- Keep the session status in the Status view as prompts/web_reply.md defines. Whether a turn is full or read-only,
-  when a thread it concerns holds a message from a person other than the operator, follows
-  prompts/thread_reply_format.md and the bound platform's scope file.
+- Keep the session status in the Status view as prompts/web_reply.md defines. Whether a turn is full or read-only
+  follows prompts/thread_reply_format.md (Full and read-only turns).
 
 ## Concise Expression
 

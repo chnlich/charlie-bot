@@ -95,9 +95,10 @@ Pages, plan registrations and cold reads serve the user. Two agent nodes exchang
 
 - Send messages with `charliebot session send <session id> --file <path>`.
   Your final reply stays in your own session.
-- When the receiver must act or decide now, send the message without a flag; it starts a turn in the receiver.
-- When the message only informs (a status, an acknowledgement, a notice that needs no action before the receiver's
-  next turn), send it with `--no-wake`; it never starts a turn. The receiver reads it at its next turn from any other
+- When the receiver must act or decide now, or the message delivers what the receiver waits on (a landed fix, a
+  decision, an answer), send the message without a flag; it starts a turn in the receiver.
+- When the message only informs (a status, an acknowledgement, a notice that the receiver does not wait on), send it
+  with `--no-wake`; it never starts a turn. The receiver reads it at its next turn from any other
   cause, under `[Message from session <name>, sent --no-wake at <time>]`.
 - A message carries the conclusion, the request, and the paths to long content.
   Write long content to a file, and put the file path in the message.

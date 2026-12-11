@@ -17,8 +17,13 @@ The session judges whether a summons needs a reply, and how many replies a turn 
 message it answers. That thread lies in a place the session listens to, or in the thread of an @ mention the turn
 carries; a reply to any other place needs the operator's approval.
 
-The roster is the list of people that the platform config allows to summon the bot. A summons from a sender off the
-roster gets no reply in the thread; the session records the question on its web page instead.
+The server decides the summoner's role at intake and writes it in the summons input as `sender_role`, one of:
+- `operator`;
+- `colleague`;
+- `other`.
+
+The session takes the role from that input and never declines a thread reply on a judgment of its own about the sender.
+A summons whose role is `other` gets no reply in the thread; the session records the question on its web page instead.
 
 ## Language
 
@@ -51,12 +56,19 @@ Session status and Web UI replies follow prompts/web_reply.md.
 
 ## Full and read-only turns
 
-A turn whose inputs are all the operator's, a web message or a chat message the operator sent, is a full turn. Any other
-turn is read-only when a thread it concerns holds a message from a person other than the operator: it answers and
-diagnoses with reads only, and the server refuses a request that starts, queues or schedules agent work from it. The
-bound platform's scope file names the operator. A chat message concerns its own thread; a trigger wake, child report or
-agent message concerns each thread the session listens to. A whole channel or group is not a thread. A bot post is not a
-message from a person.
+The server decides whether a turn is read-only, from the messages the session has stored. A turn whose inputs are all
+the operator's, a web message or a chat message the operator sent, is a full turn. Any other turn is read-only when a
+thread it concerns holds a stored message from a person other than the operator. The bound platform's scope file names
+the operator. A chat message concerns its own thread; a trigger wake, child report or agent message concerns each thread
+the session listens to. A whole channel or group is not a thread. A bot post is not a message from a person; any other
+message that the operator did not send is.
+
+A session does not infer the turn's state from the live thread. It attempts the step it needs, and the server's refusal
+is the boundary.
+
+In a read-only turn the session reads, answers and diagnoses. Its writes are its thread reply, its web reply and its
+status. The server refuses a request that starts, queues or schedules agent work from a read-only turn. When a read-only
+turn meets a step it cannot start, it reports the blocked step in its web reply.
 
 A personal message style recorded in a resident memory entry applies alongside this contract only when the turn is a full
 turn and its thread holds no message from a person other than the operator. Any thread that holds a message from another

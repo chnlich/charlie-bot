@@ -542,27 +542,15 @@ async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_th
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-bootstrap", None, TaskProfile::Manager).await;
+  let mut events = Vec::new();
   for turn in 1..=8usize {
-    features
-      .store
-      .append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(turn as u64, 1_600)}))
-      .await
-      .unwrap();
-    features
-      .store
-      .append_chat_event(
-        &meta.id,
-        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": fixture_text(turn as u64 + 100, 1_600)}]}}),
-      )
-      .await
-      .unwrap();
-    features.store.append_chat_event(&meta.id, json!({"type": "master_done"})).await.unwrap();
-    features
-      .store
-      .append_chat_event(&meta.id, json!({"type": "run_finished", "run_id": format!("run-{turn}")}))
-      .await
-      .unwrap();
+    events.push(json!({"type": "user", "content": fixture_text(turn as u64, 1_600)}));
+    let reply = fixture_text(turn as u64 + 100, 1_600);
+    events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
+    events.push(json!({"type": "master_done"}));
+    events.push(json!({"type": "run_finished", "run_id": format!("run-{turn}")}));
   }
+  append_all(&features, &meta.id, events);
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   let kept = messages.len();
@@ -582,25 +570,17 @@ async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_th
   assert!(newest_marker.is_some(), "the newest turn's user message renders on the first screen");
 }
 
-/// Appends one turn of the fixture as a real log writes it: a user message of `user_chars`, an assistant reply when
+/// The events of one turn as a real log writes them: a user message of `user_chars`, an assistant reply when
 /// `with_reply`, the turn's separator, and the run's `run_finished` after it.
-async fn append_fixture_turn(store: &Store, session_id: &str, turn: usize, user_chars: usize, with_reply: bool) {
-  store
-    .append_chat_event(session_id, json!({"type": "user", "content": fixture_text(turn as u64, user_chars)}))
-    .await
-    .unwrap();
+fn fixture_turn_events(turn: usize, user_chars: usize, with_reply: bool) -> Vec<Value> {
+  let mut events = vec![json!({"type": "user", "content": fixture_text(turn as u64, user_chars)})];
   if with_reply {
     let reply = fixture_text(turn as u64 + 100, 700);
-    store
-      .append_chat_event(
-        session_id,
-        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
-      )
-      .await
-      .unwrap();
+    events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
   }
-  store.append_chat_event(session_id, json!({"type": "master_done"})).await.unwrap();
-  store.append_chat_event(session_id, json!({"type": "run_finished", "run_id": format!("run-{turn}")})).await.unwrap();
+  events.push(json!({"type": "master_done"}));
+  events.push(json!({"type": "run_finished", "run_id": format!("run-{turn}")}));
+  events
 }
 
 /// A tail that starts past the history's first event trims in its own indexes. The kept events are the tail's last
@@ -613,12 +593,15 @@ async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolut
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-long-bootstrap", None, TaskProfile::Manager).await;
   let turns = 18usize;
+  let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut turn_starts = Vec::new();
+  let mut events = Vec::new();
   for turn in 1..=turns {
-    turn_starts.push(features.store.load_chat_events_sync(&meta.id).unwrap().len());
+    turn_starts.push(base + events.len());
     let with_reply = matches!(turn % 4, 1 | 2);
-    append_fixture_turn(&features.store, &meta.id, turn, 700, with_reply).await;
+    events.extend(fixture_turn_events(turn, 700, with_reply));
   }
+  append_all(&features, &meta.id, events);
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
@@ -671,25 +654,17 @@ async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
   // Each turn is a user event and a note that folds to nothing, so the first read of the budget's count of events
   // folds to half the budget's messages. The loop then reads again.
   let turns = 100usize;
-  // The fixture's lines go to the node's log in one write: each store append syncs the file, and this test covers
-  // the bootstrap's reads, not the append.
-  let mut lines = Vec::new();
+  let mut events = Vec::new();
   for turn in 1..=turns {
     let user = json!({"type": "user", "content": fixture_text(turn as u64, 40)});
     let note = json!({"type": "unrendered_note", "content": "filler"});
     for (kind, mut event) in [("user", user), ("note", note)] {
       event["id"] = json!(format!("fixture-{kind}-{turn}"));
       event["timestamp"] = json!("2100-01-01T00:00:00+00:00");
-      serde_json::to_writer(&mut lines, &event).unwrap();
-      lines.push(b'\n');
+      events.push(event);
     }
   }
-  std::fs::OpenOptions::new()
-    .append(true)
-    .open(features.store.chat_events_path(&meta.id))
-    .unwrap()
-    .write_all(&lines)
-    .unwrap();
+  append_all(&features, &meta.id, events);
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   assert_eq!(total, 2 * turns + 1, "the fixture's log is its two events per turn and the node's own event");
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
@@ -713,8 +688,8 @@ async fn a_closed_newest_turn_over_the_budget_keeps_its_last_reply() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-oversized-turn", None, TaskProfile::Manager).await;
-  append_fixture_turn(&features.store, &meta.id, 1, 1_600, true).await;
-  append_fixture_turn(&features.store, &meta.id, 2, 20_000, true).await;
+  append_all(&features, &meta.id, fixture_turn_events(1, 1_600, true));
+  append_all(&features, &meta.id, fixture_turn_events(2, 20_000, true));
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), 2, "the reply and its separator render");
@@ -773,7 +748,7 @@ async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-running-over", None, TaskProfile::Manager).await;
-  append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
+  append_all(&features, &meta.id, fixture_turn_events(1, 700, true));
   features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)})).await.unwrap();
   // Four replies of 4,000 characters: the running turn alone is over the budget, and no separator closes it. Each
   // reply folds to a row once the next one starts, so the last reply is the running draft, which the payload carries
@@ -818,23 +793,17 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "trim-mid-turn", None, TaskProfile::Manager).await;
-  append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
+  let mut events = fixture_turn_events(1, 700, true);
   // Ten user messages in one turn: each folds to one row, and together they are over the budget.
   let turn_users: Vec<String> = (0..10).map(|index| fixture_text(300 + index, 1_600)).collect();
   for user in &turn_users {
-    features.store.append_chat_event(&meta.id, json!({"type": "user", "content": user})).await.unwrap();
+    events.push(json!({"type": "user", "content": user}));
   }
   let reply = fixture_text(399, 700);
-  features
-    .store
-    .append_chat_event(
-      &meta.id,
-      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
-    )
-    .await
-    .unwrap();
-  features.store.append_chat_event(&meta.id, json!({"type": "master_done"})).await.unwrap();
-  features.store.append_chat_event(&meta.id, json!({"type": "run_finished", "run_id": "run-2"})).await.unwrap();
+  events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
+  events.push(json!({"type": "master_done"}));
+  events.push(json!({"type": "run_finished", "run_id": "run-2"}));
+  append_all(&features, &meta.id, events);
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   // The For-you catch-up rides outside the first screen's wire budget, so the budget measures the trim's product
@@ -863,8 +832,8 @@ async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_re
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let mut meta = crate::test_support::create_node(&features.store, "trim-web-status", None, TaskProfile::Manager).await;
-  append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
-  append_fixture_turn(&features.store, &meta.id, 2, 700, true).await;
+  append_all(&features, &meta.id, fixture_turn_events(1, 700, true));
+  append_all(&features, &meta.id, fixture_turn_events(2, 700, true));
   meta.set_extra("web_status", json!({"goal": fixture_text(9, 17_000), "now": null, "waiting": []}));
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   assert!(payload.value["session"]["web_status"].is_object(), "the session object carries web_status");
@@ -882,7 +851,7 @@ async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "malformed-tail", None, TaskProfile::Manager).await;
   for turn in 1..=3usize {
-    append_fixture_turn(&features.store, &meta.id, turn, 700, true).await;
+    append_all(&features, &meta.id, fixture_turn_events(turn, 700, true));
   }
   let path = features.store.chat_events_path(&meta.id);
   let mut lines = fs::read_to_string(&path).unwrap();
@@ -909,15 +878,12 @@ async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
   let meta = crate::test_support::create_node(&features.store, "budget-bootstrap", None, TaskProfile::Manager).await;
   // 45 turns of two events that fold to one message. The budget's count of events folds to 20 messages, so the read
   // doubles to 80 and stops at the budget, leaving events older than the kept tail.
+  let mut events = Vec::new();
   for turn in 1..=45usize {
-    let events = [
-      json!({"type": "user", "content": fixture_text(turn as u64, 40)}),
-      json!({"type": "unrendered_note", "content": "filler"}),
-    ];
-    for event in events {
-      features.store.append_chat_event(&meta.id, event).await.unwrap();
-    }
+    events.push(json!({"type": "user", "content": fixture_text(turn as u64, 40)}));
+    events.push(json!({"type": "unrendered_note", "content": "filler"}));
   }
+  append_all(&features, &meta.id, events);
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), BOOTSTRAP_MESSAGE_LIMIT, "the first screen carries the budget's messages");
@@ -957,10 +923,27 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
   assert_eq!(untrimmed, payload.untrimmed_wire_bytes);
 }
 
-async fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
-  for event in events {
-    features.store.append_chat_event(session_id, event).await.unwrap();
+/// Writes `events` to the session's chat log in one write. A store append syncs the log after each event, and on a disk
+/// each sync waits for the drive's flush, so a fixture of many events would cost a flush per event. These tests read
+/// the log the way the bootstrap does, and the store's own tests cover the append. Each line takes the id and the log
+/// time that the store's append fills in when the event leaves them out. The store caches a log once a read loads it,
+/// and only its own appends update that cache, so a fixture is written before the test first loads the log.
+fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
+  let mut lines = Vec::new();
+  for mut event in events {
+    let object = event.as_object_mut().expect("a fixture event is a JSON object");
+    object.entry("id").or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+    object.entry("timestamp").or_insert_with(|| json!(UtcDateTime::now().to_isoformat_text()));
+    serde_json::to_writer(&mut lines, &event).expect("a fixture event serializes");
+    lines.push(b'\n');
   }
+  std::fs::OpenOptions::new()
+    .append(true)
+    .create(true)
+    .open(features.store.chat_events_path(session_id))
+    .expect("the session's chat log opens")
+    .write_all(&lines)
+    .expect("the chat log takes the fixture's events");
 }
 
 /// The gzip bytes of a bootstrap's first screen: the payload without the For-you rows, which ride outside the budget.
@@ -999,7 +982,7 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
     }
     events.push(json!({"type": "master_done"}));
   }
-  append_all(&features, &meta.id, events).await;
+  append_all(&features, &meta.id, events);
 
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let start = payload.value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap() as usize;
@@ -1020,7 +1003,7 @@ async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
   let meta = crate::test_support::create_node(&features.store, "for-you-cap", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let events = (0..30usize).map(|turn| json!({"type": "user", "content": format!("cap {turn}")})).collect();
-  append_all(&features, &meta.id, events).await;
+  append_all(&features, &meta.id, events);
   let rows = features.store.for_you_rows_before(&meta.id, base + 30).unwrap();
   assert_eq!(row_contents(&rows), (20..30).map(|turn| format!("cap {turn}")).collect::<Vec<_>>());
 
@@ -1028,13 +1011,13 @@ async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
   let bulky = |turn: usize, size: usize| json!({"type": "user", "content": format!("{turn} {}", "x".repeat(size))});
   let meta = crate::test_support::create_node(&features.store, "for-you-bytes", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
-  append_all(&features, &meta.id, (0..6usize).map(|turn| bulky(turn, 5_000)).collect()).await;
+  append_all(&features, &meta.id, (0..6usize).map(|turn| bulky(turn, 5_000)).collect());
   let rows = features.store.for_you_rows_before(&meta.id, base + 6).unwrap();
   assert_eq!(row_contents(&rows).iter().map(|c| c.split(' ').next().unwrap()).collect::<Vec<_>>(), ["3", "4", "5"]);
 
   let meta = crate::test_support::create_node(&features.store, "for-you-newest", None, TaskProfile::Manager).await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
-  append_all(&features, &meta.id, vec![bulky(0, 5_000), bulky(1, 20_000)]).await;
+  append_all(&features, &meta.id, vec![bulky(0, 5_000), bulky(1, 20_000)]);
   let rows = features.store.for_you_rows_before(&meta.id, base + 2).unwrap();
   assert_eq!(rows.len(), 1, "the newest row alone is over the cap, and it is kept");
   assert_eq!(rows[0]["content"].as_str().unwrap().split(' ').next(), Some("1"));
@@ -1062,7 +1045,7 @@ async fn the_for_you_json_cap_counts_the_array_delimiters() {
   let old_accounting = reply_rows.iter().map(|message| message.to_string().len() + 1).sum::<usize>();
   let extra = FOR_YOU_MAX_JSON_BYTES - old_accounting;
   events[2]["content"] = json!("x".repeat(extra + 1));
-  append_all(&features, &meta.id, events).await;
+  append_all(&features, &meta.id, events);
 
   let rows = features.store.for_you_rows_before(&meta.id, base + 4).unwrap();
   assert_eq!(rows.len(), 1, "the oldest row would make the serialized array one byte too large");
@@ -1071,10 +1054,8 @@ async fn the_for_you_json_cap_counts_the_array_delimiters() {
 }
 
 /// The scan renders 2,000 event lines back from the line it starts at and no further. A progress line renders no row
-/// and does not count against that bound. The fixture appends 2,600 event lines one write at a time, which is past
-/// the unit-test time bound, so the test runs with the integration suite.
+/// and does not count against that bound. The fixture writes its 2,600 event lines in one write.
 #[tokio::test]
-#[ignore = "integration"]
 async fn the_for_you_scan_stops_at_its_2000_line_bound() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
@@ -1086,7 +1067,7 @@ async fn the_for_you_scan_stops_at_its_2000_line_bound() {
   events.extend((701..2_500).map(|_| hidden_filler()));
   events.push(json!({"type": "user", "content": "last"}));
   events.extend((2_501..2_600).map(|_| hidden_filler()));
-  append_all(&features, &meta.id, events).await;
+  append_all(&features, &meta.id, events);
   // Two thousand lines back from line 2,600 starts at line 600: "mid" at 700 is in, "far" at 0 is out.
   let rows = features.store.for_you_rows_before(&meta.id, base + 2_600).unwrap();
   assert_eq!(row_contents(&rows), ["mid", "last"]);
@@ -1142,7 +1123,7 @@ async fn only_a_manager_session_carries_older_for_you_rows() {
   let features = Arc::clone(&handles.features);
   let worker = crate::test_support::create_node(&features.store, "for-you-worker", None, TaskProfile::Worker).await;
   let events = (0..3usize).map(|turn| json!({"type": "user", "content": format!("worker {turn}")})).collect();
-  append_all(&features, &worker.id, events).await;
+  append_all(&features, &worker.id, events);
   let payload = build_bootstrap_payload(&features.store, &cfg_of(&features), &worker).unwrap();
   assert_eq!(payload.value[OLDER_FOR_YOU_FIELD], json!([]));
 
@@ -1498,13 +1479,14 @@ async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = crate::test_support::create_node(&features.store, "mid-cursor-join", None, TaskProfile::Manager).await;
-  append_fixture_turn(&features.store, &meta.id, 1, 700, true).await;
+  let mut events = fixture_turn_events(1, 700, true);
   let turn_users: Vec<String> = (0..10).map(|index| fixture_text(300 + index, 1_600)).collect();
   for user in &turn_users {
-    features.store.append_chat_event(&meta.id, json!({"type": "user", "content": user})).await.unwrap();
+    events.push(json!({"type": "user", "content": user}));
   }
-  features.store.append_chat_event(&meta.id, json!({"type": "master_done"})).await.unwrap();
-  features.store.append_chat_event(&meta.id, json!({"type": "run_finished", "run_id": "run-2"})).await.unwrap();
+  events.push(json!({"type": "master_done"}));
+  events.push(json!({"type": "run_finished", "run_id": "run-2"}));
+  append_all(&features, &meta.id, events);
   let bootstrap = build_bootstrap_payload(&features.store, &cfg_of(&features), &meta).unwrap();
   let cursor = bootstrap.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   let first_screen = bootstrap.value["messages"].as_array().unwrap();

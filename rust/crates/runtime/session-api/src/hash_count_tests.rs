@@ -19,6 +19,8 @@ use crate::Handles;
 use crate::test_support::{create_node, feature_context};
 
 const GZIP: &str = "gzip";
+/// The first two bytes of a gzip stream.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
 /// The session-api routes this test measures, over one feature context.
 fn router(handles: &Arc<Handles>) -> Router {
@@ -44,6 +46,9 @@ async fn repeat_hash_calls(app: &Router, path: &str) -> u64 {
   for _ in 0..PAIRS {
     let (status, first) = answer(app, path).await;
     assert_eq!(status, StatusCode::OK, "{path} answers its body");
+    // A body under the transport's minimum is sent plain, with no coded form to hash, so a plain answer would pass with
+    // zero hash calls. The gzip header shows the body is coded, so its repeat exercises the memo.
+    assert!(first.starts_with(&GZIP_MAGIC), "{path} answers a coded body");
     let before = entity_tag_hashes();
     let (status, second) = answer(app, path).await;
     let calls = entity_tag_hashes() - before;
@@ -62,9 +67,11 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let session = create_node(&features.store, "hash-count-session", None, TaskProfile::Manager).await;
-  // Rows past the transport's minimum size keep the tree and search answers coded, so their repeat is the memo path.
-  for index in 0..20 {
-    create_node(&features.store, &format!("hash-count-row-{index}"), None, TaskProfile::Manager).await;
+  // Each row costs a metadata write with its syncs, so the rows are few and long-named: eight rows of 90-character
+  // names keep every row answer past the transport's minimum size, so each one is coded and its repeat is the memo path.
+  for index in 0..8 {
+    let name = format!("hash-count-row-{index}-{}", "n".repeat(90));
+    create_node(&features.store, &name, None, TaskProfile::Manager).await;
   }
   let events = features.store.chat_events_path(&session.id);
   std::fs::create_dir_all(events.parent().expect("the session directory")).expect("the session directory");

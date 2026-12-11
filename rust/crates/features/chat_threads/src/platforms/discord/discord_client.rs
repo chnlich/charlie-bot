@@ -11,6 +11,7 @@ use charliebot_core::text_repr;
 use http::{Method, StatusCode, header};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -194,14 +195,14 @@ pub struct Guild {
 /// mapping and the 429 retry.
 #[derive(Clone)]
 pub struct DiscordClient {
-  http: reqwest::Client,
+  http: Client,
   base_url: String,
   token: String,
 }
 
 impl DiscordClient {
   /// A client that calls `base_url` (`BASE_URL` in production) with the bot token.
-  pub fn new(http: reqwest::Client, base_url: String, bot_token: String) -> Self {
+  pub fn new(http: Client, base_url: String, bot_token: String) -> Self {
     Self { http, base_url, token: bot_token }
   }
 
@@ -215,7 +216,7 @@ impl DiscordClient {
     json_body: Option<Value>,
     params: &[(&str, String)],
   ) -> anyhow::Result<Option<Value>> {
-    let mut url = reqwest::Url::parse(&format!("{}{path}", self.base_url))?;
+    let mut url = Url::parse(&format!("{}{path}", self.base_url))?;
     if !params.is_empty() {
       url.query_pairs_mut().extend_pairs(params.iter().map(|(name, value)| (*name, value.as_str())));
     }

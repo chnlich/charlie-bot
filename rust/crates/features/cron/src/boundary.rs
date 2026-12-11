@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use tokio::sync::watch;
+use tokio::sync::watch::{self, Receiver, Sender};
 
 /// What one step-chain redrive reports about a firing's steps. `Running` means a step is still working or
 /// has yet to start. `Finished` means the redrive found nothing left to start. `Errored` means the redrive
@@ -44,9 +44,9 @@ pub(super) struct BoundaryNotice {
 }
 
 type BoundaryKey = (String, String);
-static BOUNDARY_WAITERS: OnceLock<Mutex<HashMap<BoundaryKey, watch::Sender<BoundaryNotice>>>> = OnceLock::new();
+static BOUNDARY_WAITERS: OnceLock<Mutex<HashMap<BoundaryKey, Sender<BoundaryNotice>>>> = OnceLock::new();
 
-pub(super) fn subscribe_boundary(leaf_id: &str, owner_ref: &str) -> watch::Receiver<BoundaryNotice> {
+pub(super) fn subscribe_boundary(leaf_id: &str, owner_ref: &str) -> Receiver<BoundaryNotice> {
   let waiters = BOUNDARY_WAITERS.get_or_init(|| Mutex::new(HashMap::new()));
   let mut waiters = waiters.lock().expect("cron boundary waiter mutex is not poisoned");
   waiters

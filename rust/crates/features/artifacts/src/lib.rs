@@ -9,6 +9,7 @@ mod assertion_outcome;
 mod assertion_run;
 pub mod cli;
 mod entry;
+mod fork_ids;
 mod fork_question;
 mod fork_resolved;
 mod fork_resolved_shape;

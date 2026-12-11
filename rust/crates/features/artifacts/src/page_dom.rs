@@ -16,6 +16,8 @@ pub(crate) struct Element {
   pub(crate) attrs: HashMap<String, Option<String>>,
   pub(crate) parent: Option<usize>,
   pub(crate) children: Vec<Child>,
+  /// The byte offset just past the `>` that closes the element's start tag. The root holds 0.
+  pub(crate) open_end: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -31,6 +33,7 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
     attrs: HashMap::new(),
     parent: None,
     children: Vec::new(),
+    open_end: 0,
   }];
   let mut stack = vec![0];
   parse_with(source, true, |mut event| match event.kind {
@@ -50,9 +53,18 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
         .collect::<HashMap<_, _>>();
       let class_value = attributes.get("class").and_then(Option::as_deref).unwrap_or("");
       let classes = str_methods::split_whitespace(class_value).into_iter().map(str::to_owned).collect();
+      let open_end =
+        event.byte_offset + event.starttag_text.as_ref().expect("a start-tag event has its raw text").len();
       let parent = *stack.last().expect("the root remains on the parser stack");
       let index = nodes.len();
-      nodes.push(Element { tag: tag.clone(), classes, attrs: attributes, parent: Some(parent), children: Vec::new() });
+      nodes.push(Element {
+        tag: tag.clone(),
+        classes,
+        attrs: attributes,
+        parent: Some(parent),
+        children: Vec::new(),
+        open_end,
+      });
       nodes[parent].children.push(Child::Element(index));
       if event.kind == EventKind::StartTag && !crate::plan_diff::VOID_TAGS.contains(&tag.as_str()) {
         stack.push(index);

@@ -10,6 +10,7 @@ use charliebot_tasks::prompts::prompt_doc_path;
 use clap::Args;
 
 use crate::artifact_check::Genre;
+use crate::fork_ids;
 
 const KATEX_CDN_URL: &str = "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js";
 
@@ -82,6 +83,7 @@ fn wrap_fragment(
   let fragment_bytes = std::fs::read(fragment).map_err(|error| error.to_string())?;
   let fragment_text = String::from_utf8(fragment_bytes).map_err(|error| format!("fragment is not UTF-8: {error}"))?;
   let body = if math { prerender_math(fragment, vendor, repo_root, node_command)? } else { fragment_text };
+  let body = fork_ids::with_fork_ids(&body)?;
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
   std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -325,5 +327,22 @@ mod tests {
       .unwrap();
     assert!(offset > 5000);
     assert!(!output.exists());
+  }
+
+  #[test]
+  fn test_wrap_gives_each_fork_the_id_of_its_number() {
+    let home = tempfile::tempdir().unwrap();
+    let source = fragment(
+      home.path(),
+      "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which?</p></div>\
+       <div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2</span> Keep?</p>\
+       <p class=\"resolved\">Resolved: yes.</p></div>",
+    );
+    let output = home.path().join("page.html");
+    wrap_fragment(Genre::Plan, &source, &output, false, &vendor(home.path()), &repo_root(), &[]).unwrap();
+    let page = fs::read_to_string(output).unwrap();
+    assert_eq!(page.matches("id=\"fork-").count(), 2);
+    assert!(page.contains("<div class=\"fork\" id=\"fork-1\">"));
+    assert!(page.contains("<div class=\"fork resolved\" id=\"fork-2\">"));
   }
 }

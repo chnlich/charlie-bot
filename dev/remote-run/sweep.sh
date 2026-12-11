@@ -17,8 +17,8 @@ dry_run_selected_bytes=0
 
 # remote_run_sweep_hosts <dry run 0|1> <retention days> <sync root, or empty> <tree name, or empty>
 #
-# Sweeps the trees of every listed build host, in order, and totals the removed and kept counts. A host whose check shows
-# a login link, or fails otherwise, is skipped and named (build-hosts.sh), and the sweep goes on to the next host, so one
+# Sweeps the trees of every candidate build host (build-hosts.sh), in order, and totals the removed and kept counts. A host
+# whose check shows a login link, or fails otherwise, is skipped and named, and the sweep goes on to the next host, so one
 # host's approval does not hold up another host's trees. A host that answers gets its remote-exec copy and toolchain
 # checked, then its sweep; a failure there stops the run with its status. The caller decides the exit from the skipped
 # hosts (remote_run_exit_after_sweep).
@@ -28,7 +28,8 @@ remote_run_sweep_hosts() {
   REMOTE_RUN_SWEEP_KEPT=0
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
-  for host in "${REMOTE_RUN_HOSTS[@]}"; do
+  remote_run_candidate_hosts
+  for host in "${REMOTE_RUN_CANDIDATES[@]}"; do
     REMOTE_RUN_HOST=$host
     printf 'remote-run: sweeping build host %s\n' "$host" >&2
     status=0

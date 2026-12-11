@@ -130,7 +130,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    first host that answers is the run's host (see "Build hosts" and "Exit codes").
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
-3. The sweep, which covers every listed host. It runs before a command, and before step 1, only when
+3. The sweep, which covers every listed host (only the first, with `ENABLE_BUILD_HOST_FAILOVER=0`). It runs before a command, and before step 1, only when
    `ENABLE_HOURLY_TREE_SWEEP` is 0; `--dry-run` and `--sweep` run it alone (see "The hourly sweep"). Current-format records are considered only when their caller hostname matches this machine.
    A tree whose current record names a local root that is gone takes the gone-root removal at once. Every other tree
    is removed once its last use is `REMOTE_RUN_TREE_RETENTION_DAYS` days old: a tree whose local root is live, a

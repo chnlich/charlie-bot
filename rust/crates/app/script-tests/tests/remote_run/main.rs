@@ -477,6 +477,23 @@ fn the_sweep_covers_every_listed_host_and_skips_one_that_asks_for_a_login() {
 
 #[test]
 #[ignore = "integration"]
+fn failover_off_limits_the_sweep_to_the_first_listed_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  let run = run_runner(&env, &project, &["--sweep"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("sweeping build host build-a"), "{}", run.describe());
+  assert!(!run.stderr.contains("build-b"), "the pinned sweep reached the second host: {}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned sweep reached the second host: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_passing_check_leaves_a_remote_255_unchanged() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);

@@ -14,6 +14,8 @@ REMOTE_RUN_FAILOVER=1
 # The hosts a run skipped, as "host<TAB>status" lines, and the highest status among them: 86 when any asked for a login.
 REMOTE_RUN_SKIPPED=()
 REMOTE_RUN_SKIP_STATUS=0
+# The hosts a run or a sweep may use, set by remote_run_candidate_hosts.
+REMOTE_RUN_CANDIDATES=()
 
 remote_run_read_failover() {
   local value=${ENABLE_BUILD_HOST_FAILOVER-1}
@@ -92,20 +94,25 @@ remote_run_report_skipped() {
   fi
 }
 
+# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first one alone with
+# failover off, so a pinned bench run does not sweep or check the other hosts either.
+remote_run_candidate_hosts() {
+  if (( REMOTE_RUN_FAILOVER )); then
+    REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[@]}")
+  else
+    REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[0]}")
+  fi
+}
+
 # Chooses the build host for a command: the first listed host whose check answers becomes REMOTE_RUN_HOST, and the run
 # names it. With failover off, only the first listed host is checked. When no host answers, the run stops with 86 when a
 # host asked for a login and 87 otherwise, and names each host and its failure.
 remote_run_select_host() {
   local host status
-  local -a candidates
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
-  if (( REMOTE_RUN_FAILOVER )); then
-    candidates=("${REMOTE_RUN_HOSTS[@]}")
-  else
-    candidates=("${REMOTE_RUN_HOSTS[0]}")
-  fi
-  for host in "${candidates[@]}"; do
+  remote_run_candidate_hosts
+  for host in "${REMOTE_RUN_CANDIDATES[@]}"; do
     REMOTE_RUN_HOST=$host
     if remote_run_check_host; then
       printf 'remote-run: using build host %s\n' "$host" >&2

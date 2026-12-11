@@ -57,7 +57,8 @@ fn delegate_epilog() -> String {
   The worker carries its task_base.md, worker.md, and loaded skill rules; the spec does not restate them.
 
   --repo and --base-branch: give both, or omit both for a repo-less implement, quick-edit, or
-  script-run task. verify forbids both.
+  script-run task. verify forbids both. An implement naming a path in a checkout under
+  paths.workspace_dirs must give both.
   --keep-worktree 1 keeps the worktree for long-running processes using it as WorkDir. Its branch
   is released at task end; 0 cleans up.
   --request-id: replay id; the same id returns the original child while it is open. Default: derived from
@@ -251,10 +252,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
+  let home = charliebot_home_or_exit()?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
+  } else if task_type_kind == StoreTaskType::Implement {
+    delegate_sources::check_repo_less_implement(&task_spec, &home)?;
   }
-  let home = charliebot_home_or_exit()?;
   if cli.repo.is_some() {
     delegate_origin_check::check_task_spec(&task_spec, &home)?;
   }

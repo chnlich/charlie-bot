@@ -126,6 +126,104 @@ fn delegate_refuses_repository_sources_before_posting() {
 
 #[test]
 #[ignore = "integration"]
+fn delegate_refuses_repo_less_implement_that_names_a_workspace_checkout() {
+  use std::fs;
+
+  fn git_init(dir: &Path) {
+    let output = Command::new("git").arg("-C").arg(dir).args(["init", "-q"]).output().unwrap();
+    assert!(output.status.success(), "git init: {}", String::from_utf8_lossy(&output.stderr));
+  }
+
+  let tmp = tempfile::tempdir().unwrap();
+  let workspace = tmp.path().join("workspace");
+  let repo = workspace.join("repo");
+  fs::create_dir_all(repo.join("src")).unwrap();
+  git_init(&repo);
+  fs::write(repo.join("code.rs"), "code").unwrap();
+  fs::write(repo.join("src/code.rs"), "code").unwrap();
+  let repo_root = repo.canonicalize().unwrap().display().to_string();
+  let home = tmp.path().join("home");
+  let session_dir = home.join("sessions/s1/artifacts");
+  fs::create_dir_all(&session_dir).unwrap();
+  let host_file = tmp.path().join("LESSONS.md");
+  fs::write(&host_file, "host reference").unwrap();
+  let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}})]);
+  fs::write(
+    home.join("config.yaml"),
+    format!("server:\n  port: {}\npaths:\n  workspace_dirs:\n  - {}\n", stub.port, workspace.display()),
+  )
+  .unwrap();
+  let spec = tmp.path().join("task.md");
+  let delegate = |sections: &str| {
+    fs::write(
+      &spec,
+      format!(
+        "## Goal\nTest\n{sections}\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n"
+      ),
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_charliebot"))
+      .args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"])
+      .env("CHARLIEBOT_HOME", &home)
+      .env_remove("CHARLIEBOT_SESSION_ID")
+      .output()
+      .unwrap()
+  };
+
+  // A named repository file, in Source Files, Expected Outputs, and a repo-relative body token, is refused.
+  let refused = [
+    (
+      format!(
+        "## Source Files\n- {}\n## Required Behavior\nTest\n## Expected Outputs\n- (none)\n",
+        repo.join("code.rs").display()
+      ),
+      "code.rs",
+    ),
+    (
+      format!(
+        "## Source Files\n- (none)\n## Required Behavior\nTest\n## Expected Outputs\n- {}\n",
+        repo.join("report.md").display()
+      ),
+      "report.md",
+    ),
+    (
+      "## Source Files\n- (none)\n## Required Behavior\nEdit src/code.rs for the fix.\n## Expected Outputs\n- (none)\n"
+        .to_string(),
+      "src/code.rs",
+    ),
+    (
+      "## Source Files\n- (none)\n## Required Behavior\nEdit ./src/code.rs.\n## Expected Outputs\n- (none)\n"
+        .to_string(),
+      "src/code.rs",
+    ),
+    (
+      "## Source Files\n- (none)\n## Required Behavior\nSee origin/main:src/code.rs.\n## Expected Outputs\n- (none)\n"
+        .to_string(),
+      "src/code.rs",
+    ),
+  ];
+  for (sections, named) in refused {
+    let output = delegate(&sections);
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("--repo") && error.contains("--base-branch"), "{error}");
+    assert!(error.contains(named) && error.contains(&repo_root), "{error}");
+  }
+  assert!(stub.requests.lock().unwrap().is_empty());
+
+  // Host and session paths, and a body word that names no file of the checkout, are accepted.
+  let accepted = delegate(&format!(
+    "## Source Files\n- {}\n## Required Behavior\nRead artifacts/notes.md for the draft.\n## Expected Outputs\n- {}\n",
+    host_file.display(),
+    session_dir.join("out.md").display()
+  ));
+  assert!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
+  assert_eq!(stub.requests.lock().unwrap().len(), 1);
+  stub.stop();
+}
+
+#[test]
+#[ignore = "integration"]
 fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   use std::fs;
 

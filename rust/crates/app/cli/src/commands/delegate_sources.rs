@@ -1,8 +1,10 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git::{GIT_DIR_NAME, remote_url_key};
+use charliebot_core::paths;
 use url::Url;
 
 use super::task_spec_headings::{is_heading, is_next_heading};
@@ -71,6 +73,12 @@ fn normalize_origin(origin: &str) -> String {
   remote.strip_suffix(GIT_DIR_NAME).unwrap_or(remote).to_string()
 }
 
+/// The directory that locates a path: the path itself when it is a directory, else its nearest existing ancestor. An
+/// output the worker creates lies where its nearest existing directory lies.
+fn location_dir(path: &Path) -> &Path {
+  path.ancestors().find(|ancestor| ancestor.is_dir()).expect("an absolute path has the root as an existing ancestor")
+}
+
 pub(super) fn check_source_files(spec: &str, repo: &Path) -> Result<(), CliExit> {
   let lines: Vec<_> = spec.lines().collect();
   let start = lines.iter().position(|line| is_heading(line, "Source Files")).expect("task spec already validated");
@@ -101,4 +109,78 @@ pub(super) fn check_source_files(spec: &str, repo: &Path) -> Result<(), CliExit>
     }
   }
   Ok(())
+}
+
+/// Refuse a repo-less implement spec that names a path in a git checkout under `paths.workspace_dirs`. That work lands
+/// in a repository, and without `--repo` its review run has no repository to land on. A checkout is a direct child of a
+/// workspace dir that holds `.git`. The spec names a path as an absolute or `~/` form anywhere in its text, or as a
+/// repo-relative `dir/file` token that exists in a checkout. Host files and session artifacts lie in no checkout.
+pub(super) fn check_repo_less_implement(spec: &str, home: &Path) -> Result<(), CliExit> {
+  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let cfg = registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?;
+  let workspaces: Vec<PathBuf> = cfg.paths.workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
+  let checkouts = checkouts(&workspaces)?;
+  for token in named_path_tokens(spec) {
+    if let Some((root, path)) = holding_checkout(token, &checkouts)? {
+      return Err(CliExit::usage(format!(
+        "task spec names {}, a path in repository {} under paths.workspace_dirs; work in a repository takes --repo {} \
+         and --base-branch <branch>, and a repo-less implement names only host and session paths",
+        path.display(),
+        root.display(),
+        root.display()
+      )));
+    }
+  }
+  Ok(())
+}
+
+/// The git checkouts under the workspace dirs: each direct child of a workspace dir that holds `.git`. A configured dir
+/// that does not exist holds no checkout.
+fn checkouts(workspaces: &[PathBuf]) -> Result<Vec<PathBuf>, CliExit> {
+  let mut roots = Vec::new();
+  for workspace in workspaces.iter().filter(|dir| dir.is_dir()) {
+    let read_error = |error: std::io::Error| CliExit::error(format!("read {}: {error}", workspace.display()));
+    for entry in fs::read_dir(workspace).map_err(read_error)? {
+      let path = entry.map_err(read_error)?.path();
+      if path.is_dir() && path.join(GIT_DIR_NAME).exists() {
+        roots.push(path.canonicalize().map_err(read_error)?);
+      }
+    }
+  }
+  Ok(roots)
+}
+
+/// The checkout that holds the path a token names, with that path, or `None` when no checkout holds it.
+fn holding_checkout(token: &str, checkouts: &[PathBuf]) -> Result<Option<(PathBuf, PathBuf)>, CliExit> {
+  if token.starts_with('/') || token.starts_with("~/") {
+    let path = PathBuf::from(paths::expanduser(token));
+    if !path.is_absolute() {
+      return Err(CliExit::error(format!("expand {token}: the home directory is unknown")));
+    }
+    let location = location_dir(&path)
+      .canonicalize()
+      .map_err(|error| CliExit::error(format!("resolve {}: {error}", path.display())))?;
+    return Ok(checkouts.iter().find(|root| location.starts_with(root)).map(|root| (root.clone(), path)));
+  }
+  Ok(checkouts.iter().find_map(|root| {
+    let path = root.join(token);
+    path.exists().then(|| (root.clone(), path))
+  }))
+}
+
+/// The path-like tokens of the spec text: a `/`-bearing run that starts with `/`, `~/`, `.` or a name character.
+/// Each `:` splits a token, so a `:line` suffix and a `<branch>:<path>` ref both yield their path. Trailing punctuation
+/// is removed. Variables, globs, URLs and `..` are not paths here.
+fn named_path_tokens(spec: &str) -> impl Iterator<Item = &str> {
+  spec
+    .split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;|=".contains(c))
+    .flat_map(|token| token.split(':'))
+    .map(|token| token.trim_end_matches(['.', '!', '?']))
+    .filter(|token| token.contains('/') && !token.contains(['$', '*', '?', '@']) && !token.contains("//"))
+    .filter(|token| !token.contains(".."))
+    .filter(|token| {
+      token.starts_with('/')
+        || token.starts_with("~/")
+        || token.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    })
 }

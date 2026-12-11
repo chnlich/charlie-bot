@@ -3,14 +3,16 @@
 //! executable. A commit on the store and a commit on its proposal worktree both run it, since a worktree shares its
 //! repository's hooks.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::Permissions;
 use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context as _;
-use charliebot_core::git::GIT_DIR_NAME;
+use anyhow::{Context as _, bail};
+use charliebot_core::git;
 use tempfile::NamedTempFile;
 
 /// The hook git runs before each commit.
@@ -18,11 +20,12 @@ const PRE_COMMIT_HOOK: &str = "pre-commit";
 /// The binary the hook runs: the one beside the running executable, which the server and the CLI both ship with.
 const CHARLIEBOT_BINARY: &str = "charliebot";
 
-/// Writes the store's pre-commit hook to run the `charliebot` beside the running executable. Each call rewrites it when
-/// its bytes or its executable bit differ, so a restart after a release switch points the gate at the new release.
+/// Writes the store's pre-commit hook to run the `charliebot` beside the running executable. The hook goes in the
+/// repository's hooks directory (`hooks_dir`), so a worktree of the store installs the same hook. Each call rewrites it
+/// when its bytes or its executable bit differ, so a restart after a release switch points the gate at the new release.
 pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
   let charliebot = charliebot_beside_current_exe()?;
-  let hooks = memory_dir.join(GIT_DIR_NAME).join("hooks");
+  let hooks = hooks_dir(memory_dir)?;
   fs::create_dir_all(&hooks).with_context(|| format!("create {}", hooks.display()))?;
   let hook = hooks.join(PRE_COMMIT_HOOK);
   let body = pre_commit_body(&charliebot);
@@ -35,6 +38,24 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
   temp.as_file().set_permissions(Permissions::from_mode(0o755)).with_context(|| format!("chmod {}", hook.display()))?;
   temp.persist(&hook).with_context(|| format!("install {}", hook.display()))?;
   Ok(())
+}
+
+/// The directory git reads hooks from for `memory_dir`: the common git directory of its repository. That is `.git` in a
+/// store, and the main repository's `.git` in a linked worktree, where `.git` is a file that names it.
+fn hooks_dir(memory_dir: &Path) -> anyhow::Result<PathBuf> {
+  let output = git::output(memory_dir, &["rev-parse", "--git-common-dir"], &[])
+    .with_context(|| format!("run git rev-parse --git-common-dir in {}", memory_dir.display()))?;
+  if !output.status.success() {
+    bail!(
+      "git rev-parse --git-common-dir in {} failed with {}: {}",
+      memory_dir.display(),
+      output.status,
+      String::from_utf8_lossy(&output.stderr).trim_end()
+    );
+  }
+  // git prints a path relative to the directory it ran in, `memory_dir`, or an absolute one; `join` takes both.
+  let common = output.stdout.trim_ascii_end();
+  Ok(memory_dir.join(OsStr::from_bytes(common)).join("hooks"))
 }
 
 /// Whether `hook` already holds `body` and is executable. Git ignores a hook that is not executable, so a file with
@@ -60,6 +81,8 @@ fn charliebot_beside_current_exe() -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::git::GIT_DIR_NAME;
+
   use super::*;
   use crate::memory::ensure_store;
 
@@ -74,5 +97,21 @@ mod tests {
     ensure_store(store.path()).unwrap();
     let expected = pre_commit_body(&charliebot_beside_current_exe().unwrap());
     assert_eq!(fs::read_to_string(&hook).unwrap(), expected);
+  }
+
+  /// A worktree's `.git` is a file that names the store's git directory. `ensure_store` on the worktree installs the
+  /// hook in that shared directory, where git runs it for a commit in the worktree.
+  #[test]
+  fn ensure_store_on_a_worktree_installs_the_hook_that_git_runs_for_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, worktree) = crate::tests::store_with_worktree(temp.path());
+    let hook = store.join(GIT_DIR_NAME).join("hooks").join(PRE_COMMIT_HOOK);
+    fs::remove_file(&hook).unwrap();
+    ensure_store(&worktree).unwrap();
+    assert!(worktree.join(GIT_DIR_NAME).is_file());
+    let expected = pre_commit_body(&charliebot_beside_current_exe().unwrap());
+    assert_eq!(fs::read_to_string(&hook).unwrap(), expected);
+    let git_hook = crate::tests::git_stdout(&worktree, &["rev-parse", "--git-path", "hooks/pre-commit"]);
+    assert_eq!(fs::canonicalize(git_hook.trim_end()).unwrap(), fs::canonicalize(&hook).unwrap());
   }
 }

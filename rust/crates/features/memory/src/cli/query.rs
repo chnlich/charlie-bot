@@ -229,4 +229,21 @@ mod tests {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["run_id"], "r1");
   }
+
+  #[test]
+  fn the_index_and_topic_queries_on_a_worktree_of_the_store_read_the_worktrees_entries() {
+    let temp = tempfile::tempdir().expect("a temp directory");
+    let (store, worktree) = crate::tests::store_with_worktree(temp.path());
+    let index =
+      QueryArgs { topic: Vec::new(), audience: None, index: true, resident: false, dir: Some(worktree.clone()) };
+    query(&index).expect("the index query on the worktree succeeds");
+    let topic = QueryArgs { topic: vec!["profile".to_string()], index: false, ..index };
+    query(&topic).expect("the topic query on the worktree succeeds");
+
+    let ids = |root: &Path| -> Vec<String> {
+      crate::memory::load_store(root).expect("the store loads").entries.iter().map(|entry| entry.id()).collect()
+    };
+    assert_eq!(ids(&worktree), ["profile/main-entry", "profile/proposal-entry"]);
+    assert_eq!(ids(&store), ["profile/main-entry"]);
+  }
 }

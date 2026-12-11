@@ -76,7 +76,43 @@ fn cache_write_1h_is_stored_on_insert_and_replaced_by_a_recapture() {
 }
 
 #[test]
-fn cache_write_1h_migration_adds_the_column_and_clears_captured_signatures() {
+fn a_column_main_made_not_null_is_rebuilt_nullable_and_keeps_its_rows() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("ledger.sqlite3");
+  // The table as main's migration left it: the column NOT NULL with a default of 0.
+  let raw = Connection::open(&path).unwrap();
+  let main_schema = sql::SCHEMA.replace("cache_write_1h INTEGER,", "cache_write_1h INTEGER NOT NULL DEFAULT 0,");
+  assert_ne!(main_schema, sql::SCHEMA);
+  raw.execute_batch(&main_schema).unwrap();
+  write_raw_usage(&raw, &record("rec-old", RecordKind::Native, &["sess-a"]));
+  let before = sql_rows(&raw, "SELECT * FROM usage ORDER BY record_id");
+  drop(raw);
+
+  let mut ledger = UsageLedger::open(&path).unwrap();
+  assert_eq!(sql_rows(ledger.connection(), "SELECT * FROM usage ORDER BY record_id"), before);
+  let not_null: i64 = ledger
+    .connection()
+    .query_row("SELECT \"notnull\" FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(not_null, 0);
+  // A row whose 1-hour split is unknown stores NULL, which the NOT NULL column refused.
+  ledger
+    .record_file(HOST, "/logs/new.jsonl", "sig-new", &[record("rec-new", RecordKind::Native, &["sess-b"])])
+    .unwrap();
+  let split: Option<i64> = ledger
+    .connection()
+    .query_row("SELECT cache_write_1h FROM usage WHERE record_id = 'rec-new'", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(split, None);
+  let names = column_text(ledger.connection(), "SELECT name FROM sqlite_master WHERE type = 'index'");
+  assert!(names.iter().any(|name| name == "usage_group_cover"));
+  let triggers = trigger_sqls(ledger.connection());
+  assert!(sql::AGG_SUM_TRIGGER_NAMES.iter().all(|name| triggers.contains_key(*name)));
+  assert_served_on_the_table(&mut ledger);
+}
+
+#[test]
+fn cache_write_1h_migration_adds_the_column_and_keeps_captured_signatures() {
   let conn = Connection::open_in_memory().unwrap();
   conn
     .execute_batch(

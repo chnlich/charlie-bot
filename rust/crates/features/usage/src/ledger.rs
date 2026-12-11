@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::cache_write_1h_column;
 use crate::count::Count;
 use crate::list_usd::{self, WindowUsd};
 use crate::pacific::{self, Week};
@@ -255,15 +256,11 @@ impl UsageLedger {
     Ok(ledger)
   }
 
-  /// Adds the `cache_write_1h` column to a ledger created before it. Existing rows keep NULL: their 1-hour split is
-  /// unknown until `usage backfill-1h` reads their transcripts.
+  /// Gives the usage table a nullable `cache_write_1h` column. Rows a ledger holds before the column keep their split
+  /// as the column's migration left it: NULL when the column was added here, and the 1-hour split is unknown until
+  /// `usage backfill-1h` reads their transcripts.
   fn add_cache_write_1h_column(&mut self) -> anyhow::Result<()> {
-    let has_column =
-      self.conn.prepare("SELECT 1 FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'")?.exists([])?;
-    if !has_column {
-      self.conn.execute_batch("ALTER TABLE usage ADD COLUMN cache_write_1h INTEGER")?;
-    }
-    Ok(())
+    cache_write_1h_column::ensure_nullable(&self.conn)
   }
 
   pub fn path(&self) -> &Path {

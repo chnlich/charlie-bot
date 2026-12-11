@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
+use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
 use charliebot_core::hot_reload::HotReload;
+use charliebot_registry::backend::{
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+};
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::templating::Templating;
 use charliebot_registry::{FeatureContext, Registry, StartupState};
@@ -123,6 +126,11 @@ if read -r answer < /dev/tty; then :; else exit 7; fi
   let live_readback = write_script(dir.path(), &format!("{prefix}-live-readback"), "echo ran >> \"$0.runs\"\nexit 0\n");
   let config = format!(
     "\
+backends:
+  options:
+    - {{id: page-test, label: Page test, type: page-test, model: m}}
+  calls:
+    new_session: page-test
 host_auth:
   browser_logins:
     - name: {ok_name}
@@ -192,6 +200,9 @@ host_auth:
   fs::write(dir.path().join(CONFIG_FILENAME), config).expect("the config writes");
   let mut registry = Registry::new();
   registry.register_package("features.host_auth", crate::register).expect("the package registers");
+  registry
+    .register_package("host_auth_page_test", register_page_backend_type)
+    .expect("the page test backend type registers");
   let registry = Arc::new(registry);
   let config_registry = Arc::clone(&registry);
   let config_home = dir.path().to_path_buf();
@@ -260,6 +271,42 @@ impl Drop for HomeEnv {
       }
     }
   }
+}
+
+/// The backend type the home's `backends` section names. The server refuses a config without a new-session default, and
+/// the page reads that default, so a home names one. No test in this file launches a backend.
+const PAGE_BACKEND_TYPE: &str = "page-test";
+
+struct PageBackendFactory;
+
+impl BackendFactory for PageBackendFactory {
+  fn build(
+    &self,
+    _option: Option<&BackendOption>,
+    _cfg: &CharlieBotConfig,
+    _launch: LaunchArgs,
+  ) -> anyhow::Result<Box<dyn AgentBackend>> {
+    anyhow::bail!("the host-auth page test backend is not launched")
+  }
+}
+
+fn register_page_backend_type(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+  registry.backend_type(BackendTypeRegistration {
+    type_name: PAGE_BACKEND_TYPE,
+    traits: BackendTraits {
+      resume: ResumeStyle::CliFlag,
+      restart_reattach: false,
+      preassigned_session_id: false,
+      family_prefix: None,
+      manual_compact: false,
+      compact_hint: None,
+      resume_reloads_instructions: true,
+    },
+    option_model: |_| Ok(()),
+    factory: Arc::new(PageBackendFactory),
+    lifecycle: None,
+    translate_fallback: false,
+  })
 }
 
 /// The guard that points the process at the home: its state file through `CHARLIEBOT_HOME`, its ssh config through

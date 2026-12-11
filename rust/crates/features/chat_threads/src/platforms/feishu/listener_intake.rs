@@ -15,7 +15,7 @@ use crate::listener::mention;
 use crate::listener::place::split_key;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
-use crate::platforms::feishu::listener_platform::is_operator;
+use crate::platforms::feishu::owners::is_operator;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::Context;

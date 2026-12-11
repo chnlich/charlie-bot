@@ -17,6 +17,7 @@ use crate::platforms::feishu::listener::run_listener;
 use crate::platforms::feishu::listener_intake;
 use crate::platforms::feishu::listener_platform;
 use crate::platforms::feishu::metadata::feishu_origin;
+use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::thread_contract::{FEISHU, thread_contract_part};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
@@ -66,7 +67,7 @@ impl ChannelDriver for FeishuDriver {
   }
 
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
-    listener_platform::is_operator(features, sender)
+    owners::is_operator(features, sender)
   }
 }
 

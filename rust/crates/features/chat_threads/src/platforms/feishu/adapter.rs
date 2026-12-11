@@ -30,7 +30,6 @@ use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, THREAD_ID,
 };
-use crate::platforms::feishu::listener_platform::is_operator;
 use crate::platforms::feishu::metadata::{FEISHU_ORIGIN, FeishuOrigin};
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
@@ -503,7 +502,7 @@ pub async fn accept_summon(
       block: &block,
       content: &content,
       user: Some(message.sender_id.as_str()),
-      role: SenderRole::of(is_operator(features, &message.sender_id)?, true),
+      role: SenderRole::of(owners::is_operator(features, &message.sender_id)?, true),
     },
   )
   .await?;

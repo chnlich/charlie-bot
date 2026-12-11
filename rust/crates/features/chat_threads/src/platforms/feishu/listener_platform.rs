@@ -10,9 +10,7 @@ use futures_util::future::BoxFuture;
 use crate::platforms::feishu::adapter::{client_from, composite_id};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE, Page};
-use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::fields::{CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
-use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 /// Resolves a Feishu link into the place it names and reads that place from Feishu. None when the link is not a Feishu
@@ -28,12 +26,6 @@ pub(crate) fn resolve_link<'a>(
       Err(error) => Err(error),
     })
   })
-}
-
-/// Whether `sender` is one of the operator's Feishu users (`allowed_users`).
-pub(crate) fn is_operator(features: &FeatureContext, sender: &str) -> Result<bool> {
-  let config = features.config.get().context("load config")?;
-  Ok(config.section::<FeishuConfig>(NAME).allowed_users.contains_key(sender))
 }
 
 /// The ids a Feishu link names: the chat (`oc_…`) and, when the link names one, the message (`om_…`) whose topic it is.

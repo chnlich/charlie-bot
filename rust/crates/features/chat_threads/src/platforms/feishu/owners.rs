@@ -4,8 +4,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
+use charliebot_registry::FeatureContext;
 
 use crate::platforms::feishu::client::{FeishuClient, Page};
+use crate::platforms::feishu::config::FeishuConfig;
+use crate::platforms::feishu::package::NAME;
 
 /// Whether a person in `owners` (the `feishu.allowed_users` map, open_id → name) is a member of `chat_id`. Every
 /// page of the member list is read, so a failed page fails the whole check.
@@ -27,6 +30,12 @@ pub async fn chat_has_owner(
       None => return Ok(has_owner),
     }
   }
+}
+
+/// Whether `sender` is one of the operator's Feishu users (`allowed_users`).
+pub(crate) fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+  let config = features.config.get().context("load config")?;
+  Ok(config.section::<FeishuConfig>(NAME).allowed_users.contains_key(sender))
 }
 
 #[cfg(test)]

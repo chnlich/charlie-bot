@@ -7,12 +7,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
-use charliebot_core::credentials::BOT_TOKEN_FIELD;
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue};
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
 use http::Method;
-use reqwest::{RequestBuilder, Response};
+use reqwest::{Client, RequestBuilder, Response, Url};
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 
 pub(crate) const API_BASE: &str = "https://slack.com/api/";
 
@@ -49,13 +50,13 @@ pub(crate) const USERS: &str = "users";
 
 /// The Slack Web API wrapper.
 pub struct SlackClient {
-  http: reqwest::Client,
+  http: Client,
   api_base: String,
   bot_token: String,
   app_token: String,
   channel_name_cache: Mutex<HashMap<String, Option<String>>>,
   user_name_cache: Mutex<HashMap<String, String>>,
-  bot_identity: tokio::sync::OnceCell<Value>,
+  bot_identity: OnceCell<Value>,
 }
 
 impl SlackClient {
@@ -64,7 +65,7 @@ impl SlackClient {
     let credentials = features.credentials.get().context("load Slack credentials")?;
     let app_token =
       crate::platforms::slack::config::credential_value(&credentials, crate::platforms::slack::config::APP_TOKEN_FIELD)
-        .map(charliebot_core::credentials::CredentialValue::value_str)
+        .map(CredentialValue::value_str)
         .unwrap_or_default();
     let api_base =
       features.hooks.api_base_override(crate::platforms::slack::config::NAME).unwrap_or(API_BASE).to_string();
@@ -76,7 +77,7 @@ impl SlackClient {
     ))
   }
 
-  pub(crate) fn with_client(http: reqwest::Client, bot_token: String, app_token: String, api_base: String) -> Self {
+  pub(crate) fn with_client(http: Client, bot_token: String, app_token: String, api_base: String) -> Self {
     Self {
       http,
       api_base,
@@ -84,7 +85,7 @@ impl SlackClient {
       app_token,
       channel_name_cache: Mutex::new(HashMap::new()),
       user_name_cache: Mutex::new(HashMap::new()),
-      bot_identity: tokio::sync::OnceCell::new(),
+      bot_identity: OnceCell::new(),
     }
   }
 
@@ -142,7 +143,7 @@ impl SlackClient {
   /// The newest message in `channel`'s top-level posts, as `conversations.history` names it, or None for a channel with
   /// no posts.
   pub(crate) async fn get_channel_newest(&self, channel: &str) -> Result<Option<String>> {
-    let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
+    let mut url = Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
     url.query_pairs_mut().append_pair(CHANNEL, channel).append_pair("limit", "1");
     let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
     let payload = checked_payload(response, CONVERSATIONS_HISTORY).await?;
@@ -190,7 +191,7 @@ impl SlackClient {
     let mut messages = Vec::new();
     let mut cursor = None;
     loop {
-      let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
+      let mut url = Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
       {
         let mut query = url.query_pairs_mut();
         query.append_pair(CHANNEL, channel).append_pair("oldest", oldest).append_pair("limit", "200");
@@ -224,7 +225,7 @@ impl SlackClient {
     let mut messages = Vec::new();
     let mut cursor = None;
     loop {
-      let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_REPLIES}", self.api_base))?;
+      let mut url = Url::parse(&format!("{}{CONVERSATIONS_REPLIES}", self.api_base))?;
       {
         let mut query = url.query_pairs_mut();
         query
@@ -262,7 +263,7 @@ impl SlackClient {
   pub(crate) async fn channel_has_member(&self, channel: &str, ids: &[String]) -> Result<bool> {
     let mut cursor = None;
     loop {
-      let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
+      let mut url = Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
       {
         let mut query = url.query_pairs_mut();
         query.append_pair(CHANNEL, channel).append_pair("limit", "100");
@@ -339,7 +340,7 @@ impl SlackClient {
   }
 
   async fn resolve_user_name(&self, user_id: &str) -> Result<Option<String>> {
-    let mut url = reqwest::Url::parse(&format!("{}{USERS_INFO}", self.api_base))?;
+    let mut url = Url::parse(&format!("{}{USERS_INFO}", self.api_base))?;
     url.query_pairs_mut().append_pair(USER, user_id);
     let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
     let payload = response_json(response).await?;
@@ -355,7 +356,7 @@ impl SlackClient {
   }
 
   async fn resolve_channel_name(&self, channel_id: &str) -> Result<Option<String>> {
-    let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_INFO}", self.api_base))?;
+    let mut url = Url::parse(&format!("{}{CONVERSATIONS_INFO}", self.api_base))?;
     url.query_pairs_mut().append_pair(CHANNEL, channel_id);
     let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
     let payload = response_json(response).await?;

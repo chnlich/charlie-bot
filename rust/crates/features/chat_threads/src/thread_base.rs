@@ -2,12 +2,13 @@
 //! surface, the refusal type, and the follow-trigger arm and archive checks. Nothing here reads the thread entries or
 //! the listener module, so both may depend on this module without a cycle.
 
-use std::fmt::Display;
+use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::FeatureContext;
+use charliebot_services::listener::ListenerPlace;
 use charliebot_session_api::Handles;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
@@ -15,6 +16,7 @@ use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult};
 use charliebot_triggers::triggers::{TriggerCreateError, list_session_triggers};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 
 use crate::thread_message::{IdOrdering, ThreadMessage};
 
@@ -68,7 +70,7 @@ pub struct ThreadPlatform {
   /// The whole summon input: one fixed line naming the platform and the event.
   pub summon_line: &'static str,
   /// The platform's listener place functions: the listener file key of a thread, its read-point key, and the reverse.
-  pub listener: charliebot_services::listener::ListenerPlace,
+  pub listener: ListenerPlace,
 }
 
 impl ThreadPlatform {
@@ -218,7 +220,7 @@ pub struct ThreadReplyError {
 }
 
 impl Display for ThreadReplyError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     match &self.detail {
       ThreadDetail::Text(text) => f.write_str(text),
       ThreadDetail::Structured(value) => write!(f, "{value}"),
@@ -234,7 +236,7 @@ impl ThreadReplyError {
 
   /// An unplanned failure of a store or runtime call. It is logged here and answered as an unhandled failure
   /// is: 500 with the text "Internal Server Error".
-  pub fn failure(error: impl std::fmt::Display) -> Self {
+  pub fn failure(error: impl Display) -> Self {
     tracing::error!(error = %error, "thread_entry_failed");
     Self::refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
   }
@@ -371,8 +373,8 @@ pub async fn arm_follow_trigger(
 
 /// The seconds from `now` until a batch whose first message arrived at `chain_start` fires: the quiet delay after
 /// `now`, capped at `FOLLOW_CHAIN_CAP_SECONDS` from `chain_start` (`batch_fire_at`).
-pub fn batch_delay_seconds(now: time::OffsetDateTime, chain_start: time::OffsetDateTime) -> i64 {
-  let fire_at = (now + time::Duration::seconds(FOLLOW_QUIET_SECONDS))
-    .min(chain_start + time::Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
+pub fn batch_delay_seconds(now: OffsetDateTime, chain_start: OffsetDateTime) -> i64 {
+  let fire_at =
+    (now + Duration::seconds(FOLLOW_QUIET_SECONDS)).min(chain_start + Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
   (fire_at - now).whole_seconds().max(0)
 }

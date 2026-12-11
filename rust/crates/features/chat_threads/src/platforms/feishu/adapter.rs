@@ -10,9 +10,10 @@ use std::sync::Arc;
 use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
-use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform};
+use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError};
 use anyhow::{Context, bail};
-use charliebot_compat::http_client;
+use axum::http::StatusCode;
+use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 use charliebot_services::FeatureContext;
@@ -107,7 +108,7 @@ pub fn client_from(features: &FeatureContext, base_url: &str) -> anyhow::Result<
   let credentials = features.credentials.get()?;
   let app_id = credentials.require(NAME, "app_id")?;
   let app_secret = credentials.require(NAME, "app_secret")?;
-  let http = http_client::client(&http_client::Settings::from_env())?;
+  let http = http_client::client(&Settings::from_env())?;
   Ok(FeishuClient::new(http, base_url.to_string(), app_id, app_secret))
 }
 
@@ -237,8 +238,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
 
   /// The session that posted `message`, by the post record its reply wrote under the message's id (`listener::own_post`).
   /// Feishu's posts carry no mark of their own that the message list or the event returns.
-  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, thread_entry::ThreadReplyError> {
-    let message_id = message_id_of(&message.id).map_err(thread_entry::ThreadReplyError::failure)?;
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
+    let message_id = message_id_of(&message.id).map_err(ThreadReplyError::failure)?;
     own_post::posted_session(&self.bot.handles.features, &FEISHU, message_id)
   }
 
@@ -401,7 +402,7 @@ impl Bot {
     thread: Option<&str>,
     request_id: Option<&str>,
     run_started_at: Option<&str>,
-  ) -> Result<Value, thread_entry::ThreadReplyError> {
+  ) -> Result<Value, ThreadReplyError> {
     let readback = thread_entry::post_reply_to_thread(
       &self.adapter(),
       &self.handles,
@@ -419,14 +420,14 @@ impl Bot {
   /// The recording of the thread id on the session's origin once the thread exists. The first reply creates the thread,
   /// and the origin carries no thread id until then. A reply to a different listener thread leaves the stored origin
   /// as it is.
-  async fn record_thread_id(
-    &self,
-    session_id: &str,
-    reply_thread: Option<&str>,
-  ) -> Result<(), thread_entry::ThreadReplyError> {
-    let session = self.handles.features.store.get_session(session_id).await?.ok_or_else(|| {
-      thread_entry::ThreadReplyError::failure(format!("session {session_id} vanished during the reply"))
-    })?;
+  async fn record_thread_id(&self, session_id: &str, reply_thread: Option<&str>) -> Result<(), ThreadReplyError> {
+    let session = self
+      .handles
+      .features
+      .store
+      .get_session(session_id)
+      .await?
+      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the reply")))?;
     let Some(value) = session.extra(FEISHU_ORIGIN).filter(|value| !value.is_null()) else {
       return Ok(());
     };
@@ -440,7 +441,7 @@ impl Bot {
       .and_then(Value::as_str)
       .with_context(|| format!("the root message {} has no thread after the reply", origin.root_id))?;
     let origin = FeishuOrigin { thread_id: Some(thread_id.to_string()), ..origin };
-    let value = serde_json::to_value(&origin).map_err(thread_entry::ThreadReplyError::failure)?;
+    let value = serde_json::to_value(&origin).map_err(ThreadReplyError::failure)?;
     self
       .handles
       .features
@@ -452,18 +453,16 @@ impl Bot {
         UtcDateTime::now(),
       )
       .await?
-      .ok_or_else(|| {
-        thread_entry::ThreadReplyError::failure(format!("session {session_id} vanished during the reply"))
-      })?;
+      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the reply")))?;
     Ok(())
   }
 }
 
 /// A failed Feishu call as a refusal: 502 with Feishu's message, or the unhandled failure for any other error.
-pub fn api_failure(error: anyhow::Error) -> thread_entry::ThreadReplyError {
+pub fn api_failure(error: anyhow::Error) -> ThreadReplyError {
   match error.downcast::<FeishuAPIError>() {
-    Ok(api) => thread_entry::ThreadReplyError::refused(axum::http::StatusCode::BAD_GATEWAY, api.to_string()),
-    Err(other) => thread_entry::ThreadReplyError::failure(other),
+    Ok(api) => ThreadReplyError::refused(StatusCode::BAD_GATEWAY, api.to_string()),
+    Err(other) => ThreadReplyError::failure(other),
   }
 }
 

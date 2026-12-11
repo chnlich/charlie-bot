@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
@@ -1080,6 +1079,7 @@ fn queue_record(pr: u64, sha: &str) -> LandingRecord {
     queue_ref: None,
     base_before: None,
     fix_rounds: 0,
+    prior_write: None,
     new_failures: None,
     screenshot_check: Some(web_screenshots::ScreenshotCheck {
       body: None,
@@ -1330,9 +1330,9 @@ fn landed_record(end: anyhow::Result<QueueEnd>, who: &str) -> LandingRecord {
 
 /// Drives a waiting landing until origin shows its entry for `pr` under `owner`, and returns that entry's heartbeat.
 /// The run itself stays unfinished.
-async fn wait_for_entry<F>(site: &land_queue::Site, owner: &str, pr: u64, run: &mut Pin<Box<F>>) -> land_queue::Beat
+async fn wait_for_entry<T, F>(site: &land_queue::Site, owner: &str, pr: u64, run: &mut Pin<Box<F>>) -> land_queue::Beat
 where
-  F: Future<Output = anyhow::Result<QueueEnd>>,
+  F: Future<Output = anyhow::Result<T>>,
 {
   tokio::time::timeout(Duration::from_secs(30), async {
     loop {
@@ -1481,6 +1481,9 @@ const SESSION_BAD_WORKFLOW: &str = "00000000-0000-4000-8000-000000000020";
 const SESSION_OBSERVE_FAILS: &str = "00000000-0000-4000-8000-000000000021";
 const SESSION_STOPPED_AFTER_WRITE: &str = "00000000-0000-4000-8000-000000000022";
 const SESSION_STOPPED_BEFORE_WRITE: &str = "00000000-0000-4000-8000-000000000023";
+const SESSION_ERROR_EXIT: &str = "00000000-0000-4000-8000-000000000024";
+const SESSION_STALE_AHEAD: &str = "00000000-0000-4000-8000-000000000025";
+const SESSION_FIX_ROUNDS: &str = "00000000-0000-4000-8000-000000000026";
 /// The environment that hands `queued_landing_child` its paths: the profile home, the queued sha, the remote's work
 /// clone, and the file the child writes its outcome to. A set `CHILD_ORIGIN_GITHUB_ENV` makes the child's origin
 /// GitHub, because the synthetic origin is a file URL.
@@ -1534,13 +1537,22 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
     u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).expect("the clock is after 1970");
   let gate = tokio::time::timeout(
     Duration::from_secs(10),
-    land_queue::pr_merge_gate(&merge_site, Some(&owner), 104, &merge_head, Some(&merge_cmd), None, CADENCE, merge_key),
+    land_queue::merge::pr_merge_gate(
+      &merge_site,
+      Some(&owner),
+      104,
+      &merge_head,
+      Some(&merge_cmd),
+      None,
+      CADENCE,
+      merge_key,
+    ),
   )
   .await
   .expect("the merge gate answers")
   .expect("the merge gate reads the queue");
-  assert_eq!(gate, land_queue::MergeGate::Queued, "the held turn queues the merge");
-  let merge_run = Box::pin(land_queue::run_pr_merge_queued(&merge_site, &owner, 104, &merge_cmd, CADENCE));
+  assert_eq!(gate, land_queue::merge::MergeGate::Queued, "the held turn queues the merge");
+  let merge_run = Box::pin(land_queue::merge::run_pr_merge_queued(&merge_site, &owner, 104, &merge_cmd, CADENCE));
 
   tokio::time::sleep(Duration::from_millis(20)).await;
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
@@ -1998,7 +2010,7 @@ async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_n
   write_landing_record(&ctx.session_dir, &written).expect("the written record is stored");
   let stop = anyhow::anyhow!("the queued landing of {sha} was stopped by SIGTERM");
 
-  let record = landed_record(post_merge::end_after_write(&ctx, &sha, Err(stop)), "the stopped command");
+  let record = landed_record(post_merge::end_queued(&ctx, &sha, Err(stop)), "the stopped command");
 
   assert_eq!(record.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
   let cause = record.error.clone().unwrap_or_default();
@@ -2009,23 +2021,98 @@ async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_n
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
 }
 
-/// A queued command that a stop ends before its write keeps its error, and its `waiting` record stays: nothing reached
-/// main, and a later call re-arms that record.
+/// A queued command that ends in an error before its write keeps that error as its end, and its `waiting` record
+/// becomes `landing-error` with the cause, so no record stays `waiting` once the command ends. Nothing reached main,
+/// and a later call starts from that record.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_command_stopped_before_its_write_keeps_its_error_and_its_waiting_record() {
+async fn a_queued_command_ended_by_an_error_before_its_write_records_the_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_BEFORE_WRITE).await;
   let ctx = TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE).await.expect("the task session loads");
-  let stop = anyhow::anyhow!("the queued landing of {sha} was stopped by SIGTERM");
+  let failure = anyhow::anyhow!("the required list is unreadable");
 
-  let error = match post_merge::end_after_write(&ctx, &sha, Err(stop)) {
+  let error = match post_merge::end_queued(&ctx, &sha, Err(failure)) {
     Err(error) => error,
-    Ok(_) => panic!("a stop before the write ends as an error"),
+    Ok(_) => panic!("an error before the write ends as an error"),
   };
-  assert!(format!("{error:#}").contains("stopped by SIGTERM"), "the error is the stop: {error:#}");
+  assert!(format!("{error:#}").contains("the required list is unreadable"), "the error is kept: {error:#}");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_WAITING, "the record stays waiting, which a later call re-arms");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the record is terminal, not waiting");
+  assert_eq!(stored.queue_ref, None, "the record names no queue entry");
+  assert!(stored.error.unwrap_or_default().contains("the required list is unreadable"), "the record names the cause");
+  assert_eq!(stored.pushed_at, None, "nothing reached main");
+}
+
+/// A queued command that fails after it takes its turn releases its own queue entry and its turn, and its record
+/// ends in `landing-error` with the cause. The head carries a credential value that the outbound check refuses, so
+/// the failure comes after the turn is taken and before anything reaches main.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_the_cause() {
+  const SECRET: &str = "fake-queued-error-value-0001";
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task_changed(root.path(), SESSION_ERROR_EXIT, |work| {
+    commit(work, "leak.txt", &format!("the key is {SECRET}\n"));
+  })
+  .await;
+  fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {SECRET}\n"))
+    .expect("the credentials file is written");
+  let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let site = land_queue::Site { worktree: outside.clone() };
+  let owner_key = land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let mut remote = QueueRemote::new(&outside);
+  remote.pr_text = Some(("Credential check".to_string(), "The head carries a planted value.".to_string()));
+
+  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
+    Err(error) => error,
+    Ok(_) => panic!("the head's credential value is refused"),
+  };
+  let text = format!("{error:#}");
+  assert!(text.contains("credentials.yaml leaf planted.api_key"), "the cause is kept: {text}");
+  assert!(!text.contains(SECRET), "the value never appears: {text}");
+
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the record ends in a landing error");
+  assert_eq!(stored.queue_ref, None, "the record names no queue entry");
+  let recorded = stored.error.unwrap_or_default();
+  assert!(recorded.contains("credentials.yaml leaf planted.api_key"), "the record names the cause: {recorded}");
+  assert_eq!(stored.pushed_at, None, "nothing reached main");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(701, &owner_key).is_none(), "the failed command removed its queue entry");
+  assert!(view.turn.is_none(), "the failed command released the turn");
+  let left = git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
+    .await
+    .expect("ls-remote runs");
+  assert!(left.is_empty(), "origin holds no queue refs after the failure: {left}");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
+  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+}
+
+/// A stale entry of an earlier run its owner left, ahead of this landing in the queue order, does not block it: its
+/// heartbeat is past the dead bound, so this landing's read prunes it, the landing takes the turn and lands, and origin
+/// is left with no stale queue ref.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stale_entry_ahead_in_the_queue_does_not_block_a_later_landing() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = queued_task(root.path(), SESSION_STALE_AHEAD).await;
+  let ctx = TaskLanding::load(&home, SESSION_STALE_AHEAD).await.expect("the task session loads");
+  let session_e = land_queue::owner_token(SESSION_E).expect("the session id names a token");
+  let stale_ref = land_queue::EntryName::new(1_795_000_000_000, 7, &session_e).refname();
+  push_stale_beat(&root.path().join("repo"), &main_tip(&work).await, &stale_ref, 600);
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_LANDED, "the stale entry does not block the landing");
+  let left = git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
+    .await
+    .expect("ls-remote runs");
+  assert!(left.is_empty(), "origin holds no stale queue ref after the landing: {left}");
 }
 
 /// Task completion can remove the session's worktree while its landing waits. The queued landing reads the task record
@@ -2132,7 +2219,8 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
 
-  // The child waits behind the holder in its own process group, so the signal reaches it alone.
+  // The child waits behind the holder. The signal goes to the child's pid alone: a signal to its group would also stop
+  // the git process the child is running, and that failure would end the command before the stop does.
   let result = root.path().join("child-result.txt");
   let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
     .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
@@ -2140,7 +2228,6 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
     .env(CHILD_SHA_ENV, &sha)
     .env(CHILD_REMOTE_ENV, &outside)
     .env(CHILD_RESULT_ENV, &result)
-    .process_group(0)
     .spawn()
     .expect("the child starts");
   let site = land_queue::Site { worktree: work.clone() };
@@ -2154,11 +2241,10 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   .expect("the child queued within 60 s");
   assert_eq!(scratch_worktrees(&home).len(), 1, "the child's scratch worktree exists while it waits");
 
-  let group = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
-  // SAFETY: `group` is the child's pid, and the child leads its own process group, so the negative pid names only it
-  // and the children it runs.
-  let sent = unsafe { libc::kill(-group, libc::SIGTERM) };
-  assert_eq!(sent, 0, "the stop signal is sent to the child's group");
+  let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+  // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
+  let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+  assert_eq!(sent, 0, "the stop signal is sent to the child");
   let status =
     tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait task ends").expect("the child exits");
   assert!(status.success(), "the child writes its outcome and exits: {status}");
@@ -2170,6 +2256,13 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
     scratch_worktrees(&home)
   );
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the child's queue entry");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
+  assert_eq!(stored.queue_ref, None, "the record names no queue entry");
+  assert!(stored.error.unwrap_or_default().contains("stopped by SIGTERM"), "the record names the stop");
   holder.release().await.expect("the holder releases the turn");
 }
 
@@ -2478,16 +2571,38 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
 
   let bound = Duration::from_millis(1500);
   let started = Instant::now();
-  let acquired = land_queue::acquire(&site, launch, 701, &round_head, order_ms, bound, CADENCE)
+  let acquired = land_queue::merge::acquire(&site, launch, 701, &round_head, order_ms, bound, CADENCE)
     .await
     .expect("the round's wait ends at its bound");
   let waited = started.elapsed();
-  assert_eq!(acquired, land_queue::Acquired::BoundReached);
+  assert_eq!(acquired, land_queue::merge::Acquired::BoundReached);
   assert!(waited >= bound && waited < bound + Duration::from_secs(3), "the wait ended at its bound: {waited:?}");
   assert!(declined.exists(), "the heartbeat pushes were declined while the entry held the round's sha");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, launch).is_none(), "the bound removed the round's entry");
   holder.release().await.expect("the holder releases the turn");
+}
+
+/// Pushes a heartbeat commit on `parent` as `refname`, stamped `age_secs` seconds in the past: the queue reads it as an
+/// owner's run that stopped renewing, once that age passes its dead bound.
+fn push_stale_beat(repo: &Path, parent: &str, refname: &str, age_secs: i64) {
+  let stamp = format!("@{} +0000", OffsetDateTime::now_utc().unix_timestamp() - age_secs);
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"])
+    .args(["-p", parent, "-m", refname])
+    .env("GIT_AUTHOR_NAME", "charliebot land queue")
+    .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
+    .env("GIT_COMMITTER_NAME", "charliebot land queue")
+    .env("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid")
+    .env("GIT_AUTHOR_DATE", &stamp)
+    .env("GIT_COMMITTER_DATE", &stamp)
+    .output()
+    .expect("git commit-tree runs");
+  assert!(output.status.success(), "commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
+  let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+  git_ok(repo, &["push", "-q", "--force", "origin", &format!("{sha}:{refname}")]);
 }
 
 #[tokio::test]
@@ -2496,25 +2611,7 @@ async fn a_stale_heartbeat_is_pruned_from_the_entry_and_the_turn() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = gated_repo(root.path(), "main");
   let parent = head(&repo);
-  let stale = |refname: &str| {
-    let stamp = format!("@{} +0000", OffsetDateTime::now_utc().unix_timestamp() - 600);
-    let output = Command::new("git")
-      .arg("-C")
-      .arg(&repo)
-      .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"])
-      .args(["-p", &parent, "-m", refname])
-      .env("GIT_AUTHOR_NAME", "charliebot land queue")
-      .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
-      .env("GIT_COMMITTER_NAME", "charliebot land queue")
-      .env("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid")
-      .env("GIT_AUTHOR_DATE", &stamp)
-      .env("GIT_COMMITTER_DATE", &stamp)
-      .output()
-      .expect("git commit-tree runs");
-    assert!(output.status.success(), "commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
-    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    git_ok(&repo, &["push", "-q", "--force", "origin", &format!("{sha}:{refname}")]);
-  };
+  let stale = |refname: &str| push_stale_beat(&repo, &parent, refname, 600);
   let session_e = land_queue::owner_token(SESSION_E).expect("the session id names a token");
   let entry_e = land_queue::EntryName::new(1_795_000_000_000, 7, &session_e);
   stale(&entry_e.refname());
@@ -2563,11 +2660,12 @@ async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
   stale(&entry.refname(), &entry.refname());
   stale(&entry.refname(), land_queue::TURN_REF);
   let site = land_queue::Site { worktree: b_work.clone() };
-  let acquired = land_queue::acquire(&site, &owner, 706, &sha_b, 1_795_000_000_000, Duration::from_secs(5), CADENCE)
-    .await
-    .expect("the wait ends");
-  assert_eq!(acquired, land_queue::Acquired::Held, "the claim takes over the turn its earlier run left stale");
-  land_queue::release(&site, &owner, 706).await.expect("the takeover releases its refs");
+  let acquired =
+    land_queue::merge::acquire(&site, &owner, 706, &sha_b, 1_795_000_000_000, Duration::from_secs(5), CADENCE)
+      .await
+      .expect("the wait ends");
+  assert_eq!(acquired, land_queue::merge::Acquired::Held, "the claim takes over the turn its earlier run left stale");
+  land_queue::merge::release(&site, &owner, 706).await.expect("the takeover releases its refs");
 }
 
 #[tokio::test]
@@ -2756,10 +2854,11 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   let direct_marker = root.path().join("direct-marker");
   let direct_cmd = format!("printf '%s' \"$CHARLIEBOT_LAND_TURN\" > {}", direct_marker.display());
   let (direct_owner, _log) = stub_owner(root.path(), &work, SESSION_DIRECT);
-  let gate = land_queue::pr_merge_gate(&site, Some(&direct_owner), 601, &head, Some(&direct_cmd), None, CADENCE, 1)
-    .await
-    .expect("the gate answers");
-  assert_eq!(gate, land_queue::MergeGate::Ran(0));
+  let gate =
+    land_queue::merge::pr_merge_gate(&site, Some(&direct_owner), 601, &head, Some(&direct_cmd), None, CADENCE, 1)
+      .await
+      .expect("the gate answers");
+  assert_eq!(gate, land_queue::merge::MergeGate::Ran(0));
   assert_eq!(fs::read_to_string(&direct_marker).expect("the marker reads"), "direct pr 601");
   assert!(site.read().await.expect("the queue reads").turn.is_none(), "the direct merge released the turn");
 
@@ -2769,14 +2868,15 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   let queued_marker = root.path().join("queued-marker");
   let queued_cmd = format!("printf '%s' \"$CHARLIEBOT_LAND_TURN\" > {}", queued_marker.display());
   let (queued_owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
-  let gate = land_queue::pr_merge_gate(&site, Some(&queued_owner), 601, &head, Some(&queued_cmd), None, CADENCE, 5)
-    .await
-    .expect("the gate answers");
-  assert_eq!(gate, land_queue::MergeGate::Queued);
+  let gate =
+    land_queue::merge::pr_merge_gate(&site, Some(&queued_owner), 601, &head, Some(&queued_cmd), None, CADENCE, 5)
+      .await
+      .expect("the gate answers");
+  assert_eq!(gate, land_queue::merge::MergeGate::Queued);
   let view = site.read().await.expect("the queue reads");
   let queued_key = land_queue::owner_token(SESSION_QUEUED).expect("the session id names a token");
   let (entry, _) = view.entry_of(601, &queued_key).expect("the queued merge entered the queue").clone();
-  let mut runner = Box::pin(land_queue::run_pr_merge_queued(&site, &queued_owner, 601, &queued_cmd, CADENCE));
+  let mut runner = Box::pin(land_queue::merge::run_pr_merge_queued(&site, &queued_owner, 601, &queued_cmd, CADENCE));
   tokio::select! {
     result = &mut runner => panic!("the merge ran before the turn was free: {:?}", result.err().map(|error| format!("{error:#}"))),
     _ = tokio::time::sleep(Duration::from_millis(50)) => {}
@@ -2786,6 +2886,179 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   assert_eq!(fs::read_to_string(&queued_marker).expect("the marker reads"), entry.refname());
   let view = site.read().await.expect("the queue reads");
   assert!(view.turn.is_none() && view.entries.is_empty(), "the queued merge released the turn and its entry");
+}
+
+// The merge-side exits that end in an error release their own refs. A merge command with a NUL byte cannot start: the
+// process takes its arguments as C strings, so the spawn fails after the turn is taken.
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_direct_merge_whose_command_cannot_start_releases_the_turn_it_took() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site { worktree: work.clone() };
+  let head = head(&work);
+
+  let error = land_queue::merge::pr_merge_gate(&site, None, 611, &head, Some("true\0"), None, CADENCE, 1)
+    .await
+    .expect_err("a merge command that cannot start ends the gate in an error");
+  assert!(format!("{error:#}").contains("could not start the merge command"), "{error:#}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.turn.is_none() && view.entries.is_empty(), "the failed merge released the turn it took");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_merge_whose_command_cannot_start_removes_its_entry_and_names_the_cause() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site { worktree: work.clone() };
+  let head = head(&work);
+  let mut holder = land_queue::Claim::direct(&site, 612, &head);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
+  let key = owner.token().expect("the session id names a token");
+  assert_eq!(
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+      .await
+      .expect("the merge queues"),
+    land_queue::merge::MergeGate::Queued
+  );
+  holder.release().await.expect("the holder releases the turn");
+
+  let error = land_queue::merge::run_pr_merge_queued(&site, &owner, 613, "true\0", CADENCE)
+    .await
+    .expect_err("a queued merge whose command cannot start ends in an error");
+  assert!(format!("{error:#}").contains("could not start the merge command"), "{error:#}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(
+    view.entry_of(613, &key).is_none() && view.turn.is_none(),
+    "the failed queued merge removed its entry and the turn it took"
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_the_holders_turn() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site { worktree: work.clone() };
+  let head = head(&work);
+  let mut holder = land_queue::Claim::direct(&site, 612, &head);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let (mut owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
+  let key = owner.token().expect("the session id names a token");
+  owner.program = root.path().join("no-such-charliebot");
+
+  let error = land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+    .await
+    .expect_err("a wake that cannot register ends the gate in an error");
+  assert!(format!("{error:#}").contains("failed to start"), "{error:#}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(613, &key).is_none(), "the gate removed the entry it queued");
+  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder), "the holder keeps its turn");
+  holder.release().await.expect("the holder releases the turn");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_foreground_wait_whose_queue_read_fails_removes_its_entry() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  synthetic_queue_repo(root.path(), "main");
+  let round_work = task_clone(root.path(), "round");
+  let holder_work = task_clone(root.path(), "holder");
+  let site = land_queue::Site { worktree: round_work.clone() };
+  let round_head = head(&round_work);
+  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 720, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+
+  let launch = "20261210T120000-4343-aa11bb";
+  let mut run = Box::pin(land_queue::merge::acquire(
+    &site,
+    launch,
+    721,
+    &round_head,
+    1_795_000_000_000,
+    Duration::from_secs(30),
+    CADENCE,
+  ));
+  wait_for_entry(&site, launch, 721, &mut run).await;
+  let error = fail_reads_then(&round_work, &root.path().join("origin.git"), run).await;
+
+  assert!(format!("{error:#}").contains("git ls-remote"), "{error:#}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(721, launch).is_none(), "the failed wait removed its entry");
+  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder), "the holder keeps its turn");
+  holder.release().await.expect("the holder releases the turn");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site { worktree: work.clone() };
+  let head = head(&work);
+  let mut holder = land_queue::Claim::direct(&site, 612, &head);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
+  let key = owner.token().expect("the session id names a token");
+  assert_eq!(
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+      .await
+      .expect("the merge queues"),
+    land_queue::merge::MergeGate::Queued
+  );
+  let gated = site.read().await.expect("the queue reads").entry_of(613, &key).expect("the entry is queued").1.clone();
+  let mut run = Box::pin(land_queue::merge::run_pr_merge_queued(&site, &owner, 613, "true", CADENCE));
+  // The command renews its heartbeat only once it holds its claim and waits, so the entry moves off the sha the gate
+  // wrote. The reads fail from then on.
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let moved =
+        site.read().await.expect("the queue reads").entry_of(613, &key).is_some_and(|(_, beat)| beat.sha != gated.sha);
+      if moved {
+        return;
+      }
+      tokio::select! {
+        result = run.as_mut() => panic!(
+          "the queued merge ended before it waited: {:?}",
+          result.err().map(|error| format!("{error:#}"))
+        ),
+        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+      }
+    }
+  })
+  .await
+  .expect("the queued merge renewed its heartbeat within 30 s");
+  let error = fail_reads_then(&work, &root.path().join("origin.git"), run).await;
+
+  assert!(format!("{error:#}").contains("git ls-remote"), "{error:#}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(613, &key).is_none(), "the failed queued merge removed its entry");
+  holder.release().await.expect("the holder releases the turn");
+}
+
+/// Makes origin's reads fail while its pushes still reach it, then drives `run` to its end. The push URL keeps the
+/// release of the run's refs working, so the refs it removes are the ones it held when its read failed.
+async fn fail_reads_then<T, F>(worktree: &Path, origin: &Path, run: Pin<Box<F>>) -> anyhow::Error
+where
+  F: Future<Output = anyhow::Result<T>>,
+{
+  let origin = origin.to_str().expect("the origin path is UTF-8");
+  git_ok(worktree, &["config", "remote.origin.pushurl", origin]);
+  git_ok(worktree, &["config", "remote.origin.url", "/nonexistent/origin.git"]);
+  let error = match run.await {
+    Ok(_) => panic!("the run ended without its read failing"),
+    Err(error) => error,
+  };
+  git_ok(worktree, &["config", "remote.origin.url", origin]);
+  error
 }
 
 #[tokio::test]
@@ -2803,10 +3076,10 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
 
   let first_ms = 1_795_000_000_000;
   assert_eq!(
-    land_queue::pr_merge_gate(&site, Some(&owner), 601, &old_head, Some("true"), None, CADENCE, first_ms)
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 601, &old_head, Some("true"), None, CADENCE, first_ms)
       .await
       .expect("the first merge queues"),
-    land_queue::MergeGate::Queued
+    land_queue::merge::MergeGate::Queued
   );
   let first_view = site.read().await.expect("the first entry reads");
   let (first_name, _) = first_view.entry_of(601, &key).expect("the first entry belongs to its owner").clone();
@@ -2814,10 +3087,10 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
   commit(&work, "second.txt", "second\n");
   let new_head = head(&work);
   assert_eq!(
-    land_queue::pr_merge_gate(&site, Some(&owner), 601, &new_head, Some("true"), None, CADENCE, first_ms + 1,)
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 601, &new_head, Some("true"), None, CADENCE, first_ms + 1,)
       .await
       .expect("the changed head replaces the entry"),
-    land_queue::MergeGate::Queued
+    land_queue::merge::MergeGate::Queued
   );
   let view = site.read().await.expect("the replacement entry reads");
   let (name, beat) = view.entry_of(601, &key).expect("the replacement entry belongs to its owner");
@@ -2828,7 +3101,7 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
   assert!(program_log.contains("trigger cancel"), "the old wake was cancelled: {program_log}");
 
   blocker.release().await.expect("the blocker releases the turn");
-  land_queue::release(&site, &key, 601).await.expect("the replacement entry is removed");
+  land_queue::merge::release(&site, &key, 601).await.expect("the replacement entry is removed");
   let view = site.read().await.expect("the queue reads after release");
   assert!(view.turn.is_none() && view.entries.is_empty(), "both queue refs were released");
 }
@@ -2884,29 +3157,37 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   assert_eq!(land_claim.take_turn().await.expect("the turn is taken"), land_queue::Take::Taken);
 
   // The pr-merge path queues behind the held turn, and its wake carries no session id.
-  let gate =
-    land_queue::pr_merge_gate(&site_merge, Some(&owner_merge), 104, &sha_merge, Some("true"), None, CADENCE, ms + 1)
-      .await
-      .expect("the merge gate queues");
-  assert_eq!(gate, land_queue::MergeGate::Queued, "the held turn queues the merge");
+  let gate = land_queue::merge::pr_merge_gate(
+    &site_merge,
+    Some(&owner_merge),
+    104,
+    &sha_merge,
+    Some("true"),
+    None,
+    CADENCE,
+    ms + 1,
+  )
+  .await
+  .expect("the merge gate queues");
+  assert_eq!(gate, land_queue::merge::MergeGate::Queued, "the held turn queues the merge");
 
   // The landing beats, publishes main with its turn and entry removed, and the queued merge runs from the turn.
   assert_eq!(land_claim.beat(&sha_land).await.expect("the heartbeat pushes"), land_queue::Pushed::Done);
   let publish = land_claim.publish_changes("refs/heads/main", &base, &sha_land);
   assert_eq!(site_land.push(&publish, &[]).await.expect("the publish pushes"), land_queue::Pushed::Done);
   land_claim.landed();
-  let merged = land_queue::run_pr_merge_queued(&site_merge, &owner_merge, 104, "true", CADENCE)
+  let merged = land_queue::merge::run_pr_merge_queued(&site_merge, &owner_merge, 104, "true", CADENCE)
     .await
     .expect("the queued merge runs");
   assert_eq!(merged, 0, "the queued merge exits 0");
 
   // A free queue merges directly, and a round acquires and releases under its launch id.
   let direct =
-    land_queue::pr_merge_gate(&site_merge, Some(&owner_merge), 105, &sha_merge, Some("true"), None, CADENCE, 1)
+    land_queue::merge::pr_merge_gate(&site_merge, Some(&owner_merge), 105, &sha_merge, Some("true"), None, CADENCE, 1)
       .await
       .expect("the direct merge runs");
-  assert_eq!(direct, land_queue::MergeGate::Ran(0));
-  let round = land_queue::acquire(
+  assert_eq!(direct, land_queue::merge::MergeGate::Ran(0));
+  let round = land_queue::merge::acquire(
     &site_merge,
     "20261127T083000Z-12345-23456",
     106,
@@ -2917,8 +3198,8 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   )
   .await
   .expect("the round acquires the turn");
-  assert_eq!(round, land_queue::Acquired::Held);
-  land_queue::release(&site_merge, "20261127T083000Z-12345-23456", 106).await.expect("the round releases");
+  assert_eq!(round, land_queue::merge::Acquired::Held);
+  land_queue::merge::release(&site_merge, "20261127T083000Z-12345-23456", 106).await.expect("the round releases");
 
   assert!(site_land.read().await.expect("the queue reads").turn.is_none(), "the cycle released the turn");
   let main = git_async(&land, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
@@ -3257,12 +3538,63 @@ async fn a_landing_past_the_last_fix_round_is_refused_before_it_pushes() {
     base_before: Some(base),
     pushed_at: Some(now_rfc3339()),
     fix_rounds: MAX_FIX_ROUNDS,
+    prior_write: None,
     ..queue_record(701, &sha)
   };
   write_landing_record(&ctx.session_dir, &last_write).expect("the record is written");
   commit(&work, "fix.txt", "fix\n");
   let tip = main_tip(&work).await;
 
+  let refused = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await;
+  let message = format!("{:#}", refused.expect_err("the fix past the last round is refused"));
+  assert!(message.contains("next fix is refused"), "{message}");
+  assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
+}
+
+/// The waiting record that `land` writes for the fix round `sha` after `prev`: the round count and the chain's previous
+/// write come from `chain_after`, as `land_in` computes them.
+fn fix_round_record(prev: &LandingRecord, sha: &str) -> LandingRecord {
+  let (fix_rounds, prior_write) = chain_after(Some(prev)).expect("the chain takes another fix round");
+  LandingRecord { sha: sha.to_string(), fix_rounds, prior_write, ..queue_record(701, sha) }
+}
+
+/// A fix round whose base is the chain's previous write, and which still fails the test that write failed, is not
+/// landed. Its failure is new, so each round ends `ci-failed` with the round count advanced, and the fix past the last
+/// round is refused before it pushes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_fix_round_that_still_fails_the_test_its_base_failed_is_not_landed_and_reaches_the_cap() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, first) = queued_task(root.path(), SESSION_FIX_ROUNDS).await;
+  let ctx = TaskLanding::load(&home, SESSION_FIX_ROUNDS).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&first, &failing, &["land::tests::breaks"]);
+  remote.script(&first, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let mut record = land_scripted(&home, &ctx, &first, &remote).await;
+  assert_eq!(record.state, STATE_CI_FAILED, "the first write fails the test");
+
+  for round in 1..=MAX_FIX_ROUNDS {
+    commit(&work, &format!("fix{round}.txt"), "fix\n");
+    let fix = head(&work);
+    git_ok(&work, &["push", "-q", "origin", "task"]);
+    git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
+    write_landing_record(&ctx.session_dir, &fix_round_record(&record, &fix)).expect("the round's record is written");
+    remote.fails(&fix, &failing, &["land::tests::breaks"]);
+    remote.script(&fix, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+    record = land_scripted(&home, &ctx, &fix, &remote).await;
+    assert_eq!(record.state, STATE_CI_FAILED, "fix round {round} still fails the test, so it is not landed");
+    assert_eq!(record.fix_rounds, round, "the round counter advances");
+    assert_eq!(
+      new_failure_names(&remote, &ctx, &record).await,
+      [named("rust-test", Some("land::tests::breaks"))],
+      "the failure of the round is new"
+    );
+  }
+
+  commit(&work, "late.txt", "late\n");
+  let tip = main_tip(&work).await;
   let refused = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await;
   let message = format!("{:#}", refused.expect_err("the fix past the last round is refused"));
   assert!(message.contains("next fix is refused"), "{message}");

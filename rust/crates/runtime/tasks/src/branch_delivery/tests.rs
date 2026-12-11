@@ -203,6 +203,7 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
     queue_ref: None,
     base_before: None,
     fix_rounds: 0,
+    prior_write: None,
     new_failures: None,
     screenshot_check: None,
     error: None,

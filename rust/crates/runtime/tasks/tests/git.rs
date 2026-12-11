@@ -20,7 +20,8 @@ use charliebot_tasks::git::{
   BaseBranchResolutionError, BaseResolution, git_create_worktree, git_current_branch,
   git_remote_default_branch_and_tip, git_verify_commit_landed, git_worktree_dir_name, git_worktree_remove,
 };
-use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site, claim_of_entry};
+use charliebot_tasks::land_queue::merge::claim_of_entry;
+use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
 
 static GIT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

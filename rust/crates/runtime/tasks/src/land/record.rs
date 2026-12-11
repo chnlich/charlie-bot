@@ -19,8 +19,9 @@ pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";
 pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
 pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
-/// A landing that failed after or while it wrote main, with no verdict on its commit. A record in this state names its
-/// cause in `error`. When `pushed_at` is set, main holds the commit and its CI was not observed.
+/// A queued landing that ended in an error with no verdict on its commit: before its write, or after it. A record
+/// in this state names its cause in `error`, and its queue entry is gone. When `pushed_at` is set, main holds the
+/// commit and its CI was not observed.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
 
 /// A check failure that the landed commit adds over its parent, as `land` reads it back from GitHub.
@@ -57,6 +58,10 @@ pub struct LandingRecord {
   /// The fix rounds of this landing chain: 0 for its first landing, and each landing after a write adds one.
   #[serde(default)]
   pub fix_rounds: i64,
+  /// The sha that the chain's previous write put on main, which this landing's head fixes. A fix round whose base is
+  /// that commit judges its failures as new: the commit it answers failed them, so none is inherited.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub prior_write: Option<String>,
   /// The new failures of a `ci-failed` record, read back from GitHub by `land`. Never written to `landing.json`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub new_failures: Option<Vec<NewFailure>>,

@@ -4,7 +4,8 @@
 //! The observation waits until each required check has a run for every event its workflow declares and every such run
 //! has concluded. It judges the red runs: a failing test is inherited when the parent commit (the main tip the write
 //! replaced, `base_before`) failed the same check under the same test; every other failure is new, and a check that
-//! names no test is new too. The landing is `ci-failed` when a new failure exists and `landed` otherwise.
+//! names no test is new too. A parent that is the chain's previous write inherits nothing (`inherits_parent`). The
+//! landing is `ci-failed` when a new failure exists and `landed` otherwise.
 //! `new_failures` reads the same judgment back from GitHub, so a landing record never stores a second copy of it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,6 +121,7 @@ pub(crate) async fn observe<R: LandRemote>(
   let base = written.base_before.clone().context("a record written to main names no base before the write")?;
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
   let expectation = expectation_at(ctx, &sha).await?;
+  let inherits = inherits_parent(&written);
   let mut last = Vec::new();
   let head = loop {
     let elapsed = elapsed_secs(&pushed_at)?;
@@ -150,9 +152,16 @@ pub(crate) async fn observe<R: LandRemote>(
     }
     tokio::time::sleep(cadence.poll).await;
   };
-  let new_failures = judge(remote, ctx, &expectation, &head, &parent).await?;
+  let new_failures = judge(remote, ctx, &expectation, &head, &parent, inherits).await?;
   let state = if new_failures.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
   Ok(with_checks(written, state, &head))
+}
+
+/// Whether the head inherits the failures of its parent. A parent that is the chain's previous write does not: that
+/// write is the red commit this landing's head answers, so a failure the head still has under the same test is new.
+/// Any other parent, and a chain with no previous write, leaves the inheritance to the test names.
+fn inherits_parent(record: &LandingRecord) -> bool {
+  record.prior_write.is_none() || record.prior_write != record.base_before
 }
 
 /// Checks, before a commit is written to main, that its required checks can be read at the commit: the required list
@@ -165,9 +174,15 @@ pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool
   expectation_at(ctx, sha).await.map(|_| ())
 }
 
-/// The `landing-error` record of a landing that stopped on the commit of `template`, with its cause named.
+/// The `landing-error` record of a landing that stopped on the commit of `template`, with its cause named. The record
+/// holds no queue entry: the queued command released its own, or names in `error` why it could not.
 pub(crate) fn errored(template: LandingRecord, error: &anyhow::Error) -> LandingRecord {
-  LandingRecord { state: STATE_LANDING_ERROR.to_string(), error: Some(format!("{error:#}")), ..template }
+  LandingRecord {
+    state: STATE_LANDING_ERROR.to_string(),
+    error: Some(format!("{error:#}")),
+    queue_ref: None,
+    ..template
+  }
 }
 
 /// The verdict of `observe`, or the `landing-error` record of an observation that failed after the write. The commit is
@@ -189,30 +204,28 @@ pub(crate) async fn observe_or_error<R: LandRemote>(
   }
 }
 
-/// The end of a queued command that failed or was stopped after its write reached main, while its `waiting` record still
-/// names the written commit (`pushed_at` is set). That record becomes `landing-error` with the cause, so no record stays
-/// `waiting` once the command ends. Any other end, and a record that a newer call replaced, keeps the end it had.
-pub(crate) fn end_after_write(
-  ctx: &TaskLanding,
-  queued: &str,
-  end: anyhow::Result<QueueEnd>,
-) -> anyhow::Result<QueueEnd> {
+/// The end of a queued command, once its claim is released. An error ends the command's `waiting` record of the queued
+/// sha as `landing-error` with its cause, so no record stays `waiting` once the command ends. A landing that failed
+/// before its write keeps its error as the command's end. One that failed after its write, while main holds the commit,
+/// ends as its record. A record that a newer call replaced, and an end that is not an error, keep their end.
+pub(crate) fn end_queued(ctx: &TaskLanding, queued: &str, end: anyhow::Result<QueueEnd>) -> anyhow::Result<QueueEnd> {
   let Err(error) = &end else {
     return end;
   };
   let Some(record) = read_landing_record(&ctx.session_dir)? else {
     return end;
   };
-  if record.state != STATE_WAITING || record.sha != queued || record.pushed_at.is_none() {
+  if record.state != STATE_WAITING || record.sha != queued {
     return end;
   }
   let cause = format!("{error:#}");
-  tracing::error!(target: "charliebot_tasks", sha = %queued, cause = %cause, "land_observation_ended_unobserved");
+  tracing::error!(target: "charliebot_tasks", sha = %queued, cause = %cause, "land_queued_command_ended_in_error");
+  let written = record.pushed_at.is_some();
   let record = errored(record, error);
   if !write_queued_record(&ctx.session_dir, queued, &record)? {
     return Ok(QueueEnd::Superseded);
   }
-  Ok(QueueEnd::Record(Box::new(record)))
+  if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
 }
 
 /// The new failures of a `ci-failed` record, read back from GitHub: the judgment `observe` made, over the runs that the
@@ -238,7 +251,7 @@ pub(crate) async fn new_failures_of<R: LandRemote>(
   if expectation.running(&parent) {
     anyhow::bail!("the CI of {base} is still running; read the record again when it settles");
   }
-  judge(remote, ctx, &expectation, &head, &parent).await
+  judge(remote, ctx, &expectation, &head, &parent, inherits_parent(record)).await
 }
 
 /// The verdict a repeat `land` call returns for a head that main already holds: the record of its write. A `ci-failed`
@@ -275,17 +288,19 @@ async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectat
 }
 
 /// The new failures of the head's red runs: a failing test the parent's same check also failed under the same name is
-/// inherited, every other failure is new, and a red run that names no failing test is one new failure of its check.
+/// inherited when `inherits`, every other failure is new, and a red run that names no failing test is one new failure of
+/// its check.
 async fn judge<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   expectation: &Expectation,
   head: &[ObservedRun],
   parent: &[ObservedRun],
+  inherits: bool,
 ) -> anyhow::Result<Vec<NewFailure>> {
   let mut new_failures = Vec::new();
   for run in expectation.red(head) {
-    let inherited = inherited_tests(remote, ctx, expectation, parent, &run.name).await?;
+    let inherited = if inherits { inherited_tests(remote, ctx, expectation, parent, &run.name).await? } else { None };
     match remote.failing_tests(ctx, run).await? {
       Some(tests) if !tests.is_empty() => {
         for test in tests {

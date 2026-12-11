@@ -19,7 +19,8 @@ use charliebot_cli_common::resolve;
 use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
-use charliebot_tasks::land_queue::{self, Acquired, Cadence, MergeGate, Owner, Site};
+use charliebot_tasks::land_queue::merge::{Acquired, MergeGate};
+use charliebot_tasks::land_queue::{self, Cadence, Owner, Site};
 use charliebot_tasks::landing_caller;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::json;
@@ -171,7 +172,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
   let owner = owner_of(session_id, &worktree)?;
   let site = Site { worktree };
   let code = runtime()?
-    .block_on(land_queue::run_pr_merge_queued(&site, &owner, pr, merge_cmd, Cadence::PRODUCTION))
+    .block_on(land_queue::merge::run_pr_merge_queued(&site, &owner, pr, merge_cmd, Cadence::PRODUCTION))
     .map_err(|error| CliExit::error(format!("queued merge of PR {pr} failed: {error:#}")))?;
   if code != 0 {
     std::process::exit(code);
@@ -250,7 +251,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
     0
   };
   let gate = runtime
-    .block_on(land_queue::pr_merge_gate(
+    .block_on(land_queue::merge::pr_merge_gate(
       &site,
       owner.as_ref(),
       pr,
@@ -310,7 +311,15 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
     })
     .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
   let acquired = runtime
-    .block_on(land_queue::acquire(&site, &owner, pr, &head, order_ms, Duration::from_secs(bound), Cadence::from_env()))
+    .block_on(land_queue::merge::acquire(
+      &site,
+      &owner,
+      pr,
+      &head,
+      order_ms,
+      Duration::from_secs(bound),
+      Cadence::from_env(),
+    ))
     .map_err(|error| CliExit::error(format!("waiting for the turn of PR {pr} failed: {error:#}")))?;
   match acquired {
     Acquired::Held => {
@@ -340,7 +349,7 @@ fn release(args: &[OsString]) -> Result<(), CliExit> {
   let owner = matches.get_one::<String>("owner").expect("clap requires --owner").clone();
   let site = Site { worktree: working_dir()? };
   runtime()?
-    .block_on(land_queue::release(&site, &owner, pr))
+    .block_on(land_queue::merge::release(&site, &owner, pr))
     .map_err(|error| CliExit::error(format!("releasing the turn of PR {pr} failed: {error:#}")))?;
   Ok(())
 }

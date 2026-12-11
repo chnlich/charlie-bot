@@ -86,6 +86,7 @@ pub(crate) async fn publish(ctx: &TaskLanding, home: &Path) -> anyhow::Result<La
     queue_ref: None,
     base_before: None,
     fix_rounds: 0,
+    prior_write: None,
     new_failures: None,
     screenshot_check: None,
     error: None,

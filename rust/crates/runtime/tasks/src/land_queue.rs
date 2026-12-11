@@ -37,6 +37,7 @@ use crate::git;
 use crate::github_api::run_gh;
 use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
 
+pub mod merge;
 mod owner;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
@@ -687,6 +688,16 @@ impl Claim {
     Ok(turn_holds && entry_holds)
   }
 
+  /// Removes this claim's refs as its command ends, whatever the end was. The end keeps its outcome. A release that
+  /// fails is named beside an error, so the error shows the refs that are left.
+  pub async fn release_on_end<T>(&mut self, end: anyhow::Result<T>) -> anyhow::Result<T> {
+    match (self.release().await, end) {
+      (Ok(()), end) => end,
+      (Err(release), Err(error)) => Err(anyhow::anyhow!("{error:#}; its queue refs were not removed: {release:#}")),
+      (Err(release), Ok(_)) => Err(release),
+    }
+  }
+
   /// Deletes the refs this claim still holds. A ref that a pruner or a newer head moved is forgotten, and the rest are
   /// deleted in a further push, because the atomic push deleted nothing while one of its leases failed. A refusal
   /// with every held ref still in place is an error.
@@ -807,204 +818,6 @@ pub fn pr_merge_wake_cmd(pr: u64, merge_cmd: &str) -> String {
     "timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --pr-merge {pr} --merge-cmd {}",
     shell_word(merge_cmd)
   )
-}
-
-/// The result of the pull request merge gate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MergeGate {
-  /// The caller already holds the turn (`TURN_ENV` names it and the queue agrees): it merges now.
-  Held,
-  /// The merge ran under a turn this call took, and its command exited with this status.
-  Ran(i32),
-  /// The merge waits in the queue behind the named entry; a wake runs it.
-  Queued,
-}
-
-/// Runs `merge_cmd` under the turn, keeping the heartbeat while it runs, and releases the turn after it exits.
-async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
-  let mut command = tokio::process::Command::new("sh");
-  command.arg("-c").arg(merge_cmd).env(TURN_ENV, &claim.holder).kill_on_drop(true);
-  let mut child = command.spawn().with_context(|| format!("could not start the merge command: {merge_cmd}"))?;
-  let status = loop {
-    tokio::select! {
-      status = child.wait() => break status.context("the merge command failed to report its status")?,
-      _ = tokio::time::sleep(cadence.poll) => {
-        if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
-          child.kill().await.context("could not stop the merge command after its turn was lost")?;
-          anyhow::bail!("the turn of {} was lost while its merge ran: {err}", claim.holder);
-        }
-      }
-    }
-  };
-  claim.release().await?;
-  Ok(status.code().unwrap_or(-1))
-}
-
-/// The pull request merge gate that `github-post.sh pr-merge` calls after its checks. Under `TURN_ENV`, it verifies the
-/// turn the caller runs under. Otherwise it takes the turn when no holder and no waiting entry exists and runs
-/// `merge_cmd` under it; when the queue is busy it waits behind the entries, registering the queued command.
-#[allow(clippy::too_many_arguments, reason = "each argument is one fact of the merge gate's call")]
-pub async fn pr_merge_gate(
-  site: &Site,
-  owner: Option<&Owner>,
-  pr: u64,
-  head: &str,
-  merge_cmd: Option<&str>,
-  turn_env: Option<&str>,
-  cadence: Cadence,
-  order_ms: u64,
-) -> anyhow::Result<MergeGate> {
-  if let Some(holder) = turn_env {
-    let view = site.read().await?;
-    return match &view.turn {
-      Some(turn) if turn.holder == holder => Ok(MergeGate::Held),
-      Some(turn) => {
-        anyhow::bail!("{TURN_ENV} names {holder}, but the turn is held by {}; nothing was merged", turn.holder)
-      }
-      None => anyhow::bail!("{TURN_ENV} names {holder}, but no turn is held; nothing was merged"),
-    };
-  }
-  let merge_cmd = merge_cmd.ok_or_else(|| anyhow::anyhow!("pr-merge needs its merge command to queue or run it"))?;
-  let mut view = site.read().await?;
-  if may_take(&view, None) {
-    let mut claim = Claim::direct(site, pr, head);
-    if claim.take_turn().await? == Take::Taken {
-      let status = run_under_turn(&mut claim, merge_cmd, cadence).await?;
-      return Ok(MergeGate::Ran(status));
-    }
-    view = site.read().await?;
-  }
-  let owner = owner
-    .ok_or_else(|| anyhow::anyhow!("pr-merge refuses to enqueue without CHARLIEBOT_SESSION_ID; nothing was merged"))?;
-  let key = owner.token()?;
-  let mut replaced = false;
-  if let Some((name, beat)) = view.entry_of(pr, &key)
-    && beat.parent != head
-  {
-    let change = Change::Delete { refname: name.refname(), from: beat.sha.clone() };
-    if let Pushed::Refused(err) = site.push(&[change], &[]).await? {
-      anyhow::bail!("could not replace the entry of the older head of PR {pr}: {}: {err}", name.refname());
-    }
-    let pending_wakes = owner.pending().await?;
-    let pr_merge_wakes = pending_wakes.iter().filter(|wake| wake.message == pr_merge_wake(pr));
-    for wake in pr_merge_wakes {
-      owner.cancel(&wake.id).await?;
-    }
-    replaced = true;
-  }
-  if replaced || view.entry_of(pr, &key).is_none() {
-    let name = EntryName::new(order_ms, pr, &key);
-    Claim::enter(site, &name, head).await?;
-  }
-  let message = pr_merge_wake(pr);
-  if !owner.pending().await?.iter().any(|wake| wake.message == message) {
-    owner.register(&message, &pr_merge_wake_cmd(pr, merge_cmd)).await?;
-  }
-  Ok(MergeGate::Queued)
-}
-
-/// The queued command of a pull request merge: waits for its entry's turn, runs the merge command under it, releases.
-pub async fn run_pr_merge_queued(
-  site: &Site,
-  owner: &Owner,
-  pr: u64,
-  merge_cmd: &str,
-  cadence: Cadence,
-) -> anyhow::Result<i32> {
-  let mut claim = claim_of_entry(site, &owner.token()?, pr).await?;
-  wait_for_turn(&mut claim, cadence).await?;
-  run_under_turn(&mut claim, merge_cmd, cadence).await
-}
-
-/// The claim of the live waiting entry that the owner key `owner` holds for `pr`, which a queued command resumes.
-pub async fn claim_of_entry(site: &Site, owner: &str, pr: u64) -> anyhow::Result<Claim> {
-  let view = site.read().await?;
-  let (name, beat) = view
-    .entry_of(pr, owner)
-    .ok_or_else(|| anyhow::anyhow!("PR {pr} has no waiting entry for {owner}; nothing was merged"))?;
-  Ok(Claim::from_beat(site, &view, &name.refname(), beat))
-}
-
-/// What a foreground wait for the turn found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Acquired {
-  /// The claim holds the turn.
-  Held,
-  /// The wait reached its bound; the entry was removed.
-  BoundReached,
-}
-
-/// The foreground wait of a pull request merge, inside a round or outside one: enters or resumes the entry of `owner`
-/// for `pr` at the head's CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn or
-/// `BoundReached` when `bound` runs out and it has removed the entry. `owner` is the merge's owner id (a round's launch
-/// id, or an outside-round call's own id), which the entry carries as it is. No server is involved, so this runs on a
-/// host without one.
-pub async fn acquire(
-  site: &Site,
-  owner: &str,
-  pr: u64,
-  head: &str,
-  order_ms: u64,
-  bound: Duration,
-  cadence: Cadence,
-) -> anyhow::Result<Acquired> {
-  let view = site.read_keeping(keeps_owner(owner)).await?;
-  let name = match view.entry_of(pr, owner) {
-    Some((existing, _)) => existing.clone(),
-    None => EntryName::new(order_ms, pr, owner),
-  };
-  let mut claim = Claim::enter_or_resume(site, &name, head).await?;
-  if claim.holds_turn() {
-    return Ok(Acquired::Held);
-  }
-  let started = Instant::now();
-  loop {
-    if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
-      claim.reenter_at_key(&err).await?;
-      continue;
-    }
-    let view = claim.read_own().await?;
-    if may_take(&view, claim.entry_refname()) && claim.take_turn().await? == Take::Taken {
-      return Ok(Acquired::Held);
-    }
-    let remaining = bound.saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-      claim.release().await?;
-      return Ok(Acquired::BoundReached);
-    }
-    tokio::time::sleep(remaining.min(cadence.poll)).await;
-  }
-}
-
-/// Removes the queue refs of the owner key `owner` for `pr`: its waiting entry and, when the turn belongs to it, the
-/// turn. A ref another client moved is left in place; a refusal with this owner's refs still in place is an error.
-pub async fn release(site: &Site, owner: &str, pr: u64) -> anyhow::Result<()> {
-  let view = site.read().await?;
-  let mut claim = match view.entry_of(pr, owner) {
-    Some((name, beat)) => Claim::from_beat(site, &view, &name.refname(), beat),
-    None => Claim {
-      site: site.clone(),
-      holder: String::new(),
-      parent: String::new(),
-      entry: None,
-      turn: None,
-      beat_at: Instant::now(),
-      refused: Vec::new(),
-    },
-  };
-  if claim.turn.is_none()
-    && let Some(turn) = &view.turn
-    && turn_belongs_to(&turn.holder, pr, owner)
-  {
-    claim.holder = turn.holder.clone();
-    claim.parent = turn.parent.clone();
-    claim.turn = Some(turn.sha.clone());
-  }
-  if claim.entry.is_none() && claim.turn.is_none() {
-    eprintln!("nothing to release: PR {pr} holds no queue ref for {owner}");
-    return Ok(());
-  }
-  claim.release().await
 }
 
 /// The head sha of PR `pr` on `repo`, as GitHub reports it.

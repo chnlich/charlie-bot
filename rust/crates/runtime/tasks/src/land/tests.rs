@@ -293,6 +293,7 @@ fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> 
     queue_ref: None,
     base_before: None,
     fix_rounds: 0,
+    prior_write: None,
     new_failures: None,
     screenshot_check: None,
     error: None,
@@ -438,6 +439,7 @@ fn the_landing_record_round_trips_through_landing_json() {
     queue_ref: None,
     base_before: Some("b".repeat(40)),
     fix_rounds: 1,
+    prior_write: None,
     new_failures: Some(vec![NewFailure {
       check: "rust-test".to_string(),
       test: Some("land::tests::breaks".to_string()),

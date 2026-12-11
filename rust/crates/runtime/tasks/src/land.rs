@@ -738,22 +738,7 @@ async fn land_in<R: LandRemote>(
 
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
-  // A landing that follows a write of the chain is one more fix round, whatever state that write ended in; a record
-  // carries its chain's count, so no state resets the cap.
-  let fix_rounds = match prev.as_ref() {
-    Some(record) => {
-      let rounds = record.fix_rounds + i64::from(record.pushed_at.is_some());
-      if rounds > MAX_FIX_ROUNDS {
-        anyhow::bail!(
-          "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",
-          record.sha,
-          record.fix_rounds
-        );
-      }
-      rounds
-    }
-    None => 0,
-  };
+  let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
   match rebase_onto_base(&ctx.worktree, &base_ref).await? {
     RebaseStep::Conflict => {
@@ -772,6 +757,7 @@ async fn land_in<R: LandRemote>(
         queue_ref: None,
         base_before: None,
         fix_rounds,
+        prior_write,
         new_failures: None,
         screenshot_check: Some(screenshot_check.clone()),
         error: None,
@@ -819,6 +805,7 @@ async fn land_in<R: LandRemote>(
     queue_ref,
     base_before: None,
     fix_rounds,
+    prior_write,
     new_failures: None,
     screenshot_check: Some(screenshot_check),
     error: None,
@@ -833,6 +820,26 @@ async fn land_in<R: LandRemote>(
 /// Whether a landing state means the head is on the base branch.
 pub(crate) fn is_landed(state: &str) -> bool {
   state == STATE_LANDED || state == STATE_LANDED_NO_CI
+}
+
+/// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the
+/// chain is one more fix round, whatever state that write ended in, and a record carries its chain's count, so no state
+/// resets the cap. A record that never wrote carries the write it was carrying.
+pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, Option<String>)> {
+  let Some(record) = prev else {
+    return Ok((0, None));
+  };
+  let wrote = record.pushed_at.is_some();
+  let rounds = record.fix_rounds + i64::from(wrote);
+  if rounds > MAX_FIX_ROUNDS {
+    anyhow::bail!(
+      "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",
+      record.sha,
+      record.fix_rounds
+    );
+  }
+  let prior_write = if wrote { Some(record.sha.clone()) } else { record.prior_write.clone() };
+  Ok((rounds, prior_write))
 }
 
 /// Whether `HEAD` holds a commit whose patch `base_ref` lacks. `git cherry` marks a commit whose patch the base already
@@ -907,8 +914,9 @@ struct Round {
 }
 
 /// The queued landing of one task, over the remote `R`, in a scratch worktree of its own at `start_sha`. A SIGTERM or
-/// SIGINT ends it with an error, or with a `landing-error` record once its write reached main. The scratch worktree is
-/// removed when this returns, on every exit path.
+/// SIGINT ends it with an error. Every end releases the queue entry this command holds, and an error ends its `waiting`
+/// record as `landing-error` with its cause (`post_merge::end_queued`). The scratch worktree is removed when this
+/// returns, on every exit path.
 async fn queued_landing<R: LandRemote>(
   ctx: &TaskLanding,
   registry: &Registry,
@@ -920,18 +928,28 @@ async fn queued_landing<R: LandRemote>(
   // The listeners exist before the worktree does, so a stop that arrives while it is made is still seen.
   let mut terminate = signal(SignalKind::terminate()).context("could not listen for SIGTERM")?;
   let mut interrupt = signal(SignalKind::interrupt()).context("could not listen for SIGINT")?;
-  let scratch = LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await?;
+  let scratch = match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
+    Ok(scratch) => scratch,
+    Err(error) => return post_merge::end_queued(ctx, start_sha, Err(error)),
+  };
   let scratch_ctx = TaskLanding { worktree: scratch.path().to_path_buf(), ..ctx.clone() };
+  // The claim lives outside the body that a stop cancels, so the claim is still there to release after the stop.
+  let mut claim = None;
   let end = tokio::select! {
-    end = queued_landing_in(&scratch_ctx, registry, home, start_sha, remote, cadence) => end,
+    end = queued_landing_in(&scratch_ctx, registry, home, start_sha, remote, cadence, &mut claim) => end,
     _ = terminate.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGTERM")),
     _ = interrupt.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGINT")),
   };
+  let end = match claim.as_mut() {
+    Some(claim) => claim.release_on_end(end).await,
+    None => end,
+  };
   drop(scratch);
-  post_merge::end_after_write(ctx, start_sha, end)
+  post_merge::end_queued(ctx, start_sha, end)
 }
 
 /// The body of a queued landing, which runs in `ctx.worktree`: the scratch worktree that `queued_landing` made.
+/// The claim it enters is left in `claim_slot`, which `queued_landing` releases on every end.
 async fn queued_landing_in<R: LandRemote>(
   ctx: &TaskLanding,
   registry: &Registry,
@@ -939,6 +957,7 @@ async fn queued_landing_in<R: LandRemote>(
   start_sha: &str,
   remote: &R,
   cadence: Cadence,
+  claim_slot: &mut Option<land_queue::Claim>,
 ) -> anyhow::Result<QueueEnd> {
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
   let prev = read_landing_record(&ctx.session_dir)?.ok_or_else(|| {
@@ -963,56 +982,30 @@ async fn queued_landing_in<R: LandRemote>(
 
   let order_ms = u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
   let name = land_queue::EntryName::new(order_ms, pr, &owner.token()?);
-  let mut claim = land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?;
+  let claim = claim_slot.insert(land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?);
   let mut waiting = stopped_record(&lane, &round, STATE_WAITING);
   waiting.queue_ref = Some(claim.holder.clone());
-  match write_queued_record(&ctx.session_dir, start_sha, &waiting) {
-    Ok(true) => {}
-    Ok(false) => {
-      claim.release().await?;
-      return Ok(QueueEnd::Superseded);
-    }
-    Err(error) => {
-      claim.release().await?;
-      return Err(error);
-    }
+  if !write_queued_record(&ctx.session_dir, start_sha, &waiting)? {
+    return Ok(QueueEnd::Superseded);
   }
   loop {
-    match superseded(&ctx.session_dir, start_sha) {
-      Ok(false) => {}
-      Ok(true) => {
-        claim.release().await?;
-        return Ok(QueueEnd::Superseded);
-      }
-      Err(error) => {
-        claim.release().await?;
-        return Err(error);
-      }
+    if superseded(&ctx.session_dir, start_sha)? {
+      return Ok(QueueEnd::Superseded);
     }
-    match land_queue::turn_step(&mut claim, cadence).await {
+    match land_queue::turn_step(claim, cadence).await {
       Ok(land_queue::Step::Held) => break,
       Ok(land_queue::Step::Waiting) => tokio::time::sleep(cadence.poll).await,
       Err(error) => {
         // A newer landing call may have replaced the entry between the record check and the heartbeat.
-        let released = claim.release().await;
         if superseded(&ctx.session_dir, start_sha)? {
           return Ok(QueueEnd::Superseded);
         }
-        released?;
         return Err(error);
       }
     }
   }
 
-  match hold_and_publish(&lane, remote, &mut claim, &mut round).await {
-    Ok(end) => Ok(end),
-    Err(error) => {
-      if let Err(release) = claim.release().await {
-        tracing::error!(target: "charliebot_tasks", holder = %claim.holder, error = %release, "land_queue_release_failed");
-      }
-      Err(error)
-    }
-  }
+  hold_and_publish(&lane, remote, claim, &mut round).await
 }
 
 /// The record of a landing that stops at `state` on the round's head before it writes main.
@@ -1031,6 +1024,7 @@ fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> LandingRecord 
     queue_ref: None,
     base_before: None,
     fix_rounds: lane.prev.fix_rounds,
+    prior_write: lane.prev.prior_write.clone(),
     new_failures: None,
     screenshot_check: lane.prev.screenshot_check.clone(),
     error: None,

@@ -301,6 +301,7 @@ function normalizeStatus(status) {
     waiting: status.waiting.map((item) => ({
       ...withItemId(item),
       since: item.since || status.updated_at,
+      shown_since: item.shown_since || item.since || status.updated_at,
       answered: item.answered === true,
     })),
   };
@@ -1186,7 +1187,7 @@ test('waiting ages show for own items and for descendant items in the Status vie
     session_id: CHILD_ID,
     name: 'Child one',
     updated_at: '2026-10-16T20:30:00Z',
-    waiting: [{text: 'Child decision', link: null, since: childSince, since_exact: false}],
+    waiting: [{text: 'Child decision', link: null, since: childSince, shown_since: childSince, since_exact: false}],
   }];
   await openSession(rig, {web_status: {
     ...STATUS,
@@ -1195,6 +1196,42 @@ test('waiting ages show for own items and for descendant items in the Status vie
   selectStatus(rig);
   assert.equal(viewWaitingItems(rig.panel)[0].querySelector('[data-waiting-age]').textContent, '6h');
   assert.equal(viewChildItems(rig.panel)[0].querySelector('[data-waiting-age]').textContent, 'at least 3d');
+});
+
+test('a waiting age counts from the shown time, and the click still carries the item start', async () => {
+  const rig = panelRig();
+  const now = rig.statusTimers.now;
+  const since = new Date(now - 9 * 24 * 60 * 60 * 1000).toISOString();
+  const shownSince = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  await openSession(rig, {web_status: {
+    ...STATUS,
+    waiting: [{text: 'Private item text', context: 'Private context', since, shown_since: shownSince, link: null}],
+  }});
+  selectStatus(rig);
+  assert.equal(viewWaitingItems(rig.panel)[0].querySelector('[data-waiting-age]').textContent, '2h',
+    'the age counts from the last confirmation, not from the item start');
+  toggleDone(rig);
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 1, 'one click sends one request');
+  assert.ok(rig.posts[0].body.content.includes(' · since ' + since + '\n   ↳ Done'),
+    'the click names the item start, not the shown time');
+});
+
+test('a confirm notice redraws each age from the new shown time of the item', async () => {
+  const rig = panelRig();
+  const now = rig.statusTimers.now;
+  const since = new Date(now - 9 * 24 * 60 * 60 * 1000).toISOString();
+  await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Decide', link: null, since, shown_since: since}]}});
+  selectStatus(rig);
+  assert.equal(viewWaitingItems(rig.panel)[0].querySelector('[data-waiting-age]').textContent, '9d');
+
+  const confirmedAt = new Date(now - 60 * 60 * 1000).toISOString();
+  rig.page.web_status = normalizeStatus({...rig.page.web_status, confirmed_at: confirmedAt,
+    waiting: [{text: 'Decide', link: null, since, shown_since: confirmedAt}]});
+  await deliver(rig, {type: 'web_status_subtree', source_session_id: rig.context.SESSION_ID});
+  assert.equal(viewWaitingItems(rig.panel)[0].querySelector('[data-waiting-age]').textContent, '1h',
+    'the notice re-reads the status and the age counts from the confirmation');
 });
 
 test('a live web_status message redraws the badge and the shown Status view', async () => {

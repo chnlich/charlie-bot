@@ -19,9 +19,8 @@ use charliebot_core::event_types::{
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_registry::FeatureContext;
-use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
+use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
-use charliebot_store::{Store, session_channel};
 use charliebot_tasks::{cold_read, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde::Serialize;
@@ -43,11 +42,12 @@ use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
   GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
-  effective_waiting,
+  effective_waiting, shown_since,
 };
 use crate::waiting_id;
 use crate::waiting_kind;
 
+mod confirmation;
 mod isolation;
 mod stored;
 
@@ -72,7 +72,9 @@ fn label(item: &str) -> &'static str {
   }
 }
 
-/// The non-persisted frame an ancestor's page receives when a descendant sets its status (`SUBTREE_NOTICE_TYPE`).
+/// The non-persisted frame a status page receives when a session of its subtree sets or confirms its status
+/// (`SUBTREE_NOTICE_TYPE`): an ancestor's page on a set or a confirm, and the session's own page on a confirm, since a
+/// set already reaches the own page as a `web_status` message.
 const SUBTREE_NOTICE_TYPE: &str = charliebot_core::event_types::WEB_STATUS_SUBTREE;
 
 /// The validation messages a status file can break, as the `StatusPatch` and `WaitingItem` readers raise them.
@@ -186,7 +188,7 @@ fn refuse_server_fields(fields: &Map<String, Value>) -> Result<(), WebReplyError
   Ok(())
 }
 
-/// The status as the API and the CLI return it, with each waiting item's start time and item id filled in.
+/// The status as the API and the CLI return it, with each waiting item's start time, item id and shown time filled in.
 fn status_payload(status: &WebStatus) -> Value {
   let mut payload = payload_of(status);
   payload[WAITING_FIELD] = effective_waiting(status)
@@ -194,6 +196,7 @@ fn status_payload(status: &WebStatus) -> Value {
     .map(|item| {
       let mut value = serde_json::to_value(item).expect("waiting items serialize to JSON");
       value["item_id"] = json!(waiting_id::item_id(item));
+      value["shown_since"] = json!(shown_since(item, status.confirmed_at).to_str());
       value
     })
     .collect();
@@ -750,6 +753,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     waiting: Vec::new(),
     remaining: Vec::new(),
     updated_at: UtcDateTime::now(),
+    confirmed_at: None,
   });
   let stored_waiting = effective_waiting(&base);
   let prospective = patch.waiting.clone().unwrap_or_else(|| stored_waiting.clone());
@@ -838,6 +842,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   }
   status.waiting = waiting;
   status.updated_at = now;
+  // A set that stores the record confirms every item it keeps, so each one's shown time restarts here.
+  status.confirmed_at = Some(now);
   let missing = remaining_missing(features, &meta, &status).await?;
   let payload = payload_of(&status);
   {
@@ -858,10 +864,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
       }),
     )
     .await?;
-  for ancestor_id in ancestor_ids(&features.store, session_id).await? {
-    let notice = json!({"type": SUBTREE_NOTICE_TYPE, (SOURCE_SESSION_ID_FIELD): session_id});
-    features.store.broadcast(&session_channel(&ancestor_id), notice).await?;
-  }
+  confirmation::notify_pages(features, session_id, false).await?;
   tracing::info!(session = %session_id, changed = ?changed, "web_status_set");
   let now_chars = status.now.as_ref().map_or(0, |value| value.chars().count());
   let mut result = payload.as_object().expect("a web status serializes as an object").clone();
@@ -873,8 +876,9 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
 
 /// Confirm that the stored status needs no change and return it, with `remaining_missing`.
 ///
-/// A stale plan link in a stored item refuses the confirmation with 409 and names the newest file. A confirmation
-/// records one web_status_confirmed event and cold reads nothing.
+/// A confirmation stamps the stored record's `confirmed_at`, so every item it keeps shows this time, and notifies the
+/// session's own page and its ancestors' pages. A stale plan link in a stored item refuses the confirmation with 409
+/// and names the newest file. A confirmation records one web_status_confirmed event and cold reads nothing.
 pub async fn confirm_status(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let status = stored_status(&meta)?.unwrap_or(WebStatus {
@@ -883,14 +887,17 @@ pub async fn confirm_status(features: &FeatureContext, session_id: &str) -> Resu
     waiting: Vec::new(),
     remaining: Vec::new(),
     updated_at: UtcDateTime::now(),
+    confirmed_at: None,
   });
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   require_current_plan_links(features, &effective_waiting(&status), &scan_context)?;
   let missing = remaining_missing(features, &meta, &status).await?;
+  let status = confirmation::stamp(features, session_id).await?.unwrap_or(status);
   features
     .store
     .persist_and_broadcast(session_id, json!({"type": WEB_STATUS_CONFIRMED, "content": "Status confirmed"}))
     .await?;
+  confirmation::notify_pages(features, session_id, true).await?;
   tracing::info!(session = %session_id, "{}", WEB_STATUS_CONFIRMED);
   let mut payload = status_payload(&status);
   payload["remaining_missing"] = json!(missing);
@@ -962,6 +969,8 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
     "context": item.context,
     "link": item.link,
     "since": item.since.to_str(),
+    // A derived item is not stored, so no confirmation refreshes it: its age counts from its start.
+    "shown_since": item.since.to_str(),
     "task": item.task,
   })
 }

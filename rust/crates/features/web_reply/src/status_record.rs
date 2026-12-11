@@ -24,9 +24,12 @@ pub(crate) const REMAINING_SHA256: &str = "remaining_sha256";
 pub(crate) const WAITING_FIELD: &str = "waiting";
 /// The key of the time the last set stored the record.
 pub(crate) const UPDATED_AT_FIELD: &str = "updated_at";
+/// The key of the time the stored items were last confirmed: by a confirm, or by a set that stored the record.
+pub(crate) const CONFIRMED_AT_FIELD: &str = "confirmed_at";
 
-/// The session status: Goal, Now, Waiting on you and Remaining, and the time the last set stored them. Each field
-/// serializes under the key constant of its name, so a field keeps the name of its constant.
+/// The session status: Goal, Now, Waiting on you and Remaining, the time the last set stored them, and the time they
+/// were last confirmed. Each field serializes under the key constant of its name, so a field keeps the name of its
+/// constant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebStatus {
   pub(crate) goal: Option<String>,
@@ -37,6 +40,10 @@ pub struct WebStatus {
   pub(crate) remaining: Vec<String>,
   #[serde(default = "UtcDateTime::now")]
   pub(crate) updated_at: UtcDateTime,
+  /// The last confirmation of every stored item. A record stored before the field existed reads `None` until its next
+  /// confirm or set.
+  #[serde(default)]
+  pub(crate) confirmed_at: Option<UtcDateTime>,
 }
 
 /// The status's waiting items with `since` and `since_exact` filled in.
@@ -58,6 +65,14 @@ pub(crate) fn effective_waiting(status: &WebStatus) -> Vec<WaitingItem> {
     .collect()
 }
 
+/// The time the Status view counts a waiting item's age from: the later of its start and the status's last
+/// confirmation, so each confirm or set restarts the age of every item it keeps. The start itself, which a click
+/// carries, does not move. `item` carries its start time, as `effective_waiting` gives it.
+pub(crate) fn shown_since(item: &WaitingItem, confirmed_at: Option<UtcDateTime>) -> UtcDateTime {
+  let since = item.since.expect("an effective waiting item carries its start time");
+  confirmed_at.map_or(since, |confirmed| confirmed.max(since))
+}
+
 /// The write gate of the `web_status` metadata field. A value that is neither null nor a stored status returns the
 /// refusal message; a passing value is normalized in place, so the store keeps the record's shape.
 pub(crate) fn validate_session_fields(values: &mut Map<String, Value>) -> Option<String> {
@@ -77,7 +92,8 @@ fn normalize_web_status(value: &mut Value) -> bool {
   }
   let Some(status) = value.as_object_mut() else { return false };
   status.retain(|name, _| {
-    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD].contains(&name.as_str())
+    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD, CONFIRMED_AT_FIELD]
+      .contains(&name.as_str())
   });
   for name in [GOAL_FIELD, NOW_FIELD] {
     if status.get(name).is_some_and(|field| {
@@ -135,6 +151,10 @@ fn normalize_web_status(value: &mut Value) -> bool {
       Some(_) => return false,
     }
     item.entry("link".to_string()).or_insert(Value::Null);
+  }
+  let confirmed_at = status.entry(CONFIRMED_AT_FIELD.to_string()).or_insert(Value::Null);
+  if !confirmed_at.is_null() && !confirmed_at.as_str().is_some_and(|value| UtcDateTime::parse(value).is_ok()) {
+    return false;
   }
   let updated_at =
     status.entry(UPDATED_AT_FIELD.to_string()).or_insert_with(|| Value::String(UtcDateTime::now().to_str()));

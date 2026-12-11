@@ -493,6 +493,7 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
       }],
       remaining: Vec::new(),
       updated_at,
+      confirmed_at: None,
     };
     home
       .features
@@ -1323,6 +1324,7 @@ fn without_item_times(items: &Value) -> Value {
         let mut item = item.as_object().expect("a waiting item object").clone();
         item.remove("since");
         item.remove("since_exact");
+        item.remove("shown_since");
         Value::Object(item)
       })
       .collect(),
@@ -1562,6 +1564,73 @@ async fn status_confirm_returns_the_stored_status_with_start_times_and_records_o
   let confirmed =
     home.events(&sid).into_iter().filter(|event| event["type"] == "web_status_confirmed").collect::<Vec<_>>();
   assert_eq!(confirmed.len(), 1);
+}
+
+/// The `shown_since` of each waiting item a status read lists for the session.
+fn shown_times(read: &Value) -> Vec<Value> {
+  read["web_status"]["waiting"]
+    .as_array()
+    .expect("a waiting list")
+    .iter()
+    .map(|item| item["shown_since"].clone())
+    .collect()
+}
+
+#[tokio::test]
+async fn a_confirmation_and_a_kept_set_restart_the_shown_time_of_every_kept_item_and_keep_its_start() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let listed = "2026-12-01T00:00:00Z";
+  let context = "The line is active now. Options are continue or stop; continue is recommended.";
+  write_stored_status(
+    &home,
+    &sid,
+    json!({
+      "goal": "Ship the panel",
+      "now": null,
+      "waiting": [
+        {"text": "Decide A", "context": context, "link": home.decision_link(), "since": listed, "since_exact": true},
+        {"text": "Decide B", "context": context, "link": home.decision_link(), "since": listed, "since_exact": false},
+      ],
+      "updated_at": listed,
+    }),
+  )
+  .await;
+  let before = read_status(&home.features, &sid).await.expect("the status reads before the confirm");
+  assert_eq!(shown_times(&before), vec![json!(listed), json!(listed)], "an item shows its start until a confirm");
+
+  let confirmed = confirm_status(&home.features, &sid).await.expect("the status confirms");
+  let confirmed_at = confirmed["confirmed_at"].clone();
+  assert!(UtcDateTime::parse(confirmed_at.as_str().unwrap()).unwrap() > UtcDateTime::parse(listed).unwrap());
+  let after_confirm = read_status(&home.features, &sid).await.expect("the status reads after the confirm");
+  assert_eq!(shown_times(&after_confirm), vec![confirmed_at.clone(), confirmed_at.clone()]);
+  for item in after_confirm["web_status"]["waiting"].as_array().unwrap() {
+    assert_eq!(item["since"], json!(listed), "the start a click carries does not move");
+  }
+
+  let set = set_status(&home.features, &sid, VALID_SET).await.expect("the Now-only set keeps both items");
+  let after_set = read_status(&home.features, &sid).await.expect("the status reads after the kept set");
+  assert_eq!(shown_times(&after_set), vec![set["confirmed_at"].clone(), set["confirmed_at"].clone()]);
+  assert_eq!(after_set["web_status"]["waiting"][1]["since"], json!(listed));
+  assert_eq!(after_set["web_status"]["waiting"][1]["since_exact"], json!(false));
+}
+
+#[tokio::test]
+async fn a_confirmation_notifies_the_session_page_and_each_ancestor_page() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let child = home.child(&root, "child").await;
+  let mut root_page = home.subscribe(&root);
+  let mut child_page = home.subscribe(&child);
+
+  confirm_status(&home.features, &child).await.expect("the child confirms");
+
+  let notice = json!({"type": SUBTREE_NOTICE_TYPE, "source_session_id": child});
+  let notices = |frames: Vec<Value>| -> Vec<Value> {
+    frames.into_iter().filter(|frame| frame["type"] == SUBTREE_NOTICE_TYPE).collect()
+  };
+  assert_eq!(notices(drain_with_timeout(&mut child_page, Duration::from_millis(1)).await), vec![notice.clone()]);
+  assert_eq!(notices(drain_with_timeout(&mut root_page, Duration::from_millis(1)).await), vec![notice]);
 }
 
 // -------------------------------------------------------------------------

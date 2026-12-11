@@ -329,12 +329,12 @@ fn merge_rows(
   by_login.iter().map(|(login, sources)| merged_row(login, sources, own_id)).collect()
 }
 
-/// The row of one login: its own item when the session holds one, otherwise its first source, and the earliest start of
-/// its sources.
+/// The row of one login: its own item when the session holds one, otherwise its first source, and the earliest shown
+/// time of its sources, which is the time the row's age counts from.
 fn merged_row(login: &str, sources: &[Source], own_id: &str) -> Result<Value, WebReplyError> {
   let own = sources.iter().find(|source| source.kind == SESSION_SOURCE && source.session_id == own_id);
   let lead = own.unwrap_or(&sources[0]);
-  let starts = sources.iter().filter_map(|source| source.item["since"].as_str());
+  let starts = sources.iter().filter_map(|source| source.item["shown_since"].as_str());
   let earliest =
     starts.map(UtcDateTime::parse).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::from)?.into_iter().min();
   let listed: Vec<Value> = sources
@@ -348,7 +348,7 @@ fn merged_row(login: &str, sources: &[Source], own_id: &str) -> Result<Value, We
     "link": login_row_link(login),
     "text": lead.item["text"],
     "context": lead.item["context"],
-    "since": earliest.map(UtcDateTime::to_str),
+    "shown_since": earliest.map(UtcDateTime::to_str),
     "own_item": own.map(|source| source.item.clone()),
     "sources": listed,
   }))
@@ -369,7 +369,10 @@ mod tests {
   }
 
   fn item(text: &str, link: Option<&str>, since: &str) -> Value {
-    json!({"text": text, "context": null, "link": link, "since": since, "item_id": text, "answered": false})
+    json!({
+      "text": text, "context": null, "link": link, "since": since, "shown_since": since, "item_id": text,
+      "answered": false,
+    })
   }
 
   fn always_pending(_id: &str) -> anyhow::Result<bool> {
@@ -485,7 +488,8 @@ mod tests {
     })];
     let mut derived = vec![json!({
       "session_id": "child-a", "text": "Approve the ssh login to rancher on /host-auth",
-      "context": null, "link": "/host-auth#login:rancher", "since": "2026-12-04T09:30:00+00:00", "task": "nightly",
+      "context": null, "link": "/host-auth#login:rancher", "since": "2026-12-04T09:30:00+00:00",
+      "shown_since": "2026-12-04T09:30:00+00:00", "task": "nightly",
     })];
     let login_rows = merge_rows(&rows, always_pending, Some(&mut own), "own", "root", &mut descendants, &mut derived)
       .expect("the tree merges");
@@ -494,7 +498,7 @@ mod tests {
     assert_eq!(merged["login"], json!("rancher"));
     assert_eq!(merged["link"], json!("/host-auth#login:rancher"));
     assert_eq!(merged["own_item"]["text"], json!("Rancher approval"));
-    assert_eq!(merged["since"], json!(UtcDateTime::parse("2026-12-04T09:10:00+00:00").unwrap().to_str()));
+    assert_eq!(merged["shown_since"], json!(UtcDateTime::parse("2026-12-04T09:10:00+00:00").unwrap().to_str()));
     let sources = merged["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 3, "{sources:?}");
     assert_eq!(sources[0]["name"], json!("root"));

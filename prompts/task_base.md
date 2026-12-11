@@ -11,8 +11,9 @@ The codebase has a single user. Apply these principles:
 - **New code in its own module**: put new code that can stand as its own module in that module. The key file that uses
   it stays small and reaches the module through short calls. A key file is a large source file, and
   `dev/check-key-file-growth.sh` sets its size: CI fails a pull request whose diff adds more lines to a key file than the
-  check allows. An optimization follows the same rule: it lives in its own module, keeps its switch inside the component
-  it targets, and the model file keeps its pre-optimization form, reaching the optimization through one-line calls.
+  check allows, and formatter output does not count toward those lines. An optimization follows the same rule: it lives
+  in its own module, keeps its switch inside the component it targets, and the model file keeps its pre-optimization
+  form, reaching the optimization through one-line calls.
 - **Superseded code**: delete it in the same change. A retry or a regenerated output overwrites its predecessor.
   Numbered artifacts compare distinct experiment legs.
 - **Known defects and stale docs**: when a change touches code with a known defect or a stale doc, fix that defect

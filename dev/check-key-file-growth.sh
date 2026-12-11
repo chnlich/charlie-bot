@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The key-file growth guard: fail when a diff adds more net lines than allowed to a key file. A key file is a tracked
 # source file under rust/, web/, dev/ or scripts/ of KEY_FILE_LINES lines or more at HEAD. The source files are Rust,
-# JavaScript, ES module and shell files. The guard measures each file's net growth as numstat added minus deleted. CI
-# runs it on each pull request with the base commit as the argument; run it by hand from anywhere inside
-# the checkout:
+# JavaScript, ES module and shell files. The guard measures each file's net growth as numstat added minus deleted,
+# except a Rust file: formatter output is not new code, so the guard formats a Rust key file's base version with rustfmt
+# under HEAD's rust/rustfmt.toml until a pass changes nothing, and counts only the growth that remains. CI runs it on
+# each pull request with the base commit as the argument; run it by hand from anywhere inside the checkout:
 # `dev/check-key-file-growth.sh <base-ref>`. With --self-test, it also proves on synthetic repositories that the guard
 # passes a diff that keeps the rule and fails a diff that breaks it.
 #
@@ -19,11 +20,59 @@ shopt -s inherit_errexit
 KEY_FILE_LINES=1000
 # A key file may gain at most this many net lines in one diff.
 MAX_NET_GROWTH=20
+# The rustfmt configuration at HEAD that formats the base version of each Rust key file.
+RUSTFMT_CONFIG=rust/rustfmt.toml
+# The most rustfmt passes a file may take to stop changing. A file that still changes after them fails the guard.
+RUSTFMT_MAX_PASSES=5
+
+# Rewrite the file <file> with rustfmt under the configuration <config>, one pass at a time, until a pass changes
+# nothing. Return 2 when rustfmt fails or the file still changes after RUSTFMT_MAX_PASSES passes.
+format_to_fixed_point() {  # <config> <file>
+  local config=$1 file=$2 pass next=$2.next
+  for (( pass = 1; pass <= RUSTFMT_MAX_PASSES; pass++ )); do
+    rustfmt --config-path "$config" --emit stdout < "$file" > "$next" || {
+      printf 'rustfmt failed on %s\n' "$file" >&2
+      return 2
+    }
+    if cmp -s "$file" "$next"; then
+      rm -f "$next"
+      return 0
+    fi
+    mv "$next" "$file"
+  done
+  printf 'rustfmt still changes %s after %s passes\n' "$file" "$RUSTFMT_MAX_PASSES" >&2
+  return 2
+}
+
+# Print the line count of the base version of the Rust file <path> after format_to_fixed_point under HEAD's rustfmt
+# configuration. The base version is the file at the merge base of <base> and HEAD; a file that the diff adds has none,
+# and its count is 0.
+formatted_base_lines() {  # <root> <base> <path>
+  local root=$1 base=$2 path=$3 work status=0
+  work=$(mktemp -d) || return 2
+  formatted_base_in "$work" "$root" "$base" "$path" || status=$?
+  rm -rf "$work"
+  return "$status"
+}
+
+formatted_base_in() {  # <work> <root> <base> <path>
+  local work=$1 root=$2 base=$3 path=$4 merge_base
+  merge_base=$(git -C "$root" merge-base "$base" HEAD) || return 2
+  if ! git -C "$root" cat-file -e "$merge_base:$path" 2>/dev/null; then
+    printf '0\n'
+    return 0
+  fi
+  git -C "$root" show "$merge_base:$path" > "$work/base.rs" || return 2
+  git -C "$root" show "HEAD:$RUSTFMT_CONFIG" > "$work/rustfmt.toml" || return 2
+  format_to_fixed_point "$work/rustfmt.toml" "$work/base.rs" || return 2
+  wc -l < "$work/base.rs"
+}
 
 # Print one failure per key file that the diff from <base> to HEAD of the checkout at <root> grows past the limit: its
-# path, its net growth, its line count at HEAD and the limit. Return 1 after printing every failure.
+# path, its net growth, its line count at HEAD and the limit. Return 1 after printing every failure, and 2 when a
+# formatter step fails.
 check_root() {  # <root> <base>
-  local root=$1 base=$2 status=0 numstat added deleted net_growth path lines
+  local root=$1 base=$2 status=0 numstat added deleted path lines base_lines net_growth
   numstat=$(git -C "$root" diff --numstat --no-renames "$base...HEAD" -- rust web dev scripts)
   while IFS=$'\t' read -r added deleted path; do
     [[ -n $path ]] || continue
@@ -37,10 +86,18 @@ check_root() {  # <root> <base>
     if [[ $added == - ]]; then
       continue
     fi
-    net_growth=$((added - deleted))
-    (( net_growth > MAX_NET_GROWTH )) || continue
+    # A file that HEAD does not have is deleted, and a deleted file is not a key file.
+    git -C "$root" cat-file -e "HEAD:$path" 2>/dev/null || continue
     lines=$(git -C "$root" show "HEAD:$path" | wc -l)
     (( lines >= KEY_FILE_LINES )) || continue
+    if [[ $path == *.rs ]]; then
+      # Formatter output is not new code: the growth is HEAD's line count less the formatted base's.
+      base_lines=$(formatted_base_lines "$root" "$base" "$path") || return 2
+      net_growth=$((lines - base_lines))
+    else
+      net_growth=$((added - deleted))
+    fi
+    (( net_growth > MAX_NET_GROWTH )) || continue
     printf '%s: %s lines of net growth in a key file of %s lines; the limit is %s\n' \
       "$path" "$net_growth" "$lines" "$MAX_NET_GROWTH" >&2
     status=1
@@ -74,6 +131,44 @@ commit_all() {  # <root> <message>
     -c commit.gpgSign=false commit -q -m "$2"
 }
 
+# Print the rustfmt configuration of the self-test repository at <max_width> columns.
+rustfmt_config() {  # <max_width>
+  printf 'edition = "2024"\ntab_spaces = 2\nmax_width = %s\nuse_small_heuristics = "Max"\n' "$1"
+}
+
+# Print the const items numbered <first> to <last>, one per line. rustfmt leaves each one as written at any width.
+rust_items() {  # <first> <last>
+  local i
+  for (( i = $1; i <= $2; i++ )); do
+    printf 'const ITEM_%04d: u32 = %d;\n' "$i" "$i"
+  done
+}
+
+# Print the functions numbered <first> to <last>. Each call line is 104 columns wide: rustfmt keeps it on one line at
+# 120 columns and wraps it at 100 columns.
+wide_fns() {  # <first> <last>
+  local i
+  for (( i = $1; i <= $2; i++ )); do
+    printf 'fn wide_%04d() -> u32 {\n' "$i"
+    printf '  combine_values(alpha_argument_%04d, beta_argument_%04d, gamma_argument_%04d, ' "$i" "$i" "$i"
+    printf 'delta_argument_%04d, eps)\n' "$i"
+    printf '}\n'
+  done
+}
+
+# Format the self-test repository's key file at 100 columns, as a head that narrows the width does.
+reformat_key_to_100() {
+  rustfmt_config 100 > "$self_test_dir/rust/rustfmt.toml"
+  format_to_fixed_point "$self_test_dir/rust/rustfmt.toml" "$self_test_dir/rust/src/key.rs"
+}
+
+# Print the raw net growth of <path> in the self-test repository from <base> to HEAD: numstat added minus deleted.
+raw_net_growth() {  # <base> <path>
+  local added deleted
+  read -r added deleted _ < <(git -C "$self_test_dir" diff --numstat "$1" HEAD -- "$2")
+  printf '%s\n' $((added - deleted))
+}
+
 # Prove the guard on synthetic repositories. Each case starts from the base commit, so one case's edits never reach the
 # next case. The copy lives in a global so the EXIT trap can still name it after the function returns.
 self_test() {
@@ -83,7 +178,9 @@ self_test() {
   git init -q "$self_test_dir"
   mkdir -p "$self_test_dir/rust/src/tests" "$self_test_dir/web/static/js" "$self_test_dir/web/static/vendor" \
     "$self_test_dir/scripts" "$self_test_dir/dev"
-  seq 1 1000 > "$self_test_dir/rust/src/key.rs"
+  rustfmt_config 120 > "$self_test_dir/rust/rustfmt.toml"
+  # The Rust key file is 960 const items and 40 functions: 1080 lines, already formatted at 120 columns.
+  { rust_items 1 960; wide_fns 1 40; } > "$self_test_dir/rust/src/key.rs"
   seq 1 1000 > "$self_test_dir/rust/src/tests/big.rs"
   seq 1 1000 > "$self_test_dir/web/static/js/key.js"
   seq 1 1000 > "$self_test_dir/scripts/key.sh"
@@ -97,7 +194,7 @@ self_test() {
 
   # Rewriting 50 existing lines in place does not grow the key file.
   {
-    seq 2001 2050
+    rust_items 2001 2050
     tail -n +51 "$self_test_dir/rust/src/key.rs"
   } > "$self_test_dir/rust/src/key.rewritten"
   mv "$self_test_dir/rust/src/key.rewritten" "$self_test_dir/rust/src/key.rs"
@@ -106,17 +203,50 @@ self_test() {
   git -C "$self_test_dir" reset -q --hard "$base"
 
   # A short call into the key file, with the new code in its own module, keeps the rule.
-  printf '%s\n' 'module_call();' 'module_call_again();' 'module_call_last();' >> "$self_test_dir/rust/src/key.rs"
+  printf '%s\n' 'const CALL_ONE: () = module::one();' 'const CALL_TWO: () = module::two();' \
+    'const CALL_THREE: () = module::three();' >> "$self_test_dir/rust/src/key.rs"
   seq 1 200 > "$self_test_dir/rust/src/module.rs"
   commit_all "$self_test_dir" keep
   expect 'a short call and a new module pass' "$self_test_dir" "$base" 0 '' || status=1
   git -C "$self_test_dir" reset -q --hard "$base"
 
   # Net growth over the limit in a key file breaks the rule at the file's path.
-  seq 1001 1050 >> "$self_test_dir/rust/src/key.rs"
+  rust_items 1001 1050 >> "$self_test_dir/rust/src/key.rs"
   commit_all "$self_test_dir" grow
   expect 'a key file that gains 50 lines fails at its path' "$self_test_dir" "$base" 1 \
     'rust/src/key.rs: 50 lines of net growth' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A Rust key file that the diff adds has no base version, so all of its lines count.
+  rust_items 1 1050 > "$self_test_dir/rust/src/new_key.rs"
+  commit_all "$self_test_dir" new-rust-key
+  expect 'a new Rust key file of 1050 lines fails at its path' "$self_test_dir" "$base" 1 \
+    'rust/src/new_key.rs: 1050 lines of net growth' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A pure reformat under a changed width passes. The raw diff adds more than the limit, so only the formatter discount
+  # lets it pass.
+  reformat_key_to_100
+  commit_all "$self_test_dir" reformat
+  (( $(raw_net_growth "$base" rust/src/key.rs) > MAX_NET_GROWTH )) ||
+    { printf 'self-test FAILED: the reformat adds no more than %s raw lines, so it proves nothing\n' \
+      "$MAX_NET_GROWTH" >&2; status=1; }
+  expect 'a pure reformat under a changed width passes' "$self_test_dir" "$base" 0 '' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A reformat plus 21 lines of new code in one key file fails: the formatter discount leaves the new code to count.
+  reformat_key_to_100
+  rust_items 1001 1021 >> "$self_test_dir/rust/src/key.rs"
+  commit_all "$self_test_dir" reformat-grow-21
+  expect 'a reformat plus 21 lines of new code fails at its path' "$self_test_dir" "$base" 1 \
+    'rust/src/key.rs: 21 lines of net growth' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A reformat plus 20 lines of new code passes: the limit is inclusive.
+  reformat_key_to_100
+  rust_items 1001 1020 >> "$self_test_dir/rust/src/key.rs"
+  commit_all "$self_test_dir" reformat-grow-20
+  expect 'a reformat plus 20 lines of new code passes' "$self_test_dir" "$base" 0 '' || status=1
   git -C "$self_test_dir" reset -q --hard "$base"
 
   # The same growth in a key file under web/ breaks the rule too.

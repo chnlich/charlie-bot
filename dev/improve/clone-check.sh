@@ -12,7 +12,8 @@
 # run the pre-push hook.
 # It keeps every local branch and every uncommitted change. Git refuses the checkout when a file with uncommitted
 # work would be overwritten, and that refusal exits 4. A clone whose previous round still runs keeps its checkout
-# and exits 5.
+# and exits 5. A .git/index.lock that no git process uses is removed, and the removal is logged; a lock that a git
+# process uses exits 4.
 #
 # check_clone requires the pre-push hook in the clone's tree, because the round's pushes run it.
 
@@ -31,14 +32,62 @@ check_clone_identity() {
     || fail 4 "the direction clone's origin does not point at charlie-bot: ${origin:-no origin}"
 }
 
+# The pids of the git processes that use the clone, one per line. A git process uses the clone when its working
+# directory is the clone or below it, or when one of its arguments names the clone, as `git -C <clone>` does. The scan
+# reads /proc only, so it sees the processes that this user can read; the clone belongs to this user.
+clone_git_pids() {  # clone_git_pids <clone>
+  local clone=$1 real_clone proc pid cwd argument command_name
+  local -a arguments=()
+  real_clone=$(realpath -e -- "$clone")
+  for proc in /proc/[0-9]*/cmdline; do
+    arguments=()
+    while IFS= read -r -d '' argument; do
+      arguments+=("$argument")
+    done 2>/dev/null <"$proc" || continue
+    (( ${#arguments[@]} >= 1 )) || continue
+    command_name=${arguments[0]##*/}
+    [[ $command_name == git || $command_name == git-* ]] || continue
+    pid=${proc#/proc/}
+    pid=${pid%%/*}
+    cwd=$(readlink -- "/proc/$pid/cwd" 2>/dev/null) || cwd=
+    if [[ $cwd == "$real_clone" || $cwd == "$real_clone"/* ]]; then
+      printf '%s\n' "$pid"
+      continue
+    fi
+    for argument in "${arguments[@]}"; do
+      if [[ $argument == *"$clone"* || $argument == *"$real_clone"* ]]; then
+        printf '%s\n' "$pid"
+        break
+      fi
+    done
+  done
+}
+
+# Remove the clone's .git/index.lock when no git process uses the clone. A git process killed while it holds the index
+# lock leaves the lock behind, and then every checkout of the clone fails with exit 4 (INC-252). The caller has already
+# proved that no round of this direction runs. A lock that a git process still uses stays, and the sync fails: removing
+# it would let two git processes write one index.
+clear_stale_index_lock() {
+  local clone="$ROUND_ROOT/charlie-bot" lock pids stamp
+  lock=$clone/.git/index.lock
+  [[ -e $lock ]] || return 0
+  pids=$(clone_git_pids "$clone" | paste -sd ' ' -)
+  [[ -z $pids ]] || fail 4 "the direction clone's index lock stays, because git pid(s) $pids use the clone: $lock"
+  stamp=$(stat -c '%y %s' -- "$lock")
+  rm -- "$lock" || fail 4 "cannot remove the stale index lock of the direction clone: $lock"
+  printf '%s removed a stale index lock that no git process uses: %s (mtime and size: %s)\n' \
+    "$STDERR_PREFIX" "$lock" "$stamp" >&2
+}
+
 # Set the clone's tree to origin/main. The identity check runs first, so a foreign clone is refused before anything
-# fetches into it. The fetch goes to the clone's own origin.
+# fetches into it. The stale index lock is cleared before the fetch. The fetch goes to the clone's own origin.
 sync_clone() {
   local clone="$ROUND_ROOT/charlie-bot"
   check_clone_identity
   if round_is_live "$direction"; then
     fail 5 "the previous round still runs, so the direction clone keeps its checkout: $clone"
   fi
+  clear_stale_index_lock
   git -C "$clone" fetch --quiet --no-tags origin main \
     || fail 1 "cannot fetch origin/main into the direction clone: $clone"
   git -C "$clone" -c advice.detachedHead=false checkout --quiet --detach origin/main \

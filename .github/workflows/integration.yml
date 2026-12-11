@@ -220,6 +220,11 @@ jobs:
         run: |
           for t in dev/improve/{commit-bin,inflight-files,merge-safety,merge-safety-replay,merge-turn,round-merge}.test.sh; do bash "$t"; done
 
+      # The direction clone's sync: the stale index.lock removal and the refusal for a lock a live git process uses. It
+      # runs against real clones in a temporary directory, so no selection gates it.
+      - name: Run dev/improve clone-check suite
+        run: bash dev/improve/clone-check.test.sh
+
       # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.
       - name: Install the pinned Chrome

@@ -6,10 +6,11 @@
 set -euo pipefail
 
 # The runner's helpers that the module calls. These match the runner's message prefix and its exit codes.
+readonly STDERR_PREFIX='improve runner:'
 fail() {
   local code=$1
   shift
-  printf 'improve runner: %s\n' "$*" >&2
+  printf '%s %s\n' "$STDERR_PREFIX" "$*" >&2
   exit "$code"
 }
 
@@ -159,6 +160,62 @@ check_missing_clone_exits_4() {
   expect_exit 4 "the direction clone is missing" check_clone
 }
 
+# Waits until process $1 runs git, so the sync sees a git process and not the shell that starts it.
+wait_until_git() {  # wait_until_git <pid>
+  local attempt
+  for attempt in $(seq 1 100); do
+    [[ $(tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline") == git\ * ]] && return 0
+    sleep 0.05
+  done
+  printf 'FAIL %s: process %s did not run git\n' "$case_name" "$1" >&2
+  exit 1
+}
+
+# Runs the sync while one live git process uses the clone. The sync must exit 4 and leave the lock, the checkout and
+# HEAD as they were. The process starts git with the arguments after <directory>, and it blocks on a pipe that the test
+# holds open until the check ends.
+expect_sync_refused_for_live_git() {  # expect_sync_refused_for_live_git <directory> <git arguments...>
+  local directory=$1 fifo git_pid head
+  local clone=$ROUND_ROOT/charlie-bot lock=$ROUND_ROOT/charlie-bot/.git/index.lock
+  shift
+  fifo=$(mktemp -u -- "$TMP_ROOT/pipe.XXXXXX")
+  mkfifo -- "$fifo"
+  printf 'partial index\n' >"$lock"
+  head=$(head_of)
+  ( cd -- "$directory" && exec git "$@" ) <"$fifo" &
+  git_pid=$!
+  exec 3<>"$fifo"
+  wait_until_git "$git_pid"
+  expect_exit 4 "the direction clone's index lock stays" sync_clone
+  [[ -e $lock ]] || { printf 'FAIL %s: the sync removed the lock of a live git process\n' "$case_name" >&2; exit 1; }
+  assert_equal "HEAD" "$(head_of)" "$head"
+  exec 3>&-
+  wait "$git_pid"
+  rm -- "$lock"
+}
+
+# A lock that a killed git process left, with no git process using the clone, is removed. The sync logs one line that
+# names the lock, and the checkout then moves the clone to origin/main.
+check_stale_index_lock_is_removed() {
+  local lock origin_main
+  setup_stale_clone stale-lock
+  lock=$ROUND_ROOT/charlie-bot/.git/index.lock
+  origin_main=$(git -C "$TMP_ROOT/stale-lock/remotes/charlie-bot.git" rev-parse main)
+  printf 'partial index\n' >"$lock"
+  expect_exit 0 "removed a stale index lock that no git process uses: $lock" sync_clone
+  assert_equal "stderr lines" "$(grep -c '' -- "$TMP_ROOT/stderr")" 1
+  [[ ! -e $lock ]] || { printf 'FAIL %s: the stale lock is still there\n' "$case_name" >&2; exit 1; }
+  assert_equal "HEAD" "$(head_of)" "$origin_main"
+}
+
+# A lock that a live git process uses stays. The process uses the clone as its working directory in one case, and as the
+# argument of `git -C` in the other.
+check_lock_held_by_live_git_fails_the_sync() {
+  setup_stale_clone live-lock
+  expect_sync_refused_for_live_git "$ROUND_ROOT/charlie-bot" cat-file --batch
+  expect_sync_refused_for_live_git "$TMP_ROOT" -C "$ROUND_ROOT/charlie-bot" cat-file --batch
+}
+
 check_stale_clone_passes_after_sync
 check_unset_hooks_path_is_set_by_the_sync
 check_wrong_hooks_path_exits_4
@@ -166,4 +223,6 @@ check_foreign_origin_exits_4
 check_uncommitted_work_blocks_the_sync
 check_live_round_keeps_its_clone
 check_missing_clone_exits_4
+check_stale_index_lock_is_removed
+check_lock_held_by_live_git_fails_the_sync
 printf 'clone-check: every case passed\n'

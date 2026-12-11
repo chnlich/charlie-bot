@@ -1051,9 +1051,6 @@ async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow
     50,
     libc::EIO,
   );
-  // The failed landing archived the worker, and a user message no longer reopens it: the operator restore does.
-  let operator = CallerIdentity::Operator { session_id: None };
-  stack.completion.restore_task(&worker.id, &format!("more-work-{}", worker.id), "more work", &operator).await?;
   stack.dispatch.admit_input(&worker.id, event_types::USER, "More work.", "user", json!({})).await?;
   let second = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   let second_outcome = stack.wait_terminal(&worker.id, &second).await?;

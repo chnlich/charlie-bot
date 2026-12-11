@@ -313,8 +313,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   let responses: [Value; 3] =
     std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
   let stub = start_stub(&responses);
-  let configured =
-    format!("server:\n  port: {}\ndelegate:\n  origin_reading_entries: [surpass-gpuq submit]\n", stub.port);
+  let configured = format!("server:\n  port: {}\ndelegate:\n  origin_reading_entries: [job-queue submit]\n", stub.port);
   fs::write(home.join("config.yaml"), &configured).unwrap();
 
   let incident = tmp.path().join("incident.md");
@@ -322,7 +321,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   let positive = tmp.path().join("positive.md");
   fs::write(
     &positive,
-    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh surpass-gpuq submit` and report the job id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
+    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh job-queue submit` and report the job id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
   )
   .unwrap();
 
@@ -339,7 +338,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
   let stderr = String::from_utf8(output.stderr).unwrap();
   for needle in [
-    "surpass-gpuq submit",
+    "job-queue submit",
     "Do not change any repository content and do not push.",
     "delegate.origin_reading_entries",
     "remove the prohibition sentence",

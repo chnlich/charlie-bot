@@ -92,6 +92,12 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
     }
     return Ok(item.to_string());
   }
+  if item.chars().any(|character| matches!(character, '（' | '）')) {
+    bail!(refused_line(
+      item,
+      "it contains a full-width parenthesis; write only the plain path without inline parenthetical notes"
+    ));
+  }
   if item.chars().any(char::is_whitespace) {
     bail!(refused_line(item, "it has a space, so it holds a note, prose, or a path with a space"));
   }
@@ -511,6 +517,36 @@ mod tests {
       let error = validate(&format!("## Expected Outputs\n- {line}"), None).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{line}' is not an accepted form")), "{error}");
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
+    }
+  }
+
+  #[tokio::test]
+  async fn full_width_parentheses_are_refused_and_bare_files_are_found() {
+    let root = tempfile::tempdir().unwrap();
+    let output_dir = root.path().join("artifacts");
+    std::fs::create_dir(&output_dir).unwrap();
+    let output = output_dir.join("out.md");
+    std::fs::write(&output, "evidence").unwrap();
+    let output = output.to_str().unwrap().to_string();
+    let pattern = format!("{}/*.md", glob::Pattern::escape(output_dir.to_str().unwrap()));
+
+    for item in [
+      format!("{output}（中文说明）"),
+      format!("{pattern}（输出文件）"),
+      "artifacts/out.md（说明）".to_string(),
+      format!("{output}（"),
+      format!("{output}）"),
+    ] {
+      let error = validate(&format!("## Expected Outputs\n- {item}"), None).unwrap_err().to_string();
+      assert!(error.contains("full-width parenthesis"), "{error}");
+      assert!(error.contains("plain path without inline parenthetical notes"), "{error}");
+    }
+
+    for entry in [output, pattern] {
+      let spec = format!("## Expected Outputs\n- {entry}");
+      validate(&spec, None).unwrap();
+      let entries = parse(&spec).unwrap().unwrap();
+      assert!(missing(&entries, None).await.unwrap().is_empty());
     }
   }
 

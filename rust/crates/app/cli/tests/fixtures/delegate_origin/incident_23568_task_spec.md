@@ -10,7 +10,7 @@ Submit the GPU smoke for the target commit and report the job.
 
 ## Required Behavior
 1. Check that the task branch and the improve branch on origin both point at the target commit. If either differs, stop and report.
-2. Submit the GPU smoke through `run_tool.sh surpass-gpuq submit` with the task worktree at that commit.
+2. Submit the GPU smoke through `run_tool.sh job-queue submit` with the task worktree at that commit.
 3. If the submit is accepted, wait on a completion trigger.
 
 ## Expected Outputs

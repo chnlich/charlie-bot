@@ -110,7 +110,7 @@ fn nvidia_smi_and_the_queue_and_cpu_runs_pass() {
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=\"\" python check.py'");
   allowed("ssh gpu-node-01 \"CUDA_VISIBLE_DEVICES='' python check.py\"");
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=-1 python check.py'");
-  allowed("ssh gpu-node-01 'cluster-gpuq submit --command \"CUDA_VISIBLE_DEVICES=0 python train.py\"'");
+  allowed("ssh gpu-node-01 'job-queue submit --command \"CUDA_VISIBLE_DEVICES=0 python train.py\"'");
   allowed("ssh gpu-node-01 'grep CUDA_VISIBLE_DEVICES=0 run.log'");
   allowed("ssh gpu-node-01 'echo CUDA_VISIBLE_DEVICES=0'");
   allowed("ssh gpu-node-01 'python3 -c \"import json; print(1)\"'");

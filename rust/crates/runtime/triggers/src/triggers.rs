@@ -27,6 +27,7 @@ use crate::trigger_index::{self, TriggerIndex};
 use crate::trigger_list;
 
 mod fire_log;
+mod local_verify;
 mod model;
 mod probe;
 mod remote;
@@ -39,6 +40,7 @@ mod wait_limits;
 mod watch_renewal;
 mod watch_targets;
 use fire_log::*;
+use local_verify::verify_local_pids;
 pub use model::*;
 use probe::*;
 use renewal_record::{RenewalState, is_not_found};
@@ -129,6 +131,7 @@ impl TriggerManager {
       ));
     }
 
+    verify_local_pids(&targets).map_err(TriggerCreateError::Verify)?;
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
     let remote_slurm = targets.iter().filter_map(slurm_job).filter(|target| target.host.is_some()).collect::<Vec<_>>();
     // The id exists before the verifications because the verify ssh starts a pid-only target's end recorder under
@@ -136,16 +139,13 @@ impl TriggerManager {
     // timeout bounds.
     let trigger_id = fresh_uuid();
     if !remote_pids.is_empty() {
-      self
-        .verify_remote_pids(&remote_pids, &trigger_id, delay_seconds)
-        .await
-        .map_err(TriggerCreateError::RemoteVerify)?;
+      self.verify_remote_pids(&remote_pids, &trigger_id, delay_seconds).await.map_err(TriggerCreateError::Verify)?;
     }
 
     let observed = if remote_slurm.is_empty() {
       Map::new()
     } else {
-      self.verify_remote_slurm(&remote_slurm, &trigger_id).await.map_err(TriggerCreateError::RemoteVerify)?
+      self.verify_remote_slurm(&remote_slurm, &trigger_id).await.map_err(TriggerCreateError::Verify)?
     };
     if let Some(probe_out) = probe_out {
       probe_out.extend(observed);

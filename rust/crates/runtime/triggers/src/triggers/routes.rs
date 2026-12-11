@@ -114,7 +114,7 @@ pub(super) async fn schedule_trigger(
   {
     Ok(trigger) => trigger,
     Err(
-      TriggerCreateError::RemoteVerify(detail)
+      TriggerCreateError::Verify(detail)
       | TriggerCreateError::Archived(detail)
       | TriggerCreateError::PendingLimit(detail),
     ) => {

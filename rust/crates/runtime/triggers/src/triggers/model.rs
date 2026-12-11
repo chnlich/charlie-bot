@@ -186,8 +186,8 @@ pub struct ScheduleTriggerRequest {
 /// A trigger creation refusal, with the status the schedule route answers for it.
 #[derive(Debug)]
 pub enum TriggerCreateError {
-  /// A remote PID or SLURM verify-on-create probe refused the request.
-  RemoteVerify(String),
+  /// A local, remote PID or SLURM verify-on-create check refused the request.
+  Verify(String),
   /// The target task is dormant.
   Archived(String),
   /// The session already has the maximum number of pending triggers.
@@ -201,7 +201,7 @@ pub enum TriggerCreateError {
 impl std::fmt::Display for TriggerCreateError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
-      Self::RemoteVerify(message) | Self::Archived(message) | Self::PendingLimit(message) | Self::Runtime(message) => {
+      Self::Verify(message) | Self::Archived(message) | Self::PendingLimit(message) | Self::Runtime(message) => {
         f.write_str(message)
       }
       Self::Failure(error) => write!(f, "{error:#}"),

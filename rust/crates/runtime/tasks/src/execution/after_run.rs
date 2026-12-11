@@ -191,7 +191,7 @@ impl TaskExecutionAdapter {
 
   /// The cold-read delivery chain: report the answer, retry the next backend, or report that every model failed
   /// (`_after_cold_read_run`). An empty answer is a failed attempt. A retry takes a new work run in the same child, and
-  /// only an open task's newest failed attempt takes one: a boot replay of a settled attempt takes none.
+  /// only an open task's newest failed attempt takes one. A closed child is settled: a boot replay of it takes no step.
   pub(crate) async fn after_cold_read_run(
     &self,
     meta: &SessionMetadata,
@@ -200,6 +200,10 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
+    if store.node_facts(session_id)?.task()?.task_state != "open" {
+      tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "cold_read_replay_closed_task");
+      return Ok(());
+    }
     let error = if durable_outcome == RunOutcomeKind::Success.as_str() {
       let events_log = store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
       match read_worker_summary_file(&events_log).await? {
@@ -218,9 +222,8 @@ impl TaskExecutionAdapter {
       .into_iter()
       .filter(|record| record.kind == RunKind::Work)
       .collect::<Vec<_>>();
-    // A boot replay re-drives an attempt that already settled. A retry registers only for an open task's newest failed
-    // attempt: a later work run is this attempt's retry, and a closed task takes no further backend.
-    if store.node_facts(session_id)?.task()?.task_state != "open" || work_run_follows(run, &work_runs) {
+    // A retry registers only for an open task's newest failed attempt: a later work run is this attempt's retry.
+    if work_run_follows(run, &work_runs) {
       tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "cold_read_retry_settled");
       return Ok(());
     }
@@ -246,7 +249,8 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&body)).await
   }
 
-  /// The success report, then the automatic completion closes the child (`_complete_cold_read`).
+  /// The success report, then the automatic completion closes the child (`_complete_cold_read`). A record that fails
+  /// is stated in the report, and the child still closes: the answer is never read again on another model for it.
   pub(super) async fn complete_cold_read(
     &self,
     meta: &SessionMetadata,
@@ -254,12 +258,25 @@ impl TaskExecutionAdapter {
     answer: &str,
   ) -> anyhow::Result<()> {
     let backend_id = run.backend.as_deref().with_context(|| format!("cold-read run {} has no backend", run.id))?;
-    let page = &cold_spec(meta, &run.id)?.page_path;
-    let config = self.features.config.get()?;
-    if let Some(owner) = page_read::owning_session(&config.charliebot_home, std::path::Path::new(page))? {
-      page_read::record(&self.features, &owner, page, backend_id, answer).await?;
-    }
-    let body = self.cold_read_report(meta, run, ColdReadOutcome::Answered { backend_id, answer })?;
+    let record_error = match self.record_cold_read_page(meta, run, backend_id, answer).await {
+      Ok(()) => None,
+      Err(error) => {
+        let error = format!("{error:#}");
+        tracing::warn!(
+          target: "charliebot_tasks",
+          session_id = %meta.id,
+          run_id = %run.id,
+          error = %error,
+          "cold_read_record_failed"
+        );
+        Some(error)
+      }
+    };
+    let outcome = match record_error.as_deref() {
+      None => ColdReadOutcome::Answered { backend_id, answer },
+      Some(error) => ColdReadOutcome::Unrecorded { backend_id, error },
+    };
+    let body = self.cold_read_report(meta, run, outcome)?;
     let completion = Arc::clone(&self.completion);
     match completion.evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None).await {
       Ok(_) => Ok(()),
@@ -275,6 +292,22 @@ impl TaskExecutionAdapter {
       }
       Err(error) => Err(error.into()),
     }
+  }
+
+  /// Records this run's read of its page in the page's session, when a session holds the page.
+  async fn record_cold_read_page(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    backend_id: &str,
+    answer: &str,
+  ) -> anyhow::Result<()> {
+    let page = &cold_spec(meta, &run.id)?.page_path;
+    let config = self.features.config.get()?;
+    let Some(owner) = page_read::owning_session(&config.charliebot_home, std::path::Path::new(page))? else {
+      return Ok(());
+    };
+    page_read::record_run(&self.features, &owner, page, &run.id, backend_id, answer).await
   }
 
   /// The failed run's error for its attempt line: the error event, else its closing text, else a fallback.

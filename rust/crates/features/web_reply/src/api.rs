@@ -317,7 +317,7 @@ async fn dispatch(
       .await
     }
     cold_read::PAGE => {
-      page_read::record(
+      page_read::record_check(
         features,
         &model.session_id,
         model.page.as_deref().expect("a validated page check carries its page"),

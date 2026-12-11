@@ -59,15 +59,18 @@ pub fn rule_block(repo: &Path, checked: &BTreeSet<String>) -> anyhow::Result<Str
 
 /// The words that open a `CODES:` value which lists no codes. The Latin ones match in any letter case.
 const NONE_WORDS: [&str; 4] = ["none", "no", "无", "没有"];
-/// The marks that separate the codes of one `CODES:` line, ASCII and full-width.
+/// The marks that separate the terms of one `CODES:` line, ASCII and full-width. A mark inside a bracketed reason does
+/// not separate terms.
 const LIST_SEPARATORS: [char; 5] = [',', '，', '、', ';', '；'];
+/// The marks that open a bracketed reason, and the marks that close one, ASCII and full-width.
+const REASON_OPENERS: [char; 2] = ['(', '（'];
+const REASON_CLOSERS: [char; 2] = [')', '）'];
 
-/// The codes that a cold read's `CODES:` line lists, in the order the line names them. The line is the answer's first
-/// one. A value whose first token is a none word, followed by nothing, punctuation or whitespace, lists no codes, and
+/// The terms that a cold read's `CODES:` line lists, in the order the line names them. The line is the answer's first
+/// one. A value whose first token is a none word, followed by nothing, punctuation or whitespace, lists no terms, and
 /// the text after the word does not change that: `none。T1474 …` lists none. Any other value splits on the list
-/// separators, and each fragment that is a shorthand-shaped token, or starts with one before an opening bracket, is a
-/// code; a fragment that is a sentence is not one.
-/// A value that lists no code is refused, and so is an answer without the line.
+/// separators outside its brackets, and each fragment is one term, spaces included: `feishu skill, T12` lists two. A
+/// value that names no term, a bracket that never closes, and an answer without the line, is refused.
 pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   let Some(after_label) = answer.lines().find_map(codes_value) else {
     bail!("the cold-read answer has no `{CODES_LABEL}` line; the answer:\n{answer}");
@@ -76,11 +79,45 @@ pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   if lists_no_codes(value) {
     return Ok(Vec::new());
   }
-  let codes: Vec<String> = value.split(LIST_SEPARATORS).filter_map(fragment_code).map(str::to_string).collect();
-  if codes.is_empty() {
-    bail!("the `{CODES_LABEL}` line names no code; the answer:\n{answer}");
+  let Some(fragments) = split_fragments(value) else {
+    bail!("the `{CODES_LABEL}` line has a bracket that never closes; the answer:\n{answer}");
+  };
+  let terms: Vec<String> = fragments.into_iter().filter_map(term_of).collect();
+  if terms.is_empty() {
+    bail!("the `{CODES_LABEL}` line names no term; the answer:\n{answer}");
   }
-  Ok(codes)
+  Ok(terms)
+}
+
+/// The fragments of a `CODES:` value: its text cut at each list separator that stands outside every bracket. `None`
+/// when a bracket never closes, since the terms after it cannot be told apart from its reason.
+fn split_fragments(value: &str) -> Option<Vec<&str>> {
+  let mut fragments = Vec::new();
+  let mut depth = 0usize;
+  let mut start = 0;
+  for (at, c) in value.char_indices() {
+    if REASON_OPENERS.contains(&c) {
+      depth += 1;
+    } else if REASON_CLOSERS.contains(&c) {
+      depth = depth.saturating_sub(1);
+    } else if depth == 0 && LIST_SEPARATORS.contains(&c) {
+      fragments.push(&value[start..at]);
+      start = at + c.len_utf8();
+    }
+  }
+  if depth > 0 {
+    return None;
+  }
+  fragments.push(&value[start..]);
+  Some(fragments)
+}
+
+/// The term that one fragment names: the fragment before the reason that its first opening bracket starts, without
+/// that bracket's text, its final full stop and the quote marks around it. `None` when nothing is left.
+fn term_of(fragment: &str) -> Option<String> {
+  let before_reason = fragment.find(REASON_OPENERS).map_or(fragment, |at| &fragment[..at]);
+  let term = before_reason.trim().trim_end_matches(['.', '。']).trim().trim_matches(QUOTE_MARKS).trim();
+  (!term.is_empty()).then(|| term.to_string())
 }
 
 /// Whether a `CODES:` value lists no codes: its first token is a none word, and the word ends the value or is followed
@@ -102,39 +139,8 @@ fn is_punctuation(c: char) -> bool {
     )
 }
 
-/// A listed fragment with its surrounding whitespace and its final full stop, ASCII or CJK, removed.
-fn bare_fragment(fragment: &str) -> &str {
-  fragment.trim().trim_end_matches(['.', '。']).trim()
-}
-
-/// Whether a fragment is a shorthand-shaped token: a run of letters and digits, ASCII or CJK, with `-`, `_`, `.`, `/`
-/// or `#` after its first character, as the labels that the Naming section describes are (`F12`, `D4`, `三轮复测`).
-/// Whitespace and any other punctuation make a fragment a sentence, so it is not a code.
-fn is_code_token(fragment: &str) -> bool {
-  fragment.starts_with(char::is_alphanumeric) && fragment.chars().all(is_code_char)
-}
-
-/// Whether `c` may stand inside a shorthand-shaped token.
-fn is_code_char(c: char) -> bool {
-  c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#')
-}
-
-/// The quote marks that may wrap a listed code, ASCII and CJK.
+/// The quote marks that may wrap a listed term, ASCII and CJK.
 const QUOTE_MARKS: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
-
-/// The code that a listed fragment names: the fragment itself when it is a code token, or its leading token when an
-/// opening bracket follows that token, as in `"e2e" (the label the block does not name)`. Quotes around the token do
-/// not count. A token followed by other words is a sentence, so it names no code.
-fn fragment_code(fragment: &str) -> Option<&str> {
-  let bare = bare_fragment(fragment).trim_matches(QUOTE_MARKS);
-  if is_code_token(bare) {
-    return Some(bare);
-  }
-  let end = bare.find(|c: char| !is_code_char(c)).unwrap_or(bare.len());
-  let (token, rest) = bare.split_at(end);
-  let after_token = rest.trim_start_matches(QUOTE_MARKS).trim_start();
-  (is_code_token(token) && after_token.starts_with(['(', '（'])).then_some(token)
-}
 
 /// The finding that a listed code makes: the code stands without a gloss or a readable name.
 pub fn finding_of(code: &str) -> String {
@@ -253,12 +259,86 @@ mod tests {
   }
 
   #[test]
-  fn a_sentence_fragment_is_not_a_code_and_a_bare_code_still_is() {
-    assert_eq!(codes_of("(1) CODES: F12，队列现在：已经清空。").expect("codes"), ["F12"]);
-    assert_eq!(codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"), ["D4"]);
-    assert_eq!(codes_of("(1) CODES: F12；D4。").expect("codes"), ["F12", "D4"]);
-    assert_eq!(codes_of("(1) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"), ["T1474", "v1.2/rc_3", "a6799847a"]);
+  fn each_listed_fragment_is_one_term_spaces_included() {
+    assert_eq!(codes_of("**(7)** CODES: feishu skill").expect("codes"), ["feishu skill"]);
+    assert_eq!(codes_of("(7) CODES: feishu skill, T12").expect("codes"), ["feishu skill", "T12"]);
+    assert_eq!(codes_of("(7) CODES: Action Boundaries").expect("codes"), ["Action Boundaries"]);
+    assert_eq!(codes_of("(7) CODES: agent box").expect("codes"), ["agent box"]);
+    assert_eq!(codes_of("(7) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"), ["T1474", "v1.2/rc_3", "a6799847a"]);
+    assert_eq!(
+      codes_of("(7) CODES: E2E Handover（已核对）, T 代号（已核对）").expect("codes"),
+      ["E2E Handover", "T 代号"]
+    );
+    assert_eq!(codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"), ["F12 is unclear", "D4"]);
+    assert_eq!(codes_of("(1) CODES: F12，队列现在：已经清空。").expect("codes"), ["F12", "队列现在：已经清空"]);
   }
+
+  #[test]
+  fn full_width_marks_separate_terms_and_a_final_full_stop_is_dropped() {
+    assert_eq!(codes_of("(1) CODES: F12；D4。").expect("codes"), ["F12", "D4"]);
+    assert_eq!(codes_of("(1) CODES: 三轮复测、F12").expect("codes"), ["三轮复测", "F12"]);
+  }
+
+  #[test]
+  fn a_mark_inside_a_bracketed_reason_does_not_split_the_terms() {
+    assert_eq!(
+      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层").expect("codes"),
+      ["T1328", "lead 层"]
+    );
+    assert_eq!(
+      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）").expect("codes"),
+      ["GRAMMAR"]
+    );
+  }
+
+  #[test]
+  fn the_six_answers_the_12_11_parser_refused_now_parse() {
+    // The CODES line of each answer the 12-11 parser refused. The long one is the answer of session 3de7c902: 31 terms,
+    // whose reasons hold commas, and its last term `lead 层` comes after the bracketed ones.
+    assert_eq!(codes_of("**(7)** CODES: feishu skill").expect("codes"), ["feishu skill"]);
+    assert_eq!(codes_of("**(7)** CODES: Action Boundaries").expect("codes"), ["Action Boundaries"]);
+    assert_eq!(codes_of("**(7)** CODES: agent box").expect("codes"), ["agent box"]);
+    assert_eq!(
+      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）").expect("codes"),
+      ["GRAMMAR"]
+    );
+    let long = codes_of(LONG_CODES_LINE).expect("codes");
+    assert_eq!(long.len(), 31);
+    assert_eq!(long.first().map(String::as_str), Some("T780"));
+    assert_eq!(long.last().map(String::as_str), Some("lead 层"));
+    assert!(long.iter().all(|term| !term.contains(['（', '）', '(', ')'])), "{long:?}");
+  }
+
+  /// The CODES line of the 3de7c902 answer, verbatim.
+  const LONG_CODES_LINE: &str = "(7) CODES: T780（10-19：空闲压缩的阈值是 100K）, \
+    T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, \
+    T1322（11-08：登录池是模型的一种）, T1453（11-12：保留登录池的 id）, \
+    T1879（12-04：登录池不分层）, \
+    T1701（11-19：没有摘要时照常开跑并注明）, \
+    T1700（11-19：摘要只带上一轮）, \
+    T1369（11-09：任务记录写进系统提示）, \
+    T1504（11-14：压缩或重建后重读备忘录）, \
+    T1510（11-14：备忘录里写什么）, \
+    T1513（11-14：备忘录只给 manager 会话）, \
+    T621（09-26：每个会话最多 5 个进行中的等待）, \
+    T622（09-26：新输入合并进一个回合）, \
+    T1059（10-17：后台回合只在三种情况下给你发回复，子会话的进展写进状态）, \
+    T1382（11-10：保留 lead 层，只做三项低风险削减）, \
+    T1383（11-10：读 worker 报告的回合保持用 Opus）, \
+    T1384（11-10：状态类消息不叫醒）, \
+    T1781（11-21：只读排查交给归属会话直接处理）, \
+    T991（10-23：委派结构的改动先等比较结果，暂不做）, \
+    T1846（12-04：频道监听来的消息每批都叫醒）, \
+    T673（10-13：无背景通读按核对类任务处理）, \
+    T783（10-19：由路由服务选后端）, \
+    T1098（11-02：路由服务选后端的范围）, \
+    T1955（12-09：agent 可以借用本机凭据并报告）, \
+    T1697（11-19：用量页的美元按 API 标价）, \
+    T1321（11-08：计费标签按实际付费方式写）, \
+    T1362（11-09：计费标签随实际付费方式）, \
+    T1081（10-30：先列出来由你选，再改）, \
+    T1966（12-09：已定的事放页末折叠块，一行一条）, \
+    T1973（12-09：例行的选择按你以往的选择定）, lead 层";
 
   #[test]
   fn a_code_with_a_bracketed_reason_is_a_code() {
@@ -276,9 +356,18 @@ mod tests {
   }
 
   #[test]
-  fn a_value_of_sentences_only_is_refused() {
-    assert!(codes_of("(1) CODES: 队列现在：已经清空。").is_err());
-    assert!(codes_of("(1) CODES: F12 is unclear.").is_err());
+  fn a_value_that_names_no_term_is_refused() {
+    assert!(codes_of("(1) CODES:").is_err());
+    assert!(codes_of("(1) CODES: 。").is_err());
+    assert!(codes_of("(1) CODES: ，、").is_err());
+    assert!(codes_of("(1) CODES: （已核对）").is_err());
+  }
+
+  #[test]
+  fn a_bracket_that_never_closes_is_refused_rather_than_dropping_the_terms_after_it() {
+    let error = codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层（未闭合").unwrap_err();
+    assert!(error.to_string().contains("never closes"), "{error:#}");
+    assert!(codes_of("(7) CODES: T12 (note, T13").is_err());
   }
 
   #[test]

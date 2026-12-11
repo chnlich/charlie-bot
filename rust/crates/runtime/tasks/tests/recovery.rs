@@ -2255,6 +2255,85 @@ async fn recovery_replays_a_lost_cold_read_delivery() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A page answer whose CODES line lists one term, so its record is written.
+const COLD_ANSWER_CODED: &str =
+  "(1) answered.\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) CODES: F12\n(8) none";
+
+/// The page reads recorded in `session_id`'s chat log.
+fn cold_read_checks(stack: &Stack, session_id: &str) -> anyhow::Result<usize> {
+  Ok(
+    stack
+      .store()
+      .load_chat_events_sync(session_id)?
+      .into_iter()
+      .filter(|event| event["type"].as_str() == Some(event_types::COLD_READ_CHECK))
+      .count(),
+  )
+}
+
+/// An answer whose CODES line is missing is not recorded, and the record's error does not stop the close: the child
+/// closes, its report to the open parent states the error verbatim, and no reread follows on another model.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_cold_read_unrecorded_answer_closes_and_reports_the_error() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let artifacts = stack.home.path().join("sessions").join(&manager.id).join("artifacts");
+  std::fs::create_dir_all(&artifacts)?;
+  let (worker, page, digest) = cold_read_child(&stack, &manager, &artifacts).await?;
+  stack.queue_run(&worker.id, "run-cold", RunKind::Work).await?;
+  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": COLD_ANSWER})])?;
+  stack.finish(&worker.id, "run-cold", RunOutcomeKind::Success).await?;
+
+  stack.boot().await?;
+
+  assert_eq!(stack.store().task_state(&worker.id)?, "completed");
+  assert_eq!(run_ids_of_kind(&stack, &worker.id, RunKind::Work)?, ["run-cold"], "no reread follows");
+  assert_eq!(cold_read_checks(&stack, &manager.id)?, 0, "an unrecorded answer writes no record");
+  let report = last_child_report(&stack, &manager.id)?;
+  assert_eq!(report["outcome"], "completed");
+  let summary = report["summary"].as_str().unwrap_or_default();
+  let expected_head = format!(
+    "cold read of {}\npage sha256 {digest}\nbackend fake\n\
+     the answer was not recorded: the cold-read answer has no `CODES:` line; the answer:\n(1) answered.",
+    page.display()
+  );
+  assert!(summary.starts_with(&expected_head), "{summary}");
+  Ok(())
+}
+
+/// A closed cold-read child replays at boot without a second record: its one read stays one record, and the replay
+/// logs no record error.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_replay_of_a_closed_cold_read_writes_no_second_record() -> anyhow::Result<()> {
+  let log = LogCapture::default();
+  let _guard = log.install();
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let artifacts = stack.home.path().join("sessions").join(&manager.id).join("artifacts");
+  std::fs::create_dir_all(&artifacts)?;
+  let (worker, _page, _digest) = cold_read_child(&stack, &manager, &artifacts).await?;
+  stack.queue_run(&worker.id, "run-cold", RunKind::Work).await?;
+  write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": COLD_ANSWER_CODED})])?;
+  stack.finish(&worker.id, "run-cold", RunOutcomeKind::Success).await?;
+  stack.boot().await?;
+  assert_eq!(stack.store().task_state(&worker.id)?, "completed");
+  assert_eq!(cold_read_checks(&stack, &manager.id)?, 1);
+
+  let replay_from = log.text().len();
+  stack.boot().await?;
+
+  assert_eq!(cold_read_checks(&stack, &manager.id)?, 1, "the replay writes no second record");
+  assert_eq!(stack.child_reports(&manager.id)?.len(), 1);
+  let replay_log = log.text()[replay_from..].to_string();
+  assert!(
+    !replay_log.contains("task_recovery_node_failed") && !replay_log.contains("cold_read_record_failed"),
+    "{replay_log}"
+  );
+  Ok(())
+}
+
 /// A parent chat log holding a native transcript user event must not fail the child's recovery pass.
 ///
 /// The native event carries `message.content` as a plain string. Delivering the child's report primes the

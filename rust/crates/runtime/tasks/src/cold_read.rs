@@ -149,9 +149,11 @@ pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 /// failure judgment recorded. The completion report reads each attempt back from it.
 pub const EVIDENCE_FILENAME: &str = "cold_read.json";
 
-/// The outcome the report states: the model that answered, or the trailer for every model failing.
+/// The outcome the report states: the model that answered, the model whose answer could not be recorded with the
+/// record's error, or the trailer for every model failing.
 pub enum ColdReadOutcome<'a> {
   Answered { backend_id: &'a str, answer: &'a str },
+  Unrecorded { backend_id: &'a str, error: &'a str },
   AllFailed,
 }
 
@@ -371,7 +373,8 @@ pub fn settle_probe_input_with_remaining(
 }
 
 /// The cold-read report body: the page and its sha256, one `attempt` line per failed run in order, then the answering
-/// backend, the re-read count lines (`cold_read_reread::judge`) and its verbatim answer, or the all-failed trailer.
+/// backend, the re-read count lines (`cold_read_reread::judge`) and its verbatim answer; or the answering backend and
+/// the record's error verbatim; or the all-failed trailer.
 pub fn format_report(
   page_path: &str,
   page_sha256: &str,
@@ -388,6 +391,10 @@ pub fn format_report(
       lines.push(format!("backend {backend_id}"));
       lines.extend(cold_read_reread::judge(answer).lines());
       lines.push(answer.to_string());
+    }
+    ColdReadOutcome::Unrecorded { backend_id, error } => {
+      lines.push(format!("backend {backend_id}"));
+      lines.push(format!("the answer was not recorded: {error}"));
     }
   }
   lines.join("\n")

@@ -4,6 +4,7 @@
 mod acp_capture;
 mod api;
 mod backend_ids;
+mod cache_write_1h_column;
 pub mod capture;
 pub mod cool_storage;
 mod count;

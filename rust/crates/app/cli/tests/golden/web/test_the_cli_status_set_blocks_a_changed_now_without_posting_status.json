@@ -12,7 +12,7 @@
     {"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}
   ],
   "expect": {
-    "stdout": "FAIL Now: \"Please approve the release.\"\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+    "stdout": "FAIL Now: \"Please approve the release.\" — fails the test \"names something the user is to do, or a shorthand that lacks its gloss\"\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
     "stderr": "",
     "exit": 3,
     "requests": [

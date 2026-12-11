@@ -26,7 +26,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ use crate::ask_rounds;
 use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
+use crate::now_read::{self, NowRead, NowReading};
 use crate::opening_gate;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
@@ -253,34 +254,23 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     gate_optional_items(host, unread)?;
     opening_gate::gate(host, &session_id, unread)?;
   }
-  let mut now_findings = Vec::new();
-  let mut now_claims = Vec::new();
-  if let Some(now) = now_to_check {
-    let (system_prompt, questions) = cold_read::row(cold_read::NOW)
-      .expect("the Now row is registered")
-      .prompt_pair(&host.repo_root)
-      .map_err(anyhow_exit)?;
-    let rule = cold_read_shorthand::text_rule(host, &now).map_err(anyhow_exit)?;
-    let probe_prompt = cold_read::text_probe_input(&now, &rule, &questions);
-    let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
-    if probe.backend_id.is_none() {
-      for (backend, error) in &probe.attempts {
-        eprintln!("attempt {backend} failed: {error}");
+  let now_reading = match now_to_check {
+    Some(now) => match now_read::read(host, &now, |prompt, system_prompt| {
+      block_on(cold_read::run_probe(host, prompt, system_prompt))?.map_err(anyhow_exit)
+    })? {
+      NowRead::Answered(reading) => reading,
+      NowRead::Unanswered { attempts } => {
+        for (backend, error) in &attempts {
+          eprintln!("attempt {backend} failed: {error}");
+        }
+        if attempts.is_empty() {
+          eprintln!("No light backend was available for the Now line.");
+        }
+        std::process::exit(1);
       }
-      if probe.attempts.is_empty() {
-        eprintln!("No light backend was available for the Now line.");
-      }
-      std::process::exit(1);
-    };
-    let answer = probe.answer.expect("a successful Now probe has the answering backend's response");
-    let mut questions =
-      cold_read_answer::parse_questions(&answer, cold_read::NOW_QUESTION_COUNT).map_err(anyhow_exit)?;
-    let wording_findings = questions.pop().expect("a Now answer has its rule-wording question");
-    now_claims = questions.pop().expect("a Now answer has its claim question");
-    now_findings = questions.pop().expect("a Now answer has its findings question");
-    now_findings.extend(wording_findings);
-  }
-
+    },
+    None => NowReading::default(),
+  };
   let mut ask_holds = Vec::new();
   if !unread.is_empty() {
     let (system_prompt, questions) = cold_read::row(cold_read::ASK)
@@ -404,14 +394,19 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     println!("Remaining:\nBackend: {backend}\n{answer}\n");
   }
 
-  for finding in &now_findings {
-    println!("FAIL Now: {finding}");
+  for finding in &now_reading.findings {
+    println!("{}", finding.refusal_line());
   }
   for hold in &ask_holds {
     println!("{hold}");
   }
-  let claims_have_source = now_claim::check_claims(&session_id, &now_claims)?;
-  if now_findings.is_empty() && claims_have_source && unread.is_empty() && settle.is_empty() && remaining.is_none() {
+  let claims_have_source = now_claim::check_claims(&session_id, &now_reading.claims)?;
+  if now_reading.findings.is_empty()
+    && claims_have_source
+    && unread.is_empty()
+    && settle.is_empty()
+    && remaining.is_none()
+  {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());

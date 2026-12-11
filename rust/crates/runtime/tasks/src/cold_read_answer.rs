@@ -147,25 +147,63 @@ fn verdict_clause(text: &str) -> &str {
   &text[..text.find(VERDICT_END).unwrap_or(text.len())]
 }
 
-/// The words that open a contrast after a none word: a reason that begins with one says a finding follows, as in
-/// `无，但结尾缺少决策代价。`.
-const CONTRAST_OPENERS: [&str; 6] = ["但", "不过", "然而", "可是", "只是", "除了"];
+/// The words that give a none verdict: the English `none` and `no`, and the Chinese words for none and for no problem.
+const NONE_WORDS: [&str; 6] = ["none", "no", "无", "没有", "无问题", "没有问题"];
 
-/// Whether a clause is a none verdict: a none word alone, or a none word followed by a full-width comma or stop, or an
-/// opening bracket, and a reason that opens no contrast, as in `无，每句都是同事的口吻` and `无（每句都是同事的口吻）`.
+/// The words that open a contrast after a none word: a reason that begins with one says a finding follows, as in
+/// `无，但结尾缺少决策代价。` and `None, but the third term is unexplained.`
+const CONTRAST_OPENERS: [&str; 6] = ["但", "不过", "然而", "可是", "只是", "除了"];
+const ENGLISH_CONTRAST_OPENERS: [&str; 5] = ["but", "however", "except", "though", "although"];
+
+/// Whether a clause is a none verdict: a none word alone, or a none word followed by a reason that opens no contrast.
+/// A reason follows a separator (see `none_word_reads`), so `无，每句都是同事的口吻`, `none — every term is glossed` and
+/// `None, every term is glossed` read as none, and `无（每句都是同事的口吻）` as well.
 fn is_none_clause(clause: &str) -> bool {
-  if is_none_word(clause) {
-    return true;
-  }
-  clause.split_once(['，', '．', '（', '(']).is_some_and(|(word, reason)| {
-    is_none_word(word) && !CONTRAST_OPENERS.iter().any(|opener| reason.trim_start().starts_with(opener))
-  })
+  let clause = clause.trim();
+  NONE_WORDS.iter().any(|word| none_word_reads(clause, word))
 }
 
-fn is_none_word(clause: &str) -> bool {
-  let verdict = clause.trim();
-  let lower = verdict.to_ascii_lowercase();
-  lower == "none" || lower == "no" || verdict == "无" || verdict == "没有"
+/// Whether `clause` opens with `word` as a whole word and that word is a none verdict. The word ends the clause, or a
+/// gap of whitespace and marks follows it and the reason after the gap opens no contrast. The English words need a mark
+/// in the gap, or a reason that opens with `because`: a bare space after `None` or `No` may open a finding, as in `No
+/// term is glossed`. English `no` takes no ASCII comma either, so `No, the cost of option B is not stated` stays a
+/// finding while `None, every term is glossed` is a verdict.
+fn none_word_reads(clause: &str, word: &str) -> bool {
+  let Some(head) = clause.get(..word.len()) else { return false };
+  if !head.eq_ignore_ascii_case(word) {
+    return false;
+  }
+  let rest = &clause[word.len()..];
+  if rest.is_empty() {
+    return true;
+  }
+  if rest.starts_with(char::is_alphanumeric) {
+    return false;
+  }
+  let (gap, reason) = rest.split_at(rest.find(char::is_alphanumeric).unwrap_or(rest.len()));
+  let reason = reason.trim_start();
+  if word.is_ascii() {
+    let marked = gap.chars().any(|c| !c.is_whitespace());
+    if !(marked || starts_with_word(reason, "because")) {
+      return false;
+    }
+    if word.eq_ignore_ascii_case("no") && gap.contains(',') {
+      return false;
+    }
+  }
+  !opens_contrast(reason)
+}
+
+/// Whether a reason opens with a contrast word, Chinese or English.
+fn opens_contrast(reason: &str) -> bool {
+  CONTRAST_OPENERS.iter().any(|opener| reason.starts_with(opener))
+    || ENGLISH_CONTRAST_OPENERS.iter().any(|opener| starts_with_word(reason, opener))
+}
+
+/// Whether `text` begins with `word` in any letter case, and the word ends there.
+fn starts_with_word(text: &str, word: &str) -> bool {
+  let Some(head) = text.get(..word.len()) else { return false };
+  head.eq_ignore_ascii_case(word) && !text[word.len()..].starts_with(char::is_alphanumeric)
 }
 
 /// The line with its bold stars, code ticks and block-quote mark removed, so that each label reads as plain text.
@@ -279,6 +317,59 @@ mod tests {
     for finding in findings_text {
       assert!(!is_none_verdict(finding), "{finding}");
     }
+  }
+
+  #[test]
+  fn a_none_verdict_takes_a_trailing_reason_after_a_mark_a_dash_or_a_space() {
+    let clean = [
+      "none — every term is glossed",
+      "none - every term is glossed",
+      "none, every term is glossed",
+      "NONE, every term is glossed",
+      "none because every term is glossed",
+      "none（every term is glossed）",
+      "none。Every term is glossed.",
+      "none; every term is glossed",
+      "无 — 每个术语都已解释",
+      "无 每个术语都已解释",
+      "无、每个术语都已解释",
+      "无\u{3000}每个术语都已解释",
+      "没有问题。",
+      "无问题，每个术语都已解释",
+    ];
+    for verdict in clean {
+      assert!(is_none_verdict(verdict), "{verdict}");
+    }
+  }
+
+  #[test]
+  fn a_reading_that_opens_with_a_none_word_but_states_a_finding_stays_a_finding() {
+    let findings_text = [
+      "No, the cost of option B is not stated.",
+      "No term is glossed here.",
+      "None of the terms is glossed.",
+      "None, but the third term is unexplained.",
+      "无 — 但第三句是直译的规则用语",
+      "无法判断第二句。",
+      "没有问题的地方仍需解释",
+      "nonexistent label stands bare",
+    ];
+    for finding in findings_text {
+      assert!(!is_none_verdict(finding), "{finding}");
+    }
+  }
+
+  #[test]
+  fn a_now_answer_with_a_none_reason_in_each_language_and_mark_counts_no_finding() {
+    let english = "(1) none — the Now text names no user action.\n(2) none, the child is not named.\n(3) None. Each \
+                   sentence reads as agent-side work.";
+    assert!(findings(english, NOW_QUESTION_COUNT).unwrap().is_empty());
+
+    let chinese = "（1）无，Now 没有让用户去做的事。\n（2）没有（每句都是本线的工作）\n（3）无。";
+    assert!(findings(chinese, NOW_QUESTION_COUNT).unwrap().is_empty());
+
+    let mixed = "(1) none\u{3000}— the status names no user action.\n(2) 无；none.\n(3) none, 无。";
+    assert!(findings(mixed, NOW_QUESTION_COUNT).unwrap().is_empty());
   }
 
   #[test]

@@ -20,7 +20,7 @@
     ], "next_cursor": null}}
   ],
   "expect": {
-    "stdout": "FAIL Now: \"The worker reports back here.\" says a child session will report; this session has no open, unarchived worker and no pending trigger.\nSession tree (archived rows included):\n{\"items\": [{\"id\": \"w1\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w2\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w3\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}], \"next_cursor\": null}\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+    "stdout": "FAIL Now: \"The worker reports back here.\" — fails the test \"says a child session of this session is in progress and will report\"; this session has no open, unarchived worker and no pending trigger.\nSession tree (archived rows included):\n{\"items\": [{\"id\": \"w1\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w2\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w3\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}], \"next_cursor\": null}\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
     "stderr": "",
     "exit": 3,
     "requests": [

@@ -24,7 +24,7 @@ use charliebot_store::metadata::{
   TaskProfile, TaskType,
 };
 use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_reread::{self, Judgment, READER_FAULT_TRIES};
+use charliebot_tasks::cold_read_reread::{self, Judgment};
 use charliebot_tasks::cold_read_shorthand;
 use charliebot_tasks::page_read;
 use charliebot_tasks::routes as task_routes;
@@ -376,21 +376,19 @@ struct ProbeResult {
 /// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times. A reader fault is a fault of
 /// the reader's format, so it is read again and never fails the page. After the last read it is an error that names the
 /// fault; the page gets no verdict then.
-fn read_until_readable(mut read: impl FnMut() -> Result<ProbeResult, CliExit>) -> Result<ProbeResult, CliExit> {
-  let mut tries = 0;
-  loop {
-    tries += 1;
-    let probe = read()?;
-    let reason = match probe.answer.as_deref().map(cold_read_reread::judge) {
-      Some(Judgment::ReaderFault(reason)) => reason,
-      _ => return Ok(probe),
-    };
-    if tries == READER_FAULT_TRIES {
-      return Err(CliExit::error(format!(
+fn read_until_readable(read: impl FnMut() -> Result<ProbeResult, CliExit>) -> Result<ProbeResult, CliExit> {
+  cold_read_reread::read_until_readable(
+    read,
+    |probe| match probe.answer.as_deref().map(cold_read_reread::judge) {
+      Some(Judgment::ReaderFault(reason)) => Some(reason),
+      _ => None,
+    },
+    |tries, reason| {
+      CliExit::error(format!(
         "cold-read reader fault after {tries} reads: {reason}; the page got no verdict, so run the check again"
-      )));
-    }
-  }
+      ))
+    },
+  )
 }
 
 /// The page text and the eight questions to the light backends in rotation order.
@@ -456,6 +454,7 @@ mod tests {
   use charliebot_registry::Registry;
   use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_store::Store;
+  use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
 
   /// The agent base environment the CLI's composition root builds, so a spawn from this host resolves `gh` to the
   /// wrapper.

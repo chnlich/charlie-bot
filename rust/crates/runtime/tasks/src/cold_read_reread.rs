@@ -1,6 +1,7 @@
 //! The re-read count of a page's cold read. Question 5 of the eight-question read lists the points the reader could not
 //! follow without going back. The count is advisory: the cold-read report prints it with its points, and no count fails
 //! the page. An answer the reader cannot read is a reader-format fault: it is read again, and it never fails the page.
+//! `read_until_readable` is the read-again loop that every check shares, the Now check included.
 //!
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges
 //! question 5 and renders the judgment lines that the cold-read report carries.
@@ -11,7 +12,7 @@ use crate::cold_read_answer::{findings_of, is_none_verdict, parse_readings};
 const PAGE_QUESTION_COUNT: usize = 8;
 /// The index of question 5, which lists the re-read points.
 const REREAD_QUESTION_INDEX: usize = 4;
-/// The cold reads that a page check makes before a reader fault ends it with an error. A reader fault is read again, so
+/// The cold reads that a check makes before a reader fault ends it with an error. A reader fault is read again, so
 /// a reader that keeps breaking the format cannot hold the check.
 pub const READER_FAULT_TRIES: usize = 3;
 
@@ -21,6 +22,31 @@ pub enum Judgment {
   Read { points: usize },
   /// The answer cannot be read: a reader-format fault, with its reason. It is no page verdict.
   ReaderFault(String),
+}
+
+/// Reads with `read` until its answer reads. `fault` gives the reason that an answer is a reader fault, or `None` when
+/// it reads. A fault is read again, `READER_FAULT_TRIES` reads in all; the last fault ends the read with
+/// `error(tries, reason)`, so the caller gets no verdict. A read that fails stops at once with its own error.
+pub fn read_until_readable<T, E>(
+  mut read: impl FnMut() -> Result<T, E>,
+  fault: impl Fn(&T) -> Option<String>,
+  error: impl Fn(usize, &str) -> E,
+) -> Result<T, E> {
+  let mut tries = 0;
+  loop {
+    tries += 1;
+    let answer = read()?;
+    let Some(reason) = fault(&answer) else { return Ok(answer) };
+    if tries == READER_FAULT_TRIES {
+      return Err(error(tries, &reason));
+    }
+  }
+}
+
+/// The reason that a probe answer is a reader fault: the error that `parse` gives for it. An absent answer, from a call
+/// that no backend answered, is no fault here, and the caller reports that case itself.
+pub fn answer_fault<T>(answer: Option<&str>, parse: impl Fn(&str) -> anyhow::Result<T>) -> Option<String> {
+  answer.and_then(|answer| parse(answer).err()).map(|error| format!("{error:#}"))
 }
 
 /// What one line of question 5 is.
@@ -169,5 +195,65 @@ mod tests {
     let without_6 = "(1) The page is a plan.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(7) none\n(8) none";
     let judgment = judge(without_6);
     assert!(judgment.lines()[0].starts_with("reader fault: cold-read answer must answer all 8 numbered questions"));
+  }
+
+  #[test]
+  fn read_until_readable_reads_again_until_an_answer_reads() {
+    let mut answers = vec!["off", "off", "readable"].into_iter();
+    let mut reads = 0;
+    let got = read_until_readable(
+      || {
+        reads += 1;
+        Ok::<_, String>(answers.next().expect("a scripted answer"))
+      },
+      |answer| (*answer != "readable").then(|| "off form".to_string()),
+      |_, _| "error".to_string(),
+    );
+
+    assert_eq!(got, Ok("readable"));
+    assert_eq!(reads, 3);
+  }
+
+  #[test]
+  fn read_until_readable_ends_with_the_error_after_the_last_fault() {
+    let mut reads = 0;
+    let got = read_until_readable(
+      || {
+        reads += 1;
+        Ok::<_, String>("off")
+      },
+      |_| Some("off form".to_string()),
+      |tries, reason| format!("{tries} reads: {reason}"),
+    );
+
+    assert_eq!(got, Err(format!("{READER_FAULT_TRIES} reads: off form")));
+    assert_eq!(reads, READER_FAULT_TRIES);
+  }
+
+  #[test]
+  fn read_until_readable_stops_at_a_failed_read_with_its_own_error() {
+    let mut reads = 0;
+    let got = read_until_readable(
+      || {
+        reads += 1;
+        Err::<&str, _>("no backend".to_string())
+      },
+      |_| Some("off form".to_string()),
+      |_, _| "fault".to_string(),
+    );
+
+    assert_eq!(got, Err("no backend".to_string()));
+    assert_eq!(reads, 1);
+  }
+
+  #[test]
+  fn answer_fault_is_the_parse_error_and_an_absent_answer_is_no_fault() {
+    let parse = |answer: &str| {
+      if answer.starts_with('(') { Ok(()) } else { Err(anyhow::anyhow!("not numbered")) }
+    };
+
+    assert!(answer_fault(Some("(1) none"), parse).is_none());
+    assert!(answer_fault(Some("none"), parse).is_some_and(|fault| fault.contains("not numbered")));
+    assert!(answer_fault(None, parse).is_none());
   }
 }

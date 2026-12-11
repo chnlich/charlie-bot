@@ -44,7 +44,8 @@ pub fn check_claims(session_id: &str, claims: &[String]) -> Result<bool, CliExit
   for claim in claims {
     let claim = claim.lines().collect::<Vec<_>>().join(" ");
     println!(
-      "FAIL Now: {claim} says a child session will report; this session has no open, unarchived worker and no pending trigger."
+      "FAIL Now: {claim} — fails the test \"says a child session of this session is in progress and will report\"; \
+       this session has no open, unarchived worker and no pending trigger."
     );
   }
   println!("Session tree (archived rows included):");

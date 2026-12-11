@@ -15,6 +15,7 @@ mod history_relevance;
 mod login_wait;
 pub mod metadata;
 mod now_claim;
+mod now_read;
 mod opening_gate;
 pub mod pending_wake;
 mod pending_wake_timing;

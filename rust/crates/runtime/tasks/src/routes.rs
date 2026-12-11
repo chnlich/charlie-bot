@@ -684,8 +684,12 @@ async fn delegate_task_tree(
   let guard = features.store.control_lock().await;
   let child = features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
   let state = features.store.task_state(&child.id)?;
-  // A reused request id replays its child only with the spec the child was created with. Any other spec starts nothing.
-  if let Some(detail) = delegate_replay::spec_mismatch_detail(&child, &request_id, task_spec, &state)? {
+  // A reused request id replays its child only with the backend and spec the child was created with; a request that
+  // differs in either starts nothing. The backend compared is the one this request resolves to, so an omitted flag
+  // replays when it resolves to the same backend.
+  if let Some(detail) =
+    delegate_replay::replay_mismatch_detail(&child, &request_id, &subagent.session_backend, task_spec, &state)?
+  {
     return Err(DelegateError::Refused(StatusCode::CONFLICT, detail));
   }
   // A finished child takes no launch, whether or not this request's work run exists: the launcher would withhold its

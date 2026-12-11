@@ -1145,7 +1145,8 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
           improve_host: None,
         }),
         name: None,
-        backend: Some(BACKEND_ID.to_string()),
+        // The replay below resolves to the pool, so the closed child names the pool too and reaches the closed refusal.
+        backend: Some(ROTATION_POOL_ID.to_string()),
         group: None,
         session_id: None,
       },
@@ -1293,6 +1294,42 @@ async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_c
   assert_eq!(scripts.builds().len(), 1, "the refused spec launches no process");
   assert_eq!(stack.run_records(&child)?.len(), runs, "the refused spec records no run");
   assert_eq!(session_of(&stack, &child).await?.task.expect("the child keeps its spec").goal, original);
+  Ok(())
+}
+
+/// A request id that names an open child, sent with a different backend, answers 409 naming the child and the backend,
+/// and starts nothing: the child keeps its first backend and spec, and no second process or run is recorded.
+#[tokio::test]
+#[ignore = "integration"]
+async fn delegate_reused_request_id_with_a_different_backend_is_refused_while_the_child_runs() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![HANG.to_string(), HANG.to_string()]);
+  let stack = stack_with(&scripts, &OPTIONS, &["opus"]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.features);
+
+  let mut body = with_backend(delegate_body(&manager.id, &repo, "implement"), "codex-o3");
+  body["request_id"] = json!("reused-backend-req");
+  let (status, first) = post_delegate(&router, body).await?;
+  assert_eq!(status, StatusCode::OK, "{first}");
+  assert_launched_on(&stack, &guard, &first, "codex-o3").await?;
+  let child = text(&first, "session_id")?;
+  let runs = stack.run_records(&child)?.len();
+
+  let mut other = with_backend(delegate_body(&manager.id, &repo, "implement"), "kimi-k2.5");
+  other["request_id"] = json!("reused-backend-req");
+  let (other_status, refused) = post_delegate(&router, other).await?;
+  assert_eq!(other_status, StatusCode::CONFLICT, "{refused}");
+  let detail = text(&refused, "detail")?;
+  assert!(detail.contains(&child) && detail.contains("different backend"), "{detail}");
+  assert_eq!(scripts.builds().len(), 1, "the refused backend launches no process");
+  assert_eq!(stack.run_records(&child)?.len(), runs, "the refused backend records no run");
+  let stored = session_of(&stack, &child).await?;
+  assert_eq!(stored.backend, "codex-o3", "the child keeps its first backend");
+  assert_eq!(stored.task.expect("the child keeps its spec").goal, task_spec_markdown("## Goal\n\nfix the thing"));
   Ok(())
 }
 

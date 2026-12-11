@@ -9,12 +9,12 @@ CREATE TABLE IF NOT EXISTS usage (
   ts TEXT NOT NULL,
   in_fresh INTEGER NOT NULL,
   cache_write INTEGER NOT NULL,
-  cache_write_1h INTEGER,
   cache_read INTEGER NOT NULL,
   in_unsplit INTEGER NOT NULL DEFAULT 0,
   output INTEGER NOT NULL,
   origin TEXT NOT NULL,
-  captured_at TEXT NOT NULL
+  captured_at TEXT NOT NULL,
+  cache_write_1h INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_group_cover ON usage(kind, source, model, account, ts, in_fresh, cache_write, cache_read, in_unsplit, output);
 CREATE TABLE IF NOT EXISTS captured_files (

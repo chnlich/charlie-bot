@@ -9,28 +9,30 @@ use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_core::event_types;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
+use serde_json::Value;
 
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
 };
+use crate::sidebar::WebReplySidebar;
 use crate::turn_contribution::WebReplyTurnContribution;
-use crate::{api, sidebar, status_record};
+use crate::{api, status_record};
 
 /// `register`: the `/api/internal` router, then the turn and sidebar contributions, then the
 /// web-reply status field of each session.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(routes, matches)?;
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
-  registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(sidebar::WebReplySidebar))?;
+  registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: event_types::WEB_REPLY,
       on: MetadataFile::Session,
       after: None,
       fields: vec![
-        SlotField { name: event_types::WEB_STATUS, default: serde_json::Value::Null },
-        SlotField { name: event_types::STATUS_CHECKS, default: serde_json::Value::Bool(true) },
+        SlotField { name: event_types::WEB_STATUS, default: Value::Null },
+        SlotField { name: event_types::STATUS_CHECKS, default: Value::Bool(true) },
       ],
     },
     status_record::validate_session_fields,

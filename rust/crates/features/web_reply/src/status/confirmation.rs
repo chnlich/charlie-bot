@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
-use charliebot_store::Store;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::session_channel;
+use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, json};
 
 use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status};
@@ -62,7 +62,7 @@ pub(super) async fn notify_pages(
 async fn tree_read<T, F>(store: &Arc<Store>, read: F) -> Result<T, WebReplyError>
 where
   T: Send + 'static,
-  F: FnOnce(&Store) -> charliebot_store::StoreResult<T> + Send + 'static,
+  F: FnOnce(&Store) -> StoreResult<T> + Send + 'static,
 {
   let store = Arc::clone(store);
   let answer = tokio::task::spawn_blocking(move || read(&store)).await;

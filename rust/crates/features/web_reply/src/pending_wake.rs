@@ -7,6 +7,7 @@
 //! turn passes with a notice. The check reads only the turn's own events, so it keeps no state.
 
 use std::collections::HashSet;
+use std::env::VarError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,13 +108,13 @@ fn direct_pending_wake_enabled_from_env() -> bool {
   direct_pending_wake_enabled_from_value(std::env::var(USE_DIRECT_PENDING_WAKE))
 }
 
-fn direct_pending_wake_enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+fn direct_pending_wake_enabled_from_value(value: Result<String, VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 

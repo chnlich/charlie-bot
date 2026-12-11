@@ -4,6 +4,7 @@
 // Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once. A boot
 // without one takes the open path (session-view.js openSession), which fetches the first screen before anything else
 // paints and connects the socket itself. The read posts after the open's catch-up (last-state.js), never here.
+const SESSION_NOT_FOUND = document.body.dataset.sessionNotFound === 'true';
 
 // Sets the new-session picker to the backend that ACTIVE_BACKEND_ID names. The select takes a value only when it lists
 // that id: writing an unlisted id leaves no chosen option, so the box draws empty and a create sends an empty backend.
@@ -48,7 +49,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // The shell names no session; its URL does. The open requests that session's first screen before the sidebar
   // list, which the shell fetches on its own (restoreSidebarFromUrl).
-  const shellSessionId = SESSION_ID === null ? new URLSearchParams(location.search).get('session') : null;
+  const shellSessionId = SESSION_ID === null && !SESSION_NOT_FOUND
+    ? new URLSearchParams(location.search).get('session')
+    : null;
   if (shellSessionId) {
     initPage();
     openSession(shellSessionId, null).then(setNewSessionPickerToActiveBackend);
@@ -77,6 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
   restoreSidebarFromUrl();
   initPage();
   connectWS();
+  if (SESSION_NOT_FOUND) showToast('Session not found.', true);
 });
 
 function initPage() {

@@ -64,7 +64,9 @@
        after styles.css had already been parsed. -->
   <link rel="stylesheet" href="/static/css/tailwind.css?v={{ static_asset_version|urlencode }}">
 </head>
-<body class="dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
+<body class="dark bg-slate-900 text-slate-100 overflow-hidden"
+      data-session-not-found="{{ 'true' if session_not_found else 'false' }}"
+      style="height:var(--app-h,100dvh)">
   {# Shared chrome literal: close_btn_class for the close_button calls below
      and in the package parts. It stays a complete token run: Tailwind
      extracts class candidates from source text, never split across template
@@ -163,7 +165,7 @@
            this column with no session in it: the open path fills the name, the events link and the input area in
            from the first screen it fetches (session-view.js). -->
       <!-- Tab bar -->
-      <header class="flex items-center border-b border-slate-700 bg-slate-800/50 px-4">
+      <header data-session-header class="flex items-center border-b border-slate-700 bg-slate-800/50 px-4">
         <button class="hamburger-btn p-2 -ml-2 mr-1 rounded-lg hover:bg-slate-700 transition-colors" onclick="toggleMobileSidebar()" title="Menu">
           {{ icon('menu', 20, 'text-slate-400') }}
         </button>

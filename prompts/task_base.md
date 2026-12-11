@@ -137,9 +137,11 @@ Place local outputs by their required lifetime:
 Do not create entries directly in the home directory. Continue using existing entries there.
 
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
-its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. Place every file you
-create on that host there, whatever produced it. When a host's storage rules assign large temporary artifacts to a
-data-disk task directory, the large artifacts go there, and scripts and logs stay in `~/scripts/<YYYYMMDD>_<slug>/`.
+its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. When the task
+spec's Expected Outputs names a local path for a result you create on a remote host, fetch that result to the named path
+before you finish; the close reads only that path on this host. Place every other file you create on that host there,
+whatever produced it. When a host's storage rules assign large temporary artifacts to a data-disk task directory, the
+large artifacts go there, and scripts and logs stay in `~/scripts/<YYYYMMDD>_<slug>/`.
 
 A working directory carries only within one ssh one-shot, so each command creates that directory if absent and enters it
 before anything else.

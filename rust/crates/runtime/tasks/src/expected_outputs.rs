@@ -6,7 +6,7 @@ use anyhow::{Context, anyhow, bail};
 
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
-use charliebot_store::metadata::{SessionMetadata, TaskSpec};
+use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
 use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
@@ -106,8 +106,8 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
   }
   if let Some(host) = remote_host_prefix(item) {
     bail!(
-      "expected output '{item}' is a remote path ({host}:...); for a remote artifact, write its local result-report \
-       path; each line must be one of: {ACCEPTED_FORMS}"
+      "expected output '{item}' is a remote path ({host}:...); declare the local path that the result is fetched to, \
+       which the worker fetches before the run ends; each line must be one of: {ACCEPTED_FORMS}"
     );
   }
   if !Path::new(item).is_absolute() {
@@ -127,6 +127,26 @@ pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
     bail!("expected git references require --repo");
   }
   Ok(())
+}
+
+/// Require a valid declaration when a task of `task_type` is admitted. The dispatch paths call this. It applies the
+/// task type's own rule on top of `validate`: a verify run is read-only, so it writes no file or ref and declares
+/// `- (none)`.
+pub fn validate_for_task(spec: &str, repo: Option<&str>, task_type: TaskType) -> anyhow::Result<()> {
+  validate(spec, repo)?;
+  if task_type == TaskType::Verify
+    && let Some(entry) = parse(spec)?.and_then(|entries| entries.into_iter().next())
+  {
+    bail!(read_only_refusal(&entry));
+  }
+  Ok(())
+}
+
+fn read_only_refusal(entry: &str) -> anyhow::Error {
+  anyhow!(
+    "expected output '{entry}' is refused for --task-type verify: a verify run is read-only and writes no file or ref; \
+     declare `- (none)`, and its report is its conclusion"
+  )
 }
 
 /// What a path that a bullet names or matches counts as. Only a regular file is an output. A directory is named but is
@@ -653,10 +673,22 @@ mod tests {
     validate("## Expected Outputs\n- /synthetic/probe/out.txt", Some("/synthetic/repo")).unwrap();
   }
 
+  /// A read-only verify declared a file output that its prompt forbids it to write, so the close found the
+  /// file missing. Dispatch refuses a file or ref for verify; its report is its conclusion, declared as `- (none)`.
   #[test]
-  fn replay_24368_verify_file_output_is_accepted_as_an_absolute_path() {
-    // verify is repo-less; its read-only rule is prompt text, so no code path refuses a declared file.
-    validate("## Expected Outputs\n- /synthetic/verify/finding.md", None).unwrap();
+  fn verify_file_or_ref_output_is_refused_at_dispatch_and_none_is_accepted() {
+    let file = "## Expected Outputs\n- /synthetic/verify/finding.md";
+    let error = validate_for_task(file, None, TaskType::Verify).unwrap_err().to_string();
+    assert!(
+      error.contains("expected output '/synthetic/verify/finding.md' is refused for --task-type verify"),
+      "{error}"
+    );
+    assert!(
+      validate_for_task("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo"), TaskType::Verify)
+        .is_err()
+    );
+    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify).unwrap();
+    validate_for_task(file, None, TaskType::Implement).unwrap();
   }
 
   #[test]
@@ -714,6 +746,19 @@ mod tests {
     let present = run_dir.join("result.txt").to_str().unwrap().to_string();
     let absent = format!("{}/absent.txt", run_dir.to_str().unwrap());
     assert_eq!(missing(&[present, absent.clone()], None).await.unwrap(), [Unmet::Absent(absent)]);
+  }
+
+  /// A result that a remote host makes exists only there until the worker fetches it. The close reads this
+  /// host's paths, so the declared output is met only by the local copy at the declared path.
+  #[tokio::test]
+  async fn a_remote_result_is_met_only_by_its_local_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let local = root.path().join("scripts/run/result.md");
+    let entries = [local.to_str().unwrap().to_string()];
+    assert_eq!(missing(&entries, None).await.unwrap(), [Unmet::Absent(entries[0].clone())]);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "fetched result").unwrap();
+    assert!(missing(&entries, None).await.unwrap().is_empty());
   }
 
   #[tokio::test]

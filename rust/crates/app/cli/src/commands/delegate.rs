@@ -243,7 +243,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
-  charliebot_tasks::expected_outputs::validate(&task_spec, cli.repo.as_deref())
+  charliebot_tasks::expected_outputs::validate_for_task(&task_spec, cli.repo.as_deref(), task_type_kind)
     .map_err(|error| CliExit::usage(error.to_string()))?;
   charliebot_tasks::delivery_mode::validate(
     &task_spec,

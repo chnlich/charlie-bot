@@ -375,7 +375,9 @@ async fn run_delegation(
     };
   }
   let task_spec = delegate_task_spec(&request);
-  if let Err(error) = crate::expected_outputs::validate(&task_spec.goal, task_spec.repo_path.as_deref()) {
+  if let Err(error) =
+    crate::expected_outputs::validate_for_task(&task_spec.goal, task_spec.repo_path.as_deref(), request.task_type)
+  {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
   let cfg = match features.config.get() {

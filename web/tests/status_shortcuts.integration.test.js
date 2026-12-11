@@ -20,8 +20,9 @@
 // - at each wide window (1920, 2560, 3840) the own item's row is as tall as without the buttons; at the touch windows
 //   (859, 954, 411) the buttons take a row under the text, lined up with it, and every control receives the pointer
 //   with no horizontal scroll;
-// - the item text keeps 280 px of line width at every window size, in the plain, undo and sent states, and the buttons
-//   keep one placement across those states;
+// - the item text keeps 280 px of line width at every window size, in the plain, undo and sent states, with the longest
+//   sent label and the widest exact age; the buttons keep one placement across those states, and each button is no
+//   wider than its label plus its padding;
 // - no take off button is drawn.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
@@ -60,12 +61,15 @@ const TEXT_FLOOR_PX = 280;
 const LONG_TEXT = 'A waiting item whose text runs past one line at every window size. '.repeat(6);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The status read's answer: the parent's own item, and its one child's item. A fresh copy per page, so a check may
 // change the copy the page reads without touching another check.
-function statusFixture({sent = null, ownText = 'Own decision'} = {}) {
+function statusFixture({sent = null, ownText = 'Own decision', shownAgo = {days: 1, exact: true}} = {}) {
+  // The server always writes shown_since, so the item shows its age; the link gives the item its Open link.
   const own = {
-    text: ownText, context: 'Own context', link: null, since: SINCE, item_id: OWN_ID, answered: false,
+    text: ownText, context: 'Own context', link: '/chat', since: SINCE, item_id: OWN_ID, answered: false,
+    shown_since: new Date(Date.now() - shownAgo.days * DAY_MS).toISOString(), since_exact: shownAgo.exact,
   };
   if (sent !== null) {
     own.sent = {label: sent.label, at: new Date(Date.now() - sent.minutesAgo * 60000 - 5000).toISOString()};
@@ -214,8 +218,10 @@ const PHONE_VIEWPORT = {width: PHONE.width, height: PHONE.height, touch: true};
 // result. The check gets the page; the status it was served is the fixture (statusFixture). `mobile` is the platform
 // stub's layout, and `viewport` the window the page is laid out at: a window size of dev/window-sizes.json, whose touch
 // flag sets the emulation.
-async function withStatusPanel(check, {mobile = false, sent = null, ownText = 'Own decision', viewport = null} = {}) {
-  const status = statusFixture({sent, ownText});
+async function withStatusPanel(check, {
+  mobile = false, sent = null, ownText = 'Own decision', viewport = null, shownAgo = undefined,
+} = {}) {
+  const status = statusFixture({sent, ownText, shownAgo});
   const size = viewport || (mobile ? PHONE_VIEWPORT : DESKTOP_VIEWPORT);
   const {server, base} = await serve(pageHtml({mobile, status}));
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-shortcuts-chrome-'));
@@ -283,7 +289,7 @@ const OWN_ITEM = '[data-waiting-item]';
 const LIST = '[data-shortcut-target="list"]';
 const NOW = '[data-status-row="now"]';
 const ITEM_BUTTONS = `${OWN_ITEM} [data-shortcut-target="item"]`;
-const ITEM_BUTTON_SLOTS = `${ITEM_BUTTONS} [data-shortcut-label], ${ITEM_BUTTONS} [data-sent-mark]`;
+const ITEM_BUTTON_MARKS = `${ITEM_BUTTONS} [data-shortcut-label], ${ITEM_BUTTONS} [data-sent-mark]`;
 
 test('Explain waits its undo window; Undo sends nothing; the send is one message in the section 3 format', async () => {
   await withStatusPanel(async (page) => {
@@ -424,11 +430,11 @@ test('the item row keeps its height at each wide width, with or without its butt
         + 'getComputedStyle(b).display !== "none" && b.getBoundingClientRect().width > 0)');
       assert.equal(buttonsShown, true, `the buttons are drawn at ${width} wide`);
       // The item's buttons and sent mark go; its Open link stays, as it does on a line without buttons.
-      await page.evaluate(`document.querySelectorAll(${JSON.stringify(ITEM_BUTTON_SLOTS)})
-        .forEach((slot) => { slot.style.display = 'none'; })`);
+      await page.evaluate(`document.querySelectorAll(${JSON.stringify(ITEM_BUTTON_MARKS)})
+        .forEach((el) => { el.style.display = 'none'; })`);
       const withoutButtons = await page.evaluate(rowHeight);
-      await page.evaluate(`document.querySelectorAll(${JSON.stringify(ITEM_BUTTON_SLOTS)})
-        .forEach((slot) => { slot.style.display = ''; })`);
+      await page.evaluate(`document.querySelectorAll(${JSON.stringify(ITEM_BUTTON_MARKS)})
+        .forEach((el) => { el.style.display = ''; })`);
       assert.equal(withButtons, withoutButtons,
         `the row is ${withoutButtons}px without its buttons and ${withButtons}px with them at ${width} wide`);
     }
@@ -478,6 +484,8 @@ function windowSize(width) {
 // The own item's line as the page lays it out: the text's line width, whether the actions sit under the text, the centre
 // of the text's first line, and each action's offset from the text's left edge, its top from the line's top and its
 // centre (its buttons, sent mark and Open link, in order).
+// Each control also carries its box width, its label's text width and the padding and border around the label, so a
+// check can compare the box with the label it holds.
 function itemLayout(page) {
   return page.evaluate(`(() => {
     const line = document.querySelector(${JSON.stringify(OWN_ITEM)} + ' .status-item-line');
@@ -487,20 +495,33 @@ function itemLayout(page) {
     return {
       column: document.querySelector('.status-waiting-column').getBoundingClientRect().width,
       textWidth: text.width,
+      ageWidth: line.querySelector('[data-waiting-age]').getBoundingClientRect().width,
       firstLineCentreDy: text.top + parseFloat(getComputedStyle(line.querySelector('.status-item-text')).lineHeight) / 2
         - lineTop,
       below: actions.getBoundingClientRect().top >= text.bottom - 1,
       controls: Array.from(actions.children, (el) => {
         const r = el.getBoundingClientRect();
-        return {label: el.textContent, dx: r.left - text.left, dy: r.top - lineTop, centreDy: r.top + r.height / 2 - lineTop};
+        const cs = getComputedStyle(el);
+        const label = document.createRange();
+        label.selectNodeContents(el);
+        return {
+          label: el.textContent,
+          width: r.width,
+          labelWidth: label.getBoundingClientRect().width,
+          padBorder: parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+            + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth),
+          dx: r.left - text.left,
+          dy: r.top - lineTop,
+          centreDy: r.top + r.height / 2 - lineTop,
+        };
       }),
     };
   })()`);
 }
 
-// The layout of the own item at a window size, in the sent state when `sent` is set.
-function layoutAt(size, sent) {
-  return withStatusPanel(itemLayout, {mobile: size.width <= 768, viewport: size, sent, ownText: LONG_TEXT});
+// The layout of the own item at a window size, in the sent state when `sent` is set, with the age `shownAgo` gives.
+function layoutAt(size, sent, shownAgo = undefined) {
+  return withStatusPanel(itemLayout, {mobile: size.width <= 768, viewport: size, sent, ownText: LONG_TEXT, shownAgo});
 }
 
 test('at the touch windows the buttons and Open take a row under the text, lined up with it, and the text keeps 280 px',
@@ -526,7 +547,13 @@ test('at the wide windows the buttons sit at the line\'s end, after the age, and
   }
 });
 
-test('the item text keeps 280 px at each window size in the plain, undo and sent states, with one placement', async () => {
+// The widest age and the longest sent label the layout rule is measured with. The server writes an exact start for
+// every item, so the age is the widest exact one; the sent label's age is the longest "<n>d ago" the page draws.
+const WIDEST_AGE = {days: 999, exact: true};
+const LONGEST_SENT_MINUTES = 999 * 24 * 60;
+
+test('the layout rule holds at each window size: the text keeps 280 px, the placement is the same in the plain, undo and '
+  + 'sent states, and each button is no wider than its label', async () => {
   for (const size of WINDOW_SIZES) {
     const label = `${size.width}x${size.height}`;
     // The plain and undo states come from one page: the Explain click opens its strip, which sits under the line.
@@ -535,21 +562,31 @@ test('the item text keeps 280 px at each window size in the plain, undo and sent
       await clickButton(page, ITEM_BUTTONS, 'Explain');
       await waitForSelector(page, '[data-undo-strip]');
       return [before, await itemLayout(page)];
-    }, {mobile: size.width <= 768, viewport: size, ownText: LONG_TEXT});
-    const sent = await layoutAt(size, {label: 'Explain', minutesAgo: 5});
-    for (const [state, layout] of [['plain', plain], ['undo', undo], ['sent', sent]]) {
-      assert.ok(layout.textWidth >= TEXT_FLOOR_PX,
-        `${label} ${state}: the text is ${layout.textWidth}px wide in a ${layout.column}px column`);
-    }
-    for (const [state, layout] of [['undo', undo], ['sent', sent]]) {
-      assert.equal(layout.below, plain.below, `${label} ${state}: the buttons keep the plain state's placement`);
-      assert.equal(layout.controls.length, plain.controls.length, `${label} ${state}: the same controls`);
-      plain.controls.forEach((control, index) => {
-        const moved = layout.controls[index];
-        assert.ok(Math.abs(moved.dx - control.dx) <= 1 && Math.abs(moved.dy - control.dy) <= 1,
-          `${label} ${state}: ${control.label} stays at ${control.dx}px, ${control.dy}px, and moved to ` +
-          `${moved.dx}px, ${moved.dy}px (${moved.label})`);
-      });
+    }, {mobile: size.width <= 768, viewport: size, ownText: LONG_TEXT, shownAgo: WIDEST_AGE});
+    for (const sentLabel of ['Explain', 'Rewrite']) {
+      const sent = await layoutAt(size, {label: sentLabel, minutesAgo: LONGEST_SENT_MINUTES}, WIDEST_AGE);
+      const mark = `${sentLabel} sent · 999d ago`;
+      assert.equal(sent.controls.find((control) => control.label === mark)?.label, mark,
+        `${label} ${sentLabel} sent: the mark reads "${mark}"`);
+      for (const [state, layout] of [['plain', plain], ['undo', undo], [`${sentLabel} sent`, sent]]) {
+        assert.ok(layout.textWidth >= TEXT_FLOOR_PX,
+          `${label} ${state}: the text is ${layout.textWidth}px wide in a ${layout.column}px column`);
+        for (const control of layout.controls) {
+          assert.ok(control.width <= control.labelWidth + control.padBorder + 0.5,
+            `${label} ${state}: "${control.label.trim()}" is ${control.width}px wide for a ${control.labelWidth}px label ` +
+            `with ${control.padBorder}px of padding and border`);
+        }
+      }
+      assert.equal(undo.below, plain.below, `${label} undo: the actions keep the plain state's placement`);
+      assert.equal(sent.below, plain.below, `${label} ${sentLabel} sent: the actions keep the plain state's placement`);
+      for (const [state, layout] of [['undo', undo], [`${sentLabel} sent`, sent]]) {
+        assert.equal(layout.controls.length, plain.controls.length, `${label} ${state}: the same controls`);
+        plain.controls.forEach((control, index) => {
+          const moved = layout.controls[index];
+          assert.ok(Math.abs(moved.dy - control.dy) <= 1,
+            `${label} ${state}: ${control.label.trim()} stays on its row at ${control.dy}px, and moved to ${moved.dy}px`);
+        });
+      }
     }
   }
 });

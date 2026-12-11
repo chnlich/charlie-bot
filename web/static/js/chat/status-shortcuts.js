@@ -327,26 +327,21 @@
   }
 
   // The Explain and Rewrite buttons of one own item: one per table row that names an item. The item's latest other
-  // click shows as its sent mark in place of that row's button. The box is the item's actions box: styles.css places
-  // it at the line's end or under the text, by the column's width, and the status panel adds the Open link to it.
+  // click shows as its sent mark in place of that row's button. The box is the item's actions box: each button and
+  // mark is as wide as its own label, and styles.css places the box at the line's end or under the text, by the
+  // column's width. The status panel adds the Open link to the box.
   function itemButtons(sessionId, item) {
     const box = document.createElement('div');
     box.className = 'status-item-actions';
     box.dataset.shortcutTarget = 'item';
-    // Each item slot holds a button or the sent mark of its label, in one width (styles.css, status-item-slot), so the
-    // sent mark does not move the slots after it.
     for (const row of itemRows()) {
       if (item.sent && item.sent.label === row.label) {
-        const mark = sentMark(row.label, item.sent.at);
-        mark.classList.add('status-item-slot');
-        box.appendChild(mark);
+        box.appendChild(sentMark(row.label, item.sent.at));
         continue;
       }
       const key = buttonKey(sessionId, 'item', item.item_id, row.label);
-      const button = shortcutButton(row.label, row.label, pending.has(key),
-        () => startClick(clickEntry('item', row, sessionId, item)));
-      button.classList.add('status-item-slot');
-      box.appendChild(button);
+      box.appendChild(shortcutButton(row.label, row.label, pending.has(key),
+        () => startClick(clickEntry('item', row, sessionId, item))));
     }
     return box;
   }

@@ -9,7 +9,7 @@ use charliebot_core::event_types;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::registry::HostLogin;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile, TaskType,
+  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
 };
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
@@ -39,7 +39,7 @@ fn scheduled_steps_require_and_validate_explicit_outputs() {
   let explicit = "Run the scheduled step.\n\n## Expected Outputs\n- /synthetic/result.txt\n";
   assert_eq!(scheduled_step_prompt(explicit, None).unwrap(), explicit);
   let relative = "Run it.\n\n## Expected Outputs\n- artifacts/result.txt\n";
-  assert_eq!(scheduled_step_prompt(relative, None).unwrap(), relative);
+  assert!(scheduled_step_prompt(relative, None).is_err());
   assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
 }
 
@@ -85,11 +85,7 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
       round_task_spec(&repo_less_task, None),
     ];
     for spec in specs {
-      if let Err(error) = charliebot_tasks::expected_outputs::validate(
-        &spec.goal,
-        charliebot_tasks::prompts::prompt_task_type(Some(&spec)),
-        spec.repo_path.as_deref(),
-      ) {
+      if let Err(error) = charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref()) {
         panic!("{path} refuses as a bound round: {error:#}");
       }
     }
@@ -114,7 +110,7 @@ fn every_repo_shipped_task_spec_passes_the_validator() {
       continue;
     }
     let relative = path.strip_prefix(&root).unwrap().display().to_string();
-    if let Err(error) = charliebot_tasks::expected_outputs::validate(&text, TaskType::Implement, root.to_str()) {
+    if let Err(error) = charliebot_tasks::expected_outputs::validate(&text, root.to_str()) {
       panic!("{relative} refuses as a task spec: {error:#}");
     }
     checked.push(relative);

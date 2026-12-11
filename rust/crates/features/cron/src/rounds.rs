@@ -12,7 +12,7 @@ use charliebot_registry::registry::{
   BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart,
 };
 use charliebot_store::CompactValue;
-use charliebot_store::metadata::{TaskApprover, TaskSpec, TaskType, UtcDateTime};
+use charliebot_store::metadata::{TaskApprover, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{HostBoot, RunRecord};
 use futures_util::future::BoxFuture;
 
@@ -200,7 +200,7 @@ pub(crate) fn round_task_spec(task: &ScheduledTaskConfig, note: Option<&str>) ->
 
 /// The pinned task text and launched prompt of one generated scheduled step.
 pub(crate) fn scheduled_step_prompt(prompt: &str, repo: Option<&str>) -> anyhow::Result<String> {
-  charliebot_tasks::expected_outputs::validate(prompt, TaskType::Implement, repo)?;
+  charliebot_tasks::expected_outputs::validate(prompt, repo)?;
   Ok(prompt.to_string())
 }
 

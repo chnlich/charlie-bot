@@ -377,6 +377,9 @@ async fn expected_output_incident_replays_gate_automatic_close() {
     let run_id = format!("run-{name}");
     let run_dir = h.base.store.run_dir(&task.id, &run_id);
     fs::create_dir_all(&run_dir).unwrap();
+    // A case names its outputs under its run directory with `{RUN_DIR}`; the run's spec holds the absolute path.
+    let run_dir_text = run_dir.to_string_lossy().into_owned();
+    let spec = spec.replace("{RUN_DIR}", &run_dir_text);
     let task_spec_path = run_dir.join("task_spec.md");
     fs::write(&task_spec_path, spec).unwrap();
     if let Some(conclusion) = case["conclusion"].as_str() {
@@ -414,7 +417,8 @@ async fn expected_output_incident_replays_gate_automatic_close() {
       assert_eq!(summary, expected_summary, "{name}");
     }
     if let Some(expected) = case["expected_summary_contains"].as_str() {
-      assert!(summary.contains(expected), "{name}: {summary}");
+      let expected = expected.replace("{RUN_DIR}", &run_dir_text);
+      assert!(summary.contains(&expected), "{name}: {summary}");
     }
     assert!(summary.contains(&format!("charliebot session conclusion --session {} --run {run_id}", task.id)));
   }
@@ -515,14 +519,14 @@ async fn automatic_close_reports_legacy_task_without_expected_outputs_section() 
 }
 
 #[tokio::test]
-async fn automatic_close_finds_an_output_followed_by_an_annotation() {
+async fn automatic_close_refuses_an_output_line_with_a_note_and_names_it() {
   let h = CompletionHarness::new();
   let parent = h.base.create_task("annotated-output-parent", None, TaskProfile::Manager, "Parent").await;
   let path = h.base._home.path().join("expected-report.md");
   fs::write(&path, "X\n").unwrap();
-  let target = glob::Pattern::escape(path.to_str().unwrap());
-  let goal = format!("Task\n\n## Expected Outputs\n- {target} (first line: X). Extra sentence.\n");
-  charliebot_tasks::expected_outputs::validate(&goal, TaskType::Implement, None).unwrap();
+  let line = format!("{} (first line: X). Extra sentence.", path.to_str().unwrap());
+  let goal = format!("Task\n\n## Expected Outputs\n- {line}\n");
+  assert!(charliebot_tasks::expected_outputs::validate(&goal, None).is_err());
   let task = h
     .create_with_task(
       "annotated-output-child",
@@ -549,8 +553,9 @@ async fn automatic_close_finds_an_output_followed_by_an_annotation() {
       event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
     })
     .unwrap();
-  assert_eq!(report["outcome"], "completed");
-  assert!(!report["summary"].as_str().unwrap().contains("missing expected output"));
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().unwrap();
+  assert!(summary.contains(&format!("expected output '{line}' is not an accepted form")), "{summary}");
 }
 
 #[tokio::test]

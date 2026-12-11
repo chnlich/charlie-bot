@@ -45,8 +45,8 @@ fn delegate_epilog() -> String {
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
-  Repo-less relative paths resolve under the Run directory; --repo refuses them. Whitespace paths need `/`. Ref lines
-  take no commit id (`= <sha>`, `@<sha>`); `host:path` is refused.
+  Relative paths, paths with a space, and notes after a path are refused. Ref lines take no commit id (`= <sha>`,
+  `@<sha>`); `host:path` is refused.
   Refs are checked after fetching origin.
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
@@ -242,7 +242,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
-  charliebot_tasks::expected_outputs::validate(&task_spec, task_type_kind, cli.repo.as_deref())
+  charliebot_tasks::expected_outputs::validate(&task_spec, cli.repo.as_deref())
     .map_err(|error| CliExit::usage(error.to_string()))?;
   charliebot_tasks::delivery_mode::validate(
     &task_spec,

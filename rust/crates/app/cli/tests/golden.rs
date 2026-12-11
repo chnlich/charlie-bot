@@ -173,10 +173,8 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   };
 
   let accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS;
-  let refused = [
-    ("examplehost:~/scripts/out.txt", false, accepted_forms),
-    ("rust/src/lib.rs", true, "cannot reach that run-directory target by this relative path"),
-  ];
+  let refused =
+    [("examplehost:~/scripts/out.txt", false, accepted_forms), ("rust/src/lib.rs", true, "it is not an absolute path")];
   for (output_path, with_repo, reason) in refused {
     let output = run_delegate(output_path, with_repo);
     assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
@@ -189,14 +187,18 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
 
   let report = tmp.path().join("report.md");
   fs::write(&report, "X\n").unwrap();
-  let annotated = format!("{} (first line: X). Extra sentence.", report.display());
-  for (output_path, with_repo) in
-    [(report.display().to_string(), false), (report.display().to_string(), true), (annotated, false)]
-  {
-    let output = run_delegate(&output_path, with_repo);
+  for with_repo in [false, true] {
+    let output = run_delegate(&report.display().to_string(), with_repo);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
-  assert_eq!(stub.requests.lock().unwrap().len(), 3);
+  assert_eq!(stub.requests.lock().unwrap().len(), 2);
+  // A note after the path is refused before the request is posted, and the refusal names the line.
+  let annotated = format!("{} (first line: X). Extra sentence.", report.display());
+  let output = run_delegate(&annotated, false);
+  assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+  let stderr = String::from_utf8(output.stderr).unwrap();
+  assert!(stderr.contains(&format!("expected output '{annotated}' is not an accepted form")), "{stderr}");
+  assert_eq!(stub.requests.lock().unwrap().len(), 2);
   stub.stop();
 }
 

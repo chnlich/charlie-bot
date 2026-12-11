@@ -2,14 +2,14 @@
   "cases": [
     {
       "name": "A2.1",
-      "task_spec": "## Goal\nCheck the gate environment.\n\n## Expected Outputs\n- artifacts/gate_env_dump_*.txt\n",
+      "task_spec": "## Goal\nCheck the gate environment.\n\n## Expected Outputs\n- {RUN_DIR}/artifacts/gate_env_dump_*.txt\n",
       "remote_ref_present": false,
       "remote_unavailable": false,
       "task_type": null,
       "conclusion": "The gate finished with exit 0 on 31f5ce6a8, and the four stage-lock tests passed there, so the failure did not reproduce. No gate-side environment dump was produced because the gate ran the unmodified commit.",
       "expected_outcome": "blocked",
       "expected_summary_prefix": "The gate finished with exit 0 on 31f5ce6a8, and the four stage-lock tests passed there, so the failure did not reproduce. No gate-side environment dump was produced because the gate ran the unmodified commit.",
-      "expected_summary_contains": "missing expected output: artifacts/gate_env_dump_*.txt"
+      "expected_summary_contains": "missing expected output: {RUN_DIR}/artifacts/gate_env_dump_*.txt"
     },
     {
       "name": "A2.2",

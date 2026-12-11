@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use charliebot_store::metadata::TaskType;
 use charliebot_store::{Store, StoreError, StoreResult};
 
 pub fn task_goal(store: &Store, session_id: &str, loop_id: i64, goal: &str, repo: Option<&str>) -> StoreResult<String> {
@@ -45,8 +44,7 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
       spec
     }
   };
-  charliebot_tasks::expected_outputs::validate(&spec, TaskType::Implement, repo)
-    .map_err(|error| StoreError::invalid(error.to_string()))?;
+  charliebot_tasks::expected_outputs::validate(&spec, repo).map_err(|error| StoreError::invalid(error.to_string()))?;
   Ok(spec)
 }
 
@@ -59,7 +57,7 @@ mod tests {
     let path = Path::new("/tmp/loops/[synthetic]");
     let goal = task_goal_at("Optimize the model.", path, None).unwrap();
     assert!(goal.contains("## Expected Outputs\n- /tmp/loops/[[]synthetic[]]/iter_*.md"), "{goal:?}");
-    charliebot_tasks::expected_outputs::validate(&goal, TaskType::Implement, None).unwrap();
+    charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
   }
 
   #[test]
@@ -74,6 +72,6 @@ mod tests {
     let existing = "Optimize.\n\n## Expected Outputs\n- /tmp/loops/1/iter_*.md\n";
     assert_eq!(task_goal_at(existing, path, None).unwrap(), existing);
     assert!(task_goal_at("Optimize.\n\n## Expected Outputs\n- ref:refs/tags/release\n", path, None).is_err());
-    assert!(task_goal_at("Optimize.\n\n## Expected Outputs\n- artifacts/result.txt\n", path, None).is_ok());
+    assert!(task_goal_at("Optimize.\n\n## Expected Outputs\n- artifacts/result.txt\n", path, None).is_err());
   }
 }

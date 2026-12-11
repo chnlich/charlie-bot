@@ -19,7 +19,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- ' line per output, each one of: an absolute path/glob or repo-less Run-relative path/glob that matches files, not directories (annotations allowed); ref:refs/<full ref> (annotation allowed); or only - (none)\"}\n",
+    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- ' line per output, each one of: a bare absolute path or glob with no space that matches files, not directories; ref:refs/<full ref> with no space; or only - (none)\"}\n",
     "exit": 2,
     "requests": []
   }

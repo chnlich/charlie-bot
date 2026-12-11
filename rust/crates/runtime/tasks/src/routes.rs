@@ -372,9 +372,7 @@ async fn run_delegation(
     };
   }
   let task_spec = delegate_task_spec(&request);
-  if let Err(error) =
-    crate::expected_outputs::validate(&task_spec.goal, request.task_type, task_spec.repo_path.as_deref())
-  {
+  if let Err(error) = crate::expected_outputs::validate(&task_spec.goal, task_spec.repo_path.as_deref()) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
   let cfg = match features.config.get() {
@@ -550,12 +548,7 @@ async fn delegate_bound_round(
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => return Err(DelegateError::Refused(StatusCode::CONFLICT, message)),
   };
-  crate::expected_outputs::validate(
-    &round.task_spec.goal,
-    crate::prompts::prompt_task_type(Some(&round.task_spec)),
-    round.task_spec.repo_path.as_deref(),
-  )
-  .map_err(|error| {
+  crate::expected_outputs::validate(&round.task_spec.goal, round.task_spec.repo_path.as_deref()).map_err(|error| {
     DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
   })?;
   let guard = features.store.control_lock().await;

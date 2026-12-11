@@ -8,7 +8,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
-use charliebot_store::metadata::TaskType;
 use serde_json::{Value, json};
 
 use super::world::{
@@ -71,7 +70,7 @@ delegation_body"#;
     .get(charliebot_tasks::routes::DELEGATE_DESCRIPTION_FIELD)
     .and_then(Value::as_str)
     .expect("the delegation body carries its task spec");
-  charliebot_tasks::expected_outputs::validate(spec, TaskType::ScriptRun, repo.to_str()).unwrap();
+  charliebot_tasks::expected_outputs::validate(spec, repo.to_str()).unwrap();
 }
 
 #[test]

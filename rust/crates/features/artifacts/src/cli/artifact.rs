@@ -832,6 +832,6 @@ mod tests {
   #[test]
   fn cold_read_spec_passes_the_server_validator() {
     let spec = cold_read_description(Path::new("/synthetic/page.html"));
-    charliebot_tasks::expected_outputs::validate(&spec, TaskType::ColdRead, None).unwrap();
+    charliebot_tasks::expected_outputs::validate(&spec, None).unwrap();
   }
 }

@@ -14,6 +14,9 @@
 //! texts plus the commit identities and designated doc blobs for the local host patterns and the generic leak
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
+//! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing structure test
+//! refuses the landing and names the test. A queued write runs it on the rebased head while it holds the turn.
+//!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <URL>` line naming the full URL, path and query, that opens the changed state, and a
 //! screenshot at each window size (`web_screenshots`). The View lines are written into the head commit's trailer
@@ -76,6 +79,7 @@ pub(crate) mod ci_gate;
 mod history;
 mod junit;
 mod post_merge;
+mod pre_land;
 mod record;
 mod review_gate;
 #[cfg(test)]
@@ -773,6 +777,7 @@ async fn land_in<R: LandRemote>(
 
   carry_view_trailers(&ctx.worktree, &views).await?;
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
+  pre_land::check(&ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
   // Refused here, before any record or queued command names the head, so no `waiting` record outlives the refusal.
   post_merge::check_before_write(ctx, &sha, gated).await?;
@@ -1092,6 +1097,13 @@ async fn hold_and_publish<R: LandRemote>(
       }
     }
     backend_literal_check(lane.registry, lane.home, &ctx.worktree, &tested_base).await?;
+    if let Some(end) = pre_land::check_holding_turn(&ctx.worktree, &tested_base, lane.cadence.beat, async || {
+      keep_turn_alive(lane, claim, &round.sha).await
+    })
+    .await?
+    {
+      return Ok(end);
+    }
     outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &tested_base, None).await?;
     if let Err(error) = post_merge::check_before_write(ctx, &round.sha, lane.gated).await {
       claim.release().await?;

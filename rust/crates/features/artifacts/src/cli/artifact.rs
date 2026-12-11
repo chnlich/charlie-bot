@@ -31,7 +31,7 @@ use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
-use super::kept_read;
+use super::kept_read::{self, ProbeResult};
 use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
@@ -380,14 +380,6 @@ fn delegate_cold_read(
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error("the delegate response carries no run_id"))?;
   Ok(format!("cold read started: session {child} run {run}\n"))
-}
-
-/// The probe's outcome, the page bytes' sha256 included.
-pub(super) struct ProbeResult {
-  pub(super) attempts: Vec<(String, String)>,
-  pub(super) backend_id: Option<String>,
-  pub(super) answer: Option<String>,
-  pub(super) page_sha256: String,
 }
 
 /// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times. A reader fault is a fault of

@@ -24,7 +24,8 @@ The screen space then goes to content and controls.
 - Route compiles and tests by `remote_run.host`: when `charliebot config get remote_run.host` prints a host, run them
   through `dev/remote-run/`, using `run.sh` for any command and `cargo-slot.sh` for Cargo; when it reports the key
   unset, run them directly from the worktree with the toolchain on `PATH`.
-- The Rust suite is `cargo test --workspace --locked` from `rust/`.
+- The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` structure
+  tests; `dev/check-pre-land.sh` runs them, and `charliebot land` runs that script before it writes main.
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.
 - When `server.enable_local_work_guard` is true, the local-work guard refuses the toolchains listed in
   `dev/remote-run/README.md`.

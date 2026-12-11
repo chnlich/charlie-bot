@@ -312,6 +312,63 @@ async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
   assert!(text.contains("memory-entry hit: ") && text.contains("memory/entries/integrations/gateway.md:1"), "{text}");
 }
 
+/// Writes the base's pre-land check, `dev/check-pre-land.sh`, with `body` in the checkout of `repo`, and commits it.
+fn pre_land_script(repo: &Path, body: &str) {
+  use std::os::unix::fs::PermissionsExt as _;
+  let path = repo.join(super::pre_land::PRE_LAND_CHECK);
+  fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
+  fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("the check is written");
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the check is executable");
+  git_ok(repo, &["add", "."]);
+  git_ok(
+    repo,
+    &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "-m", "pre-land check"],
+  );
+}
+
+/// A pre-land check that passes unless the tree holds `probe.txt`, which stands for a module cycle the head adds.
+const PRE_LAND_MARKER: &str =
+  "if [ -e probe.txt ]; then\n  echo 'pre-land check failed: no_crate_has_a_module_cycle'\n  exit 1\nfi\nexit 0";
+
+/// The sha of origin's main, read from origin.
+fn origin_main(repo: &Path) -> String {
+  let output = Command::new("git").arg("-C").arg(repo).args(["ls-remote", "origin", "refs/heads/main"]).output();
+  let output = output.expect("git runs");
+  String::from_utf8(output.stdout)
+    .expect("the refs are UTF-8")
+    .split_whitespace()
+    .next()
+    .unwrap_or_default()
+    .to_string()
+}
+
+/// The first call of a landing runs the base's pre-land check on the head before any push. A failing check refuses the
+/// call, names the failed test, and leaves origin's main where it was.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failing_pre_land_check_refuses_the_first_call_before_any_push() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "main");
+  pre_land_script(&repo, PRE_LAND_MARKER);
+  git_ok(&repo, &["push", "-q", "origin", "main"]);
+  let main_before = origin_main(&repo);
+  git_ok(&repo, &["switch", "-q", "-c", "feature"]);
+  commit(&repo, "probe.txt", "a module cycle\n");
+  fetch_main(&repo).await;
+  // The session's files sit outside the worktree, so the worktree holds no uncommitted change.
+  let mut ctx = landing_ctx(&repo, "feature");
+  ctx.session_dir = root.path().join("session");
+  fs::create_dir_all(&ctx.session_dir).expect("the session directory is created");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let error = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &QueueRemote::new(&repo))
+    .await
+    .expect_err("the failing check refuses the call");
+  let text = format!("{error:#}");
+  assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
+  assert_eq!(origin_main(&repo), main_before, "the refused call pushed nothing");
+}
+
 /// A task branch on an older feature base, `origin/older`, that main has since passed. Main holds a model id in
 /// `scripts/old.sh`; the task branch merged main into its own work, so that file reaches the branch with main's line.
 fn merged_older_feature(root: &Path) -> std::path::PathBuf {
@@ -1943,6 +2000,76 @@ async fn a_queued_landing_writes_a_red_head_and_records_its_new_failure() {
     assert!(read.starts_with(landing_worktree::root_in(&home)), "CI ran in {}, not a scratch worktree", read.display());
   }
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
+}
+
+const SESSION_PRE_LAND_CHECK: &str = "00000000-0000-4000-8000-000000000029";
+const SESSION_PRE_LAND_PASS: &str = "00000000-0000-4000-8000-000000000030";
+
+/// The queued write of a head whose pre-land check fails is refused on the rebased head before the write: nothing
+/// reaches main, and the record is `landing-error` naming the failed test.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_write_refuses_a_head_whose_pre_land_check_fails_before_it_reaches_main() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = gated_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  pre_land_script(&repo, PRE_LAND_MARKER);
+  git_ok(&repo, &["push", "-q", "origin", "main"]);
+  let work = task_clone(root.path(), "task");
+  commit(&work, "probe.txt", "a module cycle\n");
+  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
+  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, SESSION_PRE_LAND_CHECK, &repo, &work, "task");
+  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_CHECK).await.expect("the task session loads");
+  let sha = head(&work);
+  write_landing_record(&ctx.session_dir, &queue_record(702, &sha)).expect("the landing record is written");
+  let outside = task_clone(root.path(), "outside");
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let mut remote = QueueRemote::new(&outside);
+  remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
+  let error = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE)
+    .await
+    .err()
+    .expect("the failing check refuses the queued write");
+  let text = format!("{error:#}");
+  assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the record names the refusal");
+  assert!(stored.error.as_deref().unwrap_or_default().contains("no_crate_has_a_module_cycle"), "{:?}", stored.error);
+  assert_eq!(stored.pushed_at, None, "nothing reached main");
+}
+
+/// The queued write of a head whose pre-land check passes is not refused: the check runs under the turn, and the write
+/// goes on to land the head on main.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_write_of_a_head_whose_pre_land_check_passes_lands_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = gated_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  pre_land_script(&repo, "exit 0");
+  git_ok(&repo, &["push", "-q", "origin", "main"]);
+  let work = task_clone(root.path(), "task");
+  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, SESSION_PRE_LAND_PASS, &repo, &work, "task");
+  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_PASS).await.expect("the task session loads");
+  let sha = head(&work);
+  write_landing_record(&ctx.session_dir, &queue_record(703, &sha)).expect("the landing record is written");
+  let outside = task_clone(root.path(), "outside");
+  let mut remote = QueueRemote::new(&outside);
+  remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
+  remote.script(&sha, vec![synthetic_runs(&[])]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_LANDED, "the passing check lets the head land: {record:?}");
+  assert_eq!(main_tip(&work).await, sha, "the head is main's tip");
 }
 
 /// The queued landing of a head that `change` makes unreadable for the required checks: nothing reaches main, the

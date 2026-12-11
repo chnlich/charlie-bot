@@ -22,7 +22,13 @@ use charliebot_tasks::page_read;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::artifact::ProbeResult;
+/// The probe's outcome, the page bytes' sha256 included.
+pub(super) struct ProbeResult {
+  pub(super) attempts: Vec<(String, String)>,
+  pub(super) backend_id: Option<String>,
+  pub(super) answer: Option<String>,
+  pub(super) page_sha256: String,
+}
 
 /// The name, under a session's data directory, of the directory that holds its kept reads.
 const KEPT_READS_DIR: &str = "cold_read_kept";

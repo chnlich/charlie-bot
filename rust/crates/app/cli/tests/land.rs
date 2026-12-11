@@ -1309,6 +1309,38 @@ fn an_implement_work_run_cannot_run_a_queued_landing_or_a_queued_merge() {
 
 #[test]
 #[ignore = "integration"]
+fn a_pr_merge_of_a_draft_pr_is_refused_and_a_ready_pr_merges() {
+  let venue = Venue::new(false);
+  let head = venue.open_worker_pr();
+  let draft = venue.gh_state.join("prs/1/draft");
+  fs::write(&draft, "true").expect("the draft state is written");
+  let marker = venue.home.join("merged");
+  let merge_cmd = format!("touch {}", marker.display());
+  let merge_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd];
+
+  let refused = venue.run_as_caller(&merge_args);
+
+  assert_ne!(
+    refused.status.code(),
+    Some(0),
+    "the draft merge is refused: {}",
+    String::from_utf8_lossy(&refused.stdout)
+  );
+  let stderr = String::from_utf8_lossy(&refused.stderr);
+  assert!(stderr.contains("PR 1 is a draft"), "the refusal names the draft: {stderr}");
+  assert!(!marker.exists(), "no merge command ran");
+  assert_eq!(venue.pr_state(), "OPEN", "the draft PR stays open");
+  assert_eq!(venue.origin_land_queue_refs(), "", "the refused call takes no turn and queues nothing");
+
+  fs::write(&draft, "false").expect("the ready state is written");
+  let merged = venue.run_as_caller(&merge_args);
+
+  assert_eq!(merged.status.code(), Some(0), "the ready PR merges: {}", String::from_utf8_lossy(&merged.stderr));
+  assert!(marker.exists(), "the merge command ran for the ready PR");
+}
+
+#[test]
+#[ignore = "integration"]
 fn the_review_run_of_an_implement_task_lands_its_work_commit() {
   let mut venue = Venue::new(false);
   venue.set_task_type(TaskType::Implement);

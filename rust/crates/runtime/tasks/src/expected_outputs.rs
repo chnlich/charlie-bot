@@ -16,7 +16,7 @@ use crate::delivery_mode::{self, Delivery};
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
   "a bare absolute path or glob with no space that matches files, not directories; ",
-  "ref:refs/<full ref> with no space; or only - (none)"
+  "ref:refs/<ref on origin> with no space; or only - (none)"
 );
 
 /// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.
@@ -91,7 +91,15 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
       bail!(commit_id_refused(item));
     }
     if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
-      bail!(refused_line(item, "a git reference is ref:refs/<full ref>"));
+      bail!(refused_line(item, "a git reference is ref:refs/<ref on origin>"));
+    }
+    // origin never advertises a remote-tracking ref, so the close's ls-remote could never find one.
+    if reference.starts_with("refs/remotes/") {
+      bail!(refused_line(
+        item,
+        "refs/remotes/ names a remote-tracking ref that origin never holds, so the close can never find it; write \
+         ref:refs/heads/<branch> for a branch on origin"
+      ));
     }
     return Ok(item.to_string());
   }
@@ -716,6 +724,19 @@ mod tests {
   #[test]
   fn replay_24378_implement_absolute_output_outside_the_worktree_is_accepted() {
     validate("## Expected Outputs\n- /synthetic/outside-worktree/report.md", Some("/synthetic/repo")).unwrap();
+  }
+
+  /// A remote-tracking ref passes the dispatch rules but origin never holds it, so the close could never find it. The
+  /// refusal names the rule and the accepted forms; a ref that origin holds still passes.
+  #[test]
+  fn remote_tracking_refs_are_refused_at_dispatch_and_a_branch_ref_passes() {
+    for line in ["ref:refs/remotes/origin/main", "ref:refs/remotes/origin/feature"] {
+      let error = validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err().to_string();
+      assert!(error.contains(&format!("expected output '{line}' is not an accepted form")), "{error}");
+      assert!(error.contains("refs/remotes/ names a remote-tracking ref"), "{error}");
+      assert!(error.contains(ACCEPTED_FORMS), "{error}");
+    }
+    validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
   }
 
   #[test]

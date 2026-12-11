@@ -108,6 +108,11 @@ case "$group $action" in
     printf ']\n'
     ;;
   'pr view')
+    if [[ ${option[json]} == isDraft ]]; then
+      # A PR's draft state comes from the draft file that a test writes for it.
+      cat "$state_dir/prs/${positional[0]}/draft"
+      exit 0
+    fi
     found=
     for dir in "$state_dir"/prs/*; do
       if [[ $(cat "$dir/branch") == "${positional[0]}" ]]; then

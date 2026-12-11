@@ -6,7 +6,8 @@
 //! and 75 (`queued`) when the merge waits and a wake runs it. No kit script calls it. `acquire` and `release` are the
 //! server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn with a heartbeat
 //! and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge` and `pr-merge`
-//! refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`).
+//! refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`), and `pr-merge`
+//! refuses a draft PR before it queues or merges.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -240,12 +241,15 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   let site = Site { worktree: worktree.clone() };
   let owner = session.map(|session| owner_of(session, &worktree)).transpose()?;
   let runtime = runtime()?;
+  let repo = runtime
+    .block_on(land_queue::origin_repo(&worktree))
+    .map_err(|error| CliExit::error(format!("reading the origin repository failed: {error:#}")))?;
+  let is_draft = runtime
+    .block_on(land_queue::pr_is_draft(&worktree, &repo, pr))
+    .map_err(|error| CliExit::error(format!("reading the draft state of PR {pr} failed: {error:#}")))?;
   let order_ms = if turn_env.is_none() {
     runtime
-      .block_on(async {
-        let repo = land_queue::origin_repo(&worktree).await?;
-        land_queue::check_passed_ms(&worktree, &repo, head).await
-      })
+      .block_on(land_queue::check_passed_ms(&worktree, &repo, head))
       .map_err(|error| CliExit::error(format!("reading the CI pass time of {head} failed: {error:#}")))?
   } else {
     0
@@ -255,6 +259,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
       &site,
       owner.as_ref(),
       pr,
+      is_draft,
       head,
       merge_cmd,
       turn_env.as_deref(),

@@ -820,8 +820,8 @@ pub fn pr_merge_wake_cmd(pr: u64, merge_cmd: &str) -> String {
   )
 }
 
-/// The head sha of PR `pr` on `repo`, as GitHub reports it.
-pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
+/// One field of PR `pr` on `repo`, as `gh pr view` reports it.
+async fn pr_view_field(worktree: &Path, repo: &str, pr: u64, field: &str) -> anyhow::Result<String> {
   let args = vec![
     "pr".to_string(),
     "view".to_string(),
@@ -829,19 +829,33 @@ pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<Str
     "--repo".to_string(),
     repo.to_string(),
     "--json".to_string(),
-    "headRefOid".to_string(),
+    field.to_string(),
     "--jq".to_string(),
-    ".headRefOid".to_string(),
+    format!(".{field}"),
   ];
   let output = run_gh(worktree, &args).await?;
   if !output.success {
     anyhow::bail!("gh pr view {pr} of {repo} failed: {}", output.stderr.trim());
   }
-  let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+  Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The head sha of PR `pr` on `repo`, as GitHub reports it.
+pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
+  let head = pr_view_field(worktree, repo, pr, "headRefOid").await?;
   if head.is_empty() {
     anyhow::bail!("gh pr view {pr} of {repo} reported no head sha");
   }
   Ok(head)
+}
+
+/// Whether PR `pr` on `repo` is a draft, as GitHub reports it. A reply that is neither `true` nor `false` is an error.
+pub async fn pr_is_draft(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<bool> {
+  match pr_view_field(worktree, repo, pr, "isDraft").await?.as_str() {
+    "true" => Ok(true),
+    "false" => Ok(false),
+    other => anyhow::bail!("gh pr view {pr} of {repo} reported an unreadable draft state: {other:?}"),
+  }
 }
 
 /// One step toward the turn: renews the heartbeat when it is due, then takes the turn when the queue lets this claim.

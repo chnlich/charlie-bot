@@ -32,20 +32,26 @@ async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) ->
   claim.release_on_end(end).await
 }
 
-/// The pull request merge gate that `github-post.sh pr-merge` calls after its checks. Under `TURN_ENV`, it verifies the
-/// turn the caller runs under. Otherwise it takes the turn when no holder and no waiting entry exists and runs
-/// `merge_cmd` under it; when the queue is busy it waits behind the entries, registering the queued command.
+/// The pull request merge gate that `charliebot land queue pr-merge` calls. A draft PR is refused first, before the
+/// gate reads or takes the turn or queues a merge, as `github-post.sh pr-merge` refuses a draft before its call takes a
+/// turn. Under `TURN_ENV`, it verifies the turn the caller runs under. Otherwise it takes the turn when no holder and
+/// no waiting entry exists and runs `merge_cmd` under it; when the queue is busy it waits behind the entries,
+/// registering the queued command.
 #[allow(clippy::too_many_arguments, reason = "each argument is one fact of the merge gate's call")]
 pub async fn pr_merge_gate(
   site: &Site,
   owner: Option<&Owner>,
   pr: u64,
+  is_draft: bool,
   head: &str,
   merge_cmd: Option<&str>,
   turn_env: Option<&str>,
   cadence: Cadence,
   order_ms: u64,
 ) -> anyhow::Result<MergeGate> {
+  if is_draft {
+    anyhow::bail!("PR {pr} is a draft: mark it ready for review before it merges; nothing was merged");
+  }
   if let Some(holder) = turn_env {
     let view = site.read().await?;
     return match &view.turn {
@@ -233,5 +239,23 @@ async fn wait_within(claim: &mut Claim, bound: Duration, cadence: Cadence) -> an
       return Ok(Acquired::BoundReached);
     }
     tokio::time::sleep(remaining.min(cadence.poll)).await;
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A draft PR is refused before the gate reads the queue. The worktree is not a repository, so a read that ran first
+  /// would fail with a git error rather than the draft refusal.
+  #[tokio::test]
+  async fn a_draft_pr_is_refused_before_the_gate_reads_or_queues() {
+    let site = Site { worktree: std::env::temp_dir().join("charliebot-no-queue-worktree-for-draft-test") };
+    let error = pr_merge_gate(&site, None, 7, true, "0123456789", Some("true"), None, Cadence::PRODUCTION, 1)
+      .await
+      .unwrap_err()
+      .to_string();
+    assert!(error.contains("PR 7 is a draft"), "{error}");
+    assert!(error.contains("nothing was merged"), "{error}");
   }
 }

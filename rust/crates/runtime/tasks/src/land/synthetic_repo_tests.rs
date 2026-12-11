@@ -1624,6 +1624,7 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
       &merge_site,
       Some(&owner),
       104,
+      false,
       &merge_head,
       Some(&merge_cmd),
       None,
@@ -3174,10 +3175,19 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   let direct_marker = root.path().join("direct-marker");
   let direct_cmd = format!("printf '%s' \"$CHARLIEBOT_LAND_TURN\" > {}", direct_marker.display());
   let (direct_owner, _log) = stub_owner(root.path(), &work, SESSION_DIRECT);
-  let gate =
-    land_queue::merge::pr_merge_gate(&site, Some(&direct_owner), 601, &head, Some(&direct_cmd), None, CADENCE, 1)
-      .await
-      .expect("the gate answers");
+  let gate = land_queue::merge::pr_merge_gate(
+    &site,
+    Some(&direct_owner),
+    601,
+    false,
+    &head,
+    Some(&direct_cmd),
+    None,
+    CADENCE,
+    1,
+  )
+  .await
+  .expect("the gate answers");
   assert_eq!(gate, land_queue::merge::MergeGate::Ran(0));
   assert_eq!(fs::read_to_string(&direct_marker).expect("the marker reads"), "direct pr 601");
   assert!(site.read().await.expect("the queue reads").turn.is_none(), "the direct merge released the turn");
@@ -3188,10 +3198,19 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   let queued_marker = root.path().join("queued-marker");
   let queued_cmd = format!("printf '%s' \"$CHARLIEBOT_LAND_TURN\" > {}", queued_marker.display());
   let (queued_owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
-  let gate =
-    land_queue::merge::pr_merge_gate(&site, Some(&queued_owner), 601, &head, Some(&queued_cmd), None, CADENCE, 5)
-      .await
-      .expect("the gate answers");
+  let gate = land_queue::merge::pr_merge_gate(
+    &site,
+    Some(&queued_owner),
+    601,
+    false,
+    &head,
+    Some(&queued_cmd),
+    None,
+    CADENCE,
+    5,
+  )
+  .await
+  .expect("the gate answers");
   assert_eq!(gate, land_queue::merge::MergeGate::Queued);
   let view = site.read().await.expect("the queue reads");
   let queued_key = land_queue::owner_token(SESSION_QUEUED).expect("the session id names a token");
@@ -3220,7 +3239,7 @@ async fn a_direct_merge_whose_command_cannot_start_releases_the_turn_it_took() {
   let site = land_queue::Site { worktree: work.clone() };
   let head = head(&work);
 
-  let error = land_queue::merge::pr_merge_gate(&site, None, 611, &head, Some("true\0"), None, CADENCE, 1)
+  let error = land_queue::merge::pr_merge_gate(&site, None, 611, false, &head, Some("true\0"), None, CADENCE, 1)
     .await
     .expect_err("a merge command that cannot start ends the gate in an error");
   assert!(format!("{error:#}").contains("could not start the merge command"), "{error:#}");
@@ -3241,7 +3260,7 @@ async fn a_queued_merge_whose_command_cannot_start_removes_its_entry_and_names_t
   let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
   let key = owner.token().expect("the session id names a token");
   assert_eq!(
-    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, false, &head, Some("true"), None, CADENCE, 5)
       .await
       .expect("the merge queues"),
     land_queue::merge::MergeGate::Queued
@@ -3273,7 +3292,7 @@ async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_t
   let key = owner.token().expect("the session id names a token");
   owner.program = root.path().join("no-such-charliebot");
 
-  let error = land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+  let error = land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, false, &head, Some("true"), None, CADENCE, 5)
     .await
     .expect_err("a wake that cannot register ends the gate in an error");
   assert!(format!("{error:#}").contains("failed to start"), "{error:#}");
@@ -3329,7 +3348,7 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
   let key = owner.token().expect("the session id names a token");
   assert_eq!(
-    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, &head, Some("true"), None, CADENCE, 5)
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 613, false, &head, Some("true"), None, CADENCE, 5)
       .await
       .expect("the merge queues"),
     land_queue::merge::MergeGate::Queued
@@ -3396,7 +3415,7 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
 
   let first_ms = 1_795_000_000_000;
   assert_eq!(
-    land_queue::merge::pr_merge_gate(&site, Some(&owner), 601, &old_head, Some("true"), None, CADENCE, first_ms)
+    land_queue::merge::pr_merge_gate(&site, Some(&owner), 601, false, &old_head, Some("true"), None, CADENCE, first_ms)
       .await
       .expect("the first merge queues"),
     land_queue::merge::MergeGate::Queued
@@ -3407,9 +3426,19 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
   commit(&work, "second.txt", "second\n");
   let new_head = head(&work);
   assert_eq!(
-    land_queue::merge::pr_merge_gate(&site, Some(&owner), 601, &new_head, Some("true"), None, CADENCE, first_ms + 1,)
-      .await
-      .expect("the changed head replaces the entry"),
+    land_queue::merge::pr_merge_gate(
+      &site,
+      Some(&owner),
+      601,
+      false,
+      &new_head,
+      Some("true"),
+      None,
+      CADENCE,
+      first_ms + 1,
+    )
+    .await
+    .expect("the changed head replaces the entry"),
     land_queue::merge::MergeGate::Queued
   );
   let view = site.read().await.expect("the replacement entry reads");
@@ -3481,6 +3510,7 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
     &site_merge,
     Some(&owner_merge),
     104,
+    false,
     &sha_merge,
     Some("true"),
     None,
@@ -3502,10 +3532,19 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   assert_eq!(merged, 0, "the queued merge exits 0");
 
   // A free queue merges directly, and a round acquires and releases under its launch id.
-  let direct =
-    land_queue::merge::pr_merge_gate(&site_merge, Some(&owner_merge), 105, &sha_merge, Some("true"), None, CADENCE, 1)
-      .await
-      .expect("the direct merge runs");
+  let direct = land_queue::merge::pr_merge_gate(
+    &site_merge,
+    Some(&owner_merge),
+    105,
+    false,
+    &sha_merge,
+    Some("true"),
+    None,
+    CADENCE,
+    1,
+  )
+  .await
+  .expect("the direct merge runs");
   assert_eq!(direct, land_queue::merge::MergeGate::Ran(0));
   let round = land_queue::merge::acquire(
     &site_merge,

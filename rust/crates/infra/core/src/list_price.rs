@@ -858,8 +858,8 @@ mod tests {
   #[test]
   fn a_gpt_6_sol_cache_write_costs_its_published_rate_at_each_prompt_tier() {
     let price = lookup("gpt-6-sol").unwrap();
-    // 1,000,000 cache writes at $2.50 per million on the base tier.
-    close(price.usd(tokens(0.0, 0.0, 1_000_000.0, 0.0, 0.0)).unwrap(), 2.50);
+    // 100,000 cache writes at $2.50 per million: the prompt is under the threshold, so the base tier applies.
+    close(price.usd(tokens(0.0, 0.0, 100_000.0, 0.0, 0.0)).unwrap(), 0.25);
     // 272,001 input tokens and 1,000,000 cache writes: over the threshold, so the writes are $5.00 per million.
     let over = price.usd(tokens(272_001.0, 0.0, 1_000_000.0, 0.0, 0.0)).unwrap();
     close(over, (272_001.0 * 4.00 + 1_000_000.0 * 5.00) / 1_000_000.0);

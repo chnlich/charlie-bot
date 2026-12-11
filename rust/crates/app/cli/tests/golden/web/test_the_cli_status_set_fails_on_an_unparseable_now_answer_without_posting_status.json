@@ -13,7 +13,7 @@
   ],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"cold-read answer must answer all 2 numbered questions; raw answer:\\nNo findings.\"}\n",
+    "stderr": "{\"error\": \"cold-read answer must answer all 3 numbered questions; raw answer:\\nNo findings.\"}\n",
     "exit": 1,
     "requests": [
       {

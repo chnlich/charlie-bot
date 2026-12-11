@@ -67,14 +67,21 @@ An e2e handover is an approval item of its own, next to the pre take off in `ski
   action continues.
 - Judge from a message's meaning whether it hands a goal over e2e. A request to test or run something end to end
   keeps the usual approval.
-- Each manager's first reply states the goal, expected high-consequence steps, actions that still need the user's own action,
-  the selected send boundary, and how the user withdraws the handover.
+- Each manager's first reply states these facts in the reader's own everyday words, not in this section's terms or a fixed reply phrase:
+  - the goal;
+  - the expected high-consequence steps;
+  - the actions that still need the user's own action;
+  - the selected send boundary;
+  - how the user withdraws the handover.
 - Each manager carries the source user message and handed-over goal in its Goal. Each child carries the same
   handover and source in its first message and Goal.
-- When the user withdraws a handover (such as "不是 e2e" or "not e2e"), the withdrawal ends the handover for the
-  whole goal. A manager that receives a withdrawal passes it to its parent while the parent carries the handover,
-  and to each child that carries it; each child's Goal drops the handover. Later high-consequence steps of that goal wait for a
-  take off. The reply to the withdrawal lists each high-consequence step already done with its undo.
+- Judge a withdrawal by the meaning of the user's message: a message that takes the handover back withdraws it, in any
+  words. "不是 e2e" and "not e2e" are examples, not the only wording.
+- When the user withdraws a handover, the withdrawal ends the handover for the whole goal. A manager that receives a
+  withdrawal passes it to its parent while the parent carries the handover, and to each child that carries it; each
+  child's Goal drops the handover. Later high-consequence steps of that goal wait for a take off. The reply to the
+  withdrawal states, in the reader's own everyday words and not a fixed reply phrase, each high-consequence step already
+  done and how to undo it.
 
 ## Status Block
 
@@ -95,7 +102,7 @@ The session status lets the user resume at a glance. It has four fields:
   - the review of a delivered product.
   - whether to pursue an open cause that an investigation stopped at.
 - A session settles each other decision that its goal and authority cover, judged against its Goal and its line's goal.
-  Its reply states the choice and the reply that undoes it.
+  Its reply states the choice and how the user undoes it, in the reader's own everyday words and not a fixed reply phrase.
 - A take off and an explicit user approval are decisions that only the user makes.
 - When a session's approver is the user, list each Waiting on you item in the session that owns its decision or step.
   The user's answer then reaches that session as a user message, and no session relays the user's answer.
@@ -386,7 +393,7 @@ internal infrastructure names, and session-derived material that identifies a re
     the CharlieBot repo.
   - gray zone (not tied to language, company, or host, yet another team might choose a different default): settle the
     scope by the session's Goal and the user's earlier choices in the taste store. Carry the chosen scope in the task
-    spec. State the chosen scope in your reply to the user, and name the user's reply that undoes it.
+    spec. State the chosen scope in your reply to the user, and how the user undoes it, in the reader's own everyday words and not a fixed reply phrase.
   The task writes the requirement into the rule that the stage it governs reads, with a harness check.
   The spec quotes the user's words in `## Requester Words`.
   Name that rule in the same-day reply and where it landed in the delivery.
@@ -495,8 +502,8 @@ When a question is reversible and an active row in the taste store clearly match
 with another active row, settle the question directly by that row's chosen option.
 When that row came from a pick entry whose answer starts with `This should not be a question` and its option waits
 for the user, choose a reversible option that does not wait for the user if one exists.
-State the chosen option, the matching `T<id>` with its gloss (Naming), and the reply that undoes the choice in one
-concise line. When a page holds the question, that line goes in the page's settled block (`details#settled`,
+State the chosen option, the matching `T<id>` with its gloss (Naming), and how the user undoes the choice, in one
+concise line in the reader's own everyday words and not a fixed reply phrase. When a page holds the question, that line goes in the page's settled block (`details#settled`,
 `prompts/plan_template.html`); otherwise it goes in the session reply or report.
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit

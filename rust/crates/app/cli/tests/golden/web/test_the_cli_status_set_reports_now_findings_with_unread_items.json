@@ -16,7 +16,7 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: probe-pool, label: Probe Pool, rule: rotate, members: [probe-option]}\n  calls:\n    worker: probe-pool\n    improve: probe-pool\n    verify: probe-pool\n    review: probe-pool\n    cold_read: probe-pool\n    probe: probe-pool\n    autoname: probe-pool\n    triage: probe-pool\n  options:\n    - id: probe-option\n      label: Probe Option\n      type: cc-claude\n      model: claude-probe-test\n",
-  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' '(1) none' ;;\n  *) printf '%s\\n' '(1) \"Please approve the release.\"' '(2) none.' 'CODES: none' ;;\nesac\n",
+  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' '(1) none' ;;\n  *) printf '%s\\n' '(1) \"Please approve the release.\"' '(2) none.' '(3) none.' 'CODES: none' ;;\nesac\n",
   "status.json": "{\"now\": \"New step\", \"waiting\": [{\"text\": \"Should we release?\", \"context\": \"The release is ready now. Options are proceed or wait; proceed is recommended.\", \"link\": null}]}"
  },
  "responses": [
@@ -51,7 +51,7 @@
   }
  ],
  "expect": {
-  "stdout": "Waiting on you: Should we release?\nBackend: probe-option\n(1) \"Please approve the release.\"\n(2) none.\nCODES: none\n\nFAIL Now: \"Please approve the release.\"\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+  "stdout": "Waiting on you: Should we release?\nBackend: probe-option\n(1) \"Please approve the release.\"\n(2) none.\n(3) none.\nCODES: none\n\nFAIL Now: \"Please approve the release.\"\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -97,7 +97,7 @@
       "link": null
      },
      "backend": "probe-option",
-     "answer": "(1) \"Please approve the release.\"\n(2) none.\nCODES: none",
+     "answer": "(1) \"Please approve the release.\"\n(2) none.\n(3) none.\nCODES: none",
      "name": "ask"
     }
    }

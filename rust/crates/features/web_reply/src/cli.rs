@@ -275,8 +275,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     let answer = probe.answer.expect("a successful Now probe has the answering backend's response");
     let mut questions =
       cold_read_answer::parse_questions(&answer, cold_read::NOW_QUESTION_COUNT).map_err(anyhow_exit)?;
+    let wording_findings = questions.pop().expect("a Now answer has its rule-wording question");
     now_claims = questions.pop().expect("a Now answer has its claim question");
     now_findings = questions.pop().expect("a Now answer has its findings question");
+    now_findings.extend(wording_findings);
   }
 
   let mut ask_holds = Vec::new();

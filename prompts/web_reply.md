@@ -104,7 +104,7 @@ Remaining lists the open milestones between the session and its Goal.
   directly.
 - When the reply links a page whose settled block holds a choice, state the count of those choices and link the block
   (`#settled` on the page URL). Name each other default or chosen option, the matching `T<id>` with its gloss (Naming
-  in `prompts/master.md`) when a precedent applies, and the reply that undoes the choice in the web reply.
+  in `prompts/master.md`) when a precedent applies, and how the user undoes the choice, in the reader's own everyday words in the web reply and not a fixed reply phrase.
 - When a decision needs a separate reply, give it its own Waiting on you item.
   A separate reply comes from another person or at another time.
 - Each request for the user's decision (a web reply, a Waiting on you item, or the page it links) carries every fact the

@@ -133,18 +133,33 @@ const VERDICT_END: [char; 11] = ['\n', '.', '!', '?', '。', '！', '？', ';', 
 
 /// Whether a reading's verdict is none. The verdict is the first clause of the reading's first line, or the clause
 /// after a label colon, as in `引用：无` and `Quoted phrases: None.`. Text after the verdict explains it and does not
-/// change it.
+/// change it, except that a contrast opening the reason after a comma or bracket turns it into a finding.
 pub fn is_none_verdict(text: &str) -> bool {
   let clause = verdict_clause(text);
-  if is_none_word(clause) {
+  if is_none_clause(clause) {
     return true;
   }
-  text[clause.len()..].strip_prefix([':', '：']).is_some_and(|after| is_none_word(verdict_clause(after.trim_start())))
+  text[clause.len()..].strip_prefix([':', '：']).is_some_and(|after| is_none_clause(verdict_clause(after.trim_start())))
 }
 
 /// The text of `text` up to its first verdict delimiter or line break.
 fn verdict_clause(text: &str) -> &str {
   &text[..text.find(VERDICT_END).unwrap_or(text.len())]
+}
+
+/// The words that open a contrast after a none word: a reason that begins with one says a finding follows, as in
+/// `无，但结尾缺少决策代价。`.
+const CONTRAST_OPENERS: [&str; 6] = ["但", "不过", "然而", "可是", "只是", "除了"];
+
+/// Whether a clause is a none verdict: a none word alone, or a none word followed by a full-width comma or stop, or an
+/// opening bracket, and a reason that opens no contrast, as in `无，每句都是同事的口吻` and `无（每句都是同事的口吻）`.
+fn is_none_clause(clause: &str) -> bool {
+  if is_none_word(clause) {
+    return true;
+  }
+  clause.split_once(['，', '．', '（', '(']).is_some_and(|(word, reason)| {
+    is_none_word(word) && !CONTRAST_OPENERS.iter().any(|opener| reason.trim_start().starts_with(opener))
+  })
 }
 
 fn is_none_word(clause: &str) -> bool {
@@ -170,24 +185,24 @@ mod tests {
 
   #[test]
   fn findings_parser_extracts_findings_and_ignores_none_answers() {
-    let clean = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none";
+    let clean = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none";
     assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
 
-    let with_findings =
-      "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n(3) none\n(4) none\n(5) none";
+    let with_findings = "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n\
+                         (3) none\n(4) none\n(5) none\n(6) none";
     assert_eq!(
       findings(with_findings, REPLY_QUESTION_COUNT).unwrap(),
       vec!["0a1c1ef stands without a name", "「读回」is a rule-defined agent term"]
     );
 
-    let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none";
+    let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none\n(6) none";
     assert_eq!(findings(current_state, REPLY_QUESTION_COUNT).unwrap(), vec!["The queue is empty now"]);
   }
 
   #[test]
   fn findings_parser_takes_a_missing_decision_fact_as_the_third_finding() {
-    let answer =
-      "(1) none\n(2) none\n(3) The cost of option B is not stated; the deadline is missing.\n(4) none\n(5) none";
+    let answer = "(1) none\n(2) none\n\
+                  (3) The cost of option B is not stated; the deadline is missing.\n(4) none\n(5) none\n(6) none";
 
     assert_eq!(
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
@@ -197,12 +212,25 @@ mod tests {
 
   #[test]
   fn findings_parser_takes_an_implementation_detail_as_the_fifth_finding() {
-    let answer =
-      "(1) none\n(2) none\n(3) none\n(4) none\n(5) /etc/example/app.yaml and ~/.example/rc are raw file paths.";
+    let answer = "(1) none\n(2) none\n(3) none\n(4) none\n\
+                  (5) /etc/example/app.yaml and ~/.example/rc are raw file paths.\n(6) none";
 
     assert_eq!(
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
       vec!["/etc/example/app.yaml and ~/.example/rc are raw file paths"]
+    );
+  }
+
+  #[test]
+  fn findings_parser_takes_a_rule_wording_sentence_as_the_sixth_finding() {
+    let answer = concat!(
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
+      "(6) 你之前的「提前批准」照旧有效，不需要你再点；要收回，回复“不是 e2e”。",
+    );
+
+    assert_eq!(
+      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      vec!["你之前的「提前批准」照旧有效，不需要你再点；要收回，回复“不是 e2e”。"]
     );
   }
 
@@ -230,11 +258,52 @@ mod tests {
   }
 
   #[test]
+  fn none_verdict_takes_a_full_width_comma_or_stop_before_a_reason_unless_a_contrast_opens_it() {
+    let clean = [
+      "无，每句都是同事的口吻。",
+      "没有．全部句子都是日常说法",
+      "引用：无，已核对。",
+      "无（每句都是同事的口吻）",
+      "none（每句都是同事的口吻）",
+    ];
+    for verdict in clean {
+      assert!(is_none_verdict(verdict), "{verdict}");
+    }
+
+    let findings_text = [
+      "无，但结尾缺少决策代价。",
+      "没有，不过第三句是直译的规则用语。",
+      "无，只是第二句有命令。",
+      "无（但第三句是直译的规则用语）",
+    ];
+    for finding in findings_text {
+      assert!(!is_none_verdict(finding), "{finding}");
+    }
+  }
+
+  #[test]
+  fn findings_parser_takes_an_english_rule_wording_sentence_as_the_sixth_finding() {
+    let clean = concat!(
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
+      "(6) none. Every sentence reads as a colleague's speech.",
+    );
+    assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
+
+    let answer = concat!(
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
+      "(6) \"To withdraw, reply 'not e2e'.\" tells the user to send a fixed phrase.",
+    );
+    let found = findings(answer, REPLY_QUESTION_COUNT).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("To withdraw, reply 'not e2e'"), "{found:?}");
+  }
+
+  #[test]
   fn findings_parser_accepts_chinese_answer_labels() {
     let answers = [
-      "（1）none\n（2）none\n（3）none\n（4）none\n（5）none",
-      "（1）：none\n（2）：none\n（3）：none\n（4）：none\n（5）：none",
-      "1、none\n2、none\n3、none\n4、none\n5、none",
+      "（1）none\n（2）none\n（3）none\n（4）none\n（5）none\n（6）none",
+      "（1）：none\n（2）：none\n（3）：none\n（4）：none\n（5）：none\n（6）：无，每句都是同事的口吻。",
+      "1、none\n2、none\n3、none\n4、none\n5、none\n6、none",
     ];
     for answer in answers {
       assert!(findings(answer, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{answer}");
@@ -251,7 +320,7 @@ mod tests {
     ];
 
     for answer in clean_answers {
-      let response = format!("(1) {answer}\n(2) none\n(3) none\n(4) none\n(5) none");
+      let response = format!("(1) {answer}\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none");
       assert!(findings(&response, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{response}");
     }
   }
@@ -264,8 +333,9 @@ mod tests {
       assert!(parse_questions(answer, 1).unwrap()[0].is_empty(), "{answer}");
     }
     assert_eq!(
-      parse_questions("**(1)** \"Please approve the change.\"\n**(2)** none.", NOW_QUESTION_COUNT).unwrap(),
-      vec![vec!["\"Please approve the change.\"".to_string()], Vec::<String>::new()]
+      parse_questions("**(1)** \"Please approve the change.\"\n**(2)** none.\n**(3)** none.", NOW_QUESTION_COUNT)
+        .unwrap(),
+      vec![vec!["\"Please approve the change.\"".to_string()], Vec::<String>::new(), Vec::<String>::new()]
     );
   }
 
@@ -275,7 +345,8 @@ mod tests {
 (2) none
 (3) none
 (4) none
-(5) none"#;
+(5) none
+(6) none"#;
 
     assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), [r#"有三个：一是 "session" stands bare. None"#]);
   }
@@ -286,6 +357,7 @@ mod tests {
     assert!(findings("(1) none\n(2) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none\n(3) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none\n(3) none\n(4) none", REPLY_QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("No findings.", REPLY_QUESTION_COUNT).is_err());
   }
 
@@ -322,15 +394,33 @@ mod tests {
 
   #[test]
   fn now_answer_keeps_the_findings_question_and_the_claim_question_apart() {
-    let answer = "(1) \"Please approve the change.\"\n(2) \"The worker reports back here.\"";
+    let answer = "(1) \"Please approve the change.\"\n(2) \"The worker reports back here.\"\n(3) none.";
     assert_eq!(
       parse_questions(answer, NOW_QUESTION_COUNT).unwrap(),
-      vec![vec!["\"Please approve the change.\"".to_string()], vec!["\"The worker reports back here.\"".to_string()]]
+      vec![
+        vec!["\"Please approve the change.\"".to_string()],
+        vec!["\"The worker reports back here.\"".to_string()],
+        Vec::new(),
+      ]
     );
     assert_eq!(
-      parse_questions("(1) none.\n(2) none.", NOW_QUESTION_COUNT).unwrap(),
-      vec![Vec::<String>::new(), Vec::new()]
+      parse_questions("(1) none.\n(2) none.\n(3) none.", NOW_QUESTION_COUNT).unwrap(),
+      vec![Vec::<String>::new(), Vec::new(), Vec::new()]
     );
+  }
+
+  #[test]
+  fn now_answer_takes_a_rule_wording_sentence_as_the_third_question() {
+    let answer = "(1) none.\n(2) none.\n(3) \"You approved in advance; to withdraw, reply 'not e2e'.\"";
+    assert_eq!(
+      parse_questions(answer, NOW_QUESTION_COUNT).unwrap(),
+      vec![
+        Vec::<String>::new(),
+        Vec::new(),
+        vec!["\"You approved in advance; to withdraw, reply 'not e2e'.\"".to_string()],
+      ]
+    );
+    assert!(parse_questions("(1) none.\n(2) none.", NOW_QUESTION_COUNT).is_err());
   }
 
   #[test]
@@ -346,7 +436,7 @@ mod tests {
       "\n",
       r#"(1) "fpt-k8s 的新版安装和 PodMonitor 同步等上手试跑结束后我发 resume" waits on the user's hands-on "#,
       r#"trial run to finish before the agent sends resume."#,
-      "\n(2) none.",
+      "\n(2) none.\n(3) none.",
     );
     assert_eq!(
       parse_questions(n346, NOW_QUESTION_COUNT).unwrap()[0],
@@ -366,7 +456,7 @@ mod tests {
       "\n",
       r#"(1) "接口计划 v3 已备（新增 sudo 取舍）" (the sudo trade-off in the interface plan "#,
       r#"may need the user's choice)."#,
-      "\n(2) none.",
+      "\n(2) none.\n(3) none.",
     );
     assert_eq!(
       parse_questions(l0276, NOW_QUESTION_COUNT).unwrap()[0],
@@ -384,16 +474,16 @@ mod tests {
   #[test]
   fn now_answer_refuses_a_repeated_question_whose_lines_conflict() {
     for answer in ["(1) none\n(1) \"Please approve the change.\"", "(1) \"Please approve the change.\"\n(1) none"] {
-      let response = format!("{answer}\n(2) none.");
+      let response = format!("{answer}\n(2) none.\n(3) none.");
       let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
       assert!(error.contains("conflicts on question 1"), "{error}");
       assert!(error.contains(&response), "{error}");
     }
     let claim = "(2) none\n(2) \"The worker reports back here.\"";
-    let response = format!("(1) none.\n{claim}");
+    let response = format!("(1) none.\n{claim}\n(3) none.");
     let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
     assert!(error.contains("conflicts on question 2"), "{error}");
-    assert!(parse_questions("(1) none\n(1) none\n(2) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty());
+    assert!(parse_questions("(1) none\n(1) none\n(2) none\n(3) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty());
   }
 
   #[test]

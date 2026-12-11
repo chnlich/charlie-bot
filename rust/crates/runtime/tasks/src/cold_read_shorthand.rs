@@ -65,7 +65,8 @@ const LIST_SEPARATORS: [char; 5] = [',', '，', '、', ';', '；'];
 /// The codes that a cold read's `CODES:` line lists, in the order the line names them. The line is the answer's first
 /// one. A value whose first token is a none word, followed by nothing, punctuation or whitespace, lists no codes, and
 /// the text after the word does not change that: `none。T1474 …` lists none. Any other value splits on the list
-/// separators, and each fragment that is a shorthand-shaped token is a code; a fragment that is a sentence is not one.
+/// separators, and each fragment that is a shorthand-shaped token, or starts with one before an opening bracket, is a
+/// code; a fragment that is a sentence is not one.
 /// A value that lists no code is refused, and so is an answer without the line.
 pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   let Some(after_label) = answer.lines().find_map(codes_value) else {
@@ -75,8 +76,7 @@ pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   if lists_no_codes(value) {
     return Ok(Vec::new());
   }
-  let codes: Vec<String> =
-    value.split(LIST_SEPARATORS).map(bare_fragment).filter(|code| is_code_token(code)).map(str::to_string).collect();
+  let codes: Vec<String> = value.split(LIST_SEPARATORS).filter_map(fragment_code).map(str::to_string).collect();
   if codes.is_empty() {
     bail!("the `{CODES_LABEL}` line names no code; the answer:\n{answer}");
   }
@@ -111,8 +111,29 @@ fn bare_fragment(fragment: &str) -> &str {
 /// or `#` after its first character, as the labels that the Naming section describes are (`F12`, `D4`, `三轮复测`).
 /// Whitespace and any other punctuation make a fragment a sentence, so it is not a code.
 fn is_code_token(fragment: &str) -> bool {
-  fragment.starts_with(char::is_alphanumeric)
-    && fragment.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#'))
+  fragment.starts_with(char::is_alphanumeric) && fragment.chars().all(is_code_char)
+}
+
+/// Whether `c` may stand inside a shorthand-shaped token.
+fn is_code_char(c: char) -> bool {
+  c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#')
+}
+
+/// The quote marks that may wrap a listed code, ASCII and CJK.
+const QUOTE_MARKS: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
+
+/// The code that a listed fragment names: the fragment itself when it is a code token, or its leading token when an
+/// opening bracket follows that token, as in `"e2e" (the label the block does not name)`. Quotes around the token do
+/// not count. A token followed by other words is a sentence, so it names no code.
+fn fragment_code(fragment: &str) -> Option<&str> {
+  let bare = bare_fragment(fragment).trim_matches(QUOTE_MARKS);
+  if is_code_token(bare) {
+    return Some(bare);
+  }
+  let end = bare.find(|c: char| !is_code_char(c)).unwrap_or(bare.len());
+  let (token, rest) = bare.split_at(end);
+  let after_token = rest.trim_start_matches(QUOTE_MARKS).trim_start();
+  (is_code_token(token) && after_token.starts_with(['(', '（'])).then_some(token)
 }
 
 /// The finding that a listed code makes: the code stands without a gloss or a readable name.
@@ -237,6 +258,14 @@ mod tests {
     assert_eq!(codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"), ["D4"]);
     assert_eq!(codes_of("(1) CODES: F12；D4。").expect("codes"), ["F12", "D4"]);
     assert_eq!(codes_of("(1) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"), ["T1474", "v1.2/rc_3", "a6799847a"]);
+  }
+
+  #[test]
+  fn a_code_with_a_bracketed_reason_is_a_code() {
+    // The live English answer to the withdrawal reply quoted its code and then gave the reason in brackets.
+    assert_eq!(codes_of("(1) CODES: \"e2e\" (the label the block does not name)").expect("codes"), ["e2e"]);
+    assert_eq!(codes_of("(1) CODES: 「F12」（已核对），D4").expect("codes"), ["F12", "D4"]);
+    assert_eq!(codes_of("(1) CODES: 'D4' (see the reply)").expect("codes"), ["D4"]);
   }
 
   #[test]

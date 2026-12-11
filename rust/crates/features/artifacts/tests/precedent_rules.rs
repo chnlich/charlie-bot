@@ -80,8 +80,9 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
   assert_carries(
     &section,
     &[
-      "State the chosen option, the matching `T<id>` with its gloss (Naming), and the reply that undoes the choice",
-      "in one concise line",
+      "State the chosen option, the matching `T<id>` with its gloss (Naming), and how the user undoes the choice",
+      "in one concise line in the reader's own everyday words",
+      "and not a fixed reply phrase",
       "that line goes in the page's settled block (`details#settled`",
       "otherwise it goes in the session reply or report",
     ],
@@ -168,7 +169,7 @@ fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply()
     &[
       "`#settled` on the page URL",
       "the matching `T<id>` with its gloss (Naming in `prompts/master.md`) when a precedent applies",
-      "the reply that undoes the choice",
+      "how the user undoes the choice, in the reader's own everyday words in the web reply",
     ],
     "the settled-block bullet of prompts/web_reply.md",
   );

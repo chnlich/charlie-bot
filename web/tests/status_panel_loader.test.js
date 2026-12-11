@@ -74,7 +74,8 @@ test('a web session whose status has a waiting item starts the module download',
   assert.equal(rig.downloadCalls.length, 1);
   assert.equal(rig.downloadCalls[0].key, 'chat-status-panel');
   assert.deepEqual(Array.from(rig.downloadCalls[0].paths),
-    ['/static/js/comment_post.js', '/static/js/chat/status-panel.js'],
+    ['/static/js/comment_post.js', '/static/js/reply_shortcuts.js', '/static/js/chat/status-shortcuts.js',
+      '/static/js/chat/status-panel.js'],
     'the Done action\'s click-message helper lands before the module that calls it');
   assert.ok(!indexScriptPaths().includes('comment_post.js'), 'the chat page loads the helper only through the panel');
 });

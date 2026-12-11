@@ -219,6 +219,8 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/js/sidebar/modals.js': 'sidebar modals: the action dialogs and the group editor post to the server',
   '/static/js/sidebar/session-move.js': 'move picker: fetches the groups and moves the session on the server',
   '/static/css/sidebar-interactions.css': 'sidebar actions: the stylesheet of the session actions',
+  '/static/js/reply_shortcuts.js': 'shortcut table: feeds the Status buttons, which the offline view does not draw',
+  '/static/js/chat/status-shortcuts.js': 'Status buttons: each sends a click to the server; offline shows none',
   '/static/js/chat/triggers-tray.js': 'pending triggers: fetched from and cancelled on the server',
   '/static/css/triggers-tray.css': 'pending triggers: the stylesheet of the triggers tray',
   '/static/features/explain/explain.js': 'explain: asks the server for each explanation',

@@ -1,24 +1,25 @@
 //! The CI verdict of a landing that writes main first.
 //!
-//! A queued landing pushes the reviewed commit to main, releases the turn, and then observes the commit's CI here.
-//! The observation waits until each required check has a run for every event its workflow declares and every such run
-//! has concluded. It judges the red runs: a failing test is inherited when the parent commit (the main tip the write
-//! replaced, `base_before`) failed the same check under the same test; every other failure is new, and a check that
-//! names no test is new too. A parent that is the chain's previous write inherits nothing (`inherits_parent`). The
-//! landing is `ci-failed` when a new failure exists and `landed` otherwise.
-//! `new_failures` reads the same judgment back from GitHub, so a landing record never stores a second copy of it.
+//! A queued landing pushes the reviewed commit to main, releases the turn, and then observes the commit's CI here. The
+//! observation waits until each required check has a run for every event its workflow declares and every such run has
+//! concluded. It judges the red runs with `main_verdict`: a failure counts against the commit only when the parent
+//! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
+//! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
+//! parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
+//! failure counts and `landed` otherwise. `new_failures` and the delivery read the same judgment back from GitHub
+//! (`record_verdict`), so a landing record never stores a second copy of it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-use super::ci_gate::{self, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, WorkflowJobs, elapsed_secs, is_green};
+use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, elapsed_secs};
 use super::junit::{self, TestId};
+use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
-  LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
-  STATE_LANDING_ERROR, STATE_WAITING, read_landing_record, write_queued_record,
+  LandingRecord, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR,
+  STATE_WAITING, read_landing_record, write_queued_record,
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
 use crate::git;
@@ -29,8 +30,6 @@ use crate::land_queue::{self, Cadence};
 const REQUIRED_CHECKS_FILE: &str = "dev/required-checks.txt";
 /// The artifact that a job uploads its JUnit report as: the job's name and this suffix.
 const JUNIT_SUFFIX: &str = "-junit";
-/// The events a required check must have run on the commit: the two that land a commit's CI.
-const LANDING_EVENTS: [&str; 2] = ["push", "pull_request"];
 
 /// The required check names at `sha`: the lines of dev/required-checks.txt there, without blanks and `#` comments.
 pub(crate) async fn required_checks(worktree: &Path, sha: &str) -> anyhow::Result<Vec<String>> {
@@ -49,63 +48,6 @@ pub(crate) async fn required_checks(worktree: &Path, sha: &str) -> anyhow::Resul
 /// The check names in the text of dev/required-checks.txt: its lines without blanks and `#` comments.
 pub(crate) fn parse_required_checks(text: &str) -> Vec<String> {
   text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_string).collect()
-}
-
-/// The events each required check must have run on: the push and pull_request events of the workflows that declare its
-/// job.
-pub(crate) struct Expectation {
-  events: BTreeMap<String, BTreeSet<String>>,
-}
-
-impl Expectation {
-  pub(crate) fn of(required: &[String], workflows: &[WorkflowJobs]) -> anyhow::Result<Self> {
-    let mut events = BTreeMap::new();
-    for name in required {
-      let set: BTreeSet<String> = workflows
-        .iter()
-        .filter(|workflow| workflow.jobs.contains(name))
-        .flat_map(|workflow| workflow.events.iter())
-        .filter(|event| LANDING_EVENTS.contains(&event.as_str()))
-        .cloned()
-        .collect();
-      if set.is_empty() {
-        anyhow::bail!("required check {name} is the job of no push or pull_request workflow");
-      }
-      events.insert(name.clone(), set);
-    }
-    Ok(Self { events })
-  }
-
-  /// Whether a run is one that the required checks expect: a required check's name on an expected event.
-  fn expects(&self, run: &ObservedRun) -> bool {
-    run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
-  }
-
-  /// The `name (event)` pairs that no run of `runs` holds yet.
-  pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
-    let mut missing = Vec::new();
-    for (name, set) in &self.events {
-      for event in set {
-        if !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str())) {
-          missing.push(format!("{name} ({event})"));
-        }
-      }
-    }
-    missing
-  }
-
-  /// Whether an expected run has not concluded.
-  fn running(&self, runs: &[ObservedRun]) -> bool {
-    runs.iter().any(|run| self.expects(run) && run.conclusion.is_none())
-  }
-
-  /// The expected runs that concluded without a passing conclusion.
-  fn red<'a>(&self, runs: &'a [ObservedRun]) -> Vec<&'a ObservedRun> {
-    runs
-      .iter()
-      .filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
-      .collect()
-  }
 }
 
 /// Observes the CI of the commit that a queued landing has just written to main, and returns the landing record it
@@ -152,9 +94,52 @@ pub(crate) async fn observe<R: LandRemote>(
     }
     tokio::time::sleep(cadence.poll).await;
   };
-  let new_failures = judge(remote, ctx, &expectation, &head, &parent, inherits).await?;
-  let state = if new_failures.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
+  let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
+  let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;
+  let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
+  if against_parent.new.is_empty() {
+    log_ignored(&sha, &against_parent);
+    return Ok(with_checks(written, STATE_LANDED, &head));
+  }
+  let verdict = match main_verdict::newest_main(remote, ctx, &expectation, &sha, Some((&pushed_at, cadence))).await? {
+    NewestMain::Head => against_parent,
+    NewestMain::Settled { tip, reds } => main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))),
+    NewestMain::Pending { tip, pending } => {
+      let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
+      return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
+    }
+  };
+  log_ignored(&sha, &verdict);
+  let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
   Ok(with_checks(written, state, &head))
+}
+
+/// Logs each failure that the verdict of `sha` ignores, with its reason.
+fn log_ignored(sha: &str, verdict: &Verdict) {
+  for ignored in &verdict.ignored {
+    tracing::info!(
+      target: "charliebot_tasks",
+      sha = %sha,
+      check = %ignored.check,
+      test = ?ignored.test,
+      reason = %ignored.reason,
+      "land_ci_red_not_counted"
+    );
+  }
+}
+
+/// The red checks of the parent, when the head inherits its failures; none otherwise.
+async fn inherited_reds<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  parent: &[ObservedRun],
+  inherits: bool,
+) -> anyhow::Result<Reds> {
+  if !inherits {
+    return Ok(Reds::default());
+  }
+  main_verdict::reds(remote, ctx, expectation, parent).await
 }
 
 /// Whether the head inherits the failures of its parent. A parent that is the chain's previous write does not: that
@@ -229,13 +214,14 @@ pub(crate) fn end_queued(ctx: &TaskLanding, named: &str, end: anyhow::Result<Que
   if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
 }
 
-/// The new failures of a `ci-failed` record, read back from GitHub: the judgment `observe` made, over the runs that the
-/// record's commit and its parent hold now. It fails while an expected run of either commit is missing or running.
-pub(crate) async fn new_failures_of<R: LandRemote>(
+/// The verdict of a landed record's failures, read now: the judgment `observe` made, over the runs that the record's
+/// commit, its parent and the newest main commit hold now. It fails while an expected run of the record's commit or its
+/// parent is missing or running, and while the newest main commit's checks are not complete.
+pub(crate) async fn record_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: &LandingRecord,
-) -> anyhow::Result<Vec<NewFailure>> {
+) -> anyhow::Result<Verdict> {
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = remote
@@ -252,11 +238,28 @@ pub(crate) async fn new_failures_of<R: LandRemote>(
   if expectation.running(&parent) {
     anyhow::bail!("the CI of {base} is still running; read the record again when it settles");
   }
-  judge(remote, ctx, &expectation, &head, &parent, inherits_parent(record)).await
+  let inherits = inherits_parent(record);
+  let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
+  let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;
+  let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
+  if against_parent.new.is_empty() {
+    return Ok(against_parent);
+  }
+  match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, None).await? {
+    NewestMain::Head => Ok(against_parent),
+    NewestMain::Settled { tip, reds } => {
+      Ok(main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))))
+    }
+    NewestMain::Pending { tip, pending } => anyhow::bail!(
+      "the CI of main's tip {tip} is still running ({}); read the record again when it settles",
+      pending.join(", ")
+    ),
+  }
 }
 
-/// The verdict a repeat `land` call returns for a head that main already holds: the record of its write. A `ci-failed`
-/// record also reads its new failures back. A `waiting` record stands while the queued command that observes the commit
+/// The verdict a repeat `land` call returns for a head that main already holds: the record of its write. A record that
+/// needs a judgment (`main_verdict::needs_reread`) is judged again now, and its state and new failures are that
+/// judgment. A `waiting` record stands while the queued command that observes the commit
 /// is pending; once that command has ended without a verdict, the call fails rather than write the head again. A queued
 /// command is registered under the head it was armed for, `armed` (the local head), which a squash replaced by the
 /// record's sha, so either sha names the command.
@@ -266,11 +269,12 @@ pub(crate) async fn written_verdict<R: LandRemote>(
   record: &LandingRecord,
   armed: &str,
 ) -> anyhow::Result<LandingRecord> {
+  if main_verdict::needs_reread(record) {
+    let verdict = record_verdict(remote, ctx, record).await?;
+    let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
+    return Ok(LandingRecord { state: state.to_string(), new_failures: Some(verdict.new), ..record.clone() });
+  }
   match record.state.as_str() {
-    STATE_CI_FAILED => {
-      let new_failures = new_failures_of(remote, ctx, record).await?;
-      Ok(LandingRecord { new_failures: Some(new_failures), ..record.clone() })
-    }
     STATE_WAITING => {
       let wakes = ctx.queue_owner().pending().await?;
       let live =
@@ -291,57 +295,6 @@ pub(crate) async fn written_verdict<R: LandRemote>(
 async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
   let workflows = workflow_files_at(&ctx.worktree, sha).await?;
   Expectation::of(&required_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
-}
-
-/// The new failures of the head's red runs: a failing test the parent's same check also failed under the same name is
-/// inherited when `inherits`, every other failure is new, and a red run that names no failing test is one new failure of
-/// its check.
-async fn judge<R: LandRemote>(
-  remote: &R,
-  ctx: &TaskLanding,
-  expectation: &Expectation,
-  head: &[ObservedRun],
-  parent: &[ObservedRun],
-  inherits: bool,
-) -> anyhow::Result<Vec<NewFailure>> {
-  let mut new_failures = Vec::new();
-  for run in expectation.red(head) {
-    let inherited = if inherits { inherited_tests(remote, ctx, expectation, parent, &run.name).await? } else { None };
-    match remote.failing_tests(ctx, run).await? {
-      Some(tests) if !tests.is_empty() => {
-        for test in tests {
-          if inherited.as_ref().is_some_and(|known| known.contains(&test)) {
-            continue;
-          }
-          new_failures.push(NewFailure { check: run.name.clone(), test: Some(test.name), url: run.url.clone() });
-        }
-      }
-      _ => new_failures.push(NewFailure { check: run.name.clone(), test: None, url: run.url.clone() }),
-    }
-  }
-  Ok(new_failures)
-}
-
-/// The tests that the parent's red runs of the check `name` failed. A parent check with no expected run passes, so it
-/// names an empty set; a red parent run that names no test makes the set unknown (`None`), and then nothing inherits.
-async fn inherited_tests<R: LandRemote>(
-  remote: &R,
-  ctx: &TaskLanding,
-  expectation: &Expectation,
-  parent: &[ObservedRun],
-  name: &str,
-) -> anyhow::Result<Option<BTreeSet<TestId>>> {
-  let mut known = BTreeSet::new();
-  for run in parent.iter().filter(|run| run.name == name && expectation.expects(run)) {
-    if run.conclusion.as_deref().is_some_and(is_green) {
-      continue;
-    }
-    match remote.failing_tests(ctx, run).await? {
-      Some(tests) if !tests.is_empty() => known.extend(tests),
-      _ => return Ok(None),
-    }
-  }
-  Ok(Some(known))
 }
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and

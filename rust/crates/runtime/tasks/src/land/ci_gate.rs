@@ -5,7 +5,7 @@
 //! runs list of the same commit names each workflow run's event (`push` or `pull_request`) and its check suite. The
 //! join is by check suite, so no URL is parsed. `post_merge` judges a commit by these rows.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::Path;
 
@@ -161,6 +161,78 @@ where
     });
   }
   Ok(Some(observed))
+}
+
+/// The events a required check must have run on the commit: the two that land a commit's CI.
+const LANDING_EVENTS: [&str; 2] = ["push", "pull_request"];
+
+/// The events each required check must have run on: the push and pull_request events of the workflows that declare its
+/// job.
+pub(super) struct Expectation {
+  events: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Expectation {
+  pub(crate) fn of(required: &[String], workflows: &[WorkflowJobs]) -> anyhow::Result<Self> {
+    let mut events = BTreeMap::new();
+    for name in required {
+      let set: BTreeSet<String> = workflows
+        .iter()
+        .filter(|workflow| workflow.jobs.contains(name))
+        .flat_map(|workflow| workflow.events.iter())
+        .filter(|event| LANDING_EVENTS.contains(&event.as_str()))
+        .cloned()
+        .collect();
+      if set.is_empty() {
+        anyhow::bail!("required check {name} is the job of no push or pull_request workflow");
+      }
+      events.insert(name.clone(), set);
+    }
+    Ok(Self { events })
+  }
+
+  /// Whether a run is one that the required checks expect: a required check's name on an expected event.
+  fn expects(&self, run: &ObservedRun) -> bool {
+    run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
+  }
+
+  /// The `name (event)` pairs that no run of `runs` holds yet.
+  pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (name, set) in &self.events {
+      for event in set {
+        if !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str())) {
+          missing.push(format!("{name} ({event})"));
+        }
+      }
+    }
+    missing
+  }
+
+  /// Whether an expected run has not concluded.
+  pub(super) fn running(&self, runs: &[ObservedRun]) -> bool {
+    runs.iter().any(|run| self.expects(run) && run.conclusion.is_none())
+  }
+
+  /// The `name (event)` of each expected run that `runs` lacks or has not concluded.
+  pub(super) fn pending(&self, runs: &[ObservedRun]) -> Vec<String> {
+    let mut pending = self.missing(runs);
+    pending.extend(
+      runs
+        .iter()
+        .filter(|run| self.expects(run) && run.conclusion.is_none())
+        .map(|run| format!("{} ({})", run.name, run.event.as_deref().unwrap_or_default())),
+    );
+    pending
+  }
+
+  /// The expected runs that concluded without a passing conclusion.
+  pub(super) fn red<'a>(&self, runs: &'a [ObservedRun]) -> Vec<&'a ObservedRun> {
+    runs
+      .iter()
+      .filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
+      .collect()
+  }
 }
 
 /// A workflow file with the events that trigger it and the job names it runs.

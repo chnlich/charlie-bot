@@ -1,0 +1,98 @@
+//! The delivery's CI check of a work run's landing: whether the landing may be reported delivered, and the note of the
+//! CI reds that the landing does not count against its commit.
+//!
+//! A gated landing whose record needs a judgment (`main_verdict::needs_reread`) is judged again now, against the newest
+//! main commit. A failure that main fixed after the observation, or that the newest main does not hold, does not refuse
+//! the delivery; the note names it and its reason. A failure that the newest main still holds, and the parent does not,
+//! refuses it. A newest main whose checks are still running refuses it too, and names the pending run.
+
+use std::path::Path;
+
+use charliebot_store::run_records::RunRecord;
+
+use super::GateApplicability;
+use super::GitHub;
+use super::main_verdict::{self, Ignored};
+use super::post_merge;
+use super::record::{LandingRecord, NewFailure, STATE_LANDED};
+use super::shared::TaskLanding;
+use crate::review_text;
+
+/// The delivery's outcome for a work run's landing.
+pub(crate) enum Delivery {
+  /// The landing is delivered. `note` names the CI reds that it does not count, and is empty when there are none.
+  Clear { note: String },
+  /// The landing is not delivered, for the reason named.
+  Refused { reason: String },
+}
+
+/// The delivery's CI check of the landing that `record` names for `work` on `base_branch`, in the repository at `repo`.
+pub(crate) async fn check(
+  work: &RunRecord,
+  session_dir: &Path,
+  repo: &Path,
+  base_branch: &str,
+  record: Option<&LandingRecord>,
+) -> anyhow::Result<Delivery> {
+  let published = review_text::review_published_branch(base_branch);
+  if !matches!(super::gate_applicability(repo, published).await?, GateApplicability::Applies) {
+    return Ok(Delivery::Clear { note: String::new() });
+  }
+  let Some(record) = record else {
+    return Ok(refused("landed without the CI gate".to_string()));
+  };
+  if !main_verdict::needs_reread(record) {
+    if record.state == STATE_LANDED {
+      return Ok(Delivery::Clear { note: String::new() });
+    }
+    let error = record.error.as_deref().map(|error| format!(": {error}")).unwrap_or_default();
+    return Ok(refused(format!(
+      "landed without the CI gate: the task's landing record holds state {}{error}",
+      record.state
+    )));
+  }
+  let ctx = TaskLanding::for_work(work, session_dir).await?;
+  let verdict = match post_merge::record_verdict(&GitHub, &ctx, record).await {
+    Ok(verdict) => verdict,
+    Err(error) => return Ok(refused(format!("the CI verdict of {} cannot be read: {error:#}", record.sha))),
+  };
+  let note = ignored_note(&record.sha, &verdict.ignored);
+  if verdict.new.is_empty() {
+    return Ok(Delivery::Clear { note });
+  }
+  let reason = format!(
+    "the commit {} is on main and its CI reports new failures still red on {}: {}",
+    record.sha,
+    verdict.main.as_deref().unwrap_or("main"),
+    failure_names(&verdict.new)
+  );
+  Ok(refused(if note.is_empty() { reason } else { format!("{reason}; {note}") }))
+}
+
+fn refused(reason: String) -> Delivery {
+  Delivery::Refused { reason }
+}
+
+/// The failures that count, each named by its check and test.
+fn failure_names(failures: &[NewFailure]) -> String {
+  failures
+    .iter()
+    .map(|failure| match &failure.test {
+      Some(test) => format!("{} {test}", failure.check),
+      None => format!("{} (no test named)", failure.check),
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// The note that names each CI red that `sha` does not count, with its reason; empty when there is none.
+fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
+  if ignored.is_empty() {
+    return String::new();
+  }
+  let items: Vec<String> = ignored
+    .iter()
+    .map(|item| format!("{} {}: {}", item.check, item.test.as_deref().unwrap_or("(no test named)"), item.reason))
+    .collect();
+  format!("CI reds not counted against {sha}: {}", items.join("; "))
+}

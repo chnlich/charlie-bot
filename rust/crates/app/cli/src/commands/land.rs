@@ -25,7 +25,9 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and queue the \
      write of the commit to the base; the queued command then reads the CI of the written commit, and a repeat call \
-     returns its record: landed when no check failure is new, ci-failed with new_failures otherwise. Elsewhere, \
+     returns its record: landed when no check failure counts against the commit, ci-failed with new_failures \
+     otherwise. A failure counts when the parent commit does not fail it under the same test and the newest main \
+     commit still does. Elsewhere, \
      open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \
      needs --title and --body or --body-file when the landing writes PR text or a squash commit. A linear branch of \

@@ -541,6 +541,9 @@ impl TaskExecutionAdapter {
         run.id,
         commit.chars().take(12).collect::<String>()
       );
+      if !reason.is_empty() {
+        summary.push_str(&format!("; {reason}"));
+      }
       if let Some(record) = &landing_record {
         match record.state.as_str() {
           crate::land::STATE_LANDED => {

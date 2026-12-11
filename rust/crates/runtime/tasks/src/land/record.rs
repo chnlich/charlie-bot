@@ -69,7 +69,8 @@ pub struct LandingRecord {
   /// main.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub screenshot_check: Option<ScreenshotCheck>,
-  /// The cause of a `landing-error` record, as the landing names it.
+  /// The cause of a `landing-error` record, as the landing names it; a `ci-timeout` record names the newest main's
+  /// pending runs here when the head's failures wait on them.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

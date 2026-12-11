@@ -6,6 +6,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context as _;
+use charliebot_core::git::REMOTE_NAME;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
@@ -131,15 +133,37 @@ impl TaskLanding {
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no base branch"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
-    let (repo, origin_on_github) = git::origin_repo_info(Path::new(&repo_path)).await?;
+    Self::at_venue(task_session_id, session_dir, &repo_path, &worktree, &base_branch, &branch_name).await
+  }
+
+  /// The landing context of a work run's delivery: the venue that the run recorded.
+  pub(crate) async fn for_work(work: &RunRecord, session_dir: &Path) -> anyhow::Result<Self> {
+    let repo_path = work.repo_path.as_deref().context("the work run records no repository")?;
+    let worktree = work.worktree_path.as_deref().context("the work run records no worktree")?;
+    let branch_name = work.branch_name.as_deref().context("the work run records no branch")?;
+    let base_branch = work.base_branch.as_deref().context("the work run records no base branch")?;
+    Self::at_venue(&work.session_id, session_dir.to_path_buf(), repo_path, worktree, base_branch, branch_name).await
+  }
+
+  /// The landing context of one venue: its task session, repository (named by origin's GitHub identity), worktree,
+  /// base and branch.
+  async fn at_venue(
+    session_id: &str,
+    session_dir: PathBuf,
+    repo_path: &str,
+    worktree: &str,
+    base_branch: &str,
+    branch_name: &str,
+  ) -> anyhow::Result<Self> {
+    let (repo, origin_on_github) = git::origin_repo_info(Path::new(repo_path)).await?;
     Ok(Self {
-      session_id: task_session_id.to_string(),
+      session_id: session_id.to_string(),
       repo,
       origin_on_github,
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
-      base_branch,
-      branch_name,
+      base_branch: base_branch.to_string(),
+      branch_name: branch_name.to_string(),
       session_dir,
       queue_program: PathBuf::from("charliebot"),
     })
@@ -286,4 +310,15 @@ pub(super) async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Resu
     }
   }
   Ok(files)
+}
+
+/// The sha that `refs/heads/<published>` holds on origin.
+pub(super) async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
+  let refname = format!("refs/heads/{published}");
+  let (ok, out, err) =
+    git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
+  if !ok {
+    anyhow::bail!("git ls-remote origin {refname} failed: {err}");
+  }
+  out.split_whitespace().next().map(str::to_string).ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
 }

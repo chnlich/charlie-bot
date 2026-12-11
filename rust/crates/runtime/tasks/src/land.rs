@@ -29,8 +29,9 @@
 //! record reads `waiting`. That command enters the queue, and once it holds the turn, rebases onto the base, pushes
 //! the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and the entry. The write
 //! is not held for CI. The command then observes the required checks of the written commit (`post_merge`) and records
-//! `landed` when no failure is new, or `ci-failed` with the failures that are new. The writing task reads those back
-//! from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. The command works in a scratch
+//! `landed` when no failure counts against the commit, or `ci-failed` with the failures that count (`main_verdict`: new
+//! against the parent and still red on the newest main). The writing task reads those back from `land` as
+//! `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. The command works in a scratch
 //! worktree of its own, detached at the queued commit and removed when it ends, so the session's worktree takes no
 //! part: its
 //! checkout, edits and commits cannot stop a queued landing. The session's landing record names the head that is
@@ -76,8 +77,11 @@ use crate::review_text;
 use crate::web_screenshots;
 
 pub(crate) mod ci_gate;
+pub(crate) mod delivery;
+mod failure_key;
 mod history;
 mod junit;
+mod main_verdict;
 mod post_merge;
 mod pre_land;
 mod record;
@@ -100,7 +104,7 @@ pub use shared::LandOptions;
 pub(crate) use shared::TaskLanding;
 use shared::{
   GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
-  resolve_pr_text, workflow_files_at,
+  remote_main_tip, resolve_pr_text, workflow_files_at,
 };
 use write_credential::StatusRoute;
 
@@ -1225,17 +1229,6 @@ async fn keep_turn_alive(
   anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)
 }
 
-/// The sha that `refs/heads/<published>` holds on origin.
-async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
-  let refname = format!("refs/heads/{published}");
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
-  if !ok {
-    anyhow::bail!("git ls-remote origin {refname} failed: {err}");
-  }
-  out.split_whitespace().next().map(str::to_string).ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
-}
-
 /// The pull request number a PR URL ends with.
 fn pr_number_of(url: &str) -> anyhow::Result<u64> {
   url
@@ -1399,31 +1392,6 @@ async fn gate_applicability(repo_path: &Path, published_base: &str) -> anyhow::R
 enum GateApplicability {
   Applies,
   NotApplicable,
-}
-
-/// The delivery-side gate check (work_landing.rs): when the gate applies, a work commit that reached the
-/// base branch without a landing record in state `landed` blocks the delivery, so a hand push that
-/// bypasses the gate cannot be reported as landed. The caller has already shown that the work adds
-/// the commit, so a branch that adds nothing never reaches this check. The caller reads the record once.
-pub async fn landed_without_gate_blocker(
-  repo_path: &Path,
-  base_branch: &str,
-  record: Option<&LandingRecord>,
-) -> anyhow::Result<Option<String>> {
-  let published = review_text::review_published_branch(base_branch);
-  if !matches!(gate_applicability(repo_path, published).await?, GateApplicability::Applies) {
-    return Ok(None);
-  }
-  match record {
-    Some(record) if record.state == STATE_LANDED => Ok(None),
-    Some(record) if record.state == STATE_CI_FAILED => {
-      Ok(Some(format!("the commit {} is on main and its CI reports new failures", record.sha)))
-    }
-    Some(record) => {
-      Ok(Some(format!("landed without the CI gate: the task's landing record holds state {}", record.state)))
-    }
-    None => Ok(Some("landed without the CI gate".to_string())),
-  }
 }
 
 /// Whether a rebase that rewrote the head counts as a retry: the landing's first rebase of a task

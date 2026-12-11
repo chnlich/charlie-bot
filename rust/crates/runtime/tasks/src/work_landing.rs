@@ -13,7 +13,8 @@ use crate::land::{self, LandingRecord};
 use crate::review_text;
 use crate::work_branch;
 
-/// The landing a work run delivers, or the reason it delivers none.
+/// The landing a work run delivers, or the reason it delivers none. The second value is the refusal when no landing is
+/// returned, and otherwise the note of the CI reds that the delivery does not count against the landed commit.
 ///
 /// The branch must add a commit of its own past its creation point. A branch that adds nothing points at a commit the
 /// base already holds, so the ancestry check alone would pass it; the creation point tells the two cases apart.
@@ -76,9 +77,9 @@ pub(crate) async fn landing_for_work(
       }
     },
   };
-  match land::landed_without_gate_blocker(repo, base_branch, record.as_ref()).await {
-    Ok(Some(blocker)) => Ok((None, blocker)),
-    Ok(None) => Ok((Some((target, commit, repo_path.to_string())), String::new())),
+  match land::delivery::check(work_run, session_dir, repo, base_branch, record.as_ref()).await {
+    Ok(land::delivery::Delivery::Refused { reason }) => Ok((None, reason)),
+    Ok(land::delivery::Delivery::Clear { note }) => Ok((Some((target, commit, repo_path.to_string())), note)),
     Err(error) => Ok((None, format!("the landing gate check failed: {error:#}"))),
   }
 }

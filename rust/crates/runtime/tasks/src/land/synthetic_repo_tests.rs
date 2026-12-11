@@ -1292,7 +1292,11 @@ impl QueueRemote {
 
   /// Names the failing tests of `run`, a red run of `sha`.
   fn fails(&self, sha: &str, run: &ObservedRun, tests: &[&str]) {
-    let tests = tests.iter().map(|name| TestId { binary: "synthetic::suite".to_string(), name: name.to_string() });
+    let tests = tests.iter().map(|name| TestId {
+      binary: "synthetic::suite".to_string(),
+      name: name.to_string(),
+      detail: String::new(),
+    });
     let url = scoped_url(sha, run);
     self.failing.lock().expect("the failing lock").insert(url, tests.collect());
   }
@@ -3566,9 +3570,10 @@ async fn new_failure_names(
   ctx: &TaskLanding,
   record: &LandingRecord,
 ) -> Vec<(String, Option<String>)> {
-  let mut names: Vec<(String, Option<String>)> = post_merge::new_failures_of(remote, ctx, record)
+  let mut names: Vec<(String, Option<String>)> = post_merge::record_verdict(remote, ctx, record)
     .await
     .expect("the record reads back")
+    .new
     .into_iter()
     .map(|failure| (failure.check, failure.test))
     .collect();
@@ -3919,4 +3924,147 @@ async fn head_task_verdict(root: &Path) -> (PathBuf, TaskLanding, String, String
   let base = main_tip(&work).await;
   let ctx = TaskLanding::load(&home, SESSION_VERDICT).await.expect("the task session loads");
   (home, ctx, sha, base, work)
+}
+
+/// Pushes one commit that a later landing would write to origin's main, from `outside`, and returns its sha.
+async fn advance_main(outside: &Path) -> String {
+  assert!(git::git_stdout(outside, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
+  let tree = git_async(outside, &["rev-parse", "origin/main^{tree}"]).await.expect("the main tree reads");
+  let commit = git_async(
+    outside,
+    &[
+      "-c",
+      "user.name=Synthetic",
+      "-c",
+      "user.email=synthetic@example.test",
+      "commit-tree",
+      &tree,
+      "-p",
+      "origin/main",
+      "-m",
+      "a later main commit",
+    ],
+  )
+  .await
+  .expect("the later commit is made");
+  let push = format!("{commit}:refs/heads/main");
+  assert!(git::git_stdout(outside, &["push", "-q", "origin", &push], GIT_WRITE_TIMEOUT, "git push").await.0);
+  commit
+}
+
+/// A red of the head that the newest main commit no longer holds is not counted when the record is read back: the
+/// verdict names it as ignored, and the record's own red stays where the observation left it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_red_that_a_later_main_commit_fixes_is_not_counted_when_the_record_is_read_back() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, _, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_CI_FAILED, "the head is the newest main when it is observed");
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let verdict = post_merge::record_verdict(&remote, &ctx, &record).await.expect("the record reads back");
+  assert!(verdict.new.is_empty(), "the newest main does not hold the failure: {}", verdict.ignored.len());
+  assert_eq!(verdict.ignored.len(), 1, "the ignored red is named");
+  assert_eq!(verdict.main.as_deref(), Some(later.as_str()));
+}
+
+/// A red of the head that the newest main commit already lacks when the head is observed lands: the observation judges
+/// the head against the newest main, not against the head alone.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_red_the_newest_main_lacks_at_the_observation_lands_the_head() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let written =
+    LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(base.clone()), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED);
+}
+
+/// A red of the head that the newest main commit still holds, under the same test and detail, counts when the record is
+/// read back, so the delivery refuses it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_red_the_newest_main_still_holds_counts_when_the_record_is_read_back() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, _, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_CI_FAILED);
+  let later = advance_main(&outside).await;
+  remote.fails(&later, &failing, &["land::tests::breaks"]);
+  remote.script(&later, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let verdict = post_merge::record_verdict(&remote, &ctx, &record).await.expect("the record reads back");
+  assert_eq!(named_failures(&verdict), [named("rust-test", Some("land::tests::breaks"))]);
+  assert!(verdict.ignored.is_empty());
+}
+
+/// The new failures of a verdict, named as `(check, test)` pairs.
+fn named_failures(verdict: &main_verdict::Verdict) -> Vec<(String, Option<String>)> {
+  verdict.new.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
+}
+
+/// A newest main whose checks are still pending when the head's watch time has passed times the head out, and the
+/// record names the pending run of that main commit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_newest_main_still_running_at_the_watch_limit_times_the_head_out_and_names_its_run() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![pending_runs()]);
+  let written = LandingRecord {
+    pushed_at: Some("2020-01-01T00:00:00Z".to_string()),
+    base_before: Some(base.clone()),
+    ..queue_record(701, &sha)
+  };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_CI_TIMEOUT);
+  let error = record.error.expect("the record names the pending newest main");
+  assert!(error.contains(&later), "{error}");
+}
+
+/// A red that the parent also fails under the same test does not wait on the newest main commit: the record reads back
+/// with no counted failure while main's checks still run, and the red is named as ignored.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_inherited_red_does_not_wait_on_a_running_newest_main() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&base, &failing, &["land::tests::breaks"]);
+  remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_LANDED, "the parent failed the same test");
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![pending_runs()]);
+  let verdict = post_merge::record_verdict(&remote, &ctx, &record).await.expect("the record reads back");
+  assert!(verdict.new.is_empty());
+  assert_eq!(verdict.ignored.len(), 1, "the inherited red is named");
 }

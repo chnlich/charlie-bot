@@ -1,0 +1,207 @@
+//! The verdict of a landed commit's red runs: which of their failures count against the commit.
+//!
+//! A failure of the head counts only when two things hold. The parent the write replaced did not have it, under the
+//! same test and detail (`inherits`). The newest main commit still holds it: main fixed a failure that is no longer
+//! there, and a flake that main did not reproduce is not there either. The newest main is the head itself while no
+//! later commit has landed, and then every failure the parent lacks counts. Each ignored failure names its reason, so
+//! the landing report can name it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, elapsed_secs, is_green};
+use super::junit::TestId;
+use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
+use super::shared::{LandRemote, TaskLanding, remote_main_tip};
+use crate::land_queue::Cadence;
+use crate::review_text;
+
+/// The red checks of one commit's runs, by check name: the failing tests its red runs name. A check whose red run names
+/// no test is unknown, and then it holds every failure of the check.
+#[derive(Debug, Default)]
+pub(crate) struct Reds(BTreeMap<String, Option<BTreeSet<TestId>>>);
+
+impl Reds {
+  /// Records one red run of `check` with the tests it names; a red run that names none makes the check unknown.
+  pub(super) fn add(&mut self, check: &str, tests: Option<Vec<TestId>>) {
+    match tests.filter(|tests| !tests.is_empty()) {
+      None => {
+        self.0.insert(check.to_string(), None);
+      }
+      Some(tests) => {
+        if let Some(known) = self.0.entry(check.to_string()).or_insert_with(|| Some(BTreeSet::new())) {
+          known.extend(tests);
+        }
+      }
+    }
+  }
+
+  /// Whether the commit still holds a failure: a red run of `check` names `test`, or names no test at all. An unknown
+  /// check holds it, so a failure that cannot be told apart is counted.
+  fn holds(&self, check: &str, test: Option<&TestId>) -> bool {
+    match (self.0.get(check), test) {
+      (None, _) => false,
+      (Some(_), None) => true,
+      (Some(None), Some(_)) => true,
+      (Some(Some(known)), Some(test)) => known.contains(test),
+    }
+  }
+
+  /// Whether the parent had a failure under the same test and detail, which the head inherits.
+  fn had(&self, check: &str, test: &TestId) -> bool {
+    matches!(self.0.get(check), Some(Some(known)) if known.contains(test))
+  }
+}
+
+/// A failure of the head's red runs: the check, the failing test (`None` when the check names none) and the job's url.
+pub(crate) struct Finding {
+  pub(super) check: String,
+  pub(super) test: Option<TestId>,
+  pub(super) url: Option<String>,
+}
+
+/// A failure the head does not count, with the reason it does not.
+pub(crate) struct Ignored {
+  pub(crate) check: String,
+  pub(crate) test: Option<String>,
+  pub(crate) reason: String,
+}
+
+/// The judgment of a commit's failures: the ones that count against it, and the ones it ignores.
+#[derive(Default)]
+pub(crate) struct Verdict {
+  pub(crate) new: Vec<NewFailure>,
+  pub(crate) ignored: Vec<Ignored>,
+  /// The newest main commit the failures were judged against; `None` when the head is that commit.
+  pub(crate) main: Option<String>,
+}
+
+/// Whether a record's CI verdict is read again against the newest main: a `ci-failed` record, or a `landed` one whose
+/// checks hold a red row (an inherited red, or one main has since fixed, is then named in the report).
+pub(crate) fn needs_reread(record: &LandingRecord) -> bool {
+  match record.state.as_str() {
+    STATE_CI_FAILED => true,
+    STATE_LANDED => {
+      record.checks.iter().any(|row| row.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
+    }
+    _ => false,
+  }
+}
+
+/// The verdict of the head's findings against its parent's reds and, when there is one, the newest main's reds.
+pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, current: Option<(&str, &Reds)>) -> Verdict {
+  let mut verdict = Verdict { main: current.map(|(tip, _)| tip.to_string()), ..Verdict::default() };
+  for finding in findings {
+    let inherited = match &finding.test {
+      Some(test) => inherits && parent.had(&finding.check, test),
+      None => false,
+    };
+    let reason = if inherited {
+      Some("the parent commit fails the same test with the same detail, so the parent holds it".to_string())
+    } else {
+      match current {
+        Some((tip, reds)) if !reds.holds(&finding.check, finding.test.as_ref()) => {
+          Some(format!("the newest main {tip} does not fail it: main fixed it, or the run did not reproduce it"))
+        }
+        _ => None,
+      }
+    };
+    match reason {
+      Some(reason) => verdict.ignored.push(Ignored {
+        check: finding.check.clone(),
+        test: finding.test.as_ref().map(|test| test.name.clone()),
+        reason,
+      }),
+      None => {
+        let failure = NewFailure {
+          check: finding.check.clone(),
+          test: finding.test.as_ref().map(|test| test.name.clone()),
+          url: finding.url.clone(),
+        };
+        if !verdict.new.contains(&failure) {
+          verdict.new.push(failure);
+        }
+      }
+    }
+  }
+  verdict
+}
+
+/// The findings of the runs of a head: one per failing test, or one per red run that names no test.
+pub(crate) async fn findings<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  runs: &[ObservedRun],
+) -> anyhow::Result<Vec<Finding>> {
+  let mut found = Vec::new();
+  for run in expectation.red(runs) {
+    match remote.failing_tests(ctx, run).await? {
+      Some(tests) if !tests.is_empty() => {
+        for test in tests {
+          found.push(Finding { check: run.name.clone(), test: Some(test), url: run.url.clone() });
+        }
+      }
+      _ => found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone() }),
+    }
+  }
+  Ok(found)
+}
+
+/// The red checks of the runs of one commit.
+pub(crate) async fn reds<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  runs: &[ObservedRun],
+) -> anyhow::Result<Reds> {
+  let mut reds = Reds::default();
+  for run in expectation.red(runs) {
+    reds.add(&run.name, remote.failing_tests(ctx, run).await?);
+  }
+  Ok(reds)
+}
+
+/// The newest main commit, read after the head's verdict.
+pub(crate) enum NewestMain {
+  /// The head is the newest main commit: no later commit has landed.
+  Head,
+  /// A later commit whose required checks have all concluded, with its red checks.
+  Settled { tip: String, reds: Reds },
+  /// A later commit whose required checks are still pending at the bound, with the `name (event)` of each pending run.
+  Pending { tip: String, pending: Vec<String> },
+}
+
+/// Reads the newest main commit. With `watch` (the push time of the head and the poll cadence), it waits while that
+/// commit's checks are pending, until the land watch time limit counts from the push; without it, it reads once.
+pub(crate) async fn newest_main<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  head: &str,
+  watch: Option<(&str, Cadence)>,
+) -> anyhow::Result<NewestMain> {
+  let published = review_text::review_published_branch(&ctx.base_branch);
+  loop {
+    let tip = remote_main_tip(&ctx.worktree, published).await?;
+    if tip == head {
+      return Ok(NewestMain::Head);
+    }
+    let pending = match remote.observed_runs(ctx, &tip).await? {
+      Some(runs) => {
+        let pending = expectation.pending(&runs);
+        if pending.is_empty() {
+          return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });
+        }
+        pending
+      }
+      None => vec!["the check runs, while the primary rate limit is spent".to_string()],
+    };
+    let Some((pushed_at, cadence)) = watch else {
+      return Ok(NewestMain::Pending { tip, pending });
+    };
+    if elapsed_secs(pushed_at)? > TIMEOUT_SECS {
+      return Ok(NewestMain::Pending { tip, pending });
+    }
+    tokio::time::sleep(cadence.poll).await;
+  }
+}

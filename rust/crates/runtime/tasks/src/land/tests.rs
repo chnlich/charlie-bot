@@ -1,9 +1,11 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 
-use super::ci_gate::{ObservedRun, PagedRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs};
+use super::ci_gate::{Expectation, ObservedRun, PagedRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs};
+use super::failure_key::failure_details;
 use super::junit::{TestId, failing_tests};
-use super::post_merge::{Expectation, parse_required_checks};
+use super::main_verdict::{Finding, Reds, Verdict, classify};
+use super::post_merge::parse_required_checks;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::*;
 use crate::github_api::GhOutput;
@@ -103,8 +105,16 @@ fn a_nextest_report_names_each_failing_test_by_its_binary_and_name() {
   assert_eq!(
     failing_tests(xml).expect("the report parses"),
     [
-      TestId { binary: "charliebot-tasks".to_string(), name: "land::tests::breaks".to_string() },
-      TestId { binary: "charliebot-tasks::integration".to_string(), name: "land::tests::panics".to_string() },
+      TestId {
+        binary: "charliebot-tasks".to_string(),
+        name: "land::tests::breaks".to_string(),
+        detail: "boom".to_string()
+      },
+      TestId {
+        binary: "charliebot-tasks::integration".to_string(),
+        name: "land::tests::panics".to_string(),
+        detail: "panicked".to_string(),
+      },
     ]
   );
 }
@@ -117,7 +127,7 @@ fn a_node_report_names_each_failing_test_by_its_file_and_name() {
   </testsuite></testsuites>"#;
   assert_eq!(
     failing_tests(xml).expect("the report parses"),
-    [TestId { binary: "web/x.test.mjs".to_string(), name: "subtracts".to_string() }]
+    [TestId { binary: "web/x.test.mjs".to_string(), name: "subtracts".to_string(), detail: "x".to_string() }]
   );
 }
 
@@ -566,4 +576,144 @@ async fn two_workflow_runs_of_one_check_suite_are_an_error() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   assert!(join_runs(&run, "acme/widgets", "abc123").await.is_err());
+}
+
+/// A failure of the test `name` in the binary `suite`, with its `detail`.
+fn failure_of(name: &str, detail: &str) -> TestId {
+  TestId { binary: "suite".to_string(), name: name.to_string(), detail: detail.to_string() }
+}
+
+/// The reds of one commit's runs: each check with the failing tests its red run names (`None` when it names none).
+fn reds_of(entries: &[(&str, Option<Vec<TestId>>)]) -> Reds {
+  let mut reds = Reds::default();
+  for (check, tests) in entries {
+    reds.add(check, tests.clone());
+  }
+  reds
+}
+
+/// A failure of the head's red run of `check`.
+fn finding(check: &str, test: Option<TestId>) -> Finding {
+  Finding { check: check.to_string(), test, url: Some(format!("https://runs.example.test/{check}")) }
+}
+
+/// The failures that count, named as `(check, test)` pairs.
+fn counted(verdict: &Verdict) -> Vec<(String, Option<String>)> {
+  verdict.new.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
+}
+
+#[test]
+fn a_failure_detail_is_its_first_message_line_without_the_process_or_locations() {
+  let release = "thread 'trial' (215556) panicked at crates/app/script-tests/tests/release/main.rs:2746:3:\nassertion `left == right` failed: rc=0\nstdout:\nSERVE PASS Startup pid=220997 memory_max=17179869184";
+  let rerun = "thread 'trial' (9001) panicked at crates/app/script-tests/tests/release/main.rs:2800:3:\nassertion `left == right` failed: rc=0\nstdout:\nSERVE PASS Startup pid=5 memory_max=1";
+  assert_eq!(failure_details(release, ""), ["assertion `left == right` failed: rc=0"]);
+  assert_eq!(failure_details(release, ""), failure_details(rerun, ""));
+}
+
+#[test]
+fn a_module_cycle_is_one_failure_per_cycle_named_by_package_and_modules() {
+  let text = "thread 'no_crate_has_a_module_cycle' (243189) panicked at crates/app/structure/tests/structure.rs:3112:3:\nmodule cycle in charliebot-usage-page among 2 modules: ledger, list_usd\n  crates/features/usage/src/ledger.rs:14 ledger -> list_usd\n  crates/features/usage/src/list_usd.rs:127 list_usd -> ledger\nMove the shared definitions to a leaf module that both use, or merge the modules.\nmodule cycle in charliebot-cli among 2 modules: artifact, kept_read\n  crates/app/cli/src/artifact.rs:9 artifact -> kept_read\n  crates/app/cli/src/kept_read.rs:4 kept_read -> artifact\nMove the shared definitions to a leaf module that both use, or merge the modules.";
+  let moved = text.replace("ledger.rs:14", "ledger.rs:40").replace("structure.rs:3112:3", "structure.rs:3120:3");
+  assert_eq!(
+    failure_details(text, ""),
+    [
+      "module cycle in charliebot-usage-page among 2 modules: ledger, list_usd",
+      "module cycle in charliebot-cli among 2 modules: artifact, kept_read",
+    ]
+  );
+  assert_eq!(failure_details(text, ""), failure_details(&moved, ""));
+}
+
+#[test]
+fn an_empty_body_takes_the_message_and_a_header_alone_has_no_detail() {
+  assert_eq!(failure_details("", "panicked"), ["panicked"]);
+  assert_eq!(failure_details("  \n", "thread 'x' (7) panicked at a/b.rs:1:2"), [""]);
+  assert_eq!(failure_details("expected line 12 at x.rs:3:4", ""), ["expected line at x.rs"]);
+}
+
+#[test]
+fn a_testcase_that_names_several_cycles_is_one_failure_per_cycle() {
+  let xml = r#"<testsuites><testsuite name="structure"><testcase name="no_crate_has_a_module_cycle" classname="charliebot-structure::structure"><failure message="thread &apos;x&apos; (7) panicked at s.rs:1:1">thread 'x' (7) panicked at s.rs:1:1:
+module cycle in a among 2 modules: m, n
+  s.rs:1 m -> n
+module cycle in b among 2 modules: p, q
+  s.rs:2 p -> q</failure></testcase></testsuite></testsuites>"#;
+  let details: Vec<String> =
+    failing_tests(xml).expect("the report parses").into_iter().map(|test| test.detail).collect();
+  assert_eq!(details, ["module cycle in a among 2 modules: m, n", "module cycle in b among 2 modules: p, q"]);
+}
+
+#[test]
+fn a_red_that_the_newest_main_does_not_hold_is_ignored() {
+  // A flake of the head: red on its run, and the newest main commit has no red run of the check.
+  let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
+  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  assert_eq!(verdict.ignored.len(), 1);
+  assert_eq!(verdict.main.as_deref(), Some("newer"));
+}
+
+#[test]
+fn a_red_that_the_newest_main_still_holds_under_the_same_detail_counts() {
+  let test = failure_of("breaks", "boom");
+  let findings = [finding("rust-test", Some(test.clone()))];
+  let current = reds_of(&[("rust-test", Some(vec![test]))]);
+  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &current)));
+  assert_eq!(counted(&verdict), [("rust-test".to_string(), Some("breaks".to_string()))]);
+  assert!(verdict.ignored.is_empty());
+}
+
+#[test]
+fn a_module_cycle_that_main_fixed_is_ignored_even_when_main_has_another_cycle_of_the_test() {
+  // The head's cycle is gone from main, which holds a different cycle of the same test.
+  let head =
+    failure_of("no_crate_has_a_module_cycle", "module cycle in charliebot-cli among 2 modules: artifact, kept_read");
+  let main = failure_of(
+    "no_crate_has_a_module_cycle",
+    "module cycle in charliebot-usage-page among 2 modules: ledger, list_usd",
+  );
+  let findings = [finding("structure", Some(head))];
+  let current = reds_of(&[("structure", Some(vec![main]))]);
+  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &current)));
+  assert!(verdict.new.is_empty());
+  assert_eq!(verdict.ignored.len(), 1);
+}
+
+#[test]
+fn a_failure_the_parent_had_under_the_same_test_and_detail_is_inherited() {
+  let test = failure_of("breaks", "boom");
+  let findings = [finding("rust-test", Some(test.clone()))];
+  let parent = reds_of(&[("rust-test", Some(vec![test.clone()]))]);
+  let current = reds_of(&[("rust-test", Some(vec![test]))]);
+  assert!(classify(&findings, &parent, true, Some(("newer", &current))).new.is_empty());
+  // A parent that is the chain's previous write inherits nothing, so the same failure is new.
+  assert_eq!(
+    counted(&classify(&findings, &parent, false, None)),
+    [("rust-test".to_string(), Some("breaks".to_string()))]
+  );
+}
+
+#[test]
+fn a_red_check_without_test_names_counts_while_the_newest_main_has_a_red_run_of_it() {
+  let findings = [finding("rust-test", None)];
+  let parent = reds_of(&[("rust-test", None)]);
+  assert_eq!(counted(&classify(&findings, &parent, true, None)), [("rust-test".to_string(), None)]);
+  let red = reds_of(&[("rust-test", None)]);
+  assert_eq!(counted(&classify(&findings, &Reds::default(), true, Some(("newer", &red)))).len(), 1);
+  assert!(classify(&findings, &Reds::default(), true, Some(("newer", &Reds::default()))).new.is_empty());
+}
+
+#[test]
+fn a_newest_main_red_run_that_names_no_test_holds_every_failure_of_its_check() {
+  let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
+  let current = reds_of(&[("rust-test", None)]);
+  assert_eq!(counted(&classify(&findings, &Reds::default(), true, Some(("newer", &current)))).len(), 1);
+}
+
+#[test]
+fn the_head_judged_as_the_newest_main_keeps_every_failure_the_parent_lacks() {
+  let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
+  let verdict = classify(&findings, &Reds::default(), true, None);
+  assert_eq!(counted(&verdict).len(), 1);
+  assert_eq!(verdict.main, None);
 }

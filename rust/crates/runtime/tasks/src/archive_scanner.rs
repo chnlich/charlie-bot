@@ -3,16 +3,17 @@
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::context::StartupStop;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::Late;
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
+use charliebot_services::service_task::cancel_and_wait;
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
-use crate::completion::{ArchiveAuthority, TaskCompletion};
+use crate::completion::ArchiveAuthority;
 use crate::session_archive::{self, ArchiveMode, SCAN_INTERVAL, deadline_after, latest_activity, mode_of};
+use crate::task_runtime::TaskRuntime;
 
 fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
   let mut subtree = vec![session_id.to_string()];
@@ -24,10 +25,11 @@ fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
 ///
 /// Deferred archives are expected and logged as `ttl_archive_deferred`; corrupt metadata and store failures stop the
 /// round so the service's log records them.
-pub async fn scan_once(features: &Arc<FeatureContext>) -> StoreResult<usize> {
+pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
+  let features = &runtime.features;
+  let completion = &runtime.completion;
   let config = features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
   let ttl_minutes = session_archive::ttl_minutes(&config);
-  let completion = features.startup.require::<TaskCompletion>().map_err(|error| StoreError::new(error.to_string()))?;
   let active = features.store.list_sessions_readonly(SessionStatus::Active)?;
   let mut archived = 0;
   for meta in active {
@@ -66,9 +68,16 @@ pub async fn scan_once(features: &Arc<FeatureContext>) -> StoreResult<usize> {
 }
 
 /// The service that runs the TTL scanner while the server is ready.
-#[derive(Default)]
 pub struct SessionArchiveScanner {
+  runtime: Late<TaskRuntime>,
   task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SessionArchiveScanner {
+  /// The scanner over the task objects it archives through.
+  pub fn new(runtime: Late<TaskRuntime>) -> Self {
+    Self { runtime, task: Mutex::new(None) }
+  }
 }
 
 impl Service for SessionArchiveScanner {
@@ -80,12 +89,10 @@ impl Service for SessionArchiveScanner {
     Phase::Ready
   }
 
-  fn start<'a>(&'a self, context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let stop = context.features.startup.stop();
-      let features = Arc::clone(&context.features);
-      *self.task.lock().expect("the scanner task lock is never poisoned") =
-        Some(tokio::spawn(scan_loop(stop, features)));
+      let runtime = self.runtime.get();
+      *self.task.lock().expect("the scanner task lock is never poisoned") = Some(tokio::spawn(scan_loop(runtime)));
       tracing::info!("session_archive_scanner_started");
       Ok(())
     })
@@ -103,19 +110,14 @@ impl Service for SessionArchiveScanner {
   }
 }
 
-async fn scan_loop(stop: StartupStop, features: Arc<FeatureContext>) {
-  if !stop.ready().await {
+async fn scan_loop(runtime: Arc<TaskRuntime>) {
+  if !runtime.features.services.startup_stop.ready().await {
     return;
   }
   loop {
-    if let Err(error) = scan_once(&features).await {
+    if let Err(error) = scan_once(&runtime).await {
       tracing::error!(error = %error, "session_archive_scan_error");
     }
     tokio::time::sleep(SCAN_INTERVAL).await;
   }
-}
-
-/// Register the TTL scanner service with the runtime tasks package.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.service(Arc::new(SessionArchiveScanner::default()))
 }

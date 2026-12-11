@@ -16,7 +16,7 @@ use charliebot_agents::foreground::devin_config::{
   devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
-use charliebot_registry::backend::{FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind};
+use charliebot_services::backend::{FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind};
 use regex::Regex;
 use serde_json::Value;
 use time::{Date, Month, OffsetDateTime, Time};
@@ -232,13 +232,13 @@ mod tests {
   use std::path::Path;
   use std::sync::{Arc, Mutex};
 
-  use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::one_shot::frame_system_prompt;
   use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};
   use charliebot_agents::transport::cgroup::{SessionCgroupConfig, use_fake_cgroup_hierarchy};
   use charliebot_agents::transport::final_stdout;
   use charliebot_core::cgroup::{AGENTS_SLICE, user_slice_dir};
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::child_env::AgentBaseEnvironment;
 
   use super::*;
   use crate::shared::cli_driver::CliBackend;
@@ -323,7 +323,7 @@ mod tests {
       root.to_path_buf(),
       AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root, "/bin:/usr/bin") },
       cgroup_config,
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
     );
     // The supervisor is the helper binary. It runs the backend's `devin` path as the child it supervises.
     request.final_stdout_supervisor = Some(fake_program_bin());

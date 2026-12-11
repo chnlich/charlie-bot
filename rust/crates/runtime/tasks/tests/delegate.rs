@@ -243,7 +243,7 @@ async fn authorized_ancestor_delegates_without_a_local_user_message() -> anyhow:
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &root.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
   let payload = delegate_body(&child.id, &repo, "quick-edit");
 
   let (status, first) = post_delegate(&router, payload.clone()).await?;
@@ -281,7 +281,7 @@ async fn user_questions_admit_root_and_child_delegations() -> anyhow::Result<()>
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &root.id, "Can you fix the flaky test?").await?;
   user_message(&stack, &child.id, "Which file holds it?").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   for caller in [&root.id, &child.id] {
     let (status, body) = post_delegate(&router, delegate_body(caller, &repo, "implement")).await?;
@@ -320,7 +320,7 @@ async fn root_manager_without_user_message_delegates_worker() -> anyhow::Result<
   let auth = run_token_header(&root.id, "root-run", "manager-agent")?;
   let guard = ProcessGroupGuard::new();
   let (status, body) =
-    post_delegate_as(&routes::routes(&stack.features), delegate_body(&root.id, &repo, "quick-edit"), &auth).await?;
+    post_delegate_as(&routes::routes(&stack.tasks), delegate_body(&root.id, &repo, "quick-edit"), &auth).await?;
   assert_eq!(status, StatusCode::OK, "{body}");
   let (leaf, run_id) = (text(&body, "session_id")?, text(&body, "run_id")?);
   track_launch(&stack, &guard, &leaf, &run_id).await?;
@@ -358,7 +358,7 @@ async fn closed_ancestor_refuses_delegation() -> anyhow::Result<()> {
   drop(guard);
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.features), delegate_body(&child.id, &repo, "quick-edit")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&child.id, &repo, "quick-edit")).await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(text(&body, "detail")?.contains(&root.id), "the refusal names the closed ancestor: {body}");
   assert!(scripts.builds().is_empty());
@@ -380,7 +380,7 @@ async fn worker_caller_cannot_delegate() -> anyhow::Result<()> {
   user_message(&stack, &root.id, "Take off. Ship the feature.").await?;
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.features), delegate_body(&worker.id, &repo, "quick-edit")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&worker.id, &repo, "quick-edit")).await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(text(&body, "detail")?.contains(&worker.id), "the refusal names the worker: {body}");
   assert!(scripts.builds().is_empty());
@@ -404,7 +404,7 @@ async fn foreign_run_token_cannot_delegate() -> anyhow::Result<()> {
   let auth = run_token_header(&agents_child.id, "agent-run", "worker")?;
 
   let (status, body) =
-    post_delegate_as(&routes::routes(&stack.features), delegate_body(&child.id, &repo, "quick-edit"), &auth).await?;
+    post_delegate_as(&routes::routes(&stack.tasks), delegate_body(&child.id, &repo, "quick-edit"), &auth).await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert_eq!(stack.store().child_ids(&child.id)?, vec![agents_child.id.clone()], "no worker was created");
   assert!(scripts.builds().is_empty());
@@ -422,7 +422,7 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let (status, verify) = post_delegate(&router, verify_body(&child.id)).await?;
   assert_eq!(status, StatusCode::OK, "{verify}");
@@ -471,7 +471,7 @@ async fn agent_run_token_delegates_verify_without_a_takeoff() -> anyhow::Result<
   stack.launch(&child.id, "child-run", 424_242, "ps-child-run").await?;
   let auth = run_token_header(&child.id, "child-run", "manager-agent")?;
 
-  let (status, verify) = post_delegate_as(&routes::routes(&stack.features), verify_body(&child.id), &auth).await?;
+  let (status, verify) = post_delegate_as(&routes::routes(&stack.tasks), verify_body(&child.id), &auth).await?;
   assert_eq!(status, StatusCode::OK, "{verify}");
   let leaf = session_of(&stack, &text(&verify, "session_id")?).await?;
   assert_eq!(leaf.profile, TaskProfile::Worker);
@@ -507,7 +507,7 @@ async fn delegate_task_returns_403_when_manager_is_closed() -> anyhow::Result<()
   drop(guard);
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.features), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
   let delegated = stack.run_events(&manager.id)?.iter().any(|event| {
@@ -535,7 +535,7 @@ async fn delegate_task_verify_rejects_repo_path() -> anyhow::Result<()> {
     "base_branch": null,
   });
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert!(text(&response, "detail")?.contains("repo_path"), "{response}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
@@ -552,7 +552,7 @@ async fn repo_scoped_types_take_repo_and_base_together() -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   for task_type in ["implement", "quick-edit", "script-run"] {
     for half in ["repo", "branch"] {
@@ -580,7 +580,7 @@ async fn repo_less_request_passes_the_schema_gate() -> anyhow::Result<()> {
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   for task_type in ["implement", "quick-edit", "script-run"] {
     let body = json!({
@@ -611,7 +611,7 @@ async fn delegate_task_returns_400_for_invalid_backend() -> anyhow::Result<()> {
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let body = with_backend(delegate_body(&manager.id, &repo, "implement"), "codex-o3");
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert!(text(&response, "detail")?.contains("codex-o3"), "{response}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
@@ -626,7 +626,7 @@ async fn verify_no_backend_defaults_to_first_differing_preference() -> anyhow::R
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), verify_body(&manager.id)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("codex-o3"));
   Ok(())
@@ -640,7 +640,7 @@ async fn verify_no_backend_session_backend_not_in_preference_uses_first_entry() 
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "kimi-k2.5").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), verify_body(&manager.id)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("opus"));
   Ok(())
@@ -654,7 +654,7 @@ async fn verify_no_backend_empty_preference_keeps_session_backend() -> anyhow::R
   let stack = stack_with(&scripts, &OPTIONS, &[]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "codex-o3").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), verify_body(&manager.id)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("codex-o3"));
   Ok(())
@@ -669,7 +669,7 @@ async fn verify_explicit_backend_wins_over_preference() -> anyhow::Result<()> {
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
   let body = with_backend(verify_body(&manager.id), "kimi-k2.5");
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("kimi-k2.5"));
   Ok(())
@@ -684,7 +684,7 @@ async fn verify_unknown_explicit_backend_returns_400() -> anyhow::Result<()> {
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
   let body = with_backend(verify_body(&manager.id), "nonexistent");
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert_eq!(
     text(&response, "detail")?,
@@ -711,7 +711,7 @@ async fn delegate_child_and_its_later_runs_keep_the_requested_backend() -> anyho
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let body = with_backend(delegate_body(&manager.id, &repo, "implement"), "codex-o3");
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   let child = text(&response, "session_id")?;
   let first_id = text(&response, "run_id")?;
@@ -739,7 +739,7 @@ async fn verify_delegate_child_records_the_cross_model_backend() -> anyhow::Resu
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), verify_body(&manager.id)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   let first = settled_verify_run(&stack, &response).await?;
   assert_eq!(first.backend.as_deref(), Some("codex-o3"), "the first run");
@@ -761,7 +761,7 @@ async fn implement_delegate_without_backend_resolves_to_the_parent_backend() -> 
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let (status, response) =
-    post_delegate(&routes::routes(&stack.features), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_launched_in_pool(&stack, &guard, &response, "opus").await?;
   Ok(())
@@ -779,7 +779,7 @@ async fn pool_runs_unnamed_workers_and_leaves_named_and_verify_routing() -> anyh
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3", "kimi-k2.5"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let (status, unnamed) = post_delegate(&router, delegate_body(&manager.id, &repo, "implement")).await?;
   assert_eq!(status, StatusCode::OK, "{unnamed}");
@@ -811,7 +811,7 @@ async fn an_unpinned_implement_takes_the_routers_answer() -> anyhow::Result<()> 
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let (status, response) =
-    post_delegate(&routes::routes(&stack.features), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_launched_on(&stack, &guard, &response, "kimi-k2.5").await?;
   let child = session_of(&stack, &text(&response, "session_id")?).await?;
@@ -835,7 +835,7 @@ async fn cold_read_delegation_from_a_manager_succeeds_without_takeoff() -> anyho
   let stack = stack_with(&scripts, &["opus", "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = node(&stack, "root", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), cold_read_body(&manager.id, &page)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), cold_read_body(&manager.id, &page)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   let child = session_of(&stack, &text(&response, "session_id")?).await?;
   assert_eq!(child.task_parent_id.as_deref(), Some(manager.id.as_str()));
@@ -865,7 +865,7 @@ async fn cold_read_delegation_with_a_repo_field_gets_400() -> anyhow::Result<()>
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &["opus", "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = node(&stack, "root", None, TaskProfile::Manager, "opus").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   for (field, value) in [("repo_path", json!("/synthetic/repo")), ("base_branch", json!("main"))] {
     let mut body = cold_read_body(&manager.id, &page);
@@ -890,7 +890,7 @@ async fn cold_read_delegation_requires_cold_read() -> anyhow::Result<()> {
   let mut body = cold_read_body(&manager.id, &page);
   body["cold_read"] = Value::Null;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert_eq!(response["detail"], "cold-read delegations require cold_read");
   Ok(())
@@ -908,7 +908,7 @@ async fn other_task_types_reject_cold_read() -> anyhow::Result<()> {
   let mut body = cold_read_body(&manager.id, &page);
   body["task_type"] = json!("verify");
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert_eq!(response["detail"], "verify delegations reject cold_read");
   Ok(())
@@ -921,7 +921,7 @@ async fn relay(stack: &Stack, from: &str, to: &str, content: &str) -> anyhow::Re
 
 /// One session-message body posted as the operator, naming `caller` as the caller session when it is given.
 async fn relay_as(stack: &Stack, caller: Option<&str>, body: Value) -> anyhow::Result<(StatusCode, Value)> {
-  post_internal_as_operator(&routes::routes(&stack.features), "/api/internal/session-message", body, caller).await
+  post_internal_as_operator(&routes::routes(&stack.tasks), "/api/internal/session-message", body, caller).await
 }
 
 /// The `agent_message` events admitted into `session_id`, in order.
@@ -1166,7 +1166,7 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
   stack.store().append_control_fact(&lock, &closed_child.id, close).await?;
   drop(lock);
 
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
   let mut body = delegate_body(&manager.id, &repo, "implement");
   body["request_id"] = json!("closed-child-req");
   let (status, response) = post_delegate(&router, body).await?;
@@ -1199,7 +1199,7 @@ async fn delegate_repeat_of_finished_child_returns_409_and_starts_no_run() -> an
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let body = delegate_body(&manager.id, &repo, "implement");
   let (status, first) = post_delegate(&router, body.clone()).await?;
@@ -1244,7 +1244,7 @@ async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_chil
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let mut body = delegate_body(&manager.id, &repo, "implement");
   body["request_id"] = json!("replay-req");
@@ -1272,7 +1272,7 @@ async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_c
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let original = task_spec_markdown("## Goal\n\nfix the thing");
   let mut body = delegate_body(&manager.id, &repo, "implement");
@@ -1309,7 +1309,7 @@ async fn delegate_reused_request_id_with_a_different_backend_is_refused_while_th
   let stack = stack_with(&scripts, &OPTIONS, &["opus"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let mut body = with_backend(delegate_body(&manager.id, &repo, "implement"), "codex-o3");
   body["request_id"] = json!("reused-backend-req");
@@ -1367,7 +1367,7 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
 
   let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
   let addr = listener.local_addr()?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
   let server = tokio::spawn(async move {
     let _ = axum::serve(listener, router).await;
   });
@@ -1417,7 +1417,7 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
-  let router = routes::routes(&stack.features);
+  let router = routes::routes(&stack.tasks);
 
   let mut body = delegate_body(&manager.id, &repo, "implement");
   body["request_id"] = json!("drop-under-lock");

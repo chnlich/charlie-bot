@@ -4,7 +4,7 @@ use std::sync::Arc;
 use charliebot_core::config::{CREDENTIAL_KEY, ConfigSection, SectionValue};
 use charliebot_core::credentials::Credentials;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use minijinja::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

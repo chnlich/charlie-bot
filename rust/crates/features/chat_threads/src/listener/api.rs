@@ -14,9 +14,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::put;
 use charliebot_compat::responses;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::colleague_gate::guard_agent_work;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::guard_agent_work;
+use charliebot_session_api::{Handles, SessionRouteState};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,11 +36,11 @@ pub struct AttachBody {
   pub move_place: bool,
 }
 
-/// The route table, built with the shared feature context.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
+/// The route table, built over the handle bundle.
+pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
   Router::new()
     .route(charliebot_cli_common::route::LISTENER_PATH, put(put_listener).delete(delete_listener))
-    .with_state(Arc::clone(features))
+    .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// Match the listener route family.
@@ -50,26 +52,26 @@ pub(crate) fn matches(path: &str) -> bool {
 }
 
 async fn put_listener(
-  State(features): State<Arc<FeatureContext>>,
+  State(route): State<SessionRouteState>,
   Path(session_id): Path<String>,
   headers: HeaderMap,
   Json(body): Json<AttachBody>,
 ) -> Response {
-  if let Some(refusal) = refuse_other_session(&features, &headers, &session_id).await {
+  if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
-  answer(attach::attach(&features, &session_id, &body.link, body.platform.as_deref(), body.move_place).await)
+  answer(attach::attach(&route.0, &session_id, &body.link, body.platform.as_deref(), body.move_place).await)
 }
 
 async fn delete_listener(
-  State(features): State<Arc<FeatureContext>>,
+  State(route): State<SessionRouteState>,
   Path(session_id): Path<String>,
   headers: HeaderMap,
 ) -> Response {
-  if let Some(refusal) = refuse_other_session(&features, &headers, &session_id).await {
+  if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
-  answer(attach::remove(&features, &session_id).await)
+  answer(attach::remove(&route.0, &session_id).await)
 }
 
 /// The 403 for an agent caller that names another session, or for a read-only run. None when the request may proceed.
@@ -106,7 +108,7 @@ fn answer(result: Result<Value, ThreadReplyError>) -> Response {
 #[cfg(test)]
 mod tests {
   use charliebot_core::run_token::RunTokenClaims;
-  use charliebot_registry::caller::CallerIdentity;
+  use charliebot_services::caller_identity::CallerIdentity;
 
   use super::names_other_session;
 

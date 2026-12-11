@@ -1,13 +1,13 @@
 //! The public entry of the `devin` package: its package label, its usage source and the two registrations that
-//! `app/packages` and the tests call.
+//! `app/wiring` and the tests call.
 
 use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_registry::backend::{BackendTraits, ResumeStyle};
-use charliebot_registry::option_model::no_fields;
-use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::option_model::no_fields;
+use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use serde_yaml::Mapping;
 
 use crate::drivers::devin::account_provider::DevinLogin;
@@ -29,12 +29,12 @@ pub const USAGE_SOURCE: &str = "Devin";
 pub const PACKAGE: &str = "backends.devin";
 
 /// The registration of the `devin` type and the Devin usage source, which attributes the type's usage.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  register_with_host(registry, registration_step(PACKAGE, CliHost::from_process())?)
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register_with_host(registry, registration_step(CliHost::from_process())?)
 }
 
 /// [`register`] over an explicit host.
-pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), RegistryError> {
+pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
   let state = Arc::new(DevinQuotaState::default());
   let account = Arc::new(PanelAccount(DevinQuotaAccount::new(
     Arc::clone(&state),
@@ -85,7 +85,7 @@ mod tests {
   }
 
   /// The Devin registration over a synthetic host. The host path holds no credentials file.
-  fn register_synthetic(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     let host = CliHost { path: String::new(), home: PathBuf::from("/synthetic/home") };
     register_with_host(registry, host)
   }
@@ -93,8 +93,8 @@ mod tests {
   #[test]
   fn quota_account_is_listed_only_when_an_option_draws_on_devin() {
     let root = tempfile::tempdir().unwrap();
-    let mut registry = Registry::new();
-    registry.register_package(PACKAGE, register_synthetic).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package(PACKAGE, register_synthetic).unwrap();
 
     let without = root.path().join("without");
     fs::create_dir_all(&without).unwrap();

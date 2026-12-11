@@ -16,7 +16,7 @@ use charliebot_core::git::{
 };
 use charliebot_core::paths;
 use charliebot_core::text_repr;
-use charliebot_registry::worktree_removal::WorktreeRemoval;
+use charliebot_services::worktree_removal::WorktreeRemoval;
 use futures_util::future::BoxFuture;
 use ignore::WalkBuilder;
 

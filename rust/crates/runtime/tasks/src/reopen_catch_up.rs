@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 
 /// Catch each listened place of a reopened session up, in the background: the catch-up takes the store's control lock,
 /// which the caller holds here. A failure is logged, not returned.
 pub fn spawn(features: &Arc<FeatureContext>, session_id: &str) {
-  for (name, platform) in features.registry.listener_platforms() {
+  for (name, platform) in features.hooks.listener_platforms() {
     let features = Arc::clone(features);
     let session_id = session_id.to_string();
     tokio::spawn(async move {

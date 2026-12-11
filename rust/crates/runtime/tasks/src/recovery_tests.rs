@@ -1,9 +1,6 @@
 use super::*;
-use crate::execution::pre_recovery_step;
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::{Registry, StartupState};
+use crate::task_runtime::TaskRuntime;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::TaskSpec;
 use charliebot_store::run_records::{self, SequenceRef};
@@ -183,31 +180,12 @@ async fn a_retry_waits_for_its_triggering_run_to_leave_the_launch_set() {
 }
 
 /// A fresh synthetic home whose startup state holds the task execution runtime, as the startup step builds it.
-async fn startup_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+/// The task objects over an empty home, as the server's wiring builds them.
+async fn startup_features() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary directory exists");
-  let registry = Arc::new(Registry::new());
-  let loaded = registry.load_config(home.path()).expect("an empty home loads with the defaults");
-  let reload_config = loaded.clone();
-  let config = Arc::new(HotReload::new(
-    loaded.config_file(),
-    "recovery_test_config_reload_failed",
-    Box::new(move || Ok(reload_config.clone())),
-  ));
-  let store = Arc::new(
-    Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-  );
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join("credentials.yaml"),
-    "recovery_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-
-  pre_recovery_step(Arc::clone(&features)).await.expect("the startup step runs");
-  (home, features)
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let tasks = crate::test_support::task_runtime_over(features);
+  (home, tasks)
 }
 
 /// Creates an open task holding one queued run of `sequence_kind`, which no controller launches or claims.
@@ -239,15 +217,15 @@ async fn queue_sequence_run(features: &Arc<FeatureContext>, sequence_kind: &str,
   task.id
 }
 
-/// One node pass over `session_id`, run with the startup adapter as the boot pass runs it.
-async fn node_pass(features: &Arc<FeatureContext>, session_id: &str) -> anyhow::Result<()> {
-  let adapter = features.startup.require::<TaskExecutionAdapter>().expect("the startup step inserts the adapter");
-  reconcile_node(features, &adapter, session_id, &mut PassCounters::default(), None).await
+/// One node pass over `session_id`, run with the task objects' adapter as the boot pass runs it.
+async fn node_pass(tasks: &TaskRuntime, session_id: &str) -> anyhow::Result<()> {
+  reconcile_node(&tasks.features, &tasks.adapter, session_id, &mut PassCounters::default(), None).await
 }
 
 #[tokio::test]
 async fn a_walk_batch_keeps_each_result_in_order_and_ends_at_a_stop() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let store = &features.store;
   let count = parallel_walk::MIN_ITEMS + 2;
   let mut candidates = Vec::with_capacity(count);
@@ -315,7 +293,8 @@ async fn startup_stop_cancels_one_in_flight_node_before_completion() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn boot_recovery_folds_a_quiet_node_from_its_fact_scan_and_keeps_no_event_list() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let node = features
     .store
     .create_task(
@@ -334,10 +313,10 @@ async fn boot_recovery_folds_a_quiet_node_from_its_fact_scan_and_keeps_no_event_
     )
     .await
     .unwrap();
-  let adapter = features.startup.require::<TaskExecutionAdapter>().unwrap();
+  let adapter = Arc::clone(&tasks.adapter);
   let before = features.store.history_work();
 
-  reconcile_task_tree(&features, &adapter).await.unwrap();
+  reconcile_task_tree(features, &adapter).await.unwrap();
 
   let after_recovery = features.store.history_work();
   assert_eq!(after_recovery.file_reads, before.file_reads, "the pass reads the node's facts from its scan");
@@ -389,9 +368,10 @@ fn captured_run_ids(lines: &std::sync::Mutex<Vec<String>>, event: &str, module: 
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
-  let (_home, features) = startup_features().await;
-  let session_id = closed_worker_node(&features, "synthetic-served-replay", 2).await;
-  let adapter = features.startup.require::<TaskExecutionAdapter>().expect("the startup step inserts the adapter");
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session_id = closed_worker_node(features, "synthetic-served-replay", 2).await;
+  let adapter = Arc::clone(&tasks.adapter);
   let run_records = features.store.list_run_records_sync(&session_id).expect("the synthetic runs list");
   assert_eq!(run_records.len(), 2, "the fixture writes two runs");
   let newest = run_records.last().expect("the node holds two runs").id.clone();
@@ -401,7 +381,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
   let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
   let _capture = charliebot_core::test_support::install_events(Arc::new(RenderedLines(Arc::clone(&lines))));
   let mut served = PassCounters::default();
-  replay_followups_with_records(&features, &adapter, &session_id, &mut served, &run_records, Some(pass_started), None)
+  replay_followups_with_records(features, &adapter, &session_id, &mut served, &run_records, Some(pass_started), None)
     .await
     .expect("the served replay completes");
   assert_eq!(
@@ -419,7 +399,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
 
   lines.lock().expect("the line capture is not poisoned").clear();
   let mut full = PassCounters::default();
-  replay_followups_with_records(&features, &adapter, &session_id, &mut full, &run_records, None, None)
+  replay_followups_with_records(features, &adapter, &session_id, &mut full, &run_records, None, None)
     .await
     .expect("the full replay completes");
   assert_eq!(full.followups, served.followups, "both replays count the same follow-ups");
@@ -435,29 +415,30 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
-  let (_home, features) = startup_features().await;
-  let adapter = features.startup.require::<TaskExecutionAdapter>().expect("the startup step inserts the adapter");
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let adapter = Arc::clone(&tasks.adapter);
 
   let open_worker =
-    synthetic_node(&features, "synthetic-open-replay", TaskProfile::Worker, RunKind::Work, 2, false).await;
+    synthetic_node(features, "synthetic-open-replay", TaskProfile::Worker, RunKind::Work, 2, false).await;
   let open_records = features.store.list_run_records_sync(&open_worker).expect("the open node's runs list");
   let open_end = open_records.last().and_then(|run| run.ended_at).expect("the synthetic run ended");
   let open_pass = UtcDateTime::from(open_end.into_inner() + time::Duration::seconds(1));
   let mut open = PassCounters::default();
-  replay_followups_with_records(&features, &adapter, &open_worker, &mut open, &open_records, Some(open_pass), None)
+  replay_followups_with_records(features, &adapter, &open_worker, &mut open, &open_records, Some(open_pass), None)
     .await
     .expect("the open node's replay completes");
   assert_eq!(open.followups, 2, "both runs are followed up");
   assert_eq!(open.replay_served, 0, "an open task's worker run keeps its full follow-up");
 
   let manager =
-    synthetic_node(&features, "synthetic-manager-replay", TaskProfile::Manager, RunKind::ManagerTurn, 2, false).await;
+    synthetic_node(features, "synthetic-manager-replay", TaskProfile::Manager, RunKind::ManagerTurn, 2, false).await;
   let manager_records = features.store.list_run_records_sync(&manager).expect("the manager node's runs list");
   let manager_end = manager_records.last().and_then(|run| run.ended_at).expect("the synthetic turn ended");
   let manager_pass = UtcDateTime::from(manager_end.into_inner() + time::Duration::seconds(1));
   let mut manager_replay = PassCounters::default();
   replay_followups_with_records(
-    &features,
+    features,
     &adapter,
     &manager,
     &mut manager_replay,
@@ -475,7 +456,8 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
 /// reads the store made while it ran. A faster pass logs nothing.
 #[tokio::test]
 async fn a_slow_node_pass_logs_its_steps_and_whole_log_reads() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let node = features
     .store
     .create_task(
@@ -556,10 +538,11 @@ async fn a_slow_node_pass_logs_its_steps_and_whole_log_reads() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_queued_run_of_an_unknown_sequence_kind_lands_an_interrupted_finish() {
-  let (_home, features) = startup_features().await;
-  let session_id = queue_sequence_run(&features, "synthetic-kind", RunKind::Work).await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session_id = queue_sequence_run(features, "synthetic-kind", RunKind::Work).await;
 
-  node_pass(&features, &session_id).await.expect("the node pass finishes");
+  node_pass(&tasks, &session_id).await.expect("the node pass finishes");
 
   let events = features.store.load_all_facts(&session_id).expect("the session facts load");
   let outcome = run_records::terminal_outcome(&events, QUEUED_RUN_ID).expect("the terminal fact reads");
@@ -572,8 +555,9 @@ async fn a_queued_run_of_an_unknown_sequence_kind_lands_an_interrupted_finish() 
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_closed_node_check_reads_the_task_state_of_the_full_fold() {
-  let (_home, features) = startup_features().await;
-  let session_id = queue_sequence_run(&features, "synthetic-kind", RunKind::Work).await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session_id = queue_sequence_run(features, "synthetic-kind", RunKind::Work).await;
   for event in [
     json!({"id": "synthetic-repeated-id", "type": "synthetic_note"}),
     json!({"id": "synthetic-repeated-id", "type": "task_closed", "outcome": "completed"}),
@@ -582,7 +566,7 @@ async fn the_closed_node_check_reads_the_task_state_of_the_full_fold() {
   }
   assert_eq!(features.store.task_state(&session_id).expect("the task state folds"), "open");
 
-  node_pass(&features, &session_id).await.expect("the node pass finishes");
+  node_pass(&tasks, &session_id).await.expect("the node pass finishes");
 
   let events = features.store.load_all_facts(&session_id).expect("the session facts load");
   assert!(
@@ -599,9 +583,10 @@ const UNUSED_PID: u32 = (1 << 22) + 95;
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_rejected_task_fold_fails_the_pass_after_the_stop_requests_land() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let store = &features.store;
-  let session_id = queue_sequence_run(&features, "synthetic-kind", RunKind::Work).await;
+  let session_id = queue_sequence_run(features, "synthetic-kind", RunKind::Work).await;
   let launched_id = "synthetic-launched-run";
   let launched = RunRecord {
     session_id: session_id.clone(),
@@ -617,7 +602,7 @@ async fn a_rejected_task_fold_fails_the_pass_after_the_stop_requests_land() {
   let import = json!({"id": "synthetic-import", "type": "task_imported", "pending_inputs": [{}]});
   store.append_chat_event(&session_id, import).await.expect("the malformed import fact appends");
 
-  let error = node_pass(&features, &session_id).await.expect_err("the task fold rejects the import fact");
+  let error = node_pass(&tasks, &session_id).await.expect_err("the task fold rejects the import fact");
 
   assert!(format!("{error:#}").contains("without a stable input_id"), "the fold's error fails the pass: {error:#}");
   let events = store.load_all_facts(&session_id).expect("the session facts load");
@@ -694,9 +679,10 @@ async fn synthetic_node(
 /// run: the next restart re-attaches to the relay, not to the survivor the follow replaced.
 #[tokio::test]
 async fn a_resumed_turn_spawn_records_the_relayed_process_on_the_run() -> anyhow::Result<()> {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let session_id =
-    synthetic_node(&features, "resume-spawn-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+    synthetic_node(features, "resume-spawn-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
   let run_id = "resume-spawn-run";
   {
     let guard = features.store.control_lock().await;
@@ -704,7 +690,7 @@ async fn a_resumed_turn_spawn_records_the_relayed_process_on_the_run() -> anyhow
       RunRecord { session_id: session_id.clone(), ..run(run_id, RunKind::ManagerTurn, Some("2026-10-18T10:00:00Z")) };
     features.store.register_run_locked(&guard, &session_id, record, None).await?;
   }
-  resume_spawn_callback(Arc::clone(&features), session_id.clone(), run_id.to_string())(4242, Some("boot".to_string()))
+  resume_spawn_callback(Arc::clone(features), session_id.clone(), run_id.to_string())(4242, Some("boot".to_string()))
     .await?;
 
   let stored = features.store.read_run_sync(&session_id, run_id)?.context("the run record reads")?;
@@ -761,12 +747,13 @@ fn checkpoint_prefix_events(store: &Store, session_id: &str, full_folds: u64) ->
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_history_reads_and_folds_do_not_grow_with_run_count() {
-  let (_home, features) = startup_features().await;
-  let small_id = closed_worker_node(&features, "synthetic-one-run-node", 1).await;
-  let large_id = closed_worker_node(&features, "synthetic-many-run-node", 8).await;
-  let adapter = features.startup.require::<TaskExecutionAdapter>().expect("the startup step inserts the adapter");
-  let small = node_pass_history_work(&features, &adapter, &small_id).await;
-  let large = node_pass_history_work(&features, &adapter, &large_id).await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let small_id = closed_worker_node(features, "synthetic-one-run-node", 1).await;
+  let large_id = closed_worker_node(features, "synthetic-many-run-node", 8).await;
+  let adapter = Arc::clone(&tasks.adapter);
+  let small = node_pass_history_work(features, &adapter, &small_id).await;
+  let large = node_pass_history_work(features, &adapter, &large_id).await;
   assert_eq!(small.file_reads, large.file_reads, "history reads grew with run count: one={small:?}, many={large:?}");
   assert_eq!(small.full_folds, large.full_folds, "full folds grew with run count: one={small:?}, many={large:?}");
   assert_eq!(small.owned_event_clones, 0, "one-run recovery copied event payloads: {small:?}");
@@ -789,8 +776,9 @@ async fn recovery_history_reads_and_folds_do_not_grow_with_run_count() {
 
 #[tokio::test]
 async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
-  let (_home, features) = startup_features().await;
-  let session_id = closed_worker_node(&features, "synthetic-slack-node", 0).await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session_id = closed_worker_node(features, "synthetic-slack-node", 0).await;
   let meta = features.store.load_meta(&session_id).await.expect("the meta loads").expect("the node exists");
   let session_dir = features.store.session_dir(&session_id);
   let marker = UtcDateTime::parse("2026-10-18T10:00:00Z").expect("the synthetic marker parses");
@@ -811,12 +799,11 @@ async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
     )
     .expect("the session's log stats")
     .expect("both files exist");
-    let reason = match boot_skip_check(&features, &session_id, &meta, &boot_marker, Some(&source))
-      .expect("the skip check reads")
-    {
-      SkipCheck::Keep(reason) => Some(reason),
-      SkipCheck::Skip { .. } => None,
-    };
+    let reason =
+      match boot_skip_check(features, &session_id, &meta, &boot_marker, Some(&source)).expect("the skip check reads") {
+        SkipCheck::Keep(reason) => Some(reason),
+        SkipCheck::Skip { .. } => None,
+      };
 
     assert_eq!(reason, expected, "a durable file {before:?} before the marker");
   }
@@ -827,9 +814,10 @@ async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
 /// files skip: the verdict follows the run, not the log's growth.
 #[tokio::test]
 async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marker() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let session_id =
-    synthetic_node(&features, "thinking-turn-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, true).await;
+    synthetic_node(features, "thinking-turn-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, true).await;
   let run_id = "thinking-turn-run";
   {
     let guard = features.store.control_lock().await;
@@ -849,7 +837,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
   }
   let meta = features.store.load_meta(&session_id).await.expect("the meta loads").expect("the node exists");
   let check = |source: SkipProofSource| {
-    boot_skip_check(&features, &session_id, &meta, &marker, Some(&source)).expect("the skip check reads")
+    boot_skip_check(features, &session_id, &meta, &marker, Some(&source)).expect("the skip check reads")
   };
   let source = |session_dir: &std::path::Path| {
     SkipProofSource::read(session_dir, SkipProofSource::metadata_file(session_dir).expect("the metadata stats"))
@@ -881,26 +869,27 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
 /// whose log is absent is a node that keeps its pass, as it did before.
 #[tokio::test]
 async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata_stat() {
-  let (_home, features) = startup_features().await;
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
   let sessions = features.config.get().expect("the test config loads").sessions_dir();
   std::fs::create_dir_all(&sessions).expect("the sessions directory exists");
   let plain_file = sessions.join("not-a-session");
   std::fs::write(&plain_file, b"").expect("the plain file writes");
   assert!(
-    matches!(examine_session_dir(&features, &plain_file, None, &BootProof::default()), Ok(WalkEntry::Absent)),
+    matches!(examine_session_dir(features, &plain_file, None, &BootProof::default()), Ok(WalkEntry::Absent)),
     "a plain file in the sessions directory is no node"
   );
   let empty = sessions.join("empty-session");
   std::fs::create_dir_all(&empty).expect("the empty directory exists");
   assert!(
-    matches!(examine_session_dir(&features, &empty, None, &BootProof::default()), Ok(WalkEntry::Absent)),
+    matches!(examine_session_dir(features, &empty, None, &BootProof::default()), Ok(WalkEntry::Absent)),
     "a directory without a metadata file is no node"
   );
-  let session_id = closed_worker_node(&features, "synthetic-logless-node", 0).await;
+  let session_id = closed_worker_node(features, "synthetic-logless-node", 0).await;
   std::fs::remove_file(features.store.chat_events_path(&session_id)).expect("the log is removed");
   assert!(
     matches!(
-      examine_session_dir(&features, &features.store.session_dir(&session_id), None, &BootProof::default()),
+      examine_session_dir(features, &features.store.session_dir(&session_id), None, &BootProof::default()),
       Ok(WalkEntry::Kept { .. })
     ),
     "a node whose log is absent keeps its pass"
@@ -912,8 +901,9 @@ async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata
 /// after the row was written, and a missing, stale or torn proof, get the verdict from the node's own files.
 #[tokio::test]
 async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identities() {
-  let (home, features) = startup_features().await;
-  let session_id = closed_worker_node(&features, "synthetic-proof-node", 1).await;
+  let (home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session_id = closed_worker_node(features, "synthetic-proof-node", 1).await;
   let session_dir = features.store.session_dir(&session_id);
   let meta = features.store.load_meta(&session_id).await.expect("the meta loads").expect("the node exists");
   // The marker follows both files, so the node's own check reads no file as changed.
@@ -930,8 +920,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   // The verdict the node's own files give, and what that check reads.
   let tails = features.store.task_state_tail_read_count();
   let runs = features.store.run_record_read_count();
-  let own = match boot_skip_check(&features, &session_id, &meta, &marker, Some(&source)).expect("the skip check reads")
-  {
+  let own = match boot_skip_check(features, &session_id, &meta, &marker, Some(&source)).expect("the skip check reads") {
     SkipCheck::Keep(reason) => panic!("a closed worker node with ended runs skips, not keeps {reason}"),
     SkipCheck::Skip { newest_backend } => newest_backend,
   };
@@ -948,7 +937,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   let proof = BootProof::read(home.path());
   let tails = features.store.task_state_tail_read_count();
   let runs = features.store.run_record_read_count();
-  match examine_session_dir(&features, &session_dir, Some(&marker), &proof).expect("the session is examined") {
+  match examine_session_dir(features, &session_dir, Some(&marker), &proof).expect("the session is examined") {
     WalkEntry::Skipped { newest_backend, .. } => assert_eq!(newest_backend, own, "the proof serves its own verdict"),
     _ => panic!("the proof skips the node"),
   }
@@ -962,7 +951,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
     .await
     .expect("the synthetic event appends");
   let tails = features.store.task_state_tail_read_count();
-  match examine_session_dir(&features, &session_dir, Some(&marker), &proof).expect("the session is examined") {
+  match examine_session_dir(features, &session_dir, Some(&marker), &proof).expect("the session is examined") {
     WalkEntry::Skipped { newest_backend, .. } => assert_eq!(newest_backend, own),
     _ => panic!("a changed node still skips on its own files"),
   }
@@ -972,7 +961,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   // A missing or torn proof serves nothing, so each node reads its own files.
   std::fs::remove_file(charliebot_core::home::boot_skip_proof_path(home.path())).expect("the proof is removed");
   let missing = BootProof::read(home.path());
-  match examine_session_dir(&features, &session_dir, Some(&marker), &missing).expect("the session is examined") {
+  match examine_session_dir(features, &session_dir, Some(&marker), &missing).expect("the session is examined") {
     WalkEntry::Skipped { .. } => {}
     _ => panic!("a node without a proof keeps the walk's own verdict"),
   }
@@ -980,7 +969,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
     .expect("the torn proof writes");
   let torn = BootProof::read(home.path());
   assert!(torn.served(&session_id, &source).is_none(), "a torn row serves nothing");
-  match examine_session_dir(&features, &session_dir, Some(&marker), &torn).expect("the session is examined") {
+  match examine_session_dir(features, &session_dir, Some(&marker), &torn).expect("the session is examined") {
     WalkEntry::Skipped { .. } => {}
     _ => panic!("a torn proof leaves the walk's own verdict"),
   }
@@ -997,7 +986,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
       .expect("the session's log stats")
       .expect("both files exist");
   assert_eq!(stale.served(&session_id, &changed), None, "a row of other identities serves nothing");
-  match examine_session_dir(&features, &session_dir, Some(&marker), &stale).expect("the session is examined") {
+  match examine_session_dir(features, &session_dir, Some(&marker), &stale).expect("the session is examined") {
     WalkEntry::Skipped { .. } => {}
     _ => panic!("a stale proof leaves the walk's own verdict"),
   }

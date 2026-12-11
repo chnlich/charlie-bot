@@ -62,8 +62,8 @@ use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::git::{REMOTE_NAME, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
-use charliebot_registry::Registry;
-use charliebot_registry::pages::WEB_DIR_NAME;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::pages::WEB_DIR_NAME;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -596,7 +596,7 @@ fn crate_of(file: &Path, worktree: &Path) -> anyhow::Result<Option<PathBuf>> {
 /// adds, or whose memory store's entries hold one, and names each site. `added` holds those lines. The check reads the
 /// host's vocabulary: the registered packages and the profile's `config.yaml`.
 fn refuse_backend_literals(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   worktree: &Path,
   paths: &[PathBuf],
@@ -629,7 +629,7 @@ fn refuse_backend_literals(
 /// refuses only a literal on a line the landing adds: a line that the task base or the default branch already holds is
 /// not a site of this landing.
 async fn backend_literal_check(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   worktree: &Path,
   base_ref: &str,
@@ -688,7 +688,7 @@ async fn added_lines(worktree: &Path, range: &str) -> anyhow::Result<AddedLines>
 /// whose queued command is still pending returns the waiting record unchanged: that command owns the rest of the
 /// landing, and its entry keeps its key while it waits.
 pub async fn land(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   task_session_id: &str,
   options: &LandOptions,
@@ -702,7 +702,7 @@ pub async fn land(
 /// The body of `land` on a task venue that the caller has loaded. `land` reads the venue from `home` and calls this.
 async fn land_in<R: LandRemote>(
   ctx: &TaskLanding,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   options: &LandOptions,
   remote: &R,
@@ -889,7 +889,7 @@ impl LandRemote for GitHub {
 /// rebases, pushes the task branch, and writes `main` in one atomic push that also releases the turn and the entry.
 /// Then it observes the CI of the written commit and records the verdict. The caller check runs first.
 pub async fn run_queued(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   task_session_id: &str,
   sha: &str,
@@ -904,7 +904,7 @@ pub async fn run_queued(
 /// The context one queued landing shares across its phases.
 struct Lane<'a> {
   ctx: &'a TaskLanding,
-  registry: &'a Registry,
+  registry: &'a RuntimeHooks,
   home: &'a Path,
   /// The landing record `land` wrote for the head: the repository, base and PR of the task.
   prev: &'a LandingRecord,
@@ -927,7 +927,7 @@ struct Round {
 /// returns, on every exit path.
 async fn queued_landing<R: LandRemote>(
   ctx: &TaskLanding,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   start_sha: &str,
   remote: &R,
@@ -969,7 +969,7 @@ struct Held {
 /// The claim it enters and the sha its record names are left in `held`, which `queued_landing` ends on every end.
 async fn queued_landing_in<R: LandRemote>(
   ctx: &TaskLanding,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   home: &Path,
   start_sha: &str,
   remote: &R,

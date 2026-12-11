@@ -9,7 +9,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
-use charliebot_registry::taste_hooks::PageForksSource;
+use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use charliebot_registry::backend::LaunchKind;
+use charliebot_services::backend::LaunchKind;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
 use time::Duration;

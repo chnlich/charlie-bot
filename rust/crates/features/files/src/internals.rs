@@ -18,9 +18,9 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::get_and_head;
 use charliebot_compat::static_files::{self, StaticDirectory};
 use charliebot_core::paths;
-use charliebot_registry::icons::Icons;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, StartupState};
+use charliebot_services::FeatureContext;
+use charliebot_services::icons::Icons;
+use charliebot_services::templating::Templating;
 use charliebot_store::run_logs;
 use http::{HeaderMap, Method, StatusCode, header};
 use serde_json::json;
@@ -61,24 +61,23 @@ async fn serve(State(features): State<Arc<FeatureContext>>, Path(path): Path<Str
 
 /// The answer to `path`: the first registered file view that answers, else the file system.
 async fn answer(features: &FeatureContext, parts: &Parts, path: &str) -> Response {
-  for (_, view) in features.registry.file_views() {
+  for (_, view) in features.hooks.file_views() {
     match view.view(features, parts, path).await {
       Ok(Some(response)) => return response,
       Ok(None) => {}
       Err(response) => return response,
     }
   }
-  let startup = features.startup.clone();
+  let templating = Arc::clone(&features.services.templating);
   let (path, method, headers) = (path.to_string(), parts.method.clone(), parts.headers.clone());
-  tokio::task::spawn_blocking(move || answer_from_disk(&path, &method, &headers, || listing_icons(&startup)))
+  tokio::task::spawn_blocking(move || answer_from_disk(&path, &method, &headers, || listing_icons(&templating)))
     .await
     .expect("the file server's blocking work does not panic")
 }
 
 /// The icon table the directory listing draws its glyphs from, for the current static-tree revision. The listing
 /// asks for it only when the path is a directory, so a file answer does not need the templating.
-fn listing_icons(startup: &StartupState) -> Result<Arc<Icons>, String> {
-  let templating = startup.require::<Templating>().map_err(|error| error.to_string())?;
+fn listing_icons(templating: &Templating) -> Result<Arc<Icons>, String> {
   templating.icons().map_err(|error| error.to_string())
 }
 
@@ -169,14 +168,10 @@ mod tests {
 
   use axum::body::to_bytes;
   use axum::http::Request as HttpRequest;
-  use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::store_hooks;
-  use charliebot_registry::wiring::FileView;
-  use charliebot_registry::{Registry, RegistryError};
-  use charliebot_store::Store;
+
+  use charliebot_services::hooks::FileView;
+  use charliebot_services::{HookError, RuntimeHooks};
+
   use futures_util::future::BoxFuture;
   use nix::sys::stat::Mode;
   use percent_encoding::percent_decode_str;
@@ -192,29 +187,9 @@ mod tests {
     builder.body(()).expect("the request builds").into_parts().0
   }
 
-  fn test_features(registry: Registry) -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn test_features(registry: RuntimeHooks) -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
-    let registry = Arc::new(registry);
-    let config_value = registry.load_config(home.path()).expect("the default config loads");
-    let store = Arc::new(
-      Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-        .expect("the store opens over the temporary home"),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      config_value.config_file(),
-      "files_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credentials_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "files_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credentials_home)),
-    ));
-    let features =
-      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
     (home, features)
   }
 
@@ -253,8 +228,8 @@ mod tests {
 
   #[test]
   fn register_mounts_the_router_and_lists_the_home_card() {
-    let mut registry = Registry::new();
-    registry.register_package("features.files", register).expect("the package registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.files", register).expect("the package registers");
     assert_eq!(registry.routers().len(), 1);
     let cards = registry.home_cards();
     assert_eq!(cards.len(), 1);
@@ -289,19 +264,19 @@ mod tests {
     }
   }
 
-  fn passing_package(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn passing_package(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.file_view("passes", Arc::new(Passes))
   }
 
-  fn answering_package(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn answering_package(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.file_view("answers", Arc::new(Answers("answered")))
   }
 
   #[tokio::test]
   async fn the_first_file_view_that_answers_ends_the_request() {
-    let mut registry = Registry::new();
-    registry.register_package("features.passes", passing_package).expect("registers");
-    registry.register_package("features.answers", answering_package).expect("registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.passes", passing_package).expect("registers");
+    registry.install_package("features.answers", answering_package).expect("registers");
     let (_home, features) = test_features(registry);
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), "/no/such/file").await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "answered"));
@@ -311,7 +286,7 @@ mod tests {
   async fn a_missing_path_is_404_and_a_missing_path_under_a_file_is_404() {
     let dir = tempfile::tempdir().expect("a temp dir");
     fs::write(dir.path().join("plain.txt"), "x").expect("the file writes");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let get = parts(Method::GET, &[]);
     let (status, body) = answer_text(&features, &get, &below(&dir, "gone.txt")).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, r#"{"detail":"Not found"}"#));
@@ -330,7 +305,7 @@ mod tests {
     let compressed = run_logs::compressed_path(&plain);
     fs::write(&compressed, zstd::stream::encode_all(content.as_bytes(), 3).expect("the content compresses"))
       .expect("the compressed log writes");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let path = below(&dir, "events.jsonl");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, content));
@@ -345,7 +320,7 @@ mod tests {
     let plain = dir.path().join("notes.txt");
     let content = "notes";
     fs::write(run_logs::compressed_path(&plain), zstd::stream::encode_all(content.as_bytes(), 3).unwrap()).unwrap();
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let (status, _) = answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "notes.txt")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
   }
@@ -356,7 +331,7 @@ mod tests {
     let locked = dir.path().join("locked.bin");
     fs::write(&locked, b"secret").expect("the file writes");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let path = below(&dir, "locked.bin");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
     let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
@@ -373,7 +348,7 @@ mod tests {
     fs::create_dir(&locked).expect("the dir creates");
     fs::write(locked.join("child.txt"), "x").expect("the child writes");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let get = parts(Method::GET, &[]);
     let listing = answer_text(&features, &get, &below(&dir, "locked")).await;
     let entry = answer_text(&features, &get, &below(&dir, "locked/child.txt")).await;
@@ -393,7 +368,7 @@ mod tests {
     let locked = parent.join("locked");
     fs::create_dir_all(&locked).expect("the dirs create");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "a#b?c d%e/locked")).await;
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("the mode restores");
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -412,7 +387,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let fifo = dir.path().join("pipe");
     nix::unistd::mkfifo(&fifo, Mode::S_IRWXU).expect("the fifo makes");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let path = below(&dir, "pipe");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -427,7 +402,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("notes.txt");
     fs::write(&file, "plain bytes").expect("the file writes");
-    let (_home, features) = test_features(Registry::new());
+    let (_home, features) = test_features(RuntimeHooks::new());
     let far_future = "Wed, 01 Jan 2031 00:00:00 GMT";
     let (status, body) =
       answer_text(&features, &parts(Method::GET, &[("if-modified-since", far_future)]), &below(&dir, "notes.txt"))

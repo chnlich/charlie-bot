@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
-use charliebot_registry::pages::package_directory;
+use charliebot_services::pages::package_directory;
 use charliebot_tasks::prompts::prompt_doc_path;
 use clap::Args;
 

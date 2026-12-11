@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_shell_harness::write_executable;
 use serde_json::{Value, json};
 
@@ -21,8 +21,8 @@ use crate::register;
 /// Loads a home whose config holds `code_server` and names `workspace` as the workspace directory and `home/worktrees`
 /// as the worktree directory.
 fn load_config(home: &Path, code_server: Value, workspace: &Path) -> CharlieBotConfig {
-  let mut registry = Registry::new();
-  registry.register_package("features.code_server", register).expect("the package registers");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("features.code_server", register).expect("the package registers");
   fs::create_dir_all(home).expect("the home exists");
   let config = json!({
     "code_server": code_server,

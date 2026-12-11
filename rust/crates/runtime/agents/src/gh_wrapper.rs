@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 
 /// The repository directory that holds the wrapper script.
 pub const WRAPPER_REPO_DIR: &str = "rust/crates/runtime/agents/gh_wrapper";

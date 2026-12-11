@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use charliebot_registry::listener::{ListenerPlatform, listener_platforms, scope_of_key};
+use charliebot_services::listener::{ListenerPlatform, listener_platforms, scope_of_key};
 use charliebot_store::StoreResult;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Map, Value, json};

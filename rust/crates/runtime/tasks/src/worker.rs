@@ -28,16 +28,15 @@ use charliebot_agents::transport::identity::ProcessIdentity;
 use charliebot_agents::transport::kill;
 use charliebot_agents::transport::recovery;
 use charliebot_agents::transport::silence::SilenceWatch;
-use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types as ET;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_core::timefmt;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, IMPROVE_TOKEN_SHORT_EXIT, Launch, LaunchArgs, LaunchContext,
   LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter, ServeTransport,
 };
-use charliebot_registry::midturn_delivery::DeliveryState;
+use charliebot_services::midturn_delivery::DeliveryState;
 use charliebot_store::metadata::{EXIT_CODE_FIELD, SessionMetadata, ThreadMetadata};
 use charliebot_store::run_records::{CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME, event_line};
 use charliebot_store::{Store, run_logs};
@@ -45,7 +44,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 
 use crate::backend_retry;
 use crate::run_support::{
@@ -253,7 +252,7 @@ impl Worker {
         process.run(&launch, None, 0).await?;
       }
       Some(option) => {
-        let lifecycle = self.features.registry.lifecycle_for(&option.backend_type)?;
+        let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
         let context = self.launch_context(option, lifecycle.as_ref(), &sink)?;
         launch_loop::run_launches(
           &context,
@@ -323,7 +322,7 @@ impl Worker {
       subprocess_buffer_bytes(&self.cfg)?,
     );
     let serve_transport =
-      self.backend_option.as_ref().and_then(|option| self.features.registry.serve_transport(&option.backend_type));
+      self.backend_option.as_ref().and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
     let follow = ResumeFollow {
       translator,
       midturn_state,
@@ -342,7 +341,7 @@ impl Worker {
     };
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
-        let lifecycle = self.features.registry.lifecycle_for(&option.backend_type)?;
+        let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
         let context = self.launch_context(option, lifecycle.as_ref(), &sink)?;
         launch_loop::run_launches(
           &context,
@@ -566,8 +565,8 @@ impl Worker {
   /// The child environment overlay of every process: the launch's own variables, with the agent `gh` wrapper first
   /// on PATH and the stash-guard directory directly after it (`Worker.run`).
   fn process_env(&self) -> anyhow::Result<Env> {
-    let base_env = self.features.startup.require::<agent_environment::AgentBaseEnvironment>()?;
-    let checkout = self.features.startup.require::<RepoRoot>()?;
+    let base_env = self.features.services.agent_base.clone();
+    let checkout = self.features.services.repo_root.clone();
     let guard_dir = checkout.path().join(GIT_STASH_GUARD_DIR);
     let gh_wrapper_dir = gh_wrapper::dir_under(checkout.path());
     let mut env = self.extra_env.clone();
@@ -646,7 +645,7 @@ impl Worker {
     let Some(host) = self.improve_host() else {
       return Ok(None);
     };
-    let checkout = self.features.startup.require::<RepoRoot>()?;
+    let checkout = self.features.services.repo_root.clone();
     Ok(Some(RemoteLaunch { launcher: checkout.path().join(IMPROVE_LAUNCHER_PATH), host }))
   }
 
@@ -660,7 +659,7 @@ impl Worker {
   /// The backend of one process (`Worker._build_backend`). A launcher build fails loudly. A translate-only build falls
   /// back to the binary-free translate backend when the backend cannot be constructed.
   fn build_backend(&self, launch: Option<&Launch>, launcher: bool) -> anyhow::Result<BuiltBackend> {
-    let registry = Arc::clone(&self.features.registry);
+    let registry = Arc::clone(&self.features.hooks);
     let base = LaunchArgs {
       extra_flags: Vec::new(),
       buffer_limit: Some(subprocess_buffer_bytes(&self.cfg)?),
@@ -679,7 +678,7 @@ impl Worker {
       let mut extra_flags = extra_flags_of(&backend_kwargs)?;
       backend_kwargs.remove(EXTRA_FLAGS_BACKEND_KWARG);
       if let Some(resume_id) = launch.and_then(|launch| launch.resume_id.as_deref()).filter(|id| !id.is_empty()) {
-        let (resume_flags, native_id) = self.features.registry.resume_parts(&option.backend_type, resume_id)?;
+        let (resume_flags, native_id) = self.features.hooks.resume_parts(&option.backend_type, resume_id)?;
         extra_flags = [resume_flags, extra_flags].concat();
         args.resume_session_id = native_id;
       }
@@ -751,7 +750,7 @@ impl Worker {
       self.working_dir.clone(),
       base_env,
       SessionCgroupConfig::from_config(&self.cfg),
-      Arc::clone(&self.features.registry),
+      Arc::clone(&self.features.hooks),
     );
     request.environment_overlay = env.clone();
     request.session_id = self.extra_env.get(launch_loop::SESSION_ID_ENV).cloned();

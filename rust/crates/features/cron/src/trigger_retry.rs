@@ -11,11 +11,12 @@
 //! A retry input that ends on a quota error too records the fire as failed, and it is never retried again.
 
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::lost_turn::LostTurn;
+use charliebot_services::FeatureContext;
+use charliebot_services::lost_turn::LostTurn;
 use charliebot_store::CompactValue;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{LAST_RUN_STATUS, TASK_SCHEDULE_SLOTS, UtcDateTime};
+use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -64,6 +65,7 @@ pub(crate) fn on_lost_turn<'a>(features: &'a FeatureContext, lost: LostTurn) -> 
 /// round that started at or after the fire closes the retry as skipped instead. `now` is the scheduler tick's moment.
 pub(crate) async fn admit_due(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   task: &ScheduledTaskConfig,
   now: chrono::DateTime<chrono::Utc>,
 ) -> anyhow::Result<()> {
@@ -78,7 +80,6 @@ pub(crate) async fn admit_due(
   } else if features.store.task_state(session_id)? != "open" {
     record_skip(features, session_id, &task.name, ARCHIVED_BINDING_SKIP).await?;
   } else {
-    let dispatcher = charliebot_tasks::dispatch::dispatcher(features)?;
     dispatcher
       .admit_input(
         session_id,

@@ -22,7 +22,7 @@ use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::forwarded::first_address;
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

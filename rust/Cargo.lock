@@ -416,20 +416,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-acp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-agents",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "charliebot-agents"
 version = "0.1.0"
 dependencies = [
@@ -438,7 +424,7 @@ dependencies = [
  "charliebot-agents",
  "charliebot-backends",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "futures-util",
  "getrandom 0.3.4",
@@ -470,7 +456,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
@@ -502,7 +488,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "ignore",
  "proc-macro2",
  "quote",
@@ -519,12 +505,11 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "bstr",
- "charliebot-acp",
  "charliebot-agents",
  "charliebot-backends",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-store",
  "futures-util",
@@ -551,23 +536,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-backup"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "futures-util",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "charliebot-chat-threads"
 version = "0.1.0"
 dependencies = [
@@ -578,7 +546,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-store",
  "charliebot-tasks",
@@ -614,7 +582,6 @@ dependencies = [
  "charliebot-artifacts",
  "charliebot-backend-check",
  "charliebot-backends",
- "charliebot-backup",
  "charliebot-chat-threads",
  "charliebot-cli-common",
  "charliebot-compat",
@@ -628,8 +595,7 @@ dependencies = [
  "charliebot-host-auth",
  "charliebot-improve",
  "charliebot-memory",
- "charliebot-packages",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-shell-harness",
  "charliebot-store",
@@ -639,6 +605,7 @@ dependencies = [
  "charliebot-usage-page",
  "charliebot-voice",
  "charliebot-web-reply",
+ "charliebot-wiring",
  "chrono",
  "clap",
  "fancy-regex",
@@ -690,7 +657,7 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "http 1.5.0",
  "libc",
@@ -785,8 +752,7 @@ dependencies = [
  "charliebot-backend-check",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
- "charliebot-remote-tree-sweep",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-tasks",
  "chrono",
@@ -803,6 +769,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -812,7 +779,7 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "http 1.5.0",
  "serde",
  "serde_json",
@@ -827,7 +794,7 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "http 1.5.0",
  "serde_json",
  "tempfile",
@@ -842,7 +809,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-triggers",
  "chrono",
@@ -863,10 +830,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "charliebot-agents",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
+ "charliebot-session-api",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-taste",
@@ -889,8 +858,9 @@ dependencies = [
  "charliebot-agents",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
+ "charliebot-tasks",
  "futures-util",
  "http 1.5.0",
  "serde",
@@ -909,7 +879,7 @@ dependencies = [
  "anyhow",
  "charliebot-agents",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "futures-util",
  "jiff",
@@ -928,7 +898,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "futures-util",
  "http 1.5.0",
@@ -948,7 +918,7 @@ dependencies = [
  "anyhow",
  "charliebot-cli-common",
  "charliebot-compat",
- "charliebot-registry",
+ "charliebot-services",
  "clap",
  "futures-util",
  "http 1.5.0",
@@ -979,11 +949,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "charliebot-agents",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
+ "charliebot-session-api",
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
@@ -1024,7 +996,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-tasks",
  "clap",
@@ -1049,28 +1021,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-inline-js"
-version = "0.1.0"
-dependencies = [
- "oxc_allocator",
- "oxc_ast",
- "oxc_codegen",
- "oxc_minifier",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "charliebot-memory"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-cli-common",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "chrono",
  "clap",
@@ -1096,7 +1053,7 @@ dependencies = [
  "charliebot-cron",
  "charliebot-host-auth",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-store",
  "charliebot-tasks",
@@ -1121,111 +1078,6 @@ dependencies = [
  "tower",
  "uuid",
  "walkdir",
-]
-
-[[package]]
-name = "charliebot-packages"
-version = "0.1.0"
-dependencies = [
- "axum",
- "charliebot-agents",
- "charliebot-artifacts",
- "charliebot-backends",
- "charliebot-backup",
- "charliebot-chat-threads",
- "charliebot-code-server",
- "charliebot-core",
- "charliebot-cron",
- "charliebot-diag",
- "charliebot-diff-view",
- "charliebot-disk-sweep",
- "charliebot-drafts",
- "charliebot-explain",
- "charliebot-failure-triage",
- "charliebot-files",
- "charliebot-github",
- "charliebot-host-auth",
- "charliebot-improve",
- "charliebot-memory",
- "charliebot-registry",
- "charliebot-remote-tree-sweep",
- "charliebot-run-log-compaction",
- "charliebot-session-api",
- "charliebot-store",
- "charliebot-tasks",
- "charliebot-taste",
- "charliebot-terminal",
- "charliebot-trace",
- "charliebot-triggers",
- "charliebot-usage",
- "charliebot-usage-page",
- "charliebot-user-text-checks",
- "charliebot-voice",
- "charliebot-web-reply",
- "charliebot-web-search",
- "flate2",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "charliebot-registry"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "charliebot-compat",
- "charliebot-core",
- "charliebot-inline-js",
- "charliebot-store",
- "futures-util",
- "ignore",
- "libc",
- "matchit 0.9.2",
- "memchr",
- "minijinja",
- "roxmltree",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha1",
- "tempfile",
- "time",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "charliebot-remote-tree-sweep"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-core",
- "charliebot-registry",
- "futures-util",
- "nix",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "charliebot-run-log-compaction"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-registry",
- "charliebot-store",
- "futures-util",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "tracing",
- "zstd",
 ]
 
 [[package]]
@@ -1269,14 +1121,13 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-cron",
- "charliebot-inline-js",
  "charliebot-mock-home",
- "charliebot-packages",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
+ "charliebot-wiring",
  "flate2",
  "futures-util",
  "http 1.5.0",
@@ -1285,9 +1136,17 @@ dependencies = [
  "libmimalloc-sys",
  "mimalloc",
  "nix",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_codegen",
+ "oxc_minifier",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
  "percent-encoding",
  "regex",
  "serde_json",
+ "sha2",
  "subtle",
  "tempfile",
  "tokio",
@@ -1295,6 +1154,34 @@ dependencies = [
  "tower-http",
  "tracing",
  "zstd",
+]
+
+[[package]]
+name = "charliebot-services"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "charliebot-compat",
+ "charliebot-core",
+ "charliebot-store",
+ "futures-util",
+ "ignore",
+ "libc",
+ "matchit 0.9.2",
+ "memchr",
+ "minijinja",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha1",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1310,11 +1197,10 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-triggers",
- "charliebot-usage",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -1349,7 +1235,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-tasks",
  "lru",
@@ -1393,11 +1279,10 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
- "charliebot-usage",
  "charliebot-voice",
  "charliebot-web-reply",
  "flate2",
@@ -1430,7 +1315,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-tasks",
  "clap",
@@ -1448,7 +1333,7 @@ dependencies = [
  "base64 0.22.1",
  "charliebot-agents",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-shell-harness",
  "futures-util",
  "libc",
@@ -1469,7 +1354,7 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -1491,7 +1376,7 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "charliebot-tasks",
  "futures-util",
@@ -1508,33 +1393,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-usage"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "charliebot-backends",
- "charliebot-core",
- "charliebot-registry",
- "charliebot-store",
- "futures-util",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "charliebot-usage-page"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
  "caseless",
- "charliebot-acp",
+ "charliebot-agents",
  "charliebot-backends",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "flate2",
  "futures-util",
@@ -1560,7 +1429,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
- "charliebot-registry",
+ "charliebot-services",
  "fancy-regex",
  "serde",
  "serde_json",
@@ -1578,7 +1447,7 @@ dependencies = [
  "base64 0.22.1",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-store",
  "futures-util",
  "minijinja",
@@ -1608,7 +1477,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-store",
  "charliebot-tasks",
@@ -1635,10 +1504,54 @@ dependencies = [
  "axum",
  "charliebot-compat",
  "charliebot-core",
- "charliebot-registry",
+ "charliebot-services",
  "futures-util",
  "reqwest 0.13.5",
  "rustls",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "charliebot-wiring"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "charliebot-agents",
+ "charliebot-artifacts",
+ "charliebot-backends",
+ "charliebot-chat-threads",
+ "charliebot-code-server",
+ "charliebot-core",
+ "charliebot-cron",
+ "charliebot-diag",
+ "charliebot-diff-view",
+ "charliebot-disk-sweep",
+ "charliebot-drafts",
+ "charliebot-explain",
+ "charliebot-failure-triage",
+ "charliebot-files",
+ "charliebot-github",
+ "charliebot-host-auth",
+ "charliebot-improve",
+ "charliebot-memory",
+ "charliebot-services",
+ "charliebot-session-api",
+ "charliebot-store",
+ "charliebot-tasks",
+ "charliebot-taste",
+ "charliebot-terminal",
+ "charliebot-trace",
+ "charliebot-triggers",
+ "charliebot-usage-page",
+ "charliebot-user-text-checks",
+ "charliebot-voice",
+ "charliebot-web-reply",
+ "charliebot-web-search",
+ "flate2",
  "serde_json",
  "tempfile",
  "tokio",

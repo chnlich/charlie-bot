@@ -11,16 +11,16 @@ use charliebot_backends::drivers::codex;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::paths::realpath;
 use charliebot_core::test_support::RecordedEvents;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_usage_page::cool_storage::run_cool_sweep;
 
 thread_local! {
-  /// The hosts the test registers its sources with. `register_package` takes a plain function, so the test hands them over here.
+  /// The hosts the test registers its sources with. `install_package` takes a plain function, so the test hands them over here.
   static HOSTS: RefCell<Option<(ClaudeHost, CodexHost)>> = const { RefCell::new(None) };
 }
 
-fn register_sources(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let (claude, codex_host) = HOSTS.with(|slot| slot.borrow_mut().take()).expect("the test sets its hosts first");
   let http = QuotaHttp::from_process().expect("the test HTTP client builds");
   claude_code::register_with_host(registry, claude, http)?;
@@ -52,8 +52,8 @@ fn sweep_done_event_carries_each_field() {
       CodexHost { path: "/usr/bin:/bin".to_string(), home },
     ))
   });
-  let mut registry = Registry::new();
-  registry.register_package("usage-cool-storage-log", register_sources).expect("the test sources register");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("usage-cool-storage-log", register_sources).expect("the test sources register");
   let cfg = Arc::new(registry.load_config(&charlie).expect("the synthetic config loads"));
   let now = UtcDateTime::parse("2026-09-04T12:00:00+00:00").expect("the instant parses");
   let recorded = RecordedEvents::default();

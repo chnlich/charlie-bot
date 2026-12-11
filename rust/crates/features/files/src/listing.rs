@@ -12,7 +12,7 @@ use std::sync::Arc;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_core::timefmt;
 use charliebot_html::{EscapeContext, escape};
-use charliebot_registry::icons::Icons;
+use charliebot_services::icons::Icons;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use time::OffsetDateTime;
 

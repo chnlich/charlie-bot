@@ -15,8 +15,8 @@ use charliebot_backends::drivers::claude_code::usage_quota::{self, QuotaHttp, Qu
 use charliebot_backends::drivers::claude_code::{ClaudeHost, usage_sweep};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
-use charliebot_registry::usage::{SessionFacts, SourceSweep, SweepScope, UsageSourceImpl};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::usage::{SessionFacts, SourceSweep, SweepScope, UsageSourceImpl};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -295,8 +295,12 @@ fn load_config(root: &Path) -> CharlieBotConfig {
   fs::create_dir_all(&home).unwrap();
   fs::write(home.join("config.yaml"), format!("paths:\n  worktree_dir: '{}'\n", root.join("worktrees").display()))
     .unwrap();
-  let mut registry = Registry::new();
-  registry.register_package("backends.claude_code", charliebot_backends::drivers::claude_code::register).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry
+    .install_package("backends.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
+    .unwrap();
   registry.load_config(&home).unwrap()
 }
 

@@ -521,7 +521,7 @@ mod tests {
   /// A registration laid out as the backend crates write it: the trait block's `restart_reattach` sits on its own line.
   fn registration_source(restart_reattach: bool) -> String {
     format!(
-      "pub fn register(registry: &mut Registry) {{\n  registry.add(TypeRegistration {{\n    type_name: TYPE_NAME,\n    \
+      "pub fn register(registry: &mut RuntimeHooks) {{\n  registry.add(TypeRegistration {{\n    type_name: TYPE_NAME,\n    \
        traits: BackendTraits {{\n      restart_reattach: {restart_reattach},\n    }},\n  }});\n}}\n"
     )
   }
@@ -628,7 +628,7 @@ mod tests {
   #[ignore = "integration"]
   fn every_registered_backend_type_resolves_in_current_tree() {
     let repo = repo_root();
-    let registry = charliebot_packages::registry().expect("the registry loads");
+    let registry = charliebot_wiring::hooks().expect("the registry loads");
     let types = registry.config_schema().backend_types;
     assert!(!types.is_empty(), "expected registered backend types");
     let mut registrations = Registrations::default();

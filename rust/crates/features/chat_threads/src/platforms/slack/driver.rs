@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use charliebot_session_api::Handles;
+
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
-use charliebot_registry::listener::ResolvedPlace;
-use charliebot_registry::{FeatureContext, service_names};
+use charliebot_services::listener::ResolvedPlace;
+use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
@@ -36,20 +38,21 @@ impl ChannelDriver for SlackDriver {
     Ok(configured_settings(config.section::<SlackConfig>(NAME), &credentials))
   }
 
-  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-    Box::pin(slack_listener::run_listener(features))
+  fn run_listener(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(slack_listener::run_listener(handles))
   }
 
-  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>> {
-    Box::pin(async move { slack_listener::backfill_lost_summons(&features).await.map_err(anyhow::Error::from) })
+  fn backfill_lost_summons(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<usize>> {
+    Box::pin(async move { slack_listener::backfill_lost_summons(&handles).await.map_err(anyhow::Error::from) })
   }
 
   fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
     Ok(answered_thread(meta, cfg)?.map(|origin| thread_contract_part(&origin)))
   }
 
-  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter> {
-    Arc::new(SlackThreadAdapter::lazy(Arc::clone(features)))
+  fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
+    let _features = &handles.features;
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)))
   }
 
   fn resolve_link<'a>(
@@ -59,8 +62,8 @@ impl ChannelDriver for SlackDriver {
     listener_platform::resolve_link(features, link)
   }
 
-  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(crate::platforms::slack::listener_intake::catch_up_session(features, session_id))
+  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async move { crate::platforms::slack::listener_intake::catch_up_session(&handles, session_id).await })
   }
 
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
@@ -104,9 +107,9 @@ mod tests {
 
   #[test]
   fn the_service_takes_its_name_from_the_driver_and_starts_ready() {
-    let service = crate::channel_service::ChannelService::<SlackDriver>::default();
-    assert_eq!(charliebot_registry::wiring::Service::name(&service), service_names::SLACK);
-    assert_eq!(charliebot_registry::wiring::Service::phase(&service), charliebot_registry::wiring::Phase::Ready);
+    let service = crate::channel_service::ChannelService::<SlackDriver>::new(charliebot_services::Late::default());
+    assert_eq!(charliebot_services::hooks::Service::name(&service), service_names::SLACK);
+    assert_eq!(charliebot_services::hooks::Service::phase(&service), charliebot_services::hooks::Phase::Ready);
   }
 
   #[test]

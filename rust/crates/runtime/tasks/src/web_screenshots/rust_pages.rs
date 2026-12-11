@@ -15,7 +15,7 @@
 //! templating engine, markup written in a string literal, the engine's autoescape setting (`AutoEscape`), and the
 //! served-form strip of a page's markup, script or style (`without_comments(`). A helper that builds no markup of its
 //! own is not a page source: the HTML escape table, the HTML parser and the quoted-string scan that the inline strips
-//! share (`registry/src/inlined_literal.rs`) are such helpers.
+//! share (`services/src/inlined_literal.rs`) are such helpers.
 
 use charliebot_backend_check::test_lines::test_gated_lines;
 
@@ -54,13 +54,14 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
   "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
   "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
-  "rust/crates/runtime/registry/src/icons.rs", // icon markup of pages and the directory listing
-  "rust/crates/runtime/registry/src/inlined_markup.rs", // the served form of every page's markup
-  "rust/crates/runtime/registry/src/inlined_script.rs", // the served form of inline scripts
-  "rust/crates/runtime/registry/src/inlined_style.rs", // the served form of inline stylesheets
-  "rust/crates/runtime/registry/src/templating.rs", // every page render: render_page, page_response
-  "rust/crates/runtime/registry/src/templating/minified_inline_script.rs", // every page's served inline scripts
-  "rust/crates/runtime/registry/src/usage.rs", // the usage panel's keys and the QuotaAccount boundary
+  "rust/crates/runtime/services/src/icons.rs", // icon markup of pages and the directory listing
+  "rust/crates/runtime/services/src/inlined_markup.rs", // the served form of every page's markup
+  "rust/crates/runtime/services/src/inlined_script.rs", // the served form of inline scripts
+  "rust/crates/runtime/services/src/inlined_style.rs", // the served form of inline stylesheets
+  "rust/crates/runtime/services/src/render.rs", // every page render: render_page, render_globals
+  "rust/crates/runtime/services/src/templating.rs", // the template engine: sources, watch, asset digests
+  "rust/crates/runtime/services/src/templating/minified_inline_script.rs", // every page's served inline scripts
+  "rust/crates/runtime/services/src/usage.rs", // the usage panel's keys and the QuotaAccount boundary
 ];
 
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.

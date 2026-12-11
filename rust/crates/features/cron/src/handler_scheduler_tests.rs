@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS};
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
@@ -30,7 +30,8 @@ async fn wait_for_status(features: &FeatureContext, session_id: &str, task_name:
 
 #[tokio::test]
 async fn a_slow_handler_does_not_hold_up_another_due_handler() {
-  let (home, features) = feature_context();
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
   let slow_path = write_task(
     home.path(),
     "a-slow-handler",
@@ -41,7 +42,7 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
     "b-fast-handler",
     &json!({"cron":"0 8 * * *","handler":"waiting_synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&features));
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();
@@ -106,13 +107,14 @@ async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_stat
   )
   .expect("the runner stub");
   std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).expect("an executable runner stub");
-  let (home, features) = feature_context_with_repo_root(repo.path());
+  let (home, tasks) = feature_context_with_repo_root(repo.path());
+  let features = Arc::clone(&tasks.features);
   let task_path = write_task(
     home.path(),
     "remote-tree-sweep",
     &json!({"cron":"17 * * * *","handler":"remote_tree_sweep","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&features));
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();

@@ -10,20 +10,20 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_compat::file_urls;
 use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, PoolConfig, PoolMember, PoolRule};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
-use charliebot_registry::registry::OpenWaitingRow;
-use charliebot_registry::registry::{HostRowReaders, SudoRequestReaders};
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_services::hooks::ColleagueGate;
+use charliebot_services::hooks::OpenWaitingRow;
+use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
+use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
+use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::{CreateTask, Store, Subscription, TaskCaller, session_channel};
+use charliebot_store::{CreateTask, Subscription, TaskCaller, session_channel};
 use futures_util::future::BoxFuture;
 use http::{Method, Request};
 use serde_json::{Map, Value, json};
@@ -92,7 +92,7 @@ impl TasteHooks for StubTasteHooks {
   }
 }
 
-fn register_taste_hooks(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
 }
 
@@ -107,7 +107,7 @@ fn read_page_genre_fixture(page: &Path) -> Option<&'static str> {
     .find(|genre| name.starts_with(&format!("{genre}_")))
 }
 
-fn register_page_genre(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_page_genre(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.page_genre(read_page_genre_fixture)
 }
 
@@ -127,7 +127,7 @@ pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
   Ok(Some(plans))
 }
 
-fn register_plans(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_plans(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.plan_registry(read_plans_fixture)
 }
 
@@ -141,7 +141,7 @@ pub fn set_derived_waiting(home: &Path, rows: Vec<OpenWaitingRow>) {
   stored.extend(rows.into_iter().map(|row| (home.to_path_buf(), row)));
 }
 
-fn register_derived_waiting(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_derived_waiting(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.derived_waiting_items(read_derived_waiting)
 }
 
@@ -179,7 +179,7 @@ pub fn check_runs(home: &Path) -> Vec<(String, Instant, Instant)> {
   runs.iter().filter(|(owner, ..)| owner == home).map(|(_, name, start, end)| (name.clone(), *start, *end)).collect()
 }
 
-fn register_host_rows(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_host_rows(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })?;
   registry.sudo_requests(SudoRequestReaders { is_pending: no_sudo_request_waits, home_pending_count: no_home_count })
 }
@@ -220,12 +220,12 @@ fn check_login_stub<'a>(
 }
 
 /// The bound-next-fire reader of this harness: it binds no scheduled task, so no session holds a next fire. The real
-/// reader is `features/cron`'s, and the bound-task cases of the pending-wake check run against it in `app/packages`.
+/// reader is `features/cron`'s, and the bound-task cases of the pending-wake check run against it in `app/wiring`.
 fn no_bound_next_fire(_features: &Arc<FeatureContext>, _now: UtcDateTime) -> anyhow::Result<HashSet<String>> {
   Ok(HashSet::new())
 }
 
-fn register_bound_next_fire(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_bound_next_fire(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.bound_next_fire(no_bound_next_fire)
 }
 
@@ -238,7 +238,7 @@ fn read_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Resu
 }
 
 /// The origin slots a thread session carries; the web test only reads them, so each is a null field.
-fn register_origins(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_origins(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.metadata_slot(MetadataSlot {
     owner: "slack",
     on: MetadataFile::Session,
@@ -259,6 +259,7 @@ fn register_origins(registry: &mut Registry) -> Result<(), RegistryError> {
 pub struct Home {
   _dir: TempDir,
   pub features: Arc<FeatureContext>,
+  pub handles: Arc<Handles>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,9 +274,14 @@ impl Home {
     Self::build("", PackageSet::Full)
   }
 
+  /// A full home whose colleague gate is `gate`, installed before the hooks freeze.
+  pub fn with_colleague_gate(gate: Arc<dyn ColleagueGate>) -> Self {
+    Self::build_pooled("", PackageSet::Full, None, Some(gate))
+  }
+
   /// A home whose backend config lists one pool over one member, for the Status rows' pool label.
   pub fn with_pool(pool: &str, pool_label: &str, member: &str, member_label: &str) -> Self {
-    Self::build_pooled("", PackageSet::Full, Some((pool, pool_label, member, member_label)))
+    Self::build_pooled("", PackageSet::Full, Some((pool, pool_label, member, member_label)), None)
   }
 
   pub fn with_config(config_yaml: &str) -> Self {
@@ -292,37 +298,45 @@ impl Home {
   }
 
   fn build(config_yaml: &str, packages: PackageSet) -> Self {
-    Self::build_pooled(config_yaml, packages, None)
+    Self::build_pooled(config_yaml, packages, None, None)
   }
 
-  fn build_pooled(config_yaml: &str, packages: PackageSet, pool: Option<(&str, &str, &str, &str)>) -> Self {
+  fn build_pooled(
+    config_yaml: &str,
+    packages: PackageSet,
+    pool: Option<(&str, &str, &str, &str)>,
+    gate: Option<Arc<dyn ColleagueGate>>,
+  ) -> Self {
     let dir = tempfile::tempdir().expect("temporary directory exists");
     fs::write(dir.path().join("config.yaml"), config_yaml).expect("the synthetic config writes");
     if matches!(packages, PackageSet::Full) {
       fs::write(dir.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
         .expect("the synthetic access key writes");
     }
-    let mut registry = Registry::new();
+    let mut registry = RuntimeHooks::new();
     if matches!(packages, PackageSet::Full | PackageSet::ReplyOnly) {
       registry
-        .register_package("features.user_text_checks", charliebot_user_text_checks::register)
+        .install_package("features.user_text_checks", charliebot_user_text_checks::register)
         .expect("the user text checks package registers");
     }
-    registry.register_package("features.web_reply", crate::register).expect("the web reply package registers");
-    registry.register_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
-    registry.register_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
+    registry.install_package("features.web_reply", crate::register).expect("the web reply package registers");
+    registry.install_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
+    registry.install_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
     if matches!(packages, PackageSet::Full) {
-      registry.register_package("tests.origins", register_origins).expect("the origin slots register");
-      registry.register_package("tests.plans", register_plans).expect("the plan registry reader registers");
+      registry.install_package("tests.origins", register_origins).expect("the origin slots register");
+      registry.install_package("tests.plans", register_plans).expect("the plan registry reader registers");
       registry
-        .register_package("tests.bound_next_fire", register_bound_next_fire)
+        .install_package("tests.bound_next_fire", register_bound_next_fire)
         .expect("the bound next fire reader registers");
     }
     if matches!(packages, PackageSet::Full | PackageSet::StatusOnly) {
       registry
-        .register_package("tests.derived_waiting", register_derived_waiting)
+        .install_package("tests.derived_waiting", register_derived_waiting)
         .expect("the derived Waiting on you reader registers");
-      registry.register_package("tests.host_rows", register_host_rows).expect("the host row readers register");
+      registry.install_package("tests.host_rows", register_host_rows).expect("the host row readers register");
+    }
+    if let Some(gate) = gate {
+      registry.set_colleague_gate(gate).expect("the colleague gate installs once");
     }
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");
@@ -363,26 +377,17 @@ impl Home {
     .into_iter()
     .collect();
     let reload_config = loaded.clone();
-    let config = Arc::new(HotReload::new(
-      loaded.config_file(),
-      "web_reply_test_config_reload_failed",
+    let features = test_home::features_with_reload(
+      dir.path(),
+      loaded,
+      Arc::clone(&registry),
       Box::new(move || Ok(reload_config.clone())),
-    ));
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
     );
-    let credential_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join("credentials.yaml"),
-      "web_reply_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let startup = StartupState::default();
-    let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
+    let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&registry), false));
     let decision = dir.path().join(DECISION_PAGE);
     fs::create_dir_all(decision.parent().expect("the decision page has a directory")).expect("the artifacts directory");
     fs::write(&decision, "<html></html>").expect("the synthetic decision page writes");
-    Self { _dir: dir, features }
+    Self { _dir: dir, features, handles }
   }
 
   /// The link of this home's decision page, which the tests' waiting items name: a waiting page that exists.
@@ -484,7 +489,7 @@ impl Home {
     metadata.task_parent_id = parent.map(str::to_string);
     let path = self.features.store.metadata_path(id);
     fs::create_dir_all(path.parent().expect("metadata path has a session directory")).expect("session directory");
-    fs::write(path, metadata.to_json_string(&self.features.registry.metadata_slots(), true))
+    fs::write(path, metadata.to_json_string(&self.features.hooks.metadata_slots(), true))
       .expect("session metadata writes");
   }
 

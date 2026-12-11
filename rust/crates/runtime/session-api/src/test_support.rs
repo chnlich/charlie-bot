@@ -4,31 +4,30 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::ThreadId;
 
+use crate::{Handles, build_handles};
 use anyhow::bail;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use charliebot_agents::backend_pool::build_pool;
+use charliebot_agents::usage::SessionUsage;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
-use charliebot_registry::backend::{
+use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_CONFIG_DIR_ENV, Env,
   LaunchArgs, ResumeStyle,
 };
-use charliebot_registry::sequence::{
-  QuotaFailure, RestoreOutcome, SequenceBinding, SequenceCompletion, SequenceController, SequenceTree,
-};
-use charliebot_registry::store_hooks;
-use charliebot_registry::{FeatureContext, Registry, StartupState};
+use charliebot_services::hooks::ColleagueGate;
+use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::{ControlGuard, CreateTask, RunRecord, Store, StoreError, StoreResult, TaskCaller};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
+use charliebot_store::{CreateTask, RunRecord, Store, TaskCaller};
+use charliebot_tasks::task_runtime::TaskRuntime;
+use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -159,7 +158,7 @@ impl BackendFactory for TestBackendFactory {
   }
 }
 
-fn register_test_backend(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -291,131 +290,96 @@ impl GatedHome {
   }
 }
 
-pub(crate) fn feature_context() -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with_config(
+pub(crate) fn feature_context() -> (GatedHome, Arc<Handles>) {
+  feature_context_gated(None)
+}
+
+/// The shared fixture with `gate` registered as the colleague gate, for the tests that refuse agent work.
+pub(crate) fn feature_context_with_gate(gate: Arc<dyn ColleagueGate>) -> (GatedHome, Arc<Handles>) {
+  feature_context_gated(Some(gate))
+}
+
+fn feature_context_gated(gate: Option<Arc<dyn ColleagueGate>>) -> (GatedHome, Arc<Handles>) {
+  feature_context_with(
     "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b}\n  calls:\n    new_session: synthetic-a\n",
+    false,
+    false,
+    gate,
   )
 }
 
 /// A test home whose `config.yaml` is `config_body`, for the tests that need a section the shared fixture leaves out.
-pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with(config_body, false, false)
+pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<Handles>) {
+  feature_context_with(config_body, false, false, None)
 }
 
 /// A test home with the runtime task slots registered, for the create-validation cases.
-pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with(config_body, false, true)
+pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<Handles>) {
+  feature_context_with(config_body, false, true, None)
 }
 
 /// The pool session fixture: `config_body` plus the production `pool_member` slot that `model_pool` registers.
-pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with(config_body, true, false)
+pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<Handles>) {
+  feature_context_with(config_body, true, false, None)
 }
 
-fn feature_context_with(config_body: &str, auto_backend: bool, task_slots: bool) -> (GatedHome, Arc<FeatureContext>) {
+fn feature_context_with(
+  config_body: &str,
+  auto_backend: bool,
+  task_slots: bool,
+  gate: Option<Arc<dyn ColleagueGate>>,
+) -> (GatedHome, Arc<Handles>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
   std::fs::write(home.path().join("config.yaml"), config_body).expect("backend config file");
-  let mut registry = Registry::new();
-  registry.register_package("session_api_test", register_test_backend).expect("register synthetic backend");
+  let mut hooks = RuntimeHooks::new();
+  if let Some(gate) = gate {
+    hooks.set_colleague_gate(gate).expect("the colleague gate registers once");
+  }
+  hooks.install_package("session_api_test", register_test_backend).expect("register synthetic backend");
   if auto_backend {
-    registry
-      .register_package("session_api_test.model_pool", charliebot_agents::model_pool::register)
+    hooks
+      .install_package("session_api_test.model_pool", charliebot_agents::model_pool::register)
       .expect("register the pool_member slot");
+    hooks
+      .install_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
+      .expect("register the backend pool slots");
   }
   if task_slots {
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("register the task metadata slots");
+    hooks
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &Late::default()))
+      .expect("register the task metadata slots");
   }
-  let registry = Arc::new(registry);
-  let config_value = registry.load_config(home.path()).expect("test config");
-  let store = Arc::new(
-    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-      .expect("test store"),
-  );
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.path().to_path_buf();
-  let config = Arc::new(HotReload::new(
-    config_value.config_file(),
-    "session_api_test_config_reload_failed",
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join(CREDENTIALS_FILENAME),
-    "session_api_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  (GatedHome::hold(home, permit), Arc::new(FeatureContext { config, credentials, store, registry, startup }))
+  let features = test_home::features_over(home.path(), Arc::new(hooks));
+  (GatedHome::hold(home, permit), handles_over(features))
 }
 
-/// Completion hooks for the route tests, which never finish a run or a sequence child: any call is a test error.
-struct NoCompletion;
-
-impl SequenceCompletion for NoCompletion {
-  fn evaluate_automatic_completion<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _run_id: &'a str,
-    _summary: Option<&'a str>,
-    _result_refs: Option<&'a [String]>,
-    _request_id: Option<&'a str>,
-  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn close_sequence_child<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _outcome: &'a str,
-    _evidence: &'a Value,
-  ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn restore_chain<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _reason: &'a str,
-  ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn restore_chain_locked<'a>(
-    &'a self,
-    _guard: &'a ControlGuard,
-    _session_id: &'a str,
-    _request_id: &'a str,
-    _reason: &'a str,
-  ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
-
-  fn archive_unsuccessful_worker<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _run_id: &'a str,
-    _outcome: &'a str,
-  ) -> BoxFuture<'a, StoreResult<bool>> {
-    Box::pin(async { Err(StoreError::new("unused sequence completion")) })
-  }
+/// A test home whose hooks refuse every agent caller's work request, so the route guard alone decides an entry.
+pub(crate) fn feature_context_refusing_agent_work() -> (GatedHome, Arc<Handles>) {
+  feature_context_with(
+    "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n  calls:\n    new_session: synthetic-a\n",
+    false,
+    false,
+    Some(Arc::new(RefuseAgentWork)),
+  )
 }
 
-impl RunFinishedCompletion for NoCompletion {
-  fn after_run_finished<'a>(&'a self, _session_id: &'a str, _run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
-    Box::pin(async { Err(StoreError::new("unused run completion")) })
-  }
+/// The handles over a recovery stack's task objects, for the route tests that drive a stack. The stack's completion
+/// keeps the trigger owner it was built with.
+pub(crate) fn stack_handles(features: &Arc<FeatureContext>, tasks: &Arc<TaskRuntime>) -> Arc<Handles> {
+  let usage =
+    Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)));
+  let triggers = Arc::new(TriggerManager::new(Arc::clone(features), Arc::clone(&tasks.dispatch)));
+  Arc::new(Handles { features: Arc::clone(features), tasks: Arc::clone(tasks), triggers, usage })
 }
 
-pub(crate) fn install_dispatcher(features: &Arc<FeatureContext>) {
-  features.startup.insert(TaskCompletion::new(Arc::clone(features))).expect("one completion per startup");
-  let dispatcher =
-    Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), Arc::new(NoCompletion), Arc::new(NoCompletion));
-  features.startup.insert(dispatcher).expect("one dispatcher per startup");
+/// The handles over `features`, built as the server builds them, over the backend pool of the features' home.
+pub(crate) fn handles_over(features: Arc<FeatureContext>) -> Arc<Handles> {
+  let home = features.config.get().expect("the synthetic config loads").charliebot_home.clone();
+  let pool = build_pool(&home, Arc::clone(&features.hooks), false);
+  build_handles(features, pool)
 }
 
 pub(crate) async fn create_node(
@@ -445,8 +409,16 @@ pub(crate) fn json_request(body: Value) -> (HeaderMap, Body) {
 
 pub(crate) async fn answer(response: Response) -> (StatusCode, Value) {
   let status = response.status();
+  let failure = response
+    .extensions()
+    .get::<charliebot_compat::responses::Failure>()
+    .map(|failure| format!("{}: {}", failure.kind, failure.detail))
+    .unwrap_or_default();
   let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("response body");
-  (status, serde_json::from_slice(&bytes).expect("JSON response"))
+  let body = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+    panic!("status {status} ({failure}): the body is not JSON ({error}): {}", String::from_utf8_lossy(&bytes))
+  });
+  (status, body)
 }
 
 /// The access key the run-token tests sign with and write into the home's credentials.
@@ -455,10 +427,10 @@ pub(crate) const ACCESS_KEY: &str = "synthetic-access-key";
 /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
 pub(crate) struct RefuseAgentWork;
 
-impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
+impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
   fn run_read_only<'a>(
     &'a self,
-    _features: &'a charliebot_registry::FeatureContext,
+    _features: &'a charliebot_services::FeatureContext,
     _session_id: &'a str,
     _run_id: &'a str,
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
@@ -468,7 +440,7 @@ impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
   fn refuse_agent_work<'a>(
     &'a self,
     _features: &'a FeatureContext,
-    _caller: &'a charliebot_registry::caller::CallerIdentity,
+    _caller: &'a charliebot_services::caller_identity::CallerIdentity,
   ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
     Box::pin(async { Some("refused: synthetic colleague thread") })
   }

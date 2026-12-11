@@ -110,7 +110,7 @@ fn execute_graphql_with_window(
   dedup_window: Duration,
 ) -> Result<Vec<u8>, CliExit> {
   let request_value = validate_request_body(body)?;
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   let host_language =
     registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?.linear.write_language;
   match subtree_language::resolve_linear_language(home, session_id, host_language)? {

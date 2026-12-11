@@ -9,7 +9,7 @@ use charliebot_core::event_types::{
   MASTER_DONE, TASK_CLOSE_REQUESTED, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_core::text_repr::{self, JsonStyle};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::reply_order;
 use charliebot_store::{CompactValue, SharedChatEvent};

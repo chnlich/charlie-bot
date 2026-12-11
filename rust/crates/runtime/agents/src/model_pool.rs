@@ -11,11 +11,12 @@ use charliebot_core::config::{CharlieBotConfig, PoolBilling, PoolRule};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::Slot;
 use charliebot_core::{event_types, metadata_slot};
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde_json::{Map, Value, json};
 
+use crate::backend_pool::BackendPool;
 use crate::slot_scoring::Tier;
 use crate::slot_selector::{
   self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, log_switch, selection_pool_for_id,
@@ -100,7 +101,7 @@ pub enum TurnStart {
 }
 
 /// Register the `pool_member` session slot.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.metadata_slot_with_validator(
     metadata_slot::MetadataSlot {
       owner: OWNER,
@@ -128,10 +129,11 @@ fn validate_pool_member(values: &mut Map<String, Value>) -> Option<String> {
 /// selectable the turn ends with the error that lists every member.
 pub async fn start_turn(
   features: &FeatureContext,
+  pool: &BackendPool,
   cfg: &CharlieBotConfig,
   meta: &mut SessionMetadata,
 ) -> anyhow::Result<TurnStart> {
-  let selector = SlotSelector::from_features(features, cfg)?;
+  let selector = pool.selector(cfg);
   match decide_turn(&selector, cfg, meta, UtcDateTime::now(), true)? {
     TurnDecision::Keep(_) => Ok(TurnStart::Kept),
     TurnDecision::Move { member, change, switch } => {
@@ -152,11 +154,11 @@ pub async fn start_turn(
 /// a rotation position. `None` when no member is selectable: the turn then ends with the exhausted error and runs
 /// nothing.
 pub fn turn_member(
-  features: &FeatureContext,
+  pool: &BackendPool,
   cfg: &CharlieBotConfig,
   meta: &SessionMetadata,
 ) -> anyhow::Result<Option<String>> {
-  let selector = SlotSelector::from_features(features, cfg)?;
+  let selector = pool.selector(cfg);
   Ok(match decide_turn(&selector, cfg, meta, UtcDateTime::now(), false)? {
     TurnDecision::Keep(member) | TurnDecision::Move { member, .. } => Some(member),
     TurnDecision::Exhausted(_) => None,

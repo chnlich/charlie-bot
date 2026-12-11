@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::pages::HomeCard;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::pages::HomeCard;
+use charliebot_services::{HookError, RuntimeHooks};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -17,7 +17,7 @@ use crate::{api, backend_ids, cool_storage, page};
 /// `register`: the `/api` router of `ext_usage`, the page router, the `ext_usage`
 /// service in phase Ready, the home card, the `usage_ledger` and `cool_storage` scheduled handlers, then the
 /// `backend_ids` startup check.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.router(page::routes, page::matches)?;
   registry.service(Arc::new(ExtUsagePoller::default()))?;
@@ -36,7 +36,7 @@ fn run_usage_ledger(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::
     let context_for_capture = Arc::clone(&context);
     let written = tokio::task::spawn_blocking(move || {
       let config = context_for_capture.config.get()?;
-      capture_into_default_ledger(config.as_ref(), context_for_capture.registry.as_ref())
+      capture_into_default_ledger(config.as_ref(), context_for_capture.hooks.as_ref())
     })
     .await??;
     let summary = written.iter().map(|(source, count)| format!("{source} {count}")).collect::<Vec<_>>().join("; ");

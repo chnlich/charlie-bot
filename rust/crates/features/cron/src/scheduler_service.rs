@@ -1,19 +1,24 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use charliebot_registry::service_names;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext};
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
+use charliebot_services::service_names;
 use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
-use crate::handler_runs::HandlerRuns;
+use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
-use crate::scheduler::CronScheduler;
 
-/// The scheduler lifecycle registration (`service` phase `Ready`).
-#[derive(Default)]
+/// The scheduler lifecycle registration (`service` phase `Ready`): it starts the scheduler's tick loop once recovery has
+/// finished, and stops the loop and its handler runs.
 pub struct SchedulerService {
+  scheduler: LateScheduler,
   task: Mutex<Option<JoinHandle<()>>>,
-  handler_runs: HandlerRuns,
+}
+
+impl SchedulerService {
+  pub fn new(scheduler: LateScheduler) -> Self {
+    Self { scheduler, task: Mutex::new(None) }
+  }
 }
 
 impl Service for SchedulerService {
@@ -28,11 +33,9 @@ impl Service for SchedulerService {
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       ctx.recovery_done.await;
-      let scheduler = CronScheduler::with_handler_runs(Arc::clone(&ctx.features), self.handler_runs.clone());
-      ctx.features.startup.insert(scheduler.clone())?;
-      scheduler.report_machinery_literals().await;
-      must_schedule::report_at_start(&scheduler, &ctx.features).await;
-      let run_scheduler = scheduler.clone();
+      self.scheduler.get().report_machinery_literals().await;
+      must_schedule::report_at_start(&self.scheduler.get(), &ctx.features).await;
+      let run_scheduler = self.scheduler.get();
       let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
       *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);
       tracing::info!("scheduler_started");
@@ -54,7 +57,7 @@ impl Service for SchedulerService {
       } else {
         Ok(())
       };
-      let handler_result = self.handler_runs.stop().await;
+      let handler_result = self.scheduler.get().handler_runs().stop().await;
       scheduler_result?;
       handler_result?;
       tracing::info!("scheduler_stopped");

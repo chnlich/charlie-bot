@@ -61,7 +61,7 @@ use charliebot_cli_common::client;
 use charliebot_core::event_types::{
   IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
 };
-use charliebot_registry::pages::is_served_path;
+use charliebot_services::pages::is_served_path;
 use serde_json::Value;
 use views::{PATH_WRAPPERS, StatusOf};
 

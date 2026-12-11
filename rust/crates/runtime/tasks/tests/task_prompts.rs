@@ -14,7 +14,7 @@ use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
@@ -148,7 +148,7 @@ fn backend_option(prompt_overlay: Option<&str>) -> BackendOption {
 struct Harness {
   _home: TempDir,
   cfg: CharlieBotConfig,
-  registry: Registry,
+  registry: RuntimeHooks,
   store: Store,
   checkout: PathBuf,
   repo_root: RepoRoot,
@@ -166,8 +166,8 @@ impl Harness {
   fn new() -> Self {
     let home = tempfile::tempdir().expect("temp home");
     let cfg = config(home.path());
-    let mut registry = Registry::new();
-    registry.register_package("charliebot.web_reply", charliebot_web_reply::register).expect("web_reply registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("charliebot.web_reply", charliebot_web_reply::register).expect("web_reply registers");
     let hooks = StoreHooks {
       account_labels: Some(Arc::new(NoHooks)),
       anchor_reconciler: Some(Arc::new(NoHooks)),

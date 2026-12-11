@@ -4,7 +4,7 @@
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{LaunchContext, LaunchRefused, MemberFailure};
+use charliebot_services::backend::{LaunchContext, LaunchRefused, MemberFailure};
 
 use super::claude_pool::{self, Placement};
 use super::{claude_account_session, claude_accounts, master_cc_relay, options};

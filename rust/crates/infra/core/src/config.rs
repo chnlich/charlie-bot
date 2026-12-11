@@ -4,7 +4,7 @@
 //! `telegram`) and `headless_chrome_bin` parse into the structs below, each refusing unknown keys.
 //! A section a package registered ([`ConfigSchema::sections`]) parses with the package's own parser, and
 //! the type-specific fields of a backend option stay raw until their backend type's package parses
-//! them. The schema comes from the registered packages (`charliebot-registry` builds it). The checks
+//! them. The schema comes from the registered packages (`charliebot-services` builds it). The checks
 //! that run before validation (stray `config.d/*.yaml` files, retired keys, a `charliebot_home` key)
 //! and their messages follow `load_config`.
 
@@ -255,7 +255,7 @@ impl OptionField {
   }
 }
 
-/// What the registered packages add to the config schema. `charliebot-registry` builds it at startup.
+/// What the registered packages add to the config schema. `charliebot-services` builds it at startup.
 #[derive(Clone, Default)]
 pub struct ConfigSchema {
   pub sections: Vec<ConfigSection>,

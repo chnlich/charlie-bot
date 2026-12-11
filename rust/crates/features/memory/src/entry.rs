@@ -3,14 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::memory::ensure_store;
 use crate::store_root;
 use crate::turn_contribution::MemoryTurn;
 
 /// `register`: the store's diff root, then its turn contribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.diff_root("memory", store_root::memory_dir)?;
   registry.turn_contribution("memory", Arc::new(MemoryTurn))
 }

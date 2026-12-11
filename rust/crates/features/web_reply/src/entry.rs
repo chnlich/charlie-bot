@@ -8,7 +8,7 @@ use axum::routing::post;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_core::event_types;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
@@ -19,7 +19,7 @@ use crate::{api, sidebar, status_record};
 
 /// `register`: the `/api/internal` router, then the turn and sidebar contributions, then the
 /// web-reply status field of each session.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(routes, matches)?;
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(sidebar::WebReplySidebar))?;

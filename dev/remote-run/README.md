@@ -184,8 +184,9 @@ carry the owning process id and start time, and a later run reclaims the ones no
 
 By default a command's call does not sweep. The sweep runs hourly instead, as the CharlieBot scheduled task
 `remote-tree-sweep` (cron `17 * * * *`, handler `remote_tree_sweep`). The handler is in
-`rust/crates/features/remote_tree_sweep`: it runs `dev/remote-run/run.sh --sweep` in the charlie-bot checkout with
-the server's `CHARLIEBOT_HOME`. The task's file is in the host's `config.d/cron.d/`, not in this repository.
+`rust/crates/features/cron/src/remote_tree_sweep.rs`: it runs `dev/remote-run/run.sh --sweep` in the charlie-bot
+checkout with the server's `CHARLIEBOT_HOME`. The task's file is in the host's `config.d/cron.d/`, not in this
+repository.
 
 - A successful sweep records its summary and its time in the task's `handler_result` line, in the session the task
   is bound to. A failed sweep records the fire as failed and turns that session red. Its record carries the exit code

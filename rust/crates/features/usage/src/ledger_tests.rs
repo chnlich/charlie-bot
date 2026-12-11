@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use charliebot_registry::usage::{RecordKind, UsageRecord};
+use charliebot_services::usage::{RecordKind, UsageRecord};
 use rusqlite::{Connection, params, params_from_iter};
 use time::OffsetDateTime;
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use anyhow::bail;
 use charliebot_core::config::{BackendOption, EXTRA_BODY_KEY, OptionField, OptionFieldDefault, PROXY_URL_KEY};
 use charliebot_core::text_repr;
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
 
 use crate::shared::options as shared_options;
 use serde_json::{Map, Value as JsonValue, json};

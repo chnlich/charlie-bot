@@ -18,14 +18,14 @@ pub use guard_start::GUARD_START_FAILURE_PATH;
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
 
   #[test]
   fn register_mounts_the_diag_routers() {
-    let mut registry = Registry::new();
-    registry.register_package("features.diag", register).expect("the package registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.diag", register).expect("the package registers");
     assert_eq!(registry.routers().len(), 2);
   }
 }

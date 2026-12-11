@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_agents::pool_display::{session_metadata_shown, show_display_member};
 use charliebot_core::event_types::POOL;
-use charliebot_registry::thread_origin::platform_of;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
   ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS, SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata,

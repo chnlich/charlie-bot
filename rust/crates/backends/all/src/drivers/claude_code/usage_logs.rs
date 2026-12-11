@@ -25,7 +25,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, cache_write_1h_of,
   file_signature, timestamp_of,
 };

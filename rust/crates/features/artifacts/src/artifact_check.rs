@@ -297,7 +297,7 @@ pub fn genre_from_file_name(file_name: &str) -> Option<Genre> {
 }
 
 /// The name of the genre whose prefix starts the page's file name, or `None`. `web_reply` reads it through
-/// `Registry::page_genre_reader` to check the links of Waiting on you items.
+/// `RuntimeHooks::page_genre_reader` to check the links of Waiting on you items.
 pub fn page_genre_name(page: &Path) -> Option<&'static str> {
   page.file_name().and_then(|name| name.to_str()).and_then(genre_from_file_name).map(Genre::as_str)
 }
@@ -309,7 +309,7 @@ pub fn fork_assertions(genre: Genre) -> Vec<&'static str> {
 }
 
 /// The fork assertion outcomes of the genre that `page`'s file name names, or `None` when the name carries no genre
-/// prefix. The web status set gate reaches this through `Registry::fork_assertions_runner`.
+/// prefix. The web status set gate reaches this through `RuntimeHooks::fork_assertions_runner`.
 pub fn run_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Vec<AssertionOutcome>>> {
   let Some(genre) = page.file_name().and_then(|name| name.to_str()).and_then(genre_from_file_name) else {
     return Ok(None);
@@ -2906,8 +2906,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("sessions")).unwrap();
     fs::write(home.path().join("config.yaml"), "user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n").unwrap();
-    let mut registry = charliebot_registry::Registry::new();
-    registry.register_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
     let config = registry.load_config(home.path()).unwrap();
     let id = Uuid::new_v4().to_string();
     fs::create_dir(home.path().join("sessions").join(&id)).unwrap();

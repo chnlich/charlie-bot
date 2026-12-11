@@ -59,8 +59,8 @@ fn message_view(message: &ThreadMessage, unread: bool, summon: bool, allowed: &B
 impl Bot {
   /// The session's pending summons' composite mention ids. A mention is a string id. Any other value fails the read.
   async fn pending_summon_ids(&self, session_id: &str) -> Result<HashSet<String>, ThreadReplyError> {
-    let events = thread_entry::load_chat_events(&self.features, session_id).await?;
-    thread_entry::pending_summon_mention_ids(&FEISHU, &self.features.store, session_id, &events, |mention| {
+    let events = thread_entry::load_chat_events(&self.handles.features, session_id).await?;
+    thread_entry::pending_summon_mention_ids(&FEISHU, &self.handles.features.store, session_id, &events, |mention| {
       mention.as_str().context("a summon's mention id is not a string").map(str::to_string)
     })
     .map_err(ThreadReplyError::failure)
@@ -71,9 +71,9 @@ impl Bot {
   /// fit inside one `limit`-sized window. The summon's root message rides first, outside the count, when the thread's
   /// listing does not carry it.
   pub async fn read_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let read_point = arrival::read_point(&self.features, &FEISHU, &session.origin)?;
+    let read_point = arrival::read_point(&self.handles.features, &FEISHU, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
@@ -89,13 +89,13 @@ impl Bot {
     let pending = self.pending_summon_ids(session_id).await?;
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
     let unread_ids =
-      reply_list::read_unread_ids(&dyn_adapter, &self.features, &session.meta, &session.origin, &thread_messages)
+      reply_list::read_unread_ids(&dyn_adapter, &self.handles, &session.meta, &session.origin, &thread_messages)
         .await?;
     let thread = (FEISHU.listener.thread_of)(&session.origin)
       .ok_or_else(|| ThreadReplyError::failure("the Feishu origin carries no thread id"))?;
     let window = thread_read::read_window(
       &adapter,
-      &self.features,
+      &self.handles,
       session_id,
       &thread,
       thread_read::ThreadRead {
@@ -127,7 +127,7 @@ impl Bot {
   /// The read of up to `limit` messages from the session group's main chat, newest first, without changing the topic
   /// read point.
   pub async fn read_chat(&self, session_id: &str, limit: usize, page: Option<&str>) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
@@ -174,7 +174,7 @@ impl Bot {
     limit: usize,
     page: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
@@ -320,7 +320,7 @@ impl Bot {
   /// checks are: a tenant token, the bot's open_id, the long-connection endpoint, and a non-empty owner list
   /// (`allowed_users`). Refusals: 409 when the app id or secret is unset.
   pub async fn check_setup(&self) -> Result<Value, ThreadReplyError> {
-    let credentials = self.features.credentials.get().map_err(ThreadReplyError::failure)?;
+    let credentials = self.handles.features.credentials.get().map_err(ThreadReplyError::failure)?;
     for key in ["app_id", "app_secret"] {
       if credentials.get(NAME, key).is_none() {
         return Err(ThreadReplyError::refused(StatusCode::CONFLICT, format!("credentials.feishu.{key} is not set")));
@@ -354,11 +354,11 @@ impl Bot {
     kind: &str,
     output: &str,
   ) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
+    let session = thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let om_id = message_id_of(message_id)
       .map_err(|error| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    let session_dir = self.features.store.session_dir(session_id);
+    let session_dir = self.handles.features.store.session_dir(session_id);
     let target = output_inside(&session_dir, output)
       .map_err(|error| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     let client = self.client().map_err(ThreadReplyError::failure)?;
@@ -509,7 +509,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
     let before = Some(json!(home.read_point(&session_id).await));
 
     let first_read = bot.read_chat(&session_id, 2, None).await.unwrap();
@@ -558,7 +558,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let readback = bot.read_chat(&session_id, 60, None).await.unwrap();
     assert_eq!(readback["messages"].as_array().unwrap().len(), 60);
@@ -596,7 +596,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let readback = bot.read_topic(&session_id, TOPIC_ID, 2, None).await.unwrap();
     assert_eq!(
@@ -653,7 +653,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let cross_error = bot.read_topic(&session_id, "omt_cross", 10, None).await.unwrap_err();
     assert_eq!(cross_error.status, StatusCode::NOT_FOUND);
@@ -678,7 +678,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     assert_eq!(bot.read_chat(&session_id, 10, None).await.unwrap_err().status, StatusCode::NOT_FOUND);
     assert_eq!(bot.read_thread(&session_id, 10).await.unwrap_err().status, StatusCode::NOT_FOUND);
@@ -689,7 +689,7 @@ mod tests {
     let home = Home::new();
     let session_id = home.thread_session(SESSION_ID, origin(), Some("1700000000000-om_seen")).await;
     let stub = serve(move |_| api_error(400, 230027, "permission denied")).await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let error = bot.read_thread(&session_id, 10).await.unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_GATEWAY);
@@ -713,7 +713,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
     let before = Some(json!(home.read_point(&session_id).await));
 
     let error = bot.read_thread(&session_id, 10).await.unwrap_err();
@@ -739,7 +739,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
     let output = session_dir.join("image.png");
 
     bot
@@ -773,7 +773,7 @@ mod tests {
     let item = message("om_plain", "1700000000000", CHAT_ID, Some("omt_summon"), None, "existing output");
     let response = item.clone();
     let stub = serve(move |_| list(vec![response.clone()], false, None)).await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let readback = bot.read_thread(&session_id, 50).await.unwrap();
     assert_eq!(
@@ -816,7 +816,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
     let posted = |stub: &crate::platforms::feishu::test_support::Stub| {
       stub
         .requests
@@ -865,7 +865,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     bot
       .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
@@ -891,7 +891,7 @@ mod tests {
       }
     })
     .await;
-    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
     let refused = bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap_err();
 

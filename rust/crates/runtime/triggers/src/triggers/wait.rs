@@ -130,7 +130,7 @@ impl TriggerManager {
       self.cancel_undeliverable(&mut fresh, reason).await?;
       return Ok(());
     }
-    if !charliebot_registry::colleague_gate::admits_wake(&self.features, &fresh.session_id, &fresh.message).await {
+    if !charliebot_services::colleague_gate::admits_wake(&self.features, &fresh.session_id, &fresh.message).await {
       self.cancel_undeliverable(&mut fresh, "colleague message not admitted".to_string()).await?;
       return Ok(());
     }

@@ -16,11 +16,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, serve};
 use charliebot_core::event_types;
-use charliebot_registry::colleague_gate::WakeGate;
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
 use charliebot_store::metadata::SessionMetadata;
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -28,24 +27,6 @@ use tokio::sync::Notify;
 use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::slack::slack_client::SlackClient;
 use crate::platforms::slack::thread_contract::SLACK;
-
-/// A wake gate that reads Slack through the given fake client, so the production wake check runs against the fake. Its
-/// check applies the same follow-label test as the production gate.
-pub(crate) struct FixedClientWakeGate(pub(crate) Arc<SlackClient>);
-
-impl WakeGate for FixedClientWakeGate {
-  fn admits_wake<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    session_id: &'a str,
-    label: &'a str,
-  ) -> BoxFuture<'a, bool> {
-    Box::pin(async move {
-      !label.starts_with(crate::platforms::slack::thread_contract::SLACK.follow_trigger_prefix)
-        || crate::platforms::slack::colleague::admit_follow_wake_with(features, &self.0, session_id).await
-    })
-  }
-}
 
 /// A Slack ts at the current time plus `offset` in its six fraction digits. The backfill window reads a thread's newest
 /// message as its time, so a backfill test whose thread must be taken names its replies with this.
@@ -56,8 +37,8 @@ pub(crate) fn recent_ts(offset: u32) -> String {
 }
 
 /// The Slack package's registration with the owner DM recorder, so a test reads the DMs the gate sends.
-fn register_for_test(registry: &mut Registry) -> Result<(), RegistryError> {
-  crate::platforms::slack::entry::register_with_owner_dm(registry, record_owner_dm)
+fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  crate::platforms::slack::entry::register_with_owner_dm(registry, handles, record_owner_dm)
 }
 
 /// The Slack test home: the channel harness with the Slack package registered, and the thread listener helpers.
@@ -74,6 +55,15 @@ impl Deref for Home {
 impl Home {
   /// A home with the Slack config (one allowed user and one colleague), the Slack credentials, and task dispatch.
   pub(crate) fn new() -> Self {
+    Self::build(None)
+  }
+
+  /// The same home, with its Slack clients calling the fake's Web API: the production wake gate reads the fake too.
+  pub(crate) fn with_api(api: &FakeApi) -> Self {
+    Self::build(Some(api.endpoint.clone()))
+  }
+
+  fn build(api_base: Option<String>) -> Self {
     Self(ChannelHome::new(HomeSpec {
       config: "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n  colleague_user_ids:\n    - U_COLLEAGUE\n"
         .to_string(),
@@ -82,8 +72,8 @@ impl Home {
       register: register_for_test,
       backend: "synthetic-slack",
       route_sessions: true,
-      dispatch: true,
       caller: TaskCaller::System,
+      api_base: api_base.map(|base| (crate::platforms::slack::config::NAME, base)),
     }))
   }
 
@@ -168,7 +158,7 @@ pub(crate) struct FakeState {
 pub(crate) struct FakeApi {
   pub client: Arc<SlackClient>,
   pub state: Arc<FakeState>,
-  /// The fake's Web API base URL, which a test home inserts as the features' `ApiEndpoint`.
+  /// The fake's Web API base URL, which a test home built `with_api` calls in place of Slack's.
   pub endpoint: String,
   task: tokio::task::JoinHandle<()>,
 }

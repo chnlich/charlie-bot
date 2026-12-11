@@ -23,7 +23,7 @@ async fn a_thread_message_without_an_envelope_team_is_rejected_and_sends_one_own
     "ts": "1700000000.000200",
   });
 
-  let result = listener_intake::handle_message(&event, None, &home.features, Arc::clone(&api.client)).await;
+  let result = listener_intake::handle_message(&event, None, &home.handles, Arc::clone(&api.client)).await;
   assert_eq!(result.unwrap_err().to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -47,7 +47,7 @@ async fn a_file_reply_without_a_message_team_lands_in_the_thread_session() {
   );
   let api = FakeApi::start(&[SocketPlan::Deliver(frame)]).await;
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
-    Arc::clone(&home.features),
+    Arc::clone(&home.handles),
     Arc::clone(&api.client),
     ws_client::Settings::default(),
     Duration::ZERO,
@@ -74,7 +74,7 @@ async fn a_file_post_in_a_place_no_session_listens_to_ends_silently() {
 
   for team_id in [Some(TEAM), None] {
     let landed =
-      listener_intake::handle_message(&event, team_id, &home.features, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, team_id, &home.handles, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(landed, None, "envelope team {team_id:?}");
   }
   assert!(home.owner_dms().is_empty());

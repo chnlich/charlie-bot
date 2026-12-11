@@ -24,7 +24,7 @@ use anyhow::{Context, bail};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::text_repr::value_str;
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, Env, LaunchArgs, ServeProcessSpec,
   ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, Translate, TransportKind,
 };

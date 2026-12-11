@@ -11,8 +11,7 @@ use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
 use anyhow::{Context, Result, bail};
 use charliebot_compat::ws_client::{self, Message, Receiver, Sender};
 use charliebot_core::text_repr::is_truthy;
-use charliebot_registry::FeatureContext;
-use charliebot_triggers::triggers::TriggerManager;
+use charliebot_session_api::Handles;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::{colleague_admitted, notify_handler_failure};
@@ -38,9 +37,10 @@ pub fn summon_session_id(team_id: &str, channel_id: &str, thread_ts: &str) -> St
 pub async fn handle_app_mention(
   event: &Value,
   team_id: Option<&str>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
+  let features = &handles.features;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
   let user = event.get(USER).and_then(Value::as_str);
@@ -58,10 +58,10 @@ pub async fn handle_app_mention(
   // The envelope's team id is read inside the result, so a failure of it reaches the owner's DM like any other.
   let result = async {
     let team = listener_intake::required_team_id(team_id)?;
-    match listener_intake::handle_mention(event, team, features, Arc::clone(&client), slack_config, user).await? {
+    match listener_intake::handle_mention(event, team, handles, Arc::clone(&client), slack_config, user).await? {
       Some(session) => Ok(Some(session)),
       None if is_operator || is_colleague => {
-        accept_app_mention(event, team_id, features, &client, slack_config, user, is_colleague).await
+        accept_app_mention(event, team_id, handles, &client, slack_config, user, is_colleague).await
       }
       None => {
         tracing::debug!(event = "slack_mention_dropped", channel = ?event.get(CHANNEL), slack_user = ?user);
@@ -79,12 +79,13 @@ pub async fn handle_app_mention(
 async fn accept_app_mention(
   event: &Value,
   team_id: Option<&str>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: &Arc<SlackClient>,
   slack_config: &SlackConfig,
   user: &str,
   is_colleague: bool,
 ) -> Result<Option<String>, ThreadReplyError> {
+  let features = &handles.features;
   let channel_id = required_text(event, CHANNEL)?;
   let thread_ts = truthy_text(event.get(THREAD_TS))
     .or_else(|| truthy_text(event.get("ts")))
@@ -109,10 +110,10 @@ async fn accept_app_mention(
   // Reached only for an operator, or for a colleague whose admission just passed: the sender is admitted either way.
   let role = SenderRole::of(slack_config.allowed_user_ids.iter().any(|id| id == user), true);
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(client)));
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(client)));
   let result = thread_entry::accept_summon(
     &adapter,
-    features,
+    handles,
     Summon {
       session_id: &session_id,
       label: &label,
@@ -129,39 +130,43 @@ async fn accept_app_mention(
 
 /// Backfill every listened Slack place on a socket connection (`listener_intake::backfill_on_connect`).
 pub async fn backfill_followed_threads(
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
 ) -> Result<usize, ThreadReplyError> {
-  listener_intake::backfill_on_connect(features, client).await
+  let _features = &handles.features;
+  listener_intake::backfill_on_connect(handles, client).await
 }
 
 /// The report of queued Slack summons lost across a restart.
-pub async fn backfill_lost_summons(features: &Arc<FeatureContext>) -> Result<usize, ThreadReplyError> {
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(features)));
-  thread_entry::backfill_lost_summons(&adapter, features).await
+pub async fn backfill_lost_summons(handles: &Arc<Handles>) -> Result<usize, ThreadReplyError> {
+  let _features = &handles.features;
+  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  thread_entry::backfill_lost_summons(&adapter, handles).await
 }
 
 /// The Socket Mode loop, which runs until the service cancels this task.
-pub async fn run_listener(features: Arc<FeatureContext>) -> Result<()> {
-  let client = Arc::new(SlackClient::from_features(&features)?);
-  let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
-  run_listener_loop(features, client, ws_client::Settings::from_env()).await
+pub async fn run_listener(handles: Arc<Handles>) -> Result<()> {
+  let _features = Arc::clone(&handles.features);
+  let client = Arc::new(SlackClient::from_features(&handles.features)?);
+  run_listener_loop(handles, client, ws_client::Settings::from_env()).await
 }
 
 async fn run_listener_loop(
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: Arc<SlackClient>,
   ws_settings: ws_client::Settings,
 ) -> Result<()> {
-  run_listener_loop_with_initial_backoff(features, client, ws_settings, INITIAL_BACKOFF).await
+  let _features = Arc::clone(&handles.features);
+  run_listener_loop_with_initial_backoff(handles, client, ws_settings, INITIAL_BACKOFF).await
 }
 
 async fn run_listener_loop_with_initial_backoff(
-  features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   client: Arc<SlackClient>,
   ws_settings: ws_client::Settings,
   initial_backoff: Duration,
 ) -> Result<()> {
+  let _features = Arc::clone(&handles.features);
   let mut backoff = Backoff::new(initial_backoff);
   let options = socket_options();
   loop {
@@ -177,7 +182,7 @@ async fn run_listener_loop_with_initial_backoff(
 
     match ws_client::connect(&url, &options, &ws_settings).await {
       Ok((sender, receiver)) => {
-        let result = serve_socket_mode(&sender, receiver, &features, Arc::clone(&client)).await;
+        let result = serve_socket_mode(&sender, receiver, &handles, Arc::clone(&client)).await;
         sender.abort();
         if let Err(error) = result {
           tracing::warn!(event = "slack_listener_connection_dropped", error = %error);
@@ -195,12 +200,13 @@ async fn run_listener_loop_with_initial_backoff(
 async fn serve_socket_mode(
   sender: &Sender,
   mut receiver: Receiver,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
 ) -> Result<()> {
+  let _features = &handles.features;
   expect_hello(&mut receiver).await?;
   tracing::info!(event = "slack_listener_connected");
-  backfill_followed_threads(features, Arc::clone(&client)).await?;
+  backfill_followed_threads(handles, Arc::clone(&client)).await?;
 
   while let Some(message) = receiver.recv().await {
     let envelope = decode_envelope(message?)?;
@@ -228,7 +234,7 @@ async fn serve_socket_mode(
         let channel = inner.get(CHANNEL);
         let thread_ts = truthy_text(inner.get(THREAD_TS)).or_else(|| truthy_text(inner.get("ts")));
         let slack_user = inner.get(USER);
-        match handle_app_mention(inner, team_id, features, Arc::clone(&client)).await {
+        match handle_app_mention(inner, team_id, handles, Arc::clone(&client)).await {
           Ok(session) => tracing::info!(
             event = "slack_listener_app_mention_handled",
             channel = ?channel,
@@ -246,7 +252,7 @@ async fn serve_socket_mode(
         }
       }
       Some("message") => {
-        if let Err(error) = listener_intake::handle_message(inner, team_id, features, Arc::clone(&client)).await {
+        if let Err(error) = listener_intake::handle_message(inner, team_id, handles, Arc::clone(&client)).await {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get(CHANNEL),

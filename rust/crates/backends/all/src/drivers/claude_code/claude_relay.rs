@@ -15,7 +15,7 @@ use charliebot_core::event_types::{
   RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_ALLOWED_WARNING, RATE_LIMIT_STATUS_REJECTED, RESULT,
   TOOL_RESULT, USER,
 };
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   IMPROVE_TOKEN_MIN_SECONDS, LaunchRefused, LaunchWatch as LaunchWatchTrait, MemberFailure,
 };
 use charliebot_store::metadata::UtcDateTime;
@@ -28,7 +28,7 @@ use super::claude_pool;
 use super::{claude_accounts, event_types};
 
 pub const MAX_RELAYS_PER_TURN: usize = 3;
-pub const RELAY_MIN_RESET_AHEAD: Duration = charliebot_registry::usage::NEAR_EXHAUSTION_RESET_HORIZON;
+pub const RELAY_MIN_RESET_AHEAD: Duration = charliebot_services::usage::NEAR_EXHAUSTION_RESET_HORIZON;
 pub const CONTINUATION_PROMPT: &str = "The previous process was interrupted right after a tool call completed. Continue from where it stopped; do not redo the steps that are already done.";
 pub const RELAY_REJECTED: &str = "rejected";
 pub const RELAY_WARNING: &str = "warning";

@@ -198,10 +198,10 @@ impl TaskExecutionAdapter {
     }
     let description = self.work_description(meta, run, history).await?;
     if task_type == TaskType::Verify {
-      let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
+      let checkout = self.features.services.repo_root.clone();
       return prompts::render_task_body(&checkout, &description);
     }
-    let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
+    let checkout = self.features.services.repo_root.clone();
     let mut parts = vec![prompts::render_session_info(&checkout, &meta.name)?];
     let task = meta.task.as_ref();
     let Some(task_repo) = task.and_then(|task| task.repo_path.as_deref()) else {
@@ -256,13 +256,13 @@ impl TaskExecutionAdapter {
       json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
     let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
     fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
-    let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
+    let checkout = self.features.services.repo_root.clone();
     let (_system_prompt, questions) = cold_read::load_texts(checkout.path())?;
     let page_text =
       String::from_utf8(page_bytes).with_context(|| format!("decoding cold-read page {}", cold.page_path))?;
     let config = self.features.config.get()?;
     let rule =
-      cold_read_shorthand::page_rule(&self.features.registry, &config.charliebot_home, checkout.path(), &page_text)?;
+      cold_read_shorthand::page_rule(&self.features.hooks, &config.charliebot_home, checkout.path(), &page_text)?;
     cold_read::probe_input(&page_text, &rule, &questions, &cold.trigger)
   }
 
@@ -273,7 +273,7 @@ impl TaskExecutionAdapter {
     step_prompt: &str,
     task_type: TaskType,
   ) -> anyhow::Result<String> {
-    let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
+    let checkout = self.features.services.repo_root.clone();
     let mut parts = vec![prompts::render_session_info(&checkout, &meta.name)?];
     if let (Some(repo_path), Some(base_branch), Some(branch_name), Some(worktree_path)) =
       (&run.repo_path, &run.base_branch, &run.branch_name, &run.worktree_path)

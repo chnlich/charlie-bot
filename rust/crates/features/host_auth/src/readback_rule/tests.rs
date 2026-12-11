@@ -238,7 +238,7 @@ fn the_check_text_names_the_rule_and_says_the_sandbox_refused_it() {
 
 #[test]
 fn an_ssh_call_to_a_check_mode_host_passes_the_load_only_when_it_reuses_an_open_master() {
-  let hosts = ["host3".to_string()];
+  let hosts = ["remote-host-c".to_string()];
   let load = |readback: &[&str]| {
     let logins = [login("row", &["/opt/vendor/bin/login-now"], readback)];
     check_load(&RuleFacts::new(PathBuf::from(HOME), &logins, &hosts), &logins).err()
@@ -255,11 +255,11 @@ fn an_ssh_call_to_a_check_mode_host_passes_the_load_only_when_it_reuses_an_open_
     "-o",
     "ProxyCommand=false",
     "-n",
-    "host3",
+    "remote-host-c",
     "true",
   ];
   assert_eq!(load(&reuse), None, "a call that only reuses an open master passes");
-  let opens = [SYSTEM_SSH, "-T", "-o", "BatchMode=yes", "-n", "host3", "true"];
+  let opens = [SYSTEM_SSH, "-T", "-o", "BatchMode=yes", "-n", "remote-host-c", "true"];
   let text = load(&opens).expect("a call that can open a connection to the check-mode host is refused");
   assert!(text.contains("(rule R1h)"), "{text}");
   assert_eq!(

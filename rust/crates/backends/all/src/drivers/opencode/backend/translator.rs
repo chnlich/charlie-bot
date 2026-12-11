@@ -6,8 +6,8 @@ use charliebot_agents::event_builders;
 use charliebot_core::event_types;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::text_repr::value_str;
-use charliebot_registry::backend::Translate;
-use charliebot_registry::usage::{
+use charliebot_services::backend::Translate;
+use charliebot_services::usage::{
   SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT, SNAPSHOT_MODEL,
   SNAPSHOT_OUTPUT_TOKENS, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
 };

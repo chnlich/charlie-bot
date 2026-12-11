@@ -15,7 +15,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use charliebot_compat::mimetypes_table::TEXT_PLAIN;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
-use charliebot_registry::WebSocketRequest;
+use charliebot_services::WebSocketRequest;
 use http::{HeaderMap, HeaderName, StatusCode, header};
 
 use crate::auth::{self, NonAsciiCredential};
@@ -38,7 +38,7 @@ pub async fn gate(State(state): State<Arc<AppState>>, request: Request, next: Ne
     return next.run(request).await;
   }
   let path = request_path::of(&request).to_string();
-  let Some(registered) = state.features.registry.websocket_match(&path) else {
+  let Some(registered) = state.features.hooks.websocket_match(&path) else {
     return forbidden();
   };
   let key = match state.access_key() {
@@ -85,9 +85,9 @@ mod tests {
   use std::sync::atomic::{AtomicU64, Ordering};
 
   use axum::extract::ws::Message;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::{FeatureContext, Registry, WebSocketRequest};
-  use charliebot_store::Store;
+
+  use charliebot_services::{FeatureContext, RuntimeHooks, WebSocketRequest};
+
   use futures_util::StreamExt;
   use futures_util::future::BoxFuture;
   use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -98,8 +98,6 @@ mod tests {
   use crate::connection::ConnectionInfo;
   use crate::state::AppState;
   use http::HeaderValue;
-
-  struct ContextMarker;
 
   struct SyntheticHome(PathBuf);
 
@@ -129,7 +127,7 @@ mod tests {
     let WebSocketRequest { path, segments, query, upgrade } = request;
     Box::pin(async move {
       upgrade.on_upgrade(move |mut socket| async move {
-        assert!(features.startup.get::<ContextMarker>().is_some());
+        features.config.get().expect("the handler reads the live config");
         let Some(Ok(Message::Text(text))) = socket.next().await else {
           return;
         };
@@ -138,45 +136,15 @@ mod tests {
       })
     })
   }
-  fn register_exchange(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+  fn register_exchange(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
     registry.websocket("/ws/test/*", exchange)
   }
 
-  fn app_state(registry: Registry) -> (Arc<AppState>, SyntheticHome) {
+  fn app_state(registry: RuntimeHooks) -> (Arc<AppState>, SyntheticHome) {
     let home = SyntheticHome::new();
     std::fs::write(home.as_ref().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n")
       .expect("write synthetic credentials");
-    let registry = Arc::new(registry);
-    let config = registry.load_config(home.as_ref()).expect("load the empty test config");
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.as_ref().to_path_buf();
-    let config_cache = Arc::new(HotReload::new(
-      home.as_ref().join("config.yaml"),
-      "test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credentials_home = home.as_ref().to_path_buf();
-    let credentials_cache = Arc::new(HotReload::new(
-      home.as_ref().join("credentials.yaml"),
-      "test_credentials_reload_failed",
-      Box::new(move || charliebot_core::credentials::load_credentials(&credentials_home)),
-    ));
-    let store = Arc::new(
-      Store::new(
-        config,
-        registry.metadata_slots(),
-        charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry)),
-      )
-      .expect("construct the test store"),
-    );
-    let features = Arc::new(FeatureContext {
-      config: config_cache,
-      credentials: credentials_cache,
-      store,
-      registry: Arc::clone(&registry),
-      startup: Arc::new(Default::default()),
-    });
-    features.startup.insert(ContextMarker).expect("insert the context marker");
+    let features = charliebot_services::test_home::features_over(home.as_ref(), Arc::new(registry));
     let state = Arc::new(AppState {
       features,
       build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
@@ -260,8 +228,8 @@ mod tests {
 
   #[tokio::test]
   async fn registered_routes_authorize_and_dispatch_and_an_unregistered_path_closes() {
-    let mut registry = Registry::new();
-    registry.register_package("features.test", register_exchange).expect("register the test route");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.test", register_exchange).expect("register the test route");
     let (state, _home) = app_state(registry);
     let (address, server) = start_server(state).await;
 

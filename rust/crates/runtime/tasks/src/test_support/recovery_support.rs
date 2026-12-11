@@ -11,7 +11,7 @@ use charliebot_core::git::{REMOTE_NAME, remote_ref};
 pub use charliebot_core::test_support::LogCapture;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -23,11 +23,12 @@ use crate::dispatch::{Dispatcher, RunFinishedCompletion};
 use crate::execution::TaskExecutionAdapter;
 use crate::master_queue::MasterQueue;
 use crate::recovery::{self, PassCounters};
+use crate::task_runtime::TaskRuntime;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_pool::insert_owners;
+use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_agents::slot_reservation::herd_reservation_enabled;
+use charliebot_agents::usage::SessionUsage;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig,
@@ -41,17 +42,19 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::proc_identity;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_token::{CALLER_SESSION_HEADER, SESSION_ID_ENV};
-use charliebot_registry::RegisterFn;
-use charliebot_registry::Registry;
-use charliebot_registry::RegistryError;
-use charliebot_registry::backend::{
+use charliebot_services::HookError;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::RuntimeServices;
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
   Translate, TransportKind,
 };
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::{
+use charliebot_services::child_env::AgentBaseEnvironment;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::{
   QuotaFailure, SequenceBinding, SequenceCompletion, SequenceController, SequenceTree,
 };
+use charliebot_services::templating::Templating;
 use charliebot_store::ChatEvent;
 use charliebot_store::control_events::REPORT_TO_FIELD;
 use charliebot_store::metadata::{
@@ -64,11 +67,16 @@ use charliebot_store::{
   SequenceBindingMover, SequenceListingFields, Store, StoreError, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as YamlValue};
 use tempfile::TempDir;
 use tower::ServiceExt;
+
+mod controllers;
+pub use controllers::*;
+use controllers::{
+  probe_log_path, read_marker_at, register_loop_controller, register_probe_controller, write_marker_at,
+};
 
 /// The backend type every synthetic option of these tests uses.
 pub const BACKEND_TYPE: &str = "recovery_script";
@@ -313,13 +321,13 @@ impl AgentBackend for ScriptBackend {
     stdout: &str,
     _stderr: &str,
     exit_code: i32,
-  ) -> charliebot_registry::backend::FinalStdoutOutcome {
+  ) -> charliebot_services::backend::FinalStdoutOutcome {
     let events = if exit_code == 0 {
       serde_json::from_str(stdout).expect("a scripted success writes its events as a JSON array")
     } else {
       Vec::new()
     };
-    charliebot_registry::backend::FinalStdoutOutcome { events, exit_code, guard_error: None }
+    charliebot_services::backend::FinalStdoutOutcome { events, exit_code, guard_error: None }
   }
 }
 
@@ -331,7 +339,7 @@ impl Translate for IdentityTranslate {
   }
 }
 
-fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   for (type_name, resume_reloads_instructions) in [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false)] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
@@ -354,19 +362,28 @@ fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_r
 }
 
 /// The recovery stack's registry: the scripted backend type, the synthetic loop controller and the backend pool's
+pub type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
+
 /// metadata slot (as the server registers it), plus the test's `extra` package when it has one.
-fn registry(extra: Option<(&'static str, RegisterFn)>) -> anyhow::Result<Registry> {
-  let mut registry = Registry::new();
-  registry.register_package("test.recovery_backend", register_scripted_backend)?;
-  registry.register_package("test.synthetic_loop", register_loop_controller)?;
-  registry.register_package("test.synthetic_probe", register_probe_controller)?;
-  registry.register_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)?;
+fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> {
+  let mut registry = RuntimeHooks::new();
+  register_scripted_backend(&mut registry)?;
+  registry.add_page_package("test.recovery_backend")?;
+  register_loop_controller(&mut registry)?;
+  registry.add_page_package("test.synthetic_loop")?;
+  register_probe_controller(&mut registry)?;
+  registry.add_page_package("test.synthetic_probe")?;
+  charliebot_agents::backend_pool::register(&mut registry)?;
+  registry.add_page_package(charliebot_agents::backend_pool::PACKAGE)?;
   // The `pool_member` session slot, which the server registers at startup: a pool-chosen delegation writes it.
-  registry.register_package("features.model_pool", charliebot_agents::model_pool::register)?;
+  charliebot_agents::model_pool::register(&mut registry)?;
+  registry.add_page_package("features.model_pool")?;
   // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
-  registry.register_package("tests.taste", super::passing_taste::register)?;
+  super::passing_taste::register(&mut registry)?;
+  registry.add_page_package("tests.taste")?;
   if let Some((package, register)) = extra {
-    registry.register_package(package, register)?;
+    register(&mut registry)?;
+    registry.add_page_package(package)?;
   }
   Ok(registry)
 }
@@ -509,7 +526,11 @@ pub struct Stack {
   /// `set_min_free_disk_gib`.
   served: Arc<Mutex<CharlieBotConfig>>,
   pub features: Arc<FeatureContext>,
-  pub adapter: TaskExecutionAdapter,
+  /// The backend pool the adapter places its runs through.
+  pub pool: Arc<BackendPool>,
+  /// The task objects the routes read, built from the same parts as the stack's fields.
+  pub tasks: Arc<TaskRuntime>,
+  pub adapter: Arc<TaskExecutionAdapter>,
   pub dispatch: Arc<Dispatcher>,
   pub completion: Arc<TaskCompletion>,
   pub fault: Arc<FollowUpFault>,
@@ -610,7 +631,7 @@ impl Stack {
   pub async fn start_with_package(
     options: Vec<BackendOption>,
     pool: Vec<String>,
-    extra: (&'static str, RegisterFn),
+    extra: PackageRegistration,
   ) -> anyhow::Result<Stack> {
     let home = tempfile::tempdir()?;
     let cfg = config(home.path(), options, pool, 0);
@@ -704,19 +725,19 @@ impl Stack {
     Ok(base.values)
   }
 
-  async fn assemble(home: Arc<TempDir>, cfg: CharlieBotConfig, registry: Registry) -> anyhow::Result<Stack> {
+  async fn assemble(home: Arc<TempDir>, cfg: CharlieBotConfig, registry: RuntimeHooks) -> anyhow::Result<Stack> {
     Stack::assemble_with_hooks(home, cfg, Arc::new(registry), Arc::new(EmptyRuntimeEventHooks)).await
   }
 
   async fn assemble_with_hooks(
     home: Arc<TempDir>,
     cfg: CharlieBotConfig,
-    registry: Arc<Registry>,
+    registry: Arc<RuntimeHooks>,
     runtime_events: Arc<dyn charliebot_store::RuntimeEventHooks>,
   ) -> anyhow::Result<Stack> {
     let cfg = Arc::new(cfg);
     let hooks = Arc::new(TestHooks);
-    let account_labels = charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry)).account_labels;
+    let account_labels = registry.store_hooks().account_labels;
     let store = Store::new(
       (*cfg).clone(),
       registry.metadata_slots(),
@@ -734,12 +755,8 @@ impl Stack {
       .nth(4)
       .context("tasks crate manifest has no repository root ancestor")?;
     let served_repo = super::served_checkout(checkout, &cfg.charliebot_home)?;
-    let startup = Arc::new(StartupState::default());
-    startup.insert(AgentBaseEnvironment {
-      values: Stack::agent_base_env(&cfg.charliebot_home, &served_repo, "/usr/bin")?,
-    })?;
-    insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), herd_reservation_enabled()?)?;
-    startup.insert(RepoRoot::new(Some(served_repo.into_os_string()))?)?;
+    let agent_base =
+      AgentBaseEnvironment { values: Stack::agent_base_env(&cfg.charliebot_home, &served_repo, "/usr/bin")? };
     let served = Arc::new(Mutex::new((*cfg).clone()));
     let config_source = Arc::clone(&served);
     let config_reload = HotReload::new(
@@ -753,24 +770,27 @@ impl Stack {
       "recovery_credentials_reload_failed",
       Box::new(move || load_credentials(&credential_home)),
     );
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::new(store),
-      registry,
-      startup,
-    });
-    // Sequence controllers read the bound feature context after the store exists.
-    features.registry.bind_feature_context(&features)?;
-
-    // The wiring of `execution::pre_recovery_step`, with the run-finish completion behind a fault seam.
-    let pool = charliebot_agents::backend_pool::backend_pool(&features)?;
-    features.startup.insert(MasterQueue::new(pool))?;
-    let queue = features.startup.require::<MasterQueue>()?;
-    features.startup.insert(TaskCompletion::new(Arc::clone(&features)))?;
-    let pending_triggers: Arc<dyn PendingTriggerCancel> = Arc::new(NoPendingTriggers);
-    features.startup.insert(pending_triggers)?;
-    let completion = features.startup.require::<TaskCompletion>()?;
+    let repo_root = RepoRoot::new(Some(served_repo.clone().into_os_string()))?;
+    let templating = Arc::new(Templating::new(&served_repo, registry.page_packages(), None));
+    let services = RuntimeServices::new(
+      Arc::new(repo_root),
+      templating,
+      Arc::new(agent_base),
+      charliebot_services::StartupStop::default(),
+    );
+    let features = Arc::new(FeatureContext::new(
+      Arc::new(config_reload),
+      Arc::new(credentials_reload),
+      Arc::new(store),
+      Arc::clone(&registry),
+      services,
+    ));
+    // The objects `TaskRuntime::build` assembles, with the run-finish completion behind a fault seam.
+    let pool = build_pool(&cfg.charliebot_home, Arc::clone(&registry), herd_reservation_enabled()?);
+    let usage =
+      Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&registry)));
+    let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), Arc::clone(&usage)));
+    let completion = Arc::new(TaskCompletion::new(Arc::clone(&features)));
     let fault = Arc::new(FollowUpFault {
       inner: Arc::clone(&completion),
       remaining: AtomicUsize::new(0),
@@ -778,21 +798,38 @@ impl Stack {
     });
     let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
     let run_completion: Arc<dyn RunFinishedCompletion> = fault.clone();
-    features.startup.insert(Dispatcher::new(
+    let dispatch = Arc::new(Dispatcher::new(
       Arc::clone(&features.store),
       Arc::clone(&features),
       sequence_completion,
       run_completion,
-    ))?;
-    let dispatch = features.startup.require::<Dispatcher>()?;
-    let adapter = TaskExecutionAdapter::new(Arc::clone(&features), queue, Arc::clone(&dispatch));
-    dispatch.set_executor(Some(Arc::new(adapter.clone())));
-    features.startup.insert(adapter.clone())?;
+    ));
+    completion.set_dispatcher(Arc::clone(&dispatch));
+    let pending_triggers: Arc<dyn PendingTriggerCancel> = Arc::new(NoPendingTriggers);
+    completion.set_trigger_owner(pending_triggers);
+    let adapter = Arc::new(TaskExecutionAdapter::new(
+      Arc::clone(&features),
+      Arc::clone(&pool),
+      Arc::clone(&completion),
+      Arc::clone(&queue),
+      Arc::clone(&dispatch),
+    ));
+    dispatch.set_executor(Some(adapter.clone()));
+    let tasks = Arc::new(TaskRuntime {
+      features: Arc::clone(&features),
+      pool: Arc::clone(&pool),
+      queue,
+      completion: Arc::clone(&completion),
+      dispatch: Arc::clone(&dispatch),
+      adapter: Arc::clone(&adapter),
+    });
     Ok(Stack {
       home,
       cfg,
       served,
       features,
+      pool,
+      tasks,
       adapter,
       dispatch,
       completion,
@@ -1116,238 +1153,6 @@ pub fn implement_spec(repo: &Path) -> TaskSpec {
   }
 }
 
-/// The sequence kind of the synthetic loop controller, and the name of its state marker in the child's session
-/// directory.
-pub const LOOP_KIND: &str = "synthetic-loop";
-pub const LOOP_MARKER: &str = "synthetic-loop.json";
-
-/// The loop's close step: the child closes with `outcome` and one report carrying `summary` and `result_refs`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LoopClose {
-  pub outcome: String,
-  pub summary: String,
-  pub result_refs: Vec<String>,
-}
-
-/// The loop's durable state. `status` is the loop's own state: a `running` loop is marked `interrupted` by the boot
-/// pass. `close` is the close the loop is owed once none of its iterations is launched.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LoopMarker {
-  pub status: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub close: Option<LoopClose>,
-}
-
-/// The test sequence controller (`sequence_controllers.SequenceController`). It owns the marker file of each loop child
-/// and nothing else, so the startup pass's sequence step and its run replays are the only code under test.
-pub struct SyntheticLoop;
-
-impl SyntheticLoop {
-  /// The close step (`close_ended_loop_child`): a child that is open, has no close fact yet, and has no launched
-  /// iteration in flight closes with its owed outcome. Queued iterations get a stop request first, so they never block
-  /// the close.
-  async fn close_if_due(child_id: &str, tree: &dyn SequenceTree) -> anyhow::Result<bool> {
-    let Some(marker) = read_marker_at(tree.config(), child_id)? else {
-      return Ok(false);
-    };
-    let Some(close) = marker.close else {
-      return Ok(false);
-    };
-    if tree.task_state(child_id)? != "open" {
-      return Ok(false);
-    }
-    let events = tree.load_events_sync(child_id)?;
-    if events.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_CLOSED)
-    }) {
-      return Ok(false);
-    }
-    let runs = tree.list_run_records_sync(child_id)?;
-    let terminal = |run_id: &str| tree.terminal_outcome(&events, run_id).is_some();
-    if runs.iter().any(|run| run.pid.is_some() && !terminal(&run.id)) {
-      return Ok(false);
-    }
-    for run in &runs {
-      if run.pid.is_none() && !terminal(&run.id) && !run_records::stop_requested_in_events(&events, &run.id, None) {
-        tree.request_stop(child_id, &run.id, &format!("loop-close:{}", run.id)).await?;
-      }
-    }
-    let evidence =
-      json!({"summary": close.summary, (event_types::RESULT_REFS): close.result_refs, (event_types::RUN_IDS): []});
-    tree.completion().close_sequence_child(child_id, "synthetic-loop-close", &close.outcome, &evidence).await?;
-    Ok(true)
-  }
-}
-
-impl SequenceController for SyntheticLoop {
-  fn sequence_kind(&self) -> &'static str {
-    LOOP_KIND
-  }
-
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async { Ok(()) })
-  }
-
-  fn launch_context<'a>(
-    &'a self,
-    _meta: &'a SessionMetadata,
-    _run: &'a RunRecord,
-    _launch_text: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
-    Box::pin(async { Ok(None) })
-  }
-
-  fn after_run<'a>(
-    &'a self,
-    session_id: &'a str,
-    _run: &'a RunRecord,
-    _quota: Option<&'a QuotaFailure>,
-    tree: &'a dyn SequenceTree,
-  ) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { SyntheticLoop::close_if_due(session_id, tree).await.map(|_| ()) })
-  }
-
-  fn recover_run<'a>(
-    &'a self,
-    session_id: &'a str,
-    _run: &'a RunRecord,
-    outcome: Option<&'a str>,
-    tree: &'a dyn SequenceTree,
-  ) -> BoxFuture<'a, anyhow::Result<bool>> {
-    Box::pin(async move {
-      if outcome.is_none() {
-        return Ok(false);
-      }
-      SyntheticLoop::close_if_due(session_id, tree).await
-    })
-  }
-
-  fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let sessions = tree.config().sessions_dir();
-      let mut children =
-        std::fs::read_dir(&sessions)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
-      children.sort();
-      for child in children {
-        let Some(child_id) = child.file_name().and_then(|name| name.to_str()).map(str::to_string) else {
-          continue;
-        };
-        let Some(mut marker) = read_marker_at(tree.config(), &child_id)? else {
-          continue;
-        };
-        if marker.status == "running" {
-          marker.status = "interrupted".to_string();
-          write_marker_at(tree.config(), &child_id, &marker)?;
-        }
-        SyntheticLoop::close_if_due(&child_id, tree).await?;
-      }
-      Ok(())
-    })
-  }
-
-  fn binding(&self, _session_id: &str) -> Option<Arc<dyn SequenceBinding>> {
-    None
-  }
-
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
-    HashMap::new()
-  }
-}
-
-fn register_loop_controller(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.sequence_controller(LOOP_KIND, Arc::new(SyntheticLoop))
-}
-
-/// The sequence kind of the probe controller, which stands in for the cron controller. It owns no state: each after-run
-/// call appends one line to the session's probe log. Recovery answers as cron does (True for a terminal or unlaunched
-/// run) and logs only the calls it answers; a launched, live run is left unlogged.
-pub const PROBE_KIND: &str = "synthetic-probe";
-const PROBE_LOG: &str = "synthetic-probe.calls";
-
-pub struct SyntheticProbe;
-
-impl SyntheticProbe {
-  fn record(cfg: &CharlieBotConfig, session_id: &str, call: &str) -> anyhow::Result<()> {
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(probe_log_path(cfg, session_id))?;
-    writeln!(log, "{call}")?;
-    Ok(())
-  }
-}
-
-impl SequenceController for SyntheticProbe {
-  fn sequence_kind(&self) -> &'static str {
-    PROBE_KIND
-  }
-
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async { Ok(()) })
-  }
-
-  fn launch_context<'a>(
-    &'a self,
-    _meta: &'a SessionMetadata,
-    _run: &'a RunRecord,
-    _launch_text: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
-    Box::pin(async { Ok(None) })
-  }
-
-  fn after_run<'a>(
-    &'a self,
-    session_id: &'a str,
-    run: &'a RunRecord,
-    _quota: Option<&'a QuotaFailure>,
-    tree: &'a dyn SequenceTree,
-  ) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { SyntheticProbe::record(tree.config(), session_id, &format!("after_run {}", run.id)) })
-  }
-
-  fn recover_run<'a>(
-    &'a self,
-    session_id: &'a str,
-    run: &'a RunRecord,
-    outcome: Option<&'a str>,
-    tree: &'a dyn SequenceTree,
-  ) -> BoxFuture<'a, anyhow::Result<bool>> {
-    Box::pin(async move {
-      if outcome.is_none() && run.pid.is_some() {
-        return Ok(false);
-      }
-      let call = format!("recover_run {} {}", run.id, outcome.unwrap_or("none"));
-      SyntheticProbe::record(tree.config(), session_id, &call)?;
-      Ok(true)
-    })
-  }
-
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async { Ok(()) })
-  }
-
-  fn binding(&self, _session_id: &str) -> Option<Arc<dyn SequenceBinding>> {
-    None
-  }
-
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
-    HashMap::new()
-  }
-}
-
-fn register_probe_controller(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.sequence_controller(PROBE_KIND, Arc::new(SyntheticProbe))
-}
-
-fn probe_log_path(cfg: &CharlieBotConfig, session_id: &str) -> PathBuf {
-  cfg.sessions_dir().join(session_id).join(PROBE_LOG)
-}
-
 impl Stack {
   /// The probe controller's calls on one session, in call order; empty when it was never called.
   pub fn probe_calls(&self, session_id: &str) -> anyhow::Result<Vec<String>> {
@@ -1416,25 +1221,8 @@ impl SequenceController for CronRecoveryProbe {
   }
 }
 
-fn register_cron_recovery(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_cron_recovery(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.sequence_controller("cron", Arc::new(CronRecoveryProbe))
-}
-
-fn marker_path(cfg: &CharlieBotConfig, session_id: &str) -> PathBuf {
-  cfg.sessions_dir().join(session_id).join(LOOP_MARKER)
-}
-
-fn read_marker_at(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<Option<LoopMarker>> {
-  let path = marker_path(cfg, session_id);
-  if !path.is_file() {
-    return Ok(None);
-  }
-  Ok(Some(serde_json::from_str(&std::fs::read_to_string(&path)?)?))
-}
-
-fn write_marker_at(cfg: &CharlieBotConfig, session_id: &str, marker: &LoopMarker) -> anyhow::Result<()> {
-  std::fs::write(marker_path(cfg, session_id), serde_json::to_string(marker)?)?;
-  Ok(())
 }
 
 impl Stack {

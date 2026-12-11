@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::value_str;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, file_signature,
   timestamp_of,
 };

@@ -799,7 +799,7 @@ The adapter is not the whole platform module. Each platform also owns:
 - **The summon block keys.** The platform decides them (`block_keys` in the table above): the Slack block is built in `handle_app_mention`, the Discord block in `handle_message_create`.
 - **The summon line and the thread reply contract.** The summon input is the platform's one `summon_line` (`Slack     `, `Discord     `); the rules live once in the session's managed instructions. Each platform's turn contribution (`rust/crates/features/slack/src/turn_contribution.rs`, `rust/crates/features/discord/src/turn_contribution.rs`) builds the contract with `thread_entry.thread_reply_contract`: its own platform part (`ThreadPlatform.platform_line` plus the read, summon, and ack rules; Slack's part carries the session's `slack_origin` channel id and thread ts rather than a summon link) followed by the platform's scope doc (`slack_reply_scope.md`, `discord_reply_scope.md`, the rules on what personal information may enter that platform's threads), the PII red line, and the reply-format contract, each read fresh on every build. The scope doc is `$CHARLIEBOT_HOME/prompts/<scope_doc>` when the host has that file, else the repo's `prompts/<scope_doc>`; the red line and the reply format always come from the repo. A host file that exists but cannot be read, or is not UTF-8, fails the build and names its path. The Discord read command flags the pending summon with `summon: true`; Slack's contract states that the summon is the newest bot mention in the thread.
 - **The follow wake label.** One shared builder, `follow_wake_label` in `rust/crates/features/chat_threads/src/thread_entry.rs`: the label is the bare platform prefix (`slack-thread-follow`, `discord-thread-follow`). It carries no link and no rule text   the thread reply contract in the session's managed instructions states how the wake reads the thread and replies.
-- **The server start and stop.** Each platform's `service.rs` (`rust/crates/features/slack/src/service.rs`, `rust/crates/features/discord/src/service.rs`) defines the `start`/`stop` pair: the listener task plus the boot-backfill task, started when the platform's credentials and allowed users are set and cancelled on shutdown. The lifespan runs every registered service through the registry's lifespan (`rust/crates/runtime/registry/src/lifespan.rs`; `rust/crates/app/packages/src/lib.rs` lists the packages).
+- **The server start and stop.** Each platform's `service.rs` (`rust/crates/features/slack/src/service.rs`, `rust/crates/features/discord/src/service.rs`) defines the `start`/`stop` pair: the listener task plus the boot-backfill task, started when the platform's credentials and allowed users are set and cancelled on shutdown. The lifespan runs every registered service through the registry's lifespan (`rust/crates/runtime/services/src/lifespan.rs`; `rust/crates/app/packages/src/lib.rs` lists the packages).
 - **The turn-end check.** The shared `thread-reply` name is one entry in `hooks/turn_end.json`. Each platform contribution answers it in process with its own `ThreadPlatform` (`run_turn_end_check`), and supplies its notice delivery and the failure or quota recovery path.
 - **The CLI and the internal endpoints.** Slack: the Rust CLI module `rust/crates/features/slack/src/cli.rs` (`charliebot slack reply`) over `POST /api/internal/slack/reply`; Discord: the Rust CLI module `rust/crates/features/discord/src/cli.rs` (`charliebot discord reply`, `charliebot discord read`, `charliebot discord check`) over the matching endpoints in `rust/crates/features/slack/src/api.rs` and `rust/crates/features/discord/src/api.rs`.
 - **The reply event type and its session-view row.** `SLACK_REPLY` lives in `rust/crates/features/slack/src/event_types.rs` and `DISCORD_REPLY` in `rust/crates/features/discord/src/event_types.rs`; each platform's turn contribution returns its renderer from `event_renderers`, and the chat aggregator (`rust/crates/runtime/store/src/aggregator.rs`) merges them into its render table ("Posted to Slack: ..." / "Posted to Discord: ...").
@@ -883,7 +883,7 @@ This section is design only: no Telegram code exists in the repository. Every po
 
 # The plug-in registry
 
-`charliebot-registry` is the plug-in seam. Each package makes its contributions through one
+`charliebot-services` is the plug-in seam. Each package makes its contributions through one
 `register(&mut Registry)` function, and the server builds one `Registry` at startup. The registry is read-only after
 that, except for one binding: the server binds its feature context right after building it (`bind_feature_context`),
 and the store's hooks read that binding through a `Weak`.
@@ -1263,7 +1263,7 @@ a service reads them at start, and a route handler reads them per request.
 - `RepoRoot` (`charliebot_core::repo_root`) is the checkout the server serves. `main.rs` reads the repo root variable
   once and validates it. Read it with `startup.require::<RepoRoot>()?` and `.path()` when a file lives in the checkout.
   A template needs no path: `render_page` searches `web/templates` and each page package's `templates/`.
-- `Templating` (`charliebot_registry::templating`) is the page engine, built once at startup. Read it with
+- `Templating` (`charliebot_services::templating`) is the page engine, built once at startup. Read it with
   `startup.require::<Templating>()?`, then call `render_page(features, name, context, request)`. It evaluates the
   registry's template globals, renders the template with `request` added to the context (the method, the raw path and
   the raw query), and returns the response: status 200 with `text/html; charset=utf-8`. `RenderError::kind()` names the
@@ -1274,8 +1274,8 @@ A feature page whose template is `web/features/notes/templates/notes.html`:
 ```rust
 use axum::http::request::Parts;
 use axum::response::Response;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::Templating;
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::Templating;
 use serde_json::json;
 
 fn notes_page(features: &FeatureContext, request: &Parts) -> anyhow::Result<Response> {
@@ -1399,9 +1399,9 @@ charlie-bot/
 | **Worker Agent** | Claude Code CLI (`rust/crates/runtime/tasks/src/worker.rs`) | Code analysis, implementation, file editing, git operations, testing. Runs in an isolated git worktree on a dedicated branch. Told NOT to rebase/merge/remove the worktree   a reviewer handles that. |
 | **Review Agent** | Claude Code CLI (same run loop as the Worker, `rust/crates/runtime/tasks/src/review.rs`) | Automatically spawned after a Worker succeeds. Reviews the diff, fixes issues, rebases onto the remote base, and pushes the branch to the base (git rejects a non-fast-forward push). Prefers a selectable backend outside the work and earlier work-run backends, then tries the writer first when no such backend is available. |
 
-**Backend Abstraction**: Workers and Master use a pluggable `AgentBackend` trait (`rust/crates/runtime/registry/src/registry.rs`). Each backend package's `register()` hands the registry a `BackendTypeRegistration` (`registry.backend_type` in `rust/crates/runtime/registry/src/registry.rs`) that carries its type string, option model and factory, and the registry builds each `BackendOption.type` through that factory; config loading parses each `backends.options[]` entry through the option models each backend's `options.rs` holds. Backend selection is configured via `backends.options`, `backends.pools` and `backends.calls` in `config.yaml`.
+**Backend Abstraction**: Workers and Master use a pluggable `AgentBackend` trait (`rust/crates/runtime/services/src/registry.rs`). Each backend package's `register()` hands the registry a `BackendTypeRegistration` (`registry.backend_type` in `rust/crates/runtime/services/src/registry.rs`) that carries its type string, option model and factory, and the registry builds each `BackendOption.type` through that factory; config loading parses each `backends.options[]` entry through the option models each backend's `options.rs` holds. Backend selection is configured via `backends.options`, `backends.pools` and `backends.calls` in `config.yaml`.
 
-**Turn Contributions**: Feature packages add to a master turn through the registry's `TurnContribution` trait (`rust/crates/runtime/registry/src/registry.rs`): a package registers a `TurnContribution` from its `register()`, and the turn path (instruction build, queue, run, session funnel, chat aggregator) asks every registered contribution at its own step and names no feature. The chat-threads, cron, Discord, memory, Slack and voice packages register one each.
+**Turn Contributions**: Feature packages add to a master turn through the registry's `TurnContribution` trait (`rust/crates/runtime/services/src/registry.rs`): a package registers a `TurnContribution` from its `register()`, and the turn path (instruction build, queue, run, session funnel, chat aggregator) asks every registered contribution at its own step and names no feature. The chat-threads, cron, Discord, memory, Slack and voice packages register one each.
 
 ### 4.2 Session & Thread Model
 - **Session**: Represents a project/workspace. Each Session has:
@@ -1519,7 +1519,7 @@ A local git repo at `$CHARLIEBOT_HOME/memory/` holds one durable fact or rule se
 Workers run with `--output-format stream-json --verbose`, so the raw NDJSON log (`agent.raw.ndjson`)
 holds the CLI's stream. The lines are `assistant` events carrying `message.content` blocks
 (`text`, `thinking`, `tool_use`), `user` tool-result wrappers, and a final `result`.
-`AgentBackend.translate_event` (the `translate` method on `AgentBackend` in `rust/crates/runtime/registry/src/registry.rs`, driven by the runner in `rust/crates/runtime/agents/src/runner.rs`) turns each line into the events that
+`AgentBackend.translate_event` (the `translate` method on `AgentBackend` in `rust/crates/runtime/services/src/registry.rs`, driven by the runner in `rust/crates/runtime/agents/src/runner.rs`) turns each line into the events that
 land in `events.jsonl` and the WebSocket stream: the Anthropic-endpoint backends (cc-claude,
 cc-anthropic-compatible, cc-openai-compatible) pass lines through unchanged; the other backends translate their
 native streams into CC-compatible events with per-backend vocabularies (codex, for one, emits
@@ -1580,7 +1580,7 @@ for the other backends) and passes no flag.
 **Backend**
 - Rust server (`rust/crates/app/server/src/main.rs`)
 - All API routes: `/api/sessions`, `/api/chat`, `/api/internal/delegate` (full list: the route tables in `rust/crates/app/server/src/routes` and the packages in `rust/crates/app/server/src/packages/mod.rs`)
-- Master Agent as Claude Code session (`rust/crates/runtime/tasks/src/master_run.rs`) with `--resume` support for persistent conversations. Supports any configured backend via the pluggable `AgentBackend` trait (`rust/crates/runtime/registry/src/registry.rs`)
+- Master Agent as Claude Code session (`rust/crates/runtime/tasks/src/master_run.rs`) with `--resume` support for persistent conversations. Supports any configured backend via the pluggable `AgentBackend` trait (`rust/crates/runtime/services/src/registry.rs`)
 - Delegation CLI (`rust/crates/app/cli/src/commands/delegate.rs`)   called by the master to spawn workers via `POST /api/internal/delegate`
 - Worker spawner (`rust/crates/runtime/tasks/src/execution.rs`, `rust/crates/runtime/tasks/src/spawner_prompt.rs`, `rust/crates/runtime/tasks/src/spawner_backends.rs`)   creates isolated git worktrees, builds enriched prompts, spawns workers, and orchestrates the two-phase worker+reviewer pipeline
 - Automatic review: on worker success, a Review Agent prefers a selectable backend outside the work and earlier work-run backends (configurable via `backends.calls.review`). It falls back to the writer and then another previously used backend when needed; failed reviewers stay excluded.
@@ -1739,7 +1739,7 @@ remote limits and injects a test git program; production builds use the timeout 
 
 `dispatch::Dispatcher` owns durable task inputs, run claims and child reports over the shared store. Its executor and
 post-finish completion traits are supplied by the execution and completion stages. The dispatcher also implements
-`charliebot_registry::sequence::SequenceDispatch` for sequence controllers.
+`charliebot_services::sequence::SequenceDispatch` for sequence controllers.
 
 - `dispatch` module
 - `dispatch::DispatchExecutor` and `DispatchExecutor::launch`
@@ -1889,7 +1889,7 @@ and the run-context read. On this branch neither has a caller outside `tests/tas
 the validated checkout root held in typed startup state.
 
 - `prompts::SNAPSHOT_FILENAME`, `prompts::LAUNCH_TEXT_FILENAME`
-- `charliebot_registry::turn::SCOPE_BASE`, `SCOPE_MEMORY`, `SCOPE_SUBTREE`, `SCOPE_NODE`, `SCOPE_TASTE`,
+- `charliebot_services::turn::SCOPE_BASE`, `SCOPE_MEMORY`, `SCOPE_SUBTREE`, `SCOPE_NODE`, `SCOPE_TASTE`,
   `DELIVERY_FULL`, `DELIVERY_INDEX`
 - `prompts::MANAGER_KINDS`, `prompts::WORKER_KINDS`
 - `prompts::COHERENCE_PASSES`

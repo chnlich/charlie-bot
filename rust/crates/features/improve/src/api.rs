@@ -6,23 +6,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{FromRef, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use charliebot_agents::backend_pool;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::colleague_gate::guard_agent_work;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::SequenceTree;
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::colleague_gate::guard_agent_work;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::SequenceTree;
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::recovery;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -63,12 +63,29 @@ struct ImproveStopBody {
   session_id: String,
 }
 
+/// The state of the improve routes: the task objects, which hold the feature context, the backend pool and the
+/// execution adapter the improve loop reads.
+#[derive(Clone)]
+pub struct ImproveRouteState(pub Arc<TaskRuntime>);
+
+impl FromRef<ImproveRouteState> for Arc<FeatureContext> {
+  fn from_ref(state: &ImproveRouteState) -> Self {
+    Arc::clone(&state.0.features)
+  }
+}
+
+impl FromRef<ImproveRouteState> for Arc<TaskRuntime> {
+  fn from_ref(state: &ImproveRouteState) -> Self {
+    Arc::clone(&state.0)
+  }
+}
+
 /// The improve routes, mounted under the internal API paths.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
+pub fn routes(tasks: &Arc<TaskRuntime>) -> Router {
   Router::new()
     .route(wire::START_PATH, post_only(start_improve_loop))
     .route(wire::STOP_PATH, post_only(stop_improve))
-    .with_state(Arc::clone(features))
+    .with_state(ImproveRouteState(Arc::clone(tasks)))
 }
 
 /// Whether this package owns one of its internal improve routes.
@@ -88,16 +105,14 @@ fn refuse_runtime(error: impl Display) -> Refusal {
   Box::new(runtime_error(error))
 }
 
-async fn start_improve_loop(
-  State(features): State<Arc<FeatureContext>>,
-  request: axum::http::Request<Body>,
-) -> Response {
+async fn start_improve_loop(State(tasks): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+  let features = &tasks.features;
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
+  if let Some(refusal) = guard_agent_work(features, &parts.headers).await {
     return refusal;
   }
   let ValidatedJson(req) = match ValidatedJson::<ImproveRequest>::from_json(json) {
@@ -109,7 +124,7 @@ async fn start_improve_loop(
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(error) => return task_http_error(error),
   }
-  match start_improve_sequence(&features, req).await {
+  match start_improve_sequence(&tasks, req).await {
     Ok(response) => responses::json(StatusCode::OK, &response),
     Err(refusal) => *refusal,
   }
@@ -117,11 +132,12 @@ async fn start_improve_loop(
 
 /// The v2 improve path: the runtime gate, the backend, the loop reservation, the worker child, and the controller task.
 /// A refusal answers with its status. A reservation is released when the child is refused.
-async fn start_improve_sequence(features: &Arc<FeatureContext>, req: ImproveRequest) -> Result<Value, Refusal> {
+async fn start_improve_sequence(tasks: &Arc<TaskRuntime>, req: ImproveRequest) -> Result<Value, Refusal> {
+  let features = &tasks.features;
   let store = &features.store;
   store.check_task_authorization(&req.session_id).map_err(|error| Box::new(task_http_error(error)))?;
   let cfg = features.config.get().map_err(refuse_runtime)?;
-  let pool = backend_pool::backend_pool(features).map_err(refuse_runtime)?;
+  let pool = Arc::clone(&tasks.pool);
 
   // The loop's child session takes its backend now: the requested id (a model or a pool), the improve class's target, or
   // the session's own default. A pool id stays the child's backend, and each iteration selects its member.
@@ -150,7 +166,7 @@ async fn start_improve_sequence(features: &Arc<FeatureContext>, req: ImproveRequ
 
   // The runner's collaborators come from the startup state. A failure after the reservation releases it, so no running
   // loop is left that no controller owns.
-  let (tree, repo_root, adapter) = match runner_parts(features) {
+  let (tree, repo_root, adapter) = match runner_parts(tasks) {
     Ok(parts) => parts,
     Err(error) => {
       fail_reserved_loop(&cfg, &req.session_id, state).map_err(refuse_runtime)?;
@@ -209,10 +225,10 @@ async fn start_improve_sequence(features: &Arc<FeatureContext>, req: ImproveRequ
 }
 
 /// The task-tree handle and the repo root the loop runner reads from the startup state.
-fn runner_parts(features: &Arc<FeatureContext>) -> anyhow::Result<ImproveRunnerParts> {
-  let adapter = features.startup.require::<TaskExecutionAdapter>()?;
-  let tree: Arc<dyn SequenceTree> = Arc::new(recovery::sequence_tree(features, &adapter)?);
-  let repo_root = features.startup.require::<RepoRoot>()?;
+fn runner_parts(tasks: &Arc<TaskRuntime>) -> anyhow::Result<ImproveRunnerParts> {
+  let adapter = Arc::clone(&tasks.adapter);
+  let tree: Arc<dyn SequenceTree> = Arc::new(recovery::sequence_tree(&tasks.features, &adapter)?);
+  let repo_root = Arc::clone(&tasks.features.services.repo_root);
   Ok((tree, repo_root, adapter))
 }
 
@@ -291,56 +307,29 @@ mod tests {
   use std::sync::Arc;
 
   use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig};
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::{BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::{BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle};
 
   use super::*;
 
   /// A feature context over a temporary home whose credentials carry an access key, for a caller that must verify.
-  fn caller_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn caller_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
       .expect("credentials file");
-    let registry = Arc::new(Registry::new());
-    let config_value = registry.load_config(home.path()).expect("test config");
-    let store = Arc::new(
-      charliebot_store::Store::new(
-        config_value.clone(),
-        registry.metadata_slots(),
-        charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry)),
-      )
-      .expect("test store"),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(charliebot_core::hot_reload::HotReload::new(
-      config_value.config_file(),
-      "improve_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(charliebot_core::hot_reload::HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "improve_test_credentials_reload_failed",
-      Box::new(move || charliebot_core::credentials::load_credentials(&credential_home)),
-    ));
-    let features = Arc::new(FeatureContext {
-      config,
-      credentials,
-      store,
-      registry,
-      startup: Arc::new(charliebot_registry::StartupState::default()),
-    });
-    (home, features)
+    let mut hooks = RuntimeHooks::new();
+    hooks.set_colleague_gate(Arc::new(RefuseAgentWork)).expect("the colleague gate registers once");
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+    (home, charliebot_tasks::test_support::task_runtime_over(features))
   }
 
   /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides the entry.
   struct RefuseAgentWork;
 
-  impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
+  impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
     fn run_read_only<'a>(
       &'a self,
-      _features: &'a charliebot_registry::FeatureContext,
+      _features: &'a charliebot_services::FeatureContext,
       _session_id: &'a str,
       _run_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
@@ -350,7 +339,7 @@ mod tests {
     fn refuse_agent_work<'a>(
       &'a self,
       _features: &'a FeatureContext,
-      _caller: &'a charliebot_registry::caller::CallerIdentity,
+      _caller: &'a charliebot_services::caller_identity::CallerIdentity,
     ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
       Box::pin(async { Some("refused: synthetic colleague thread") })
     }
@@ -358,7 +347,8 @@ mod tests {
 
   #[tokio::test]
   async fn improve_start_refuses_a_colleague_run_with_403() {
-    let (_home, features) = caller_context();
+    let (_home, tasks) = caller_context();
+    let features = Arc::clone(&tasks.features);
     let run_path = features.store.run_metadata_path("synthetic-caller", "caller-run");
     std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
     let run = serde_json::json!({"id": "caller-run", "session_id": "synthetic-caller", "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
@@ -369,8 +359,6 @@ mod tests {
       agent: "synthetic".to_string(),
     };
     let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
-    let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
-    features.startup.insert(gate).expect("the colleague gate inserts once");
     let request = axum::http::Request::builder()
       .method(axum::http::Method::POST)
       .uri(wire::START_PATH)
@@ -379,7 +367,7 @@ mod tests {
       .body(axum::body::Body::from("{}"))
       .expect("request builds");
 
-    let response = start_improve_loop(axum::extract::State(Arc::clone(&features)), request).await;
+    let response = start_improve_loop(axum::extract::State(Arc::clone(&tasks)), request).await;
 
     assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the refusal body reads");
@@ -396,7 +384,7 @@ mod tests {
       _option: Option<&charliebot_core::config::BackendOption>,
       _cfg: &CharlieBotConfig,
       _launch: LaunchArgs,
-    ) -> anyhow::Result<Box<dyn charliebot_registry::backend::AgentBackend>> {
+    ) -> anyhow::Result<Box<dyn charliebot_services::backend::AgentBackend>> {
       anyhow::bail!("the improve-loop test launches no backend")
     }
   }
@@ -412,9 +400,9 @@ mod tests {
        - {{id: auto, label: Auto, rule: rotate, members: [synthetic-a]}}\n{calls}"
     );
     std::fs::write(home.join("config.yaml"), config).expect("backend config file");
-    let mut registry = Registry::new();
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("improve_test", |registry| {
+      .install_package("improve_test", |registry| {
         registry.backend_type(BackendTypeRegistration {
           type_name: "synthetic",
           traits: BackendTraits {

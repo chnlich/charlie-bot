@@ -2,11 +2,12 @@
 //! on a zero-sized driver type (`SlackDriver`, `FeishuDriver`, `DiscordDriver`). The shared service lifecycle, turn
 //! contribution and listener hook are generic over it. The platform's intake, routes and commands stay in its module.
 
+use charliebot_session_api::Handles;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::ResolvedPlace;
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::ResolvedPlace;
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
@@ -18,7 +19,7 @@ pub trait ChannelDriver: Send + Sync + 'static {
   /// `name`).
   const NAME: &'static str;
 
-  /// The name the entrypoint service registers under, one of `charliebot_registry::service_names`.
+  /// The name the entrypoint service registers under, one of `charliebot_services::service_names`.
   const SERVICE_NAME: &'static str;
 
   /// The platform's facts: its names, its reply and ack event types, its message-id ordering, its listener place
@@ -29,17 +30,17 @@ pub trait ChannelDriver: Send + Sync + 'static {
   fn configured(features: &FeatureContext) -> anyhow::Result<bool>;
 
   /// The platform's connection loop. It runs until the service cancels its task.
-  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>>;
+  fn run_listener(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<()>>;
 
   /// The boot backfill over the summons lost across the restart. It returns how many notices it posted.
-  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>>;
+  fn backfill_lost_summons(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<usize>>;
 
   /// The contract part a manager turn of `meta`'s session reads, or None when the session does not answer in this
   /// platform's thread. A stored origin that does not parse fails.
   fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>>;
 
   /// The platform's thread adapter over the features, built where a hook needs one.
-  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter>;
+  fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter>;
 
   /// Resolves a link into the place it names, read from the platform. None when the link is not this platform's.
   fn resolve_link<'a>(
@@ -48,7 +49,7 @@ pub trait ChannelDriver: Send + Sync + 'static {
   ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
 
   /// Catches the session's listened places of this platform up after the session was reopened from archive.
-  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Whether `sender`, a platform user id, is the operator's account on this platform.
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;

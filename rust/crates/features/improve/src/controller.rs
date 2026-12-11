@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use charliebot_registry::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use futures_util::future::BoxFuture;
@@ -113,6 +113,6 @@ async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow:
 }
 
 /// The improve controller, registered under its sequence kind.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.sequence_controller(SEQUENCE_KIND, Arc::new(ImproveSequenceController))
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::usage::{DEFAULT_ACCOUNT_LABEL, QuotaAccount};
+use charliebot_services::usage::{DEFAULT_ACCOUNT_LABEL, QuotaAccount};
 use futures_util::future::BoxFuture;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Map, Value};

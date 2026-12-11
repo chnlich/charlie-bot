@@ -74,7 +74,7 @@ async fn relay(
   if no_wake {
     body["no_wake"] = json!(true);
   }
-  post_internal_as_operator(&routes::routes(&stack.features), "/api/internal/session-message", body, Some(from)).await
+  post_internal_as_operator(&routes::routes(&stack.tasks), "/api/internal/session-message", body, Some(from)).await
 }
 
 /// A `--no-wake` message that the route must queue.

@@ -27,18 +27,18 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::FeatureContext;
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{HostBoot, RunFacts, RunOrder, RunRecord};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
-use charliebot_triggers::triggers::TriggerManager;
 use http::header::HeaderValue;
 use serde_json::{Map, Value, json};
 
+use crate::SessionRouteState;
 use crate::api;
 use crate::listener_overlay;
 use crate::route_support::{Query, blocking_store};
@@ -75,7 +75,7 @@ const EVENTS_WINDOW_MAX_LINES: usize = 2_000;
 const EVENTS_WINDOW_CHUNK: u64 = 64 * 1024;
 
 /// The session detail, transcript, usage, events, and task-read routes.
-pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
+pub(crate) fn routes() -> Router<SessionRouteState> {
   Router::new()
     .route(api::SESSION_PENDING_TRIGGERS_PATH, get_only(pending_triggers))
     .route(api::SESSION_BOOTSTRAP_PATH, get_only(session_bootstrap))
@@ -180,15 +180,13 @@ fn session_detail_with_listener(store: &Store, session_id: &str) -> StoreResult<
 /// Fired and cancelled records stay out: the transcript shows fired triggers, and the cancel route owns removal.
 async fn pending_triggers(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
 ) -> Response {
   if let Err(error) = features.store.require_session(&session_id).await {
     return store_error(error);
   }
-  let manager = match features.startup.require::<Arc<TriggerManager>>() {
-    Ok(manager) => manager,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let manager = Arc::clone(&handles.0.triggers);
   let triggers = match manager.list_triggers(&session_id).await {
     Ok(triggers) => triggers,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
@@ -229,6 +227,7 @@ async fn session_bootstrap(
 
 async fn session_usage(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
 ) -> Response {
   let meta = match features.store.require_session(&session_id).await {
@@ -239,10 +238,7 @@ async fn session_usage(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let usage_owner = match features.startup.require::<charliebot_usage::SessionUsage>() {
-    Ok(usage) => usage,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let usage_owner = Arc::clone(&handles.0.usage);
   let (usage, active_run_id) = if meta.profile == TaskProfile::Worker {
     match worker_transcript::load_worker_transcript(&features.store, &session_id) {
       Ok(transcript) => {

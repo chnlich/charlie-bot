@@ -148,7 +148,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_repeat_tree_page_body_is_rerendered_when_a_row_moves() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-body-root", None, TaskProfile::Manager).await;
     let child = create_node(&features.store, "tree-body-child", Some(&root.id), TaskProfile::Manager).await;
     let body = || tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
@@ -164,7 +165,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_tree_page_builds_one_revision_index_and_visits_each_row_descendant_once() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
     let first = create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
     create_node(&features.store, "tree-second", Some(&root.id), TaskProfile::Manager).await;
@@ -188,7 +190,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_tree_page_computes_only_the_rows_it_returns() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
     for index in 0..5 {
       create_node(&features.store, &format!("tree-child-{index}"), Some(&root.id), TaskProfile::Manager).await;
@@ -228,7 +231,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_tree_page_leaves_the_events_cache_unchanged() {
-    let (_home, features) = feature_context();
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
     let first = create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
     let second = create_node(&features.store, "tree-second", Some(&root.id), TaskProfile::Manager).await;

@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::ServerConfig;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
-use charliebot_registry::backend::Env;
-use charliebot_registry::context::{FeatureContext, StartupState, StartupStop};
+use charliebot_services::FeatureContext;
+use charliebot_services::StartupStop;
+use charliebot_services::child_env::{AgentBaseEnvironment, Env};
 use futures_util::future::BoxFuture;
 
 use crate::transport::cgroup;
@@ -24,12 +24,6 @@ const ACTIVATION_VARIABLES: [&str; 2] = ["VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH"
 /// Neither an inherited `GH_TOKEN` nor a stale command reaches an agent. The server's own environment and its
 /// non-agent children keep both.
 const GITHUB_ENVIRONMENT_VARIABLES: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", gh_wrapper::TOKEN_COMMAND_VAR];
-
-/// The server environment after removing its virtualenv activation for agent children.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentBaseEnvironment {
-  pub values: Env,
-}
 
 /// Rewrite a supplied server environment with the agent `gh` wrapper, the agent `ssh` guard and the running server's
 /// directory first on agent PATH, in that order.
@@ -110,15 +104,8 @@ pub fn add_repo_root(base: &mut AgentBaseEnvironment, repo_root: &RepoRoot) {
 /// reaches the next agent process without a server restart. A config the spawn cannot read fails the spawn, the way the
 /// other spawn-time config reads do.
 pub fn spawn_base_environment(features: &FeatureContext) -> anyhow::Result<AgentBaseEnvironment> {
-  spawn_base_environment_from(&features.startup, &features.config)
-}
-
-fn spawn_base_environment_from(
-  startup: &StartupState,
-  config: &HotReload<charliebot_core::config::CharlieBotConfig>,
-) -> anyhow::Result<AgentBaseEnvironment> {
-  let mut base = startup.require::<AgentBaseEnvironment>()?.as_ref().clone();
-  let cfg = config.get()?;
+  let mut base = features.services.agent_base.as_ref().clone();
+  let cfg = features.config.get()?;
   gh_wrapper::apply_token_command(&mut base.values, cfg.github.app_token_command.as_deref());
   Ok(base)
 }
@@ -155,7 +142,7 @@ fn run_session_cgroup_startup_inner(
 pub fn session_cgroup_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    let stop = features.startup.stop();
+    let stop = features.services.startup_stop.clone();
     run_session_cgroup_startup_inner(
       &charliebot_core::cgroup::system_cgroup_base_dir(),
       &cfg.sessions_dir(),
@@ -182,8 +169,6 @@ mod tests {
   use std::fs;
   use std::path::PathBuf;
   use std::process::Command;
-
-  use charliebot_core::event_types::CONFIG_RELOAD_FAILED_EVENT;
 
   use super::*;
 
@@ -443,37 +428,21 @@ mod tests {
     fs::create_dir(&home).unwrap();
     let config_path = home.join(charliebot_core::config::CONFIG_FILENAME);
     fs::write(&config_path, "").unwrap();
-    let registry = Arc::new(charliebot_registry::Registry::new());
-    let config_home = home.clone();
-    let config_registry = Arc::clone(&registry);
-    let config = HotReload::new(
-      config_path,
-      CONFIG_RELOAD_FAILED_EVENT,
-      Box::new(move || config_registry.load_config(&config_home)),
-    );
-    let startup = StartupState::default();
-    startup.insert(AgentBaseEnvironment { values: Env::default() }).expect("the agent base environment inserts");
+    let hooks = Arc::new(charliebot_services::RuntimeHooks::new());
+    let features = charliebot_services::test_home::features_over(&home, hooks);
 
-    let absent = spawn_base_environment_from(&startup, &config).unwrap();
+    let absent = spawn_base_environment(&features).unwrap();
     assert!(!absent.values.contains_key(gh_wrapper::TOKEN_COMMAND_VAR));
 
-    fs::write(
-      home.join(charliebot_core::config::CONFIG_FILENAME),
-      "github:\n  app_token_command: ~/synthetic/app-token-command\n",
-    )
-    .unwrap();
-    let added = spawn_base_environment_from(&startup, &config).unwrap();
+    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/app-token-command\n").unwrap();
+    let added = spawn_base_environment(&features).unwrap();
     assert_eq!(
       added.values[gh_wrapper::TOKEN_COMMAND_VAR],
       charliebot_core::paths::expanduser("~/synthetic/app-token-command")
     );
 
-    fs::write(
-      home.join(charliebot_core::config::CONFIG_FILENAME),
-      "github:\n  app_token_command: ~/synthetic/other-token-command\n",
-    )
-    .unwrap();
-    let changed = spawn_base_environment_from(&startup, &config).unwrap();
+    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/other-token-command\n").unwrap();
+    let changed = spawn_base_environment(&features).unwrap();
     assert_eq!(
       changed.values[gh_wrapper::TOKEN_COMMAND_VAR],
       charliebot_core::paths::expanduser("~/synthetic/other-token-command")

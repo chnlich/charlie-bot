@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::colleague_gate::ColleagueGate;
-use charliebot_registry::listener::{ListenerPlatform, listener_platforms};
+use charliebot_services::FeatureContext;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::ColleagueGate;
+use charliebot_services::listener::{ListenerPlatform, listener_platforms};
 use charliebot_store::listener_files;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -166,7 +166,7 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
 }
 
 /// The session listener's colleague gate: the turn rule, applied to every platform's inputs.
-struct ListenerTurnGate;
+pub(crate) struct ListenerTurnGate;
 
 impl ColleagueGate for ListenerTurnGate {
   fn refuse_agent_work<'a>(
@@ -217,31 +217,20 @@ impl ColleagueGate for ListenerTurnGate {
   }
 }
 
-/// The startup step that registers the session listener's colleague gate.
-pub fn gate_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    let gate: Arc<dyn ColleagueGate> = Arc::new(ListenerTurnGate);
-    features.startup.insert(gate)?;
-    Ok(())
-  })
-}
-
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_core::credentials::load_credentials;
+  use charliebot_agents::backend_pool::build_pool;
   use charliebot_core::event_types;
-  use charliebot_core::hot_reload::HotReload;
   use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
-  use charliebot_registry::caller::CallerIdentity;
-  use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry, StartupState};
+  use charliebot_services::caller_identity::CallerIdentity;
+  use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
+  use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
+  use charliebot_session_api::{Handles, build_handles};
   use charliebot_store::listener_files::{self, ListenerFile};
   use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
-  use charliebot_store::{ChatEvent, CreateTask, Store, TaskCaller};
-  use charliebot_tasks::completion::TaskCompletion;
+  use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
   use charliebot_tasks::turn_merge;
   use futures_util::future::BoxFuture;
   use serde_json::{Map, Value, json};
@@ -337,6 +326,7 @@ mod tests {
   struct Home {
     _dir: tempfile::TempDir,
     features: Arc<FeatureContext>,
+    handles: Arc<Handles>,
   }
 
   impl Home {
@@ -344,34 +334,19 @@ mod tests {
       let dir = tempfile::tempdir().expect("temporary home");
       std::fs::write(dir.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
         .expect("credentials file");
-      let mut registry = Registry::new();
-      registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
-      let registry = Arc::new(registry);
+      let late_tasks = Late::default();
+      let mut registry = RuntimeHooks::new();
+      registry
+        .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
+        .expect("the task slots register");
       register_platform("turnchat", Arc::new(TurnChat));
-      let config_value = registry.load_config(dir.path()).expect("test config");
-      let store = Arc::new(
-        Store::new(config_value.clone(), registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
-          .expect("test store"),
-      );
-      let config_registry = Arc::clone(&registry);
-      let config_home = dir.path().to_path_buf();
-      let config = Arc::new(HotReload::new(
-        config_value.config_file(),
-        "turn_test_config_reload_failed",
-        Box::new(move || config_registry.load_config(&config_home)),
-      ));
-      let credential_home = dir.path().to_path_buf();
-      let credentials = Arc::new(HotReload::new(
-        dir.path().join("credentials.yaml"),
-        "turn_test_credentials_reload_failed",
-        Box::new(move || load_credentials(&credential_home)),
-      ));
-      let features =
-        Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
-      features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("one completion enters startup state");
-      features.startup.insert(Arc::new(ListenerTurnGate) as Arc<dyn ColleagueGate>).expect("the gate inserts once");
+      registry.set_colleague_gate(Arc::new(ListenerTurnGate)).expect("the colleague gate installs once");
+      let features = test_home::features_over(dir.path(), Arc::new(registry));
+      let pool = build_pool(dir.path(), Arc::clone(&features.hooks), false);
+      let handles = build_handles(Arc::clone(&features), pool);
+      late_tasks.set(Arc::clone(&handles.tasks));
       add_task_node(&features).await;
-      Self { _dir: dir, features }
+      Self { _dir: dir, features, handles }
     }
 
     /// Store `events` in the session, then launch run `run_id` over the input ids `inputs`. Returns the run's caller.
@@ -400,7 +375,7 @@ mod tests {
     }
 
     async fn refused(&self, caller: &CallerIdentity) -> bool {
-      charliebot_registry::colleague_gate::refuse_colleague_work(&self.features, caller).await.is_some()
+      charliebot_services::colleague_gate::refuse_colleague_work(&self.features, caller).await.is_some()
     }
 
     /// Make the session listen to the place `key` on the test platform.
@@ -608,7 +583,7 @@ mod tests {
       .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
       .body(axum::body::Body::from(body.to_string()))
       .expect("request builds");
-    charliebot_tasks::routes::routes(&home.features).oneshot(request).await.expect("the router answers")
+    charliebot_tasks::routes::routes(&home.handles.tasks).oneshot(request).await.expect("the router answers")
   }
 
   #[tokio::test]
@@ -655,7 +630,7 @@ mod tests {
     let colleague_events = vec![sent_by("evt-colleague", "B", COLLEAGUE), bot_post("evt-alert-b", "B")];
     let colleague = home.launch_run("run-status-colleague", colleague_events, &["evt-alert-b"]).await;
 
-    let guard = charliebot_registry::colleague_gate::guard_agent_work;
+    let guard = charliebot_services::colleague_gate::guard_agent_work;
     assert!(guard(&home.features, &run_headers(&alert)).await.is_none());
     assert!(guard(&home.features, &run_headers(&colleague)).await.is_some());
   }
@@ -675,8 +650,8 @@ mod tests {
     let events = vec![sent_by("evt-colleague", "A", COLLEAGUE), bot_post("evt-alert", "A")];
     let read_only = home.launch_run("run-guard-read-only", events, &["evt-alert"]).await;
 
-    let child = charliebot_registry::colleague_gate::refuse_colleague_work(&home.features, &read_only).await;
-    let trigger = charliebot_registry::colleague_gate::guard_agent_work(&home.features, &run_headers(&read_only)).await;
+    let child = charliebot_services::colleague_gate::refuse_colleague_work(&home.features, &read_only).await;
+    let trigger = charliebot_services::colleague_gate::guard_agent_work(&home.features, &run_headers(&read_only)).await;
 
     assert_eq!(refusal_detail(child.expect("a child creation is refused")).await, READ_ONLY_REFUSAL);
     assert_eq!(refusal_detail(trigger.expect("a trigger is refused")).await, READ_ONLY_REFUSAL);
@@ -787,7 +762,7 @@ mod tests {
     let before = home.features.store.history_work();
 
     assert!(!home.refused(&caller).await, "a trigger in a session that listens to no thread is a full turn");
-    assert!(!charliebot_registry::colleague_gate::run_read_only(&home.features, SESSION, "run-no-thread").await);
+    assert!(!charliebot_services::colleague_gate::run_read_only(&home.features, SESSION, "run-no-thread").await);
 
     let after = home.features.store.history_work();
     assert_eq!(after.event_history_views, before.event_history_views, "neither gate path loads the full history");

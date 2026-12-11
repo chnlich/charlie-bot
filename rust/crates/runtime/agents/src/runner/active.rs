@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use charliebot_registry::backend::ServeTransport;
+use charliebot_services::backend::ServeTransport;
 use tokio::sync::watch;
 
 use crate::transport::identity::ProcessIdentity;

@@ -9,6 +9,11 @@ publish.workspace = true
 name = "charliebot-server"
 path = "src/main.rs"
 
+# The table's text is the server's build output: the rows the page loader serves, and the bodies the node suites read.
+[[bin]]
+name = "inline-js-table"
+path = "src/bin/inline-js-table.rs"
+
 [features]
 # The global heap allocator is mimalloc, which returns freed pages to the OS. It is on by default; a build with
 # `--no-default-features` links glibc malloc.
@@ -25,9 +30,8 @@ charliebot-cron.workspace = true
 charliebot-agents.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-core.workspace = true
-charliebot-inline-js.workspace = true
-charliebot-packages.workspace = true
-charliebot-registry.workspace = true
+charliebot-wiring.workspace = true
+charliebot-services.workspace = true
 charliebot-store.workspace = true
 charliebot-session-api.workspace = true
 futures-util.workspace = true
@@ -43,6 +47,18 @@ tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+
+# The minifier runs only in build.rs, so the server binary carries the table and none of the minifier. Every oxc
+# crate is pinned to one version: the lock fixes the minifier's output, and a bump is a reviewed change to the table.
+[build-dependencies]
+oxc_allocator = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_codegen = "=0.160.0"
+oxc_minifier = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_semantic = "=0.160.0"
+oxc_span = "=0.160.0"
+sha2.workspace = true
 
 [dev-dependencies]
 # The shutdown test's SlowStop service implements the registry's Service trait, whose start and stop return

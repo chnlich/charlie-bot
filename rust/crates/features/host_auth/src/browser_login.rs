@@ -25,7 +25,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use charliebot_core::proc_status;
-use charliebot_registry::host_row::READBACK_TIMEOUT_SEC;
+use charliebot_services::host_row::READBACK_TIMEOUT_SEC;
 use regex::Regex;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest, ReadBuf};

@@ -516,12 +516,12 @@ fn a_backend_literal_in_a_changed_file_refuses_the_landing_and_a_clean_file_pass
   let added = AddedLines::from([(PathBuf::from("scripts/run.sh"), BTreeSet::from([2]))]);
   let text = format!(
     "{:#}",
-    refuse_backend_literals(&Registry::new(), &worktree.join("home"), worktree, &paths, &added).unwrap_err()
+    refuse_backend_literals(&RuntimeHooks::new(), &worktree.join("home"), worktree, &paths, &added).unwrap_err()
   );
   assert!(text.contains("scripts/run.sh:2") && text.contains("claude-opus-5-5"), "{text}");
 
   fs::write(worktree.join("scripts/run.sh"), "echo ok\n").unwrap();
-  refuse_backend_literals(&Registry::new(), &worktree.join("home"), worktree, &paths, &added)
+  refuse_backend_literals(&RuntimeHooks::new(), &worktree.join("home"), worktree, &paths, &added)
     .expect("a clean file passes");
 }
 

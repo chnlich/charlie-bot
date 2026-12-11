@@ -6,7 +6,7 @@ use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::paths;
 use charliebot_core::run_kind::RunKind;
-use charliebot_registry::turn::{PromptSource, RuleSegment, SCOPE_MEMORY, TurnContribution};
+use charliebot_services::turn::{PromptSource, RuleSegment, SCOPE_MEMORY, TurnContribution};
 use charliebot_store::metadata::SessionMetadata;
 
 use crate::memory::{self, MemorySelection};

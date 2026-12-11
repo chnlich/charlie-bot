@@ -1,7 +1,7 @@
 //! The antigravity lifecycle: a gated manager turn names its Run to the process, which then takes live input from it.
 
-use charliebot_registry::backend::{BackendLifecycle, Launch, LaunchContext, LaunchKind, LaunchRefused, MemberFailure};
-use charliebot_registry::midturn_delivery::{RUN_ID_KWARG, launch_kwargs};
+use charliebot_services::backend::{BackendLifecycle, Launch, LaunchContext, LaunchKind, LaunchRefused, MemberFailure};
+use charliebot_services::midturn_delivery::{RUN_ID_KWARG, launch_kwargs};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;

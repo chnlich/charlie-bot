@@ -6,17 +6,15 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
-use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::backend::{
+use charliebot_agents::backend_pool::build_pool;
+use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CharlieBotConfig};
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, Registry, StartupState};
-use charliebot_store::Store;
+use charliebot_services::child_env::Env;
+use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_services::{Late, test_home};
+use charliebot_session_api::build_handles;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -59,7 +57,7 @@ struct Home {
   live_name: String,
 }
 
-fn home(prefix: &str, templating: bool) -> Home {
+fn home(prefix: &str) -> Home {
   let dir = tempfile::tempdir().expect("temporary directory exists");
   let names = |suffix: &str| format!("{prefix}-{suffix}");
   let (ok_name, failing_name, router_name) = (names("aws-sso"), names("failing-sso"), names("router-host1"));
@@ -185,8 +183,8 @@ host_auth:
       approval_url_pattern: 'https://device\\.sso\\S*'
       readback_command: [{live_readback}]
     - name: {holder_name}
-      label: host2 login router
-      host: host2
+      label: remote-host-b login router
+      host: remote-host-b
       login_command: [{holder}]
       approval_url_pattern: 'https://device\\.sso\\S*'
       readback_command: [{readback}]
@@ -198,41 +196,18 @@ host_auth:
 "
   );
   fs::write(dir.path().join(CONFIG_FILENAME), config).expect("the config writes");
-  let mut registry = Registry::new();
-  registry.register_package("features.host_auth", crate::register).expect("the package registers");
+  let tasks = Late::default();
+  let mut registry = RuntimeHooks::new();
   registry
-    .register_package("host_auth_page_test", register_page_backend_type)
+    .install_package("features.host_auth", |hooks| crate::register(hooks, &tasks))
+    .expect("the package registers");
+  registry
+    .install_package("host_auth_page_test", register_page_backend_type)
     .expect("the page test backend type registers");
-  let registry = Arc::new(registry);
-  let config_registry = Arc::clone(&registry);
-  let config_home = dir.path().to_path_buf();
-  let config = Arc::new(HotReload::new(
-    dir.path().join(CONFIG_FILENAME),
-    CONFIG_RELOAD_FAILED_EVENT,
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credentials_home = dir.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    dir.path().join(CREDENTIALS_FILENAME),
-    CREDENTIALS_RELOAD_FAILED_EVENT,
-    Box::new(move || load_credentials(&credentials_home)),
-  ));
-  let cfg: CharlieBotConfig = registry.load_config(dir.path()).expect("the config loads");
-  let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens");
-  let features = Arc::new(FeatureContext {
-    config,
-    credentials,
-    store: Arc::new(store),
-    registry,
-    startup: Arc::new(StartupState::default()),
-  });
-  if templating {
-    features
-      .startup
-      .insert(Templating::new(repo_root(), &["features.host_auth"]))
-      .expect("the templating inserts once");
-  }
-  let router = routes(&features);
+  let features = test_home::features_at(dir.path(), repo_root(), Env::new(), Arc::new(registry));
+  let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&features.hooks), false));
+  tasks.set(Arc::clone(&handles.tasks));
+  let router = routes(&features, &handles.tasks.dispatch);
   Home {
     dir,
     prefix: prefix.to_string(),
@@ -290,8 +265,8 @@ impl BackendFactory for PageBackendFactory {
   }
 }
 
-fn register_page_backend_type(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
-  registry.backend_type(BackendTypeRegistration {
+fn register_page_backend_type(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
+  hooks.backend_type(BackendTypeRegistration {
     type_name: PAGE_BACKEND_TYPE,
     traits: BackendTraits {
       resume: ResumeStyle::CliFlag,
@@ -361,7 +336,7 @@ async fn settle(router: &Router, id: &str) -> Value {
 #[ignore = "integration"]
 async fn the_start_route_redirects_to_the_approval_link() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("start-ok", false);
+  let home = home("start-ok");
   let _home_env = use_home(&home);
   let (status, headers, body) =
     call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.ok_name), "").await;
@@ -377,7 +352,7 @@ async fn the_start_route_redirects_to_the_approval_link() {
 #[ignore = "integration"]
 async fn the_start_route_answers_502_with_the_exit_code_and_the_output_tail() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("start-fail", false);
+  let home = home("start-fail");
   let _home_env = use_home(&home);
   let (status, headers, body) =
     call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.failing_name), "").await;
@@ -390,7 +365,7 @@ async fn the_start_route_answers_502_with_the_exit_code_and_the_output_tail() {
 #[ignore = "integration"]
 async fn the_start_route_answers_409_html_while_another_authorization_holds_the_router() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("start-held", false);
+  let home = home("start-held");
   let _home_env = use_home(&home);
   let (status, headers, body) =
     call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.held_name), "").await;
@@ -405,7 +380,7 @@ async fn the_start_route_answers_409_html_while_another_authorization_holds_the_
 #[ignore = "integration"]
 async fn the_409_lists_the_router_row_whose_start_holds_the_router_with_its_latest_end_time() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("start-holder", false);
+  let home = home("start-holder");
   let _home_env = use_home(&home);
   let holder_start = format!("/api/host-auth/logins/{}/start", home.holder_name);
   let (status, _, _) = call(home.router.clone(), Method::POST, &holder_start, "").await;
@@ -413,7 +388,10 @@ async fn the_409_lists_the_router_row_whose_start_holds_the_router_with_its_late
   let held_start = format!("/api/host-auth/logins/{}/start", home.held_name);
   let (status, _, body) = call(home.router.clone(), Method::POST, &held_start, "").await;
   assert_eq!(status, StatusCode::CONFLICT);
-  assert!(body.contains("<li>the Start of &quot;host2 login router&quot;, waiting for approval until "), "{body}");
+  assert!(
+    body.contains("<li>the Start of &quot;remote-host-b login router&quot;, waiting for approval until "),
+    "{body}"
+  );
   assert!(body.contains(" at the latest (approve it in that row to end it sooner)</li>"), "{body}");
   assert!(!body.contains("<form") && !body.contains("<a "), "{body}");
   // The holder's process is the start's own child; ending it ends the Start, so the test leaves no sleep behind.
@@ -424,7 +402,7 @@ async fn the_409_lists_the_router_row_whose_start_holds_the_router_with_its_late
 
 #[tokio::test]
 async fn an_unknown_login_name_answers_404_with_its_detail() {
-  let home = home("start-unknown", false);
+  let home = home("start-unknown");
   let (status, _, body) = call(home.router, Method::POST, "/api/host-auth/logins/nope/start", "").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
   let detail: Value = serde_json::from_str(&body).expect("the detail is JSON");
@@ -433,7 +411,7 @@ async fn an_unknown_login_name_answers_404_with_its_detail() {
 
 #[tokio::test]
 async fn the_readback_route_is_gone() {
-  let home = home("readback-gone", false);
+  let home = home("readback-gone");
   let (status, _, _) =
     call(home.router, Method::GET, &format!("/api/host-auth/logins/{}/readback", home.ok_name), "").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
@@ -442,7 +420,7 @@ async fn the_readback_route_is_gone() {
 #[tokio::test]
 async fn a_row_check_persists_its_result_and_answers_the_row() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("row-check", false);
+  let home = home("row-check");
   let _home_env = use_home(&home);
   let check = |id: &str| format!("/api/host-auth/rows/{id}/check");
 
@@ -478,7 +456,7 @@ async fn a_row_check_persists_its_result_and_answers_the_row() {
 #[tokio::test]
 async fn a_row_check_during_a_start_runs_no_readback_and_a_check_after_it_runs_one() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("row-start", false);
+  let home = home("row-start");
   let _home_env = use_home(&home);
   let row = format!("login:{}", home.live_name);
   let check = format!("/api/host-auth/rows/{row}/check");
@@ -513,7 +491,7 @@ async fn a_row_check_during_a_start_runs_no_readback_and_a_check_after_it_runs_o
 #[ignore = "integration"]
 async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("link-probe", false);
+  let home = home("link-probe");
   let _home_env = use_home(&home);
   let started = home.dir.path().join(format!("{}-login.started", home.prefix));
   let check = |id: &str, query: &str| format!("/api/host-auth/rows/{id}/check{query}");
@@ -584,7 +562,7 @@ async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
 #[tokio::test]
 async fn a_host_bound_row_check_runs_the_single_host_probe_and_no_readback() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("bound-check", false);
+  let home = home("bound-check");
   let _home_env = use_home(&home);
   crate::test_support::set_bound_answer(0, "exit 0");
   let state_path = host_auth::default_state_path().expect("the state path");
@@ -609,7 +587,7 @@ async fn a_host_bound_row_check_runs_the_single_host_probe_and_no_readback() {
 #[ignore = "integration"]
 async fn a_check_past_its_timeout_leaves_no_process_of_its_tree_and_answers_within_the_margin() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("tree", false);
+  let home = home("tree");
   let _home_env = use_home(&home);
   let started = tokio::time::Instant::now();
   let (status, _, body) =
@@ -635,7 +613,7 @@ async fn a_check_past_its_timeout_leaves_no_process_of_its_tree_and_answers_with
 #[tokio::test]
 async fn the_input_route_answers_its_status_codes_and_gives_the_value_once() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("input-route", false);
+  let home = home("input-route");
   let _home_env = use_home(&home);
   let input = |name: &str| format!("/api/host-auth/logins/{name}/input");
 
@@ -684,7 +662,7 @@ fn live_input_open(name: &str) -> bool {
 #[tokio::test]
 async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoint() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("status-route", false);
+  let home = home("status-route");
   let _home_env = use_home(&home);
   let mut state = host_auth::empty_state();
   state.insert(
@@ -710,7 +688,7 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
 #[ignore = "integration"]
 async fn the_page_renders_from_the_persisted_state_and_runs_no_check() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-  let home = home("page-persisted", true);
+  let home = home("page-persisted");
   let _home_env = use_home(&home);
   let state_path = host_auth::default_state_path().expect("the state path");
   fs::write(

@@ -3,14 +3,13 @@
 //! listener's (`crate::listener::turn`), for every platform.
 
 use std::fmt::Display;
-use std::sync::Arc;
 
 use crate::listener::arrival;
 use crate::thread_entry::ThreadEventData;
 use anyhow::{Context, Result};
 use charliebot_compat::session_links::session_page_path;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::colleague_gate::WakeGate;
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::WakeGate;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -171,7 +170,7 @@ async fn notify_read_failure(
   }
   text.push_str(&format!("Slack error: {error:#}"));
 
-  let sent = match features.registry.owner_dm_sender() {
+  let sent = match features.hooks.owner_dm_sender() {
     Ok(send) => send(features, &text).await,
     Err(error) => Err(error),
   };
@@ -284,27 +283,16 @@ pub(crate) async fn admit_follow_wake_with(features: &FeatureContext, client: &S
   }
 }
 
-/// The startup step that registers the Slack wake gate.
-pub(crate) fn gate_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    let gate: Arc<dyn WakeGate> = Arc::new(SlackWakeGate);
-    features.startup.insert(gate)?;
-    Ok(())
-  })
-}
-
 #[cfg(test)]
 mod tests {
-  use std::sync::Arc;
 
-  use charliebot_registry::colleague_gate::WakeGate;
   use charliebot_store::trigger_files::TriggerStatus;
-  use charliebot_triggers::triggers::TriggerManager;
+
   use serde_json::{Value, json};
   use tokio::net::TcpListener;
 
   use super::*;
-  use crate::platforms::slack::test_support::{FakeApi, FixedClientWakeGate, Home};
+  use crate::platforms::slack::test_support::{FakeApi, Home};
 
   const CHANNEL: &str = "C_TEST";
   const THREAD: &str = "1700000000.000100";
@@ -447,7 +435,7 @@ mod tests {
   }
 
   async fn thread_home(api: &FakeApi, messages: Vec<Value>) -> (Home, String) {
-    let home = Home::new();
+    let home = Home::with_api(api);
     let session_id = crate::platforms::slack::slack_listener::summon_session_id("T_TEST", CHANNEL, THREAD);
     home.thread_session(&session_id, THREAD).await;
     home
@@ -460,7 +448,6 @@ mod tests {
       .await
       .expect("the colleague summon appends");
     api.set_thread_messages(messages);
-    home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
     (home, session_id)
   }
 
@@ -470,9 +457,7 @@ mod tests {
     api.set_member_pages(&[&["U_OTHER"]]);
     let (home, session_id) = thread_home(&api, vec![message(THREAD, "U_COLLEAGUE", "help")]).await;
     let label = "slack-thread-follow";
-    assert!(
-      !home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await
-    );
+    assert!(!home.features.hooks.wake_gate().unwrap().admits_wake(&home.features, &session_id, label).await);
   }
 
   #[tokio::test]
@@ -485,9 +470,7 @@ mod tests {
     )
     .await;
     let label = "slack-thread-follow";
-    assert!(
-      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await
-    );
+    assert!(home.features.hooks.wake_gate().unwrap().admits_wake(&home.features, &session_id, label).await);
     assert!(home.owner_dms().is_empty());
   }
 
@@ -498,8 +481,7 @@ mod tests {
     api.set_replies_unreadable();
     let label = "slack-thread-follow";
 
-    let admitted =
-      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await;
+    let admitted = home.features.hooks.wake_gate().unwrap().admits_wake(&home.features, &session_id, label).await;
 
     assert!(!admitted);
     assert_one_owner_dm(
@@ -520,7 +502,7 @@ mod tests {
     let api = FakeApi::start(&[]).await;
     let (home, session_id) = thread_home(&api, vec![message(THREAD, "U_COLLEAGUE", "help")]).await;
     api.set_replies_unreadable();
-    let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+    let triggers = home.handles.triggers.clone();
     let label = "slack-thread-follow";
     let trigger = triggers
       .create_trigger(&session_id, 0, label, None, None, None, false)
@@ -570,7 +552,7 @@ mod tests {
     )
     .await;
     let label = "slack-thread-follow";
-    let gate = home.features.startup.get::<Arc<dyn WakeGate>>().unwrap();
+    let gate = home.features.hooks.wake_gate().unwrap();
     assert!(gate.admits_wake(&home.features, &session_id, label).await);
 
     api.set_member_pages(&[&["U_OTHER"]]);

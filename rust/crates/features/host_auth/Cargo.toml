@@ -12,7 +12,7 @@ charliebot-cli-common.workspace = true
 charliebot-html.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
-charliebot-registry.workspace = true
+charliebot-services.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true
 clap.workspace = true
@@ -29,7 +29,9 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+charliebot-agents.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
+charliebot-session-api.workspace = true
 charliebot-shell-harness.workspace = true
 charliebot-store.workspace = true
 tempfile.workspace = true

@@ -19,7 +19,7 @@ impl Worker {
     loop {
       let recover_silence = silence.clone();
       charliebot_agents::transport::final_stdout::recover(
-        Arc::clone(&self.features.registry),
+        Arc::clone(&self.features.hooks),
         self.backend_option.as_ref(),
         &self.cfg,
         &self.data_dir,
@@ -55,7 +55,7 @@ impl Worker {
       .started_at
       .context("a resumed run has no recorded start")?;
     resumed_turn_watch(
-      &self.features.registry,
+      &self.features.hooks,
       option,
       &self.cfg,
       &self.data_dir,
@@ -93,7 +93,7 @@ impl Worker {
       }
     };
     let serve =
-      self.backend_option.as_ref().and_then(|option| self.features.registry.serve_transport(&option.backend_type));
+      self.backend_option.as_ref().and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
     if silence::terminate_confirmed_silent_turn(&message, &identity, is_alive, serve.as_deref()).await? {
       anyhow::bail!(silence::SilentTurnError(message));
     }

@@ -4,7 +4,7 @@ use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
 use charliebot_core::event_types::SKILL_TOOL;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
 pub use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 use charliebot_store::run_records::RunKind;
 use serde_json::{Map, Value, json};
 
@@ -300,7 +300,7 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
 mod tests {
   use super::review_non_text_read_rules;
   use crate::drivers::claude_code::test_support::default_backend;
-  use charliebot_registry::backend::LaunchArgs;
+  use charliebot_services::backend::LaunchArgs;
 
   #[test]
   fn review_rules_deny_each_image_and_pdf_extension_in_both_cases() {

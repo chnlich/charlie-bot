@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_agents::agent_environment::agent_environment;
-use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::backend_types;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
@@ -27,10 +26,10 @@ use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{Env, LaunchArgs};
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::SequenceCompletion;
+use charliebot_services::FeatureContext;
+use charliebot_services::backend::{Env, LaunchArgs};
+use charliebot_services::templating::Templating;
+use charliebot_services::{Late, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
@@ -38,12 +37,11 @@ use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, SequenceArchiveHook,
   SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
-use charliebot_tasks::completion::{PendingTriggerCancel, TaskCompletion};
-use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
+use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::recovery::{self, PassCounters};
-use charliebot_tasks::test_support::{NoPendingTriggers, served_checkout};
+use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
 use process_guard::ProcessGroupGuard;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -56,7 +54,7 @@ thread_local! {
   static TEST_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
 }
 
-fn register_test_antigravity(reg: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_test_antigravity(reg: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   let host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
   charliebot_backends::drivers::antigravity::register_with_host(reg, host)
 }
@@ -173,7 +171,7 @@ struct AcpStack {
   _bin_dir: PathBuf,
   _cfg: Arc<CharlieBotConfig>,
   features: Arc<FeatureContext>,
-  _adapter: TaskExecutionAdapter,
+  _adapter: Arc<TaskExecutionAdapter>,
   dispatch: Arc<Dispatcher>,
   queue: Arc<MasterQueue>,
 }
@@ -193,12 +191,16 @@ impl AcpStack {
       (CallClass::Worker, CallTarget::Backend(AGY_OPTION_ID.to_string())),
     ]);
     let cfg = Arc::new(test_config(home.path(), vec![agy_option("gemini-3.8-flash-low")], calls));
-    let mut registry = Registry::new();
+    let late_tasks = Late::default();
+    let mut registry = RuntimeHooks::new();
     let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
-    registry.register_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
-    registry.register_package("features.web_reply", charliebot_web_reply::register)?;
-    registry.register_package("runtime.tasks", charliebot_tasks::register)?;
+    register_test_antigravity(&mut registry)?;
+    registry.add_page_package(charliebot_backends::drivers::antigravity::PACKAGE)?;
+    charliebot_web_reply::register(&mut registry)?;
+    registry.add_page_package("features.web_reply")?;
+    charliebot_tasks::register(&mut registry, &late_tasks)?;
+    registry.add_page_package("runtime.tasks")?;
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks);
     let store = Arc::new(Store::new(
@@ -229,44 +231,37 @@ impl AcpStack {
       &charliebot_agents::gh_wrapper::dir_under(&served_repo),
       &charliebot_agents::ssh_guard::dir_under(&served_repo),
     )?;
-    let startup = Arc::new(StartupState::default());
-    startup.insert(base_env)?;
-    insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), true)?;
-    startup.insert(RepoRoot::new(Some(served_repo.into_os_string()))?)?;
+    let templating = Arc::new(Templating::new(&served_repo, registry.page_packages(), None));
+    let services = RuntimeServices::new(
+      Arc::new(RepoRoot::new(Some(served_repo.into_os_string()))?),
+      templating,
+      Arc::new(base_env),
+      StartupStop::default(),
+    );
     let cfg_copy = (*cfg).clone();
     let config_reload = HotReload::new(cfg.config_file(), "acp_test_cfg", Box::new(move || Ok(cfg_copy.clone())));
     fs::write(cfg.credentials_file(), "charliebot:\n  access_key: test-access-key\n")?;
     let cred_home = cfg.charliebot_home.clone();
     let credentials_reload =
       HotReload::new(cfg.credentials_file(), "acp_test_creds", Box::new(move || load_credentials(&cred_home)));
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::clone(&store),
-      registry: Arc::clone(&registry),
-      startup,
-    });
-    features.registry.bind_feature_context(&features)?;
-    let pool = charliebot_agents::backend_pool::backend_pool(&features)?;
-    features.startup.insert(MasterQueue::new(pool))?;
-    let queue = features.startup.require::<MasterQueue>()?;
-    features.startup.insert(TaskCompletion::new(Arc::clone(&features)))?;
-    let completion = features.startup.require::<TaskCompletion>()?;
-    let pending_triggers: Arc<dyn PendingTriggerCancel> = Arc::new(NoPendingTriggers);
-    features.startup.insert(pending_triggers)?;
-    let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
-    let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
-    features.startup.insert(Dispatcher::new(
-      Arc::clone(&features.store),
-      Arc::clone(&features),
-      sequence_completion,
-      run_completion,
-    ))?;
-    let dispatch = features.startup.require::<Dispatcher>()?;
-    let adapter = TaskExecutionAdapter::new(Arc::clone(&features), Arc::clone(&queue), Arc::clone(&dispatch));
-    dispatch.set_executor(Some(Arc::new(adapter.clone())));
-    features.startup.insert(adapter.clone())?;
-    Ok(Self { _home: home, _bin_dir: bin_dir, _cfg: cfg, features, _adapter: adapter, dispatch, queue })
+    let features = Arc::new(FeatureContext::new(
+      Arc::new(config_reload),
+      Arc::new(credentials_reload),
+      Arc::clone(&store),
+      Arc::clone(&registry),
+      services,
+    ));
+    let tasks = task_runtime_over(Arc::clone(&features));
+    late_tasks.set(Arc::clone(&tasks));
+    Ok(Self {
+      _home: home,
+      _bin_dir: bin_dir,
+      _cfg: cfg,
+      features,
+      _adapter: Arc::clone(&tasks.adapter),
+      dispatch: Arc::clone(&tasks.dispatch),
+      queue: Arc::clone(&tasks.queue),
+    })
   }
 
   async fn create_session(&self, id: &str, profile: TaskProfile, task: Option<TaskSpec>) -> anyhow::Result<()> {
@@ -457,7 +452,7 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   .await?;
 
   // Simulate server shutdown (`let_go`) keeping the agy process alive on its O_RDWR FIFO.
-  recovery::let_go_step(Arc::clone(&stack.features)).await?;
+  recovery::let_go_step(Arc::clone(&stack._adapter)).await?;
   stack.queue.shutdown().await?;
   drop(stack);
   let stat = identity::read_pid_stat(pid).context("agy survived shutdown")?;
@@ -701,10 +696,10 @@ done
 "#,
   )?;
   fs::set_permissions(&agy, fs::Permissions::from_mode(0o755))?;
-  let mut registry = Registry::new();
+  let mut registry = RuntimeHooks::new();
   let host = CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
   TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
-  registry.register_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
+  registry.install_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
   let registry = Arc::new(registry);
   let option = agy_option("no-such-model");
   let cfg = test_config(root.path(), vec![option.clone()], CallsConfig::default());
@@ -719,7 +714,7 @@ done
   let mut request = RunRequest::new(
     "hi".to_string(),
     root.path().to_path_buf(),
-    charliebot_agents::agent_environment::AgentBaseEnvironment {
+    charliebot_services::child_env::AgentBaseEnvironment {
       values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &format!("{}:/usr/bin:/bin", bin.display())),
     },
     SessionCgroupConfig::disabled(),
@@ -756,7 +751,7 @@ async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnos
   let pid_start = run.pid_start.clone().context("worker pid_start")?;
   guard.track(pid);
 
-  recovery::let_go_step(Arc::clone(&stack.features)).await?;
+  recovery::let_go_step(Arc::clone(&stack._adapter)).await?;
   stack.queue.shutdown().await?;
   drop(stack);
 

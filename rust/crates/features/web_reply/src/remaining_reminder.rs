@@ -6,7 +6,7 @@
 use anyhow::anyhow;
 use charliebot_core::event_types::{COLD_READ_CHECK, MASTER_DONE, WEB_STATUS};
 use charliebot_core::text_repr::sha256_bytes_hex;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};

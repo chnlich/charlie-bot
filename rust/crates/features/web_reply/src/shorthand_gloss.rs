@@ -5,7 +5,7 @@
 //! This needs no cutover instant: the comparison is with the stored text, whatever time it was written.
 
 use axum::http::StatusCode;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 
 use crate::metadata::WaitingItem;
 use crate::reply_shared::WebReplyError;

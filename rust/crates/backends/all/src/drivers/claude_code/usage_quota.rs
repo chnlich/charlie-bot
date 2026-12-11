@@ -26,7 +26,7 @@ use charliebot_core::oauth::{
 };
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT,
   PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
   WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,

@@ -11,7 +11,7 @@ use charliebot_core::credentials::{Credentials, REDACTED};
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
-use charliebot_registry::wiring::cancel_and_wait;
+use charliebot_services::service_task::cancel_and_wait;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::Serializer;

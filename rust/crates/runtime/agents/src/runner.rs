@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::proc_status;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{
   AgentBackend, Env, ExitedProbe, IMPROVE_TOKEN_MIN_SECONDS, LaunchArgs, RetryAfter, ServeTransport, ServeTurnArgs,
   TransportKind,
 };
@@ -23,7 +23,6 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
-use crate::agent_environment::AgentBaseEnvironment;
 use crate::launch_loop::{self, ChildEnvPolicy};
 use crate::transport::cgroup::{SessionCgroup, SessionCgroupConfig};
 use crate::transport::final_stdout;
@@ -32,6 +31,7 @@ use crate::transport::identity::{self, ProcessIdentity};
 use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
 use crate::transport::spawn::{self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail};
+use charliebot_services::child_env::AgentBaseEnvironment;
 
 use active::ActiveProcess;
 
@@ -58,7 +58,7 @@ pub struct RunRequest {
   pub agent_environment: AgentBaseEnvironment,
   pub child_env_policy: ChildEnvPolicy,
   pub environment_overlay: Env,
-  pub registry: Arc<Registry>,
+  pub registry: Arc<RuntimeHooks>,
   pub session_id: Option<String>,
   pub cgroup_config: SessionCgroupConfig,
   pub on_spawn: Option<OnSpawnFn>,
@@ -77,7 +77,7 @@ impl RunRequest {
     cwd: PathBuf,
     agent_environment: AgentBaseEnvironment,
     cgroup_config: SessionCgroupConfig,
-    registry: Arc<Registry>,
+    registry: Arc<RuntimeHooks>,
   ) -> Self {
     Self {
       prompt,
@@ -156,7 +156,7 @@ pub struct AgentRunner {
 }
 
 impl AgentRunner {
-  /// Create a runner from the backend built by `Registry`, of the registered backend type `backend_type`.
+  /// Create a runner from the backend built by `RuntimeHooks`, of the registered backend type `backend_type`.
   pub fn new(backend_type: &str, backend: Box<dyn AgentBackend>, launch: LaunchArgs) -> Self {
     Self {
       backend_type: backend_type.to_string(),

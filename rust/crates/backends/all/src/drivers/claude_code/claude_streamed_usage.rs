@@ -1,8 +1,8 @@
 //! Converts Claude's streamed rate-limit event into the usage windows shared by the account selector.
 
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_TYPE};
-use charliebot_registry::account_usage::QuotaWindowReading;
-use charliebot_registry::usage::{self, FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
+use charliebot_services::account_usage::QuotaWindowReading;
+use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 

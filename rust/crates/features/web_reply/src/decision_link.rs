@@ -5,8 +5,8 @@
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::registry::PageGenreFn;
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::PageGenreFn;
 use url::Url;
 
 use crate::login_wait;
@@ -30,7 +30,7 @@ pub(crate) fn refuse_non_decision_links(features: &FeatureContext, items: &[Wait
   if items.is_empty() {
     return Ok(());
   }
-  let page_genre = features.registry.page_genre_reader().map_err(WebReplyError::Failed)?;
+  let page_genre = features.hooks.page_genre_reader().map_err(WebReplyError::Failed)?;
   let refusals: Vec<String> = items
     .iter()
     .enumerate()

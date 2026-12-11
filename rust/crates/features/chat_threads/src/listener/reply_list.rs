@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::reply_order;
@@ -44,12 +45,13 @@ pub struct Judgment {
 /// when the session holds none), and `messages` is the thread as the platform reads it.
 pub async fn judge(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   meta: &SessionMetadata,
   origin: &Value,
   listener: Option<&Target>,
   messages: &[ThreadMessage],
 ) -> Result<Judgment, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let session_id = meta.id.as_str();
   let thread_id = (platform.listener.thread_of)(origin)
@@ -104,7 +106,7 @@ pub async fn judge(
     listed.push((message.id.clone(), message_view(platform, &message.id, message.user.as_deref(), &message.text)));
   }
   let listing: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
-  for (id, view) in waiting_inputs(features, platform, session_id, &thread_id).await? {
+  for (id, view) in waiting_inputs(handles, platform, session_id, &thread_id).await? {
     // A stored input the thread's listing does not show (a deleted message, or a Discord starter the listing leaves out)
     // is neither listed nor known, so no 412 waits on an id the thread no longer lists.
     if !listing.contains(id.as_str()) {
@@ -137,14 +139,15 @@ pub fn held_target(
 /// so it releases a reply the same way an ack does.
 pub async fn read_unread_ids(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   meta: &SessionMetadata,
   origin: &Value,
   messages: &[ThreadMessage],
 ) -> Result<HashSet<String>, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let listener = held_target(features, platform, &meta.id, origin)?;
-  let judgment = judge(adapter, features, meta, origin, listener.as_ref(), messages).await?;
+  let judgment = judge(adapter, handles, meta, origin, listener.as_ref(), messages).await?;
   Ok(
     judgment
       .listed
@@ -257,12 +260,13 @@ fn newest_stored_in_thread(
 /// received, a nudge, and a summon the boot backfill marked lost are retired, as the summon path retires them
 /// (`pending_summon_mention_ids`), so they wait for no ack.
 async fn waiting_inputs(
-  features: &FeatureContext,
+  handles: &Handles,
   platform: &ThreadPlatform,
   session_id: &str,
   thread_id: &str,
 ) -> Result<Vec<(String, Value)>, ThreadReplyError> {
-  let dispatcher = features.startup.require::<charliebot_tasks::dispatch::Dispatcher>()?;
+  let features = &handles.features;
+  let dispatcher = &handles.tasks.dispatch;
   let pending = dispatcher.pending_inputs(session_id)?;
   let events = load_chat_events(features, session_id).await?;
   let received = reply_order::received_by_finished_turns(&features.store, session_id, &events)?;

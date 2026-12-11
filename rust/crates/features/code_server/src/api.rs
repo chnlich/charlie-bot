@@ -20,8 +20,7 @@ use charliebot_core::config::{CharlieBotConfig, PathsConfig, SectionModel};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths;
 use charliebot_core::proc_status;
-use charliebot_core::repo_root::RepoRoot;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use http::StatusCode;
 use minijinja::Value as TemplateValue;
 use serde_json::json;
@@ -66,10 +65,7 @@ async fn open(State(features): State<Arc<FeatureContext>>, Query(query): Query<H
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()),
   };
-  let repo_root = match features.startup.require::<RepoRoot>() {
-    Ok(repo_root) => repo_root,
-    Err(error) => return responses::internal_error("StateError", error.to_string()),
-  };
+  let repo_root = Arc::clone(&features.services.repo_root);
   open_code_server(&cfg, repo_root.path(), folder).await
 }
 

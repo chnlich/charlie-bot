@@ -52,7 +52,7 @@ impl SingleLoginHooks for OpenCodeLogin {
 #[cfg(test)]
 mod tests {
   use charliebot_core::test_support::synthetic_config;
-  use charliebot_registry::usage::{
+  use charliebot_services::usage::{
     PANEL_FETCHED_AT, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS,
   };
   use serde_json::{Map, json};
@@ -63,7 +63,7 @@ mod tests {
   use crate::shared::test_support::backend_option;
   use charliebot_core::config::{BackendOption, PoolBilling};
   use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_registry::account_usage::{AccountProvider, ProviderAccount};
+  use charliebot_services::account_usage::{AccountProvider, ProviderAccount};
 
   const GO_MODEL: &str = "opencode-go/kimi-k2";
 

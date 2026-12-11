@@ -25,7 +25,7 @@ mod tests {
   use crate::drivers::claude_code::test_support::default_backend;
   use std::path::Path;
 
-  use charliebot_registry::backend::{AgentBackend, LaunchArgs};
+  use charliebot_services::backend::{AgentBackend, LaunchArgs};
   use serde_json::json;
 
   use super::DEBUG_LOG_NAME;

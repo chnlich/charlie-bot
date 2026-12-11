@@ -9,7 +9,6 @@ use std::time::Duration;
 use anyhow::Context;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::test_final_stdout;
@@ -24,14 +23,18 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
   TransportKind,
 };
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::turn::{CheckResult, TurnContribution, TurnInput};
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::child_env::AgentBaseEnvironment;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::templating::Templating;
+use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
+use charliebot_services::{RuntimeServices, StartupStop};
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records;
 use charliebot_store::{
@@ -39,14 +42,14 @@ use charliebot_store::{
   SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult,
   TaskCaller,
 };
-use charliebot_tasks::dispatch;
-use charliebot_tasks::execution::{self, TaskExecutionAdapter};
 use charliebot_tasks::master_queue::{
   MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn, PersistNativeIdFn, SessionCallbacks,
 };
 use charliebot_tasks::master_state::{
   MasterResumeRecord, MasterResumeRequest, MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback,
 };
+use charliebot_tasks::task_runtime::TaskRuntime;
+use charliebot_tasks::test_support::task_runtime_over;
 use charliebot_tasks::{master_queue, routes, task_sessions};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -242,7 +245,7 @@ impl Translate for FailingTranslate {
   }
 }
 
-fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   for (type_name, restart_reattach) in [
     ("codex", false),
     ("covered_script", true),
@@ -270,13 +273,15 @@ fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_r
   Ok(())
 }
 
-fn registry() -> Arc<Registry> {
-  let mut registry = Registry::new();
-  registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
+fn registry() -> Arc<RuntimeHooks> {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
-    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .install_package("charliebot_agents.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
     .unwrap();
-  registry.register_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
+  registry.install_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
   Arc::new(registry)
 }
 
@@ -308,38 +313,42 @@ impl TurnContribution for GateCheck {
 }
 
 /// The standard registry with the gate ahead of the web contribution, so the gate owns the sessions it marks.
-fn registry_with_gate() -> Arc<Registry> {
-  let mut registry = Registry::new();
-  registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
+fn registry_with_gate() -> Arc<RuntimeHooks> {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
-    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .install_package("charliebot_agents.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
     .unwrap();
   registry
-    .register_package("test.gate", |registry| {
+    .install_package("test.gate", |registry| {
       registry.turn_contribution("gate", Arc::new(GateCheck))?;
       Ok(())
     })
     .unwrap();
-  registry.register_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
+  registry.install_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
   Arc::new(registry)
 }
 
-fn register_test_devin(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   let host = DEVIN_HOST.with(|cell| cell.borrow_mut().take().expect("the fake Devin host is set before registration"));
   charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
-fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<Registry> {
+fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<RuntimeHooks> {
   DEVIN_HOST.with(|cell| {
     *cell.borrow_mut() = Some(CliHost { path: fake_bin.to_string_lossy().into_owned(), home: fake_home.to_path_buf() })
   });
-  let mut registry = Registry::new();
-  registry.register_package("test.scripted_backend", register_scripted_backend).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
-    .register_package("charliebot_agents.claude_code", charliebot_backends::drivers::claude_code::register)
+    .install_package("charliebot_agents.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
     .unwrap();
-  registry.register_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
-  registry.register_package("test.devin", register_test_devin).unwrap();
+  registry.install_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
+  registry.install_package("test.devin", register_test_devin).unwrap();
   Arc::new(registry)
 }
 
@@ -406,24 +415,25 @@ async fn run_fake_devin_manager_turn(
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   let option = devin_option();
   let registry = registry_with_devin(fake_bin, home);
-  let (cfg, features) = config_with_features(home, Some(option.clone()), registry.clone(), true)?;
+  let (cfg, tasks) = config_with_features(home, Some(option.clone()), registry.clone())?;
+  let features = &tasks.features;
   let mut meta = SessionMetadata::new(session_id, "Devin retry", TaskProfile::Manager);
   meta.backend = option.id.clone();
   meta.cc_session_id = native_session_id.map(str::to_string);
-  save_session_metadata(&features, registry.as_ref(), &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  save_session_metadata(features, registry.as_ref(), &meta)?;
+  let queue = Arc::clone(&tasks.queue);
   let result = run_turn(
     Arc::clone(&queue),
     cfg,
     meta.clone(),
-    callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new()))),
+    callbacks(&tasks, Arc::new(Mutex::new(Vec::new()))),
     format!("{session_id}-input"),
     option,
   )
   .await?;
   queue.shutdown().await?;
   let events = features.store.load_chat_events_sync(session_id)?;
-  Ok((result, features, events))
+  Ok((result, Arc::clone(features), events))
 }
 
 fn config(home: &Path, option: Option<BackendOption>) -> CharlieBotConfig {
@@ -494,7 +504,11 @@ fn backend_option_for(id: &str, backend_type: &str, script: String, one_shot_res
   }
 }
 
-fn save_session_metadata(features: &FeatureContext, registry: &Registry, meta: &SessionMetadata) -> anyhow::Result<()> {
+fn save_session_metadata(
+  features: &FeatureContext,
+  registry: &RuntimeHooks,
+  meta: &SessionMetadata,
+) -> anyhow::Result<()> {
   std::fs::create_dir_all(features.store.session_dir(&meta.id))?;
   std::fs::write(features.store.metadata_path(&meta.id), meta.to_json_string(&registry.metadata_slots(), true))?;
   Ok(())
@@ -503,24 +517,22 @@ fn save_session_metadata(features: &FeatureContext, registry: &Registry, meta: &
 fn config_with_features(
   home: &Path,
   option: Option<BackendOption>,
-  registry: Arc<Registry>,
-  install_queue: bool,
-) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<FeatureContext>)> {
+  registry: Arc<RuntimeHooks>,
+) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<TaskRuntime>)> {
   let cfg = Arc::new(config(home, option));
-  config_with_features_from_config(cfg, registry, install_queue)
+  config_with_features_from_config(cfg, registry)
 }
 
 fn config_with_features_from_config(
   cfg: Arc<CharlieBotConfig>,
-  registry: Arc<Registry>,
-  install_queue: bool,
-) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<FeatureContext>)> {
+  registry: Arc<RuntimeHooks>,
+) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<TaskRuntime>)> {
   let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
     .ancestors()
     .nth(4)
     .context("tasks crate manifest has no repository root ancestor")?;
   let checkout = turn_test_checkout(repo, &cfg.charliebot_home)?;
-  config_with_features_from_config_and_agent_path(cfg, registry, install_queue, "/usr/bin".to_string(), &checkout)
+  config_with_features_from_config_and_agent_path(cfg, registry, "/usr/bin".to_string(), &checkout)
 }
 
 /// A checkout for a turn test: the repository's files, and an empty turn-end hook list, so the test's persisted
@@ -532,14 +544,12 @@ fn turn_test_checkout(repo: &Path, home: &Path) -> anyhow::Result<PathBuf> {
 fn config_with_features_at_checkout(
   home: &Path,
   option: Option<BackendOption>,
-  registry: Arc<Registry>,
-  install_queue: bool,
+  registry: Arc<RuntimeHooks>,
   checkout: &Path,
-) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<FeatureContext>)> {
+) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<TaskRuntime>)> {
   config_with_features_from_config_and_agent_path(
     Arc::new(config(home, option)),
     registry,
-    install_queue,
     "/usr/bin".to_string(),
     checkout,
   )
@@ -547,11 +557,10 @@ fn config_with_features_at_checkout(
 
 fn config_with_features_from_config_and_agent_path(
   cfg: Arc<CharlieBotConfig>,
-  registry: Arc<Registry>,
-  install_queue: bool,
+  registry: Arc<RuntimeHooks>,
   agent_path: String,
   checkout: &Path,
-) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<FeatureContext>)> {
+) -> anyhow::Result<(Arc<CharlieBotConfig>, Arc<TaskRuntime>)> {
   std::fs::create_dir_all(&cfg.charliebot_home)?;
   let config_value = Arc::clone(&cfg);
   let config_file = cfg.config_file();
@@ -576,39 +585,28 @@ fn config_with_features_from_config_and_agent_path(
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     },
   )?;
-  let startup = Arc::new(StartupState::default());
   let mut agent_env = charliebot_agents::gh_wrapper::stub_environment(&cfg.charliebot_home, &agent_path);
   agent_env.insert("CLAUDECODE".to_string(), "stale-parent".to_string());
   agent_env.insert(charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(), "stale-session".to_string());
-  startup.insert(AgentBaseEnvironment { values: agent_env })?;
-  charliebot_agents::backend_pool::insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), true)?;
-  startup.insert(RepoRoot::new(Some(checkout.as_os_str().to_os_string()))?)?;
-  if install_queue {
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::new(store),
-      registry,
-      startup: Arc::clone(&startup),
-    });
-    let pool = charliebot_agents::backend_pool::backend_pool(&features)?;
-    startup.insert(master_queue::MasterQueue::new(pool))?;
-    return Ok((Arc::clone(&cfg), features));
-  }
-  Ok((
-    Arc::clone(&cfg),
-    Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::new(store),
-      registry,
-      startup,
-    }),
-  ))
+  let templating = Arc::new(Templating::new(checkout, registry.page_packages(), None));
+  let services = RuntimeServices::new(
+    Arc::new(RepoRoot::new(Some(checkout.as_os_str().to_os_string()))?),
+    templating,
+    Arc::new(AgentBaseEnvironment { values: agent_env }),
+    StartupStop::default(),
+  );
+  let features = Arc::new(FeatureContext::new(
+    Arc::new(config_reload),
+    Arc::new(credentials_reload),
+    Arc::new(store),
+    registry,
+    services,
+  ));
+  Ok((Arc::clone(&cfg), task_runtime_over(features)))
 }
 
 fn session_meta(session_id: &str, session_kind: &str, mode: &str) -> SessionMetadata {
-  charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+  charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
   let mut meta = SessionMetadata::new(session_id, "Session 1", TaskProfile::Manager);
   if mode == "unknown_id" {
     meta.backend = "deleted-id".to_string();
@@ -628,7 +626,8 @@ fn session_meta(session_id: &str, session_kind: &str, mode: &str) -> SessionMeta
   meta
 }
 
-fn callbacks(features: Arc<FeatureContext>, unread: Arc<Mutex<Vec<String>>>) -> SessionCallbacks {
+fn callbacks(tasks: &TaskRuntime, unread: Arc<Mutex<Vec<String>>>) -> SessionCallbacks {
+  let features = Arc::clone(&tasks.features);
   let persist_features = Arc::clone(&features);
   let persist_and_broadcast: PersistAndBroadcastFn = Arc::new(move |session_id, event| {
     let store = Arc::clone(&persist_features.store);
@@ -653,6 +652,8 @@ fn callbacks(features: Arc<FeatureContext>, unread: Arc<Mutex<Vec<String>>>) -> 
     Arc::new(move |_session_id, label| Box::pin(async move { Ok(Some(label)) }));
   SessionCallbacks {
     features,
+    completion: Arc::clone(&tasks.completion),
+    pool: Arc::clone(&tasks.pool),
     persist_and_broadcast,
     mark_unread,
     persist_cc_session_id,
@@ -677,7 +678,7 @@ async fn run_fresh_case(
   case: &GoldenCase,
   temp: &TempDir,
   index: usize,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
 ) -> anyhow::Result<(Vec<charliebot_store::ChatEvent>, Vec<String>)> {
   let configured_option = if case.mode == "unknown_id" {
     Some(backend_option(String::new()))
@@ -689,13 +690,14 @@ async fn run_fresh_case(
   let turn_option = if case.mode == "unknown_id" { None } else { configured_option.clone() };
   let home = temp.path().join(format!("home-{index}"));
   let slots = registry.metadata_slots();
-  let (cfg, features) = config_with_features(&home, configured_option, Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, configured_option, Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta(&case.session_id, &case.session_kind, &case.mode);
   std::fs::create_dir_all(features.store.session_dir(&meta.id))?;
   std::fs::write(features.store.metadata_path(&meta.id), meta.to_json_string(&slots, true))?;
   let unread = Arc::new(Mutex::new(Vec::new()));
-  let callbacks = callbacks(Arc::clone(&features), Arc::clone(&unread));
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let callbacks = callbacks(&tasks, Arc::clone(&unread));
+  let queue = Arc::clone(&tasks.queue);
   let run_id = format!("golden-run-{index}");
   let transport_dir = home.join("runs").join(&meta.id).join(&run_id);
   std::fs::create_dir_all(&transport_dir)?;
@@ -729,18 +731,19 @@ async fn run_resume_case(
   case: &GoldenCase,
   temp: &TempDir,
   index: usize,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
 ) -> anyhow::Result<(Vec<charliebot_store::ChatEvent>, Vec<String>)> {
   let option = backend_option(String::new());
   let home = temp.path().join(format!("home-{index}"));
   let slots = registry.metadata_slots();
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta(&case.session_id, &case.session_kind, &case.mode);
   std::fs::create_dir_all(features.store.session_dir(&meta.id))?;
   std::fs::write(features.store.metadata_path(&meta.id), meta.to_json_string(&slots, true))?;
   let unread = Arc::new(Mutex::new(Vec::new()));
-  let callbacks = callbacks(Arc::clone(&features), Arc::clone(&unread));
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let callbacks = callbacks(&tasks, Arc::clone(&unread));
+  let queue = Arc::clone(&tasks.queue);
   let raw_path = home.join("resume").join("agent.raw.ndjson");
   std::fs::create_dir_all(raw_path.parent().context("resume log parent is missing")?)?;
   let raw = case.events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
@@ -958,10 +961,11 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
     "",
   )?);
   let registry = registry();
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta("synthetic-stop-refusal-session", "root", "");
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
   let unread = Arc::new(Mutex::new(Vec::new()));
 
   let refused_run = "run-stop-refused";
@@ -993,7 +997,7 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
     &queue,
     Arc::clone(&cfg),
     &meta,
-    callbacks(Arc::clone(&features), Arc::clone(&unread)),
+    callbacks(&tasks, Arc::clone(&unread)),
     option,
     refused_run,
     refuse_launch,
@@ -1015,16 +1019,8 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
 
   let marker = temp.path().join("next-turn-launched");
   let next_option = backend_option(format!("touch '{}'\nexit 0\n", marker.display()));
-  run_manager_turn_for(
-    &queue,
-    cfg,
-    &meta,
-    callbacks(Arc::clone(&features), unread),
-    next_option,
-    "run-after-stop",
-    noop_task_spawn(),
-  )
-  .await?;
+  run_manager_turn_for(&queue, cfg, &meta, callbacks(&tasks, unread), next_option, "run-after-stop", noop_task_spawn())
+    .await?;
   queue.shutdown().await?;
   assert!(marker.exists(), "the master launched the session's next turn after the stopped launch");
   Ok(())
@@ -1053,13 +1049,13 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, features) =
-    config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), true, &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let features = &tasks.features;
   let meta = session_meta("turn-hook-continuation", "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
+  save_session_metadata(features, &registry, &meta)?;
   let unread = Arc::new(Mutex::new(Vec::new()));
-  let callbacks = callbacks(Arc::clone(&features), unread);
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let callbacks = callbacks(&tasks, unread);
+  let queue = Arc::clone(&tasks.queue);
   features
     .store
     .persist_and_broadcast(&meta.id, json!({"id":"hook-block","type":event_types::USER,"content":"the question"}))
@@ -1130,10 +1126,10 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, features) =
-    config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), true, &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let features = &tasks.features;
   let meta = session_meta("turn-hook-status-reread", "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
+  save_session_metadata(features, &registry, &meta)?;
   // An earlier turn stored one Waiting on you item and ended; this turn starts after its master_done.
   features
     .store
@@ -1146,8 +1142,8 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
     .await?;
   features.store.persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE})).await?;
   let unread = Arc::new(Mutex::new(Vec::new()));
-  let callbacks = callbacks(Arc::clone(&features), unread);
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let callbacks = callbacks(&tasks, unread);
+  let queue = Arc::clone(&tasks.queue);
   features
     .store
     .persist_and_broadcast(&meta.id, json!({"id":"hook-block","type":event_types::USER,"content":"the question"}))
@@ -1213,10 +1209,10 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, features) =
-    config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), true, &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let features = &tasks.features;
   let meta = session_meta(session_id, "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
+  save_session_metadata(features, &registry, &meta)?;
   let store = &features.store;
   store
     .persist_and_broadcast(
@@ -1232,8 +1228,8 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
       .await?;
   }
   store.persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE})).await?;
-  let callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
+  let queue = Arc::clone(&tasks.queue);
   store
     .persist_and_broadcast(&meta.id, json!({"id":"wake","type":event_types::AGENT_MESSAGE,"content":"a note"}))
     .await?;
@@ -1347,7 +1343,10 @@ fn priority_pool_config(home: &Path, member: BackendOption) -> CharlieBotConfig 
 
 /// A web session on the priority pool, with its member recorded and one user message, `hook-block`, in a registered
 /// run.
-async fn pool_block_session(features: &Arc<FeatureContext>, registry: &Registry) -> anyhow::Result<SessionMetadata> {
+async fn pool_block_session(
+  features: &Arc<FeatureContext>,
+  registry: &RuntimeHooks,
+) -> anyhow::Result<SessionMetadata> {
   let mut meta = session_meta("turn-hook-pool", "web", "fresh");
   meta.backend = PRIORITY_POOL_ID.to_string();
   meta.extra.insert("pool_member".to_string(), json!(POOL_MEMBER_ID));
@@ -1423,17 +1422,17 @@ async fn turn_end_block_on_a_priority_pool_continues_on_its_member() -> anyhow::
   let prompt_capture = temp.path().join("backend-prompts.jsonl");
   let member = pool_member(&prompt_capture, false)?;
   let registry = registry();
-  let (cfg, features) = config_with_features_from_config_and_agent_path(
+  let (cfg, tasks) = config_with_features_from_config_and_agent_path(
     Arc::new(priority_pool_config(&temp.path().join("home"), member)),
     Arc::clone(&registry),
-    true,
     "/usr/bin".to_string(),
     &checkout,
   )?;
-  let meta = pool_block_session(&features, &registry).await?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let on_spawn = confirm_status_on_continuation(&features, &meta.id);
-  let callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  let features = &tasks.features;
+  let meta = pool_block_session(features, &registry).await?;
+  let queue = Arc::clone(&tasks.queue);
+  let on_spawn = confirm_status_on_continuation(features, &meta.id);
+  let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
 
   run_turn_with_spawn(queue.clone(), cfg, meta.clone(), callbacks, "hook-block".to_string(), None, on_spawn).await?;
   queue.shutdown().await?;
@@ -1441,7 +1440,7 @@ async fn turn_end_block_on_a_priority_pool_continues_on_its_member() -> anyhow::
   let events: Vec<Value> =
     features.store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
   assert!(events.iter().all(|event| event["type"] != event_types::ASSISTANT_ERROR), "the continuation must not refuse");
-  let records = hook_records(&features, &meta.id)?;
+  let records = hook_records(features, &meta.id)?;
   assert_eq!(records.len(), 2, "the initial run and its continuation each reach the checkpoint");
   assert_eq!(entry_result(&records[0], "web-status")["result"], "block");
   assert_eq!(entry_result(&records[1], "web-status")["result"], "pass");
@@ -1466,16 +1465,16 @@ async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice
   let prompt_capture = temp.path().join("backend-prompts.jsonl");
   let member = pool_member(&prompt_capture, true)?;
   let registry = registry();
-  let (cfg, features) = config_with_features_from_config_and_agent_path(
+  let (cfg, tasks) = config_with_features_from_config_and_agent_path(
     Arc::new(priority_pool_config(&temp.path().join("home"), member)),
     Arc::clone(&registry),
-    true,
     "/usr/bin".to_string(),
     &checkout,
   )?;
-  let meta = pool_block_session(&features, &registry).await?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  let features = &tasks.features;
+  let meta = pool_block_session(features, &registry).await?;
+  let queue = Arc::clone(&tasks.queue);
+  let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
 
   run_turn_with_spawn(queue.clone(), cfg, meta.clone(), callbacks, "hook-block".to_string(), None, noop_task_spawn())
     .await?;
@@ -1483,7 +1482,7 @@ async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice
 
   let launches = std::fs::read_to_string(prompt_capture)?.lines().count();
   assert_eq!(launches, 2, "the block launches one continuation process, which fails");
-  let records = hook_records(&features, &meta.id)?;
+  let records = hook_records(features, &meta.id)?;
   assert_eq!(records.len(), 2, "the failed continuation reaches the checkpoint");
   for name in ["web-reply", "web-status"] {
     assert_eq!(entry_result(&records[0], name)["result"], "block", "{name}");
@@ -1617,8 +1616,8 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
   let mut cfg = config(&home, Some(option));
   cfg.server.min_free_disk_gib = i64::MAX;
   let registry = registry();
-  let (cfg, features) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry), false)?;
-  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let (cfg, tasks) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry))?;
+  let features = &tasks.features;
 
   let meta = features
     .store
@@ -1637,7 +1636,7 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
       Map::new(),
     )
     .await?;
-  let dispatcher = dispatch::dispatcher(&features)?;
+  let dispatcher = Arc::clone(&tasks.dispatch);
   let first_input = dispatcher
     .admit_input(&meta.id, event_types::USER, "first synthetic input", "user", json!({"input_id":"first-input"}))
     .await?;
@@ -1668,7 +1667,7 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
   let token = token.lines().next().context("manager child did not receive a run token")?;
   let mut headers = HeaderMap::new();
   headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}"))?);
-  assert!(matches!(caller::resolve_caller(&headers, &features), Ok(CallerIdentity::Agent { .. })));
+  assert!(matches!(caller::resolve_caller(&headers, features), Ok(CallerIdentity::Agent { .. })));
 
   let second_input = dispatcher
     .admit_input(&meta.id, event_types::USER, "second synthetic input", "user", json!({"input_id":"second-input"}))
@@ -1706,7 +1705,7 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
     .collect::<Vec<_>>();
   assert_eq!(finished.len(), 2);
   assert!(finished.iter().all(|event| event["outcome"] == "success"));
-  features.startup.require::<master_queue::MasterQueue>()?.shutdown().await?;
+  tasks.queue.shutdown().await?;
   drop(cfg);
   Ok(())
 }
@@ -1740,8 +1739,8 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
   let mut cfg = config(&home, Some(option));
   cfg.server.min_free_disk_gib = i64::MAX;
   let registry = registry();
-  let (cfg, features) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry), false)?;
-  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let (cfg, tasks) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = features
     .store
     .create_task(
@@ -1759,7 +1758,7 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
       Map::new(),
     )
     .await?;
-  let dispatcher = dispatch::dispatcher(&features)?;
+  let dispatcher = Arc::clone(&tasks.dispatch);
   let first_input = dispatcher
     .admit_input(&meta.id, event_types::USER, "silent first input", "user", json!({"input_id":"silent-first"}))
     .await?;
@@ -1839,7 +1838,7 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
   .await
   .context("the silenced manager process group remained alive")??;
 
-  features.startup.require::<master_queue::MasterQueue>()?.shutdown().await?;
+  tasks.queue.shutdown().await?;
   drop(cfg);
   Ok(())
 }
@@ -1866,8 +1865,8 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
   let option = backend_option(script);
   let cfg = Arc::new(config(&home, Some(option)));
   let registry = registry();
-  let (cfg, features) = config_with_features_from_config(cfg, Arc::clone(&registry), false)?;
-  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let (cfg, tasks) = config_with_features_from_config(cfg, Arc::clone(&registry))?;
+  let features = &tasks.features;
   features
     .store
     .create_task(
@@ -1885,8 +1884,8 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
       Map::new(),
     )
     .await?;
-  let dispatcher = dispatch::dispatcher(&features)?;
-  let app = routes::routes(&features);
+  let dispatcher = Arc::clone(&tasks.dispatch);
+  let app = routes::routes(&tasks);
 
   for iteration in 1..=ITERATIONS {
     let request_id = format!("synthetic-cancel-input-{iteration}");
@@ -1987,7 +1986,7 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
   .await
   .context("fake agents outlived the guard")??;
 
-  features.startup.require::<master_queue::MasterQueue>()?.shutdown().await?;
+  tasks.queue.shutdown().await?;
   drop(cfg);
   Ok(())
 }
@@ -2039,8 +2038,8 @@ async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
   let home = tempfile::tempdir()?;
   let option = backend_option(scripted_process(&[json!({"type":"result","subtype":"success"})], 0, "")?);
   let registry = registry();
-  let (_cfg, features) = config_with_features(home.path(), Some(option), Arc::clone(&registry), false)?;
-  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let (_cfg, tasks) = config_with_features(home.path(), Some(option), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let worker = features
     .store
     .create_task(
@@ -2059,14 +2058,14 @@ async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
     )
     .await?;
   let before = features.store.load_all_facts(&worker.id)?;
-  let adapter = features.startup.require::<TaskExecutionAdapter>()?;
+  let adapter = Arc::clone(&tasks.adapter);
   assert!(adapter.call(&worker.id, &[], None).await?.is_none());
   let error = adapter.execute_run(&worker.id, "synthetic-unknown-run").await.unwrap_err().to_string();
   assert!(error.contains("synthetic-unknown-run"), "{error}");
   assert!(error.contains("not found"), "{error}");
   assert!(features.store.list_run_records_sync(&worker.id)?.is_empty());
   assert_eq!(features.store.load_all_facts(&worker.id)?, before);
-  features.startup.require::<master_queue::MasterQueue>()?.shutdown().await?;
+  tasks.queue.shutdown().await?;
   Ok(())
 }
 
@@ -2078,7 +2077,8 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
   let option = backend_option(String::new());
   let registry = registry();
-  let (_cfg, features) = config_with_features(home.path(), Some(option), Arc::clone(&registry), false)?;
+  let (_cfg, tasks) = config_with_features(home.path(), Some(option), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let session_id = "synthetic-agent-route-session";
   features
     .store
@@ -2138,7 +2138,7 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
   features.store.record_launch(session_id, &claims.run_id, 424242, "12345").await?;
 
   let token = sign_run_token(&claims, ACCESS_KEY)?;
-  let app = routes::routes(&features);
+  let app = routes::routes(&tasks);
   let retry = app
     .clone()
     .oneshot(
@@ -2182,7 +2182,8 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
   let home = tempfile::tempdir()?;
   let option = backend_option(String::new());
   let registry = registry();
-  let (cfg, features) = config_with_features(home.path(), Some(option), Arc::clone(&registry), false)?;
+  let (cfg, tasks) = config_with_features(home.path(), Some(option), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let session_id = "synthetic-retry-session";
   features
     .store
@@ -2278,16 +2279,6 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_session_busy_read_fails_when_startup_has_no_master_queue() -> anyhow::Result<()> {
-  let home = tempfile::tempdir()?;
-  let registry = registry();
-  let (_cfg, features) = config_with_features(home.path(), None, registry, false)?;
-  assert!(master_queue::session_is_busy(&features, "synthetic-session").is_err());
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
 async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let registry = registry();
@@ -2304,11 +2295,12 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
     format!("cat <<'CB_FIRST'\n{first_line}\nCB_FIRST\n/bin/sleep 0.7\ncat <<'CB_LAST'\n{last_line}\nCB_LAST\n");
   let option = backend_option(script);
   let home = temp.path().join("queue-home");
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta("serialized-session", "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let first_callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
+  let first_callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
   let first = tokio::spawn(run_turn(
     Arc::clone(&queue),
     Arc::clone(&cfg),
@@ -2317,10 +2309,10 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
     "first-input".to_string(),
     option.clone(),
   ));
-  wait_until_busy(&features, &meta.id).await?;
+  wait_until_busy(&tasks.queue, &meta.id).await?;
   assert!(features.store.busy_since(&meta.id).is_some());
 
-  let second_callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  let second_callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
   let second = tokio::spawn(run_turn(
     Arc::clone(&queue),
     Arc::clone(&cfg),
@@ -2331,20 +2323,20 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
   ));
   // The second enqueue joins the busy interval the first opened; there is no queue-depth reader to wait on.
   tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-  assert!(master_queue::session_is_busy(&features, &meta.id)?, "the queued turn keeps the session busy");
+  assert!(tasks.queue.session_is_busy(&meta.id), "the queued turn keeps the session busy");
   first.await??;
   second.await??;
   queue.shutdown().await?;
   assert!(features.store.busy_since(&meta.id).is_none());
-  assert!(!master_queue::session_is_busy(&features, &meta.id)?, "the drained queue leaves the session idle");
+  assert!(!tasks.queue.session_is_busy(&meta.id), "the drained queue leaves the session idle");
   Ok(())
 }
 
 /// Wait until the master queue reports the session busy, or fail at the file's deadline.
-async fn wait_until_busy(features: &Arc<charliebot_registry::FeatureContext>, session_id: &str) -> anyhow::Result<()> {
+async fn wait_until_busy(queue: &master_queue::MasterQueue, session_id: &str) -> anyhow::Result<()> {
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
-      if master_queue::session_is_busy(features, session_id)? {
+      if queue.session_is_busy(session_id) {
         break anyhow::Ok(());
       }
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2377,15 +2369,16 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
   let option = backend_option(script);
   let resume_option = option.clone();
   let registry = registry_with_gate();
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   // A turn-end check that blocks a checkpoint whose turn holds a run_finished fact. The turn's own checkpoint holds
   // none, so only a re-attach that runs its checkpoint after the run ended is blocked.
   std::fs::write(home.join("checkout").join("hooks/turn_end.json"), json!(["gate"]).to_string())?;
   let mut meta = session_meta("reattach-session", "web", "fresh");
   meta.set_extra("gate_check", json!(true));
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let mut callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
+  let mut callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
   // The terminal fact is written right after the turn's `master_done`, as it is on a live server, so the re-attach's
   // turn opens with run_finished.
   let persist = Arc::clone(&callbacks.persist_and_broadcast);
@@ -2493,7 +2486,7 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
 
   assert_eq!(resumed, None, "a re-attach of an ended run runs no turn, so it names no conversation");
   assert_eq!(std::fs::read_to_string(&launches)?.lines().count(), 1, "the turn is the only backend process");
-  assert_eq!(hook_records(&features, &meta.id)?.len(), 1, "the turn ends after one checkpoint");
+  assert_eq!(hook_records(features, &meta.id)?.len(), 1, "the turn ends after one checkpoint");
   let done: Vec<Value> = features
     .store
     .load_chat_events_sync(&meta.id)?
@@ -2540,11 +2533,12 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   let second_script = scripted_process(&[assistant, next_result], 0, "")?;
   let failing_option = backend_option_for("translation-error", "translation_error_script", first_script, None);
   let next_option = backend_option_for("next-turn", "translation_error_script", second_script, None);
-  let (cfg, features) = config_with_features(&home, Some(failing_option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(failing_option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let mut meta = session_meta("translation-error-session", "web", "fresh");
   meta.backend = failing_option.id.clone();
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
   let unread = Arc::new(Mutex::new(Vec::new()));
   let callback_guard = Arc::clone(&spawn_guard);
   let first_spawn: TaskSpawnCallback = Arc::new(move |pid, _start| {
@@ -2558,18 +2552,18 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
     Arc::clone(&queue),
     Arc::clone(&cfg),
     meta.clone(),
-    callbacks(Arc::clone(&features), Arc::clone(&unread)),
+    callbacks(&tasks, Arc::clone(&unread)),
     "failing-input".to_string(),
     Some(failing_option),
     first_spawn,
   ));
-  wait_until_busy(&features, &meta.id).await?;
+  wait_until_busy(&tasks.queue, &meta.id).await?;
 
   let second = tokio::spawn(run_turn(
     Arc::clone(&queue),
     Arc::clone(&cfg),
     meta.clone(),
-    callbacks(Arc::clone(&features), Arc::clone(&unread)),
+    callbacks(&tasks, Arc::clone(&unread)),
     "next-input".to_string(),
     next_option,
   ));
@@ -2618,12 +2612,16 @@ async fn manager_persists_backend_session_anchor_from_init_event() -> anyhow::Re
   });
   let option = backend_option(scripted_process(&[init, result], 0, "")?);
   let home = temp.path().join("anchor-home");
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta("anchor-session", "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let session_callbacks =
-    queue.session_callbacks(Arc::clone(&features), Arc::new(|_session_id| Ok((false, "".to_string()))));
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
+  let session_callbacks = queue.session_callbacks(
+    Arc::clone(&tasks.features),
+    Arc::clone(&tasks.completion),
+    Arc::new(|_session_id| Ok((false, "".to_string()))),
+  );
   run_turn(Arc::clone(&queue), cfg, meta.clone(), session_callbacks, "anchor-input".to_string(), option).await?;
   queue.shutdown().await?;
   let saved = features.store.get_session(&meta.id).await?.context("session metadata disappeared")?;
@@ -2650,15 +2648,16 @@ cat <<'CB_RESULT'
   script.push_str("\nCB_RESULT\n");
   let option = backend_option(script);
   let home = temp.path().join("environment-home");
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = session_meta("environment-session", "web", "fresh");
-  save_session_metadata(&features, &registry, &meta)?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
   run_turn(
     Arc::clone(&queue),
     cfg,
     meta.clone(),
-    callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new()))),
+    callbacks(&tasks, Arc::new(Mutex::new(Vec::new()))),
     "environment-input".to_string(),
     option,
   )
@@ -2676,7 +2675,7 @@ cat <<'CB_RESULT'
     Some("environment-session")
   );
   // The child inherits the agent environment's PATH unchanged; no session-specific directory is prepended.
-  let inherited_path = features.startup.require::<AgentBaseEnvironment>()?.values["PATH"].clone();
+  let inherited_path = tasks.features.services.agent_base.values["PATH"].clone();
   assert_eq!(
     environment.get("path").and_then(charliebot_store::compact::CompactValue::as_str),
     Some(inherited_path.as_str())
@@ -2709,22 +2708,26 @@ async fn after_round_names_default_session_and_reuses_group_case() -> anyhow::Re
     Some(r#"{"name":"Synthetic planning","group":"engineering"}"#),
   );
   let home = temp.path().join("naming-home");
-  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let mut meta = session_meta("naming-session", "web", "fresh");
   meta.name = "Session 7".to_string();
-  save_session_metadata(&features, &registry, &meta)?;
+  save_session_metadata(features, &registry, &meta)?;
   let group_meta = SessionMetadata {
     group: Some("Engineering".to_string()),
     ..SessionMetadata::new("existing-group", "Grouped", TaskProfile::Manager)
   };
-  save_session_metadata(&features, &registry, &group_meta)?;
+  save_session_metadata(features, &registry, &group_meta)?;
   features
     .store
     .persist_and_broadcast(&meta.id, json!({"type":"user","content":"Plan the synthetic project."}))
     .await?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
-  let session_callbacks =
-    queue.session_callbacks(Arc::clone(&features), Arc::new(|_session_id| Ok((false, "".to_string()))));
+  let queue = Arc::clone(&tasks.queue);
+  let session_callbacks = queue.session_callbacks(
+    Arc::clone(&tasks.features),
+    Arc::clone(&tasks.completion),
+    Arc::new(|_session_id| Ok((false, "".to_string()))),
+  );
   run_turn(Arc::clone(&queue), Arc::clone(&cfg), meta.clone(), session_callbacks, "naming-input".to_string(), option)
     .await?;
   tokio::time::timeout(TEST_DEADLINE, async {
@@ -2756,7 +2759,7 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
   cfg.backends.calls = calls;
   let home = tempfile::tempdir().unwrap();
   let pool = Arc::new(BackendPool::new(
-    Arc::new(Registry::new()),
+    Arc::new(RuntimeHooks::new()),
     Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
     Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
     Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
@@ -2790,13 +2793,14 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
     let script = format!("cat <<'CB_FIRST'\n{line}\nCB_FIRST\n/bin/sleep 1\n");
     let option = backend_option_for(backend_id, backend_type, script, None);
     let home = temp.path().join(format!("cancel-home-{index}"));
-    let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+    let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+    let features = &tasks.features;
     let mut meta = session_meta(&format!("cancel-session-{index}"), "web", "fresh");
     meta.backend = backend_id.to_string();
-    save_session_metadata(&features, &registry, &meta)?;
-    let queue = features.startup.require::<master_queue::MasterQueue>()?;
+    save_session_metadata(features, &registry, &meta)?;
+    let queue = Arc::clone(&tasks.queue);
     let unread = Arc::new(Mutex::new(Vec::new()));
-    let callbacks = callbacks(Arc::clone(&features), Arc::clone(&unread));
+    let callbacks = callbacks(&tasks, Arc::clone(&unread));
     let run_id = format!("cancel-run-{index}");
     let transport_dir = home.join("runs").join(&run_id);
     std::fs::create_dir_all(&transport_dir)?;
@@ -2886,8 +2890,8 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
   );
   let option = backend_option_for("fake", backend_type, script, None);
   let registry = registry();
-  let (cfg, features) = config_with_features(&home, Some(option), Arc::clone(&registry), false)?;
-  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let (cfg, tasks) = config_with_features(&home, Some(option), Arc::clone(&registry))?;
+  let features = &tasks.features;
   let meta = features
     .store
     .create_task(
@@ -2905,7 +2909,7 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
       Map::new(),
     )
     .await?;
-  let dispatcher = dispatch::dispatcher(&features)?;
+  let dispatcher = Arc::clone(&tasks.dispatch);
   dispatcher.admit_input(&meta.id, event_types::USER, "in-flight input", "user", json!({})).await?;
   let run_id = "synthetic-shutdown-run";
   let guard = features.store.control_lock().await;
@@ -2950,8 +2954,8 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
   dispatcher.claim_input_batch_locked(&guard, &meta.id, run_id, None)?;
   drop(guard);
 
-  let adapter = features.startup.require::<TaskExecutionAdapter>()?;
-  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let adapter = Arc::clone(&tasks.adapter);
+  let queue = Arc::clone(&tasks.queue);
   let task_session = meta.id.clone();
   let task = tokio::spawn(async move { adapter.execute_run(&task_session, run_id).await });
   // Record the group as soon as the launch callback persists the pid. A failure to reach the script's gate must still

@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{AgentBackend, BackendFactory, LaunchArgs};
+use charliebot_services::backend::{AgentBackend, BackendFactory, LaunchArgs};
 
 use charliebot_agents::cli_base::{resolve_binary, user_local_bin};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;

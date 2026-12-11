@@ -1,9 +1,9 @@
 # The plug-in registry
 
-`charliebot-registry` is the plug-in seam. Each package makes its contributions through one
-`register(&mut Registry)` function, and the server builds one `Registry` at startup. The registry is read-only after
-that, except for one binding: the server binds its feature context right after building it (`bind_feature_context`),
-and the store's hooks read that binding through a `Weak`.
+`charliebot-services` is the plug-in seam and the typed runtime services. Each package makes its contributions through
+one `register(&mut RuntimeHooks)` function, and the wiring crate (`charliebot-wiring`) runs every package's `register`
+once at startup. The hooks are read-only after that. The wiring then builds the feature context and the task objects
+over them, and fills the late cells the registrations captured (`build_objects`).
 
 Rules that hold for every hook kind:
 
@@ -16,34 +16,28 @@ Rules that hold for every hook kind:
 
 ## Composition root
 
-`rust/crates/app/packages/src/entry.rs` owns the package list, one entry per package. The list order is the server's
+`rust/crates/app/wiring/src/entry.rs` owns the registration list, one call per package. The call order is the server's
 registration order:
 
 ```rust
-const PACKAGES: &[(&str, RegisterFn)] = &[
-  ("features.artifacts", charliebot_artifacts::register),
-  ("features.backup", charliebot_backup::register),
-  // ...
-];
+package(hooks_ref, "runtime.agents", charliebot_agents::register)?;
+package(hooks_ref, "runtime.session_api", |hooks| charliebot_session_api::register(hooks, &late.handles))?;
+package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;
+// ...
 ```
 
-The list is private to its module; `registry()` and `seed_default_cron_tasks()` are the crate's `pub` items.
+A package that serves the session routes, the task objects or the trigger manager captures a late cell (`Late<T>`,
+in `charliebot_services`). `LateObjects` holds those cells, and `build_objects` fills them once the feature context
+exists. `package` runs the registration and then lists the package's page part. A package label appears once; the
+wiring's `register_all` fails the server's start on a second listing.
 
-Before `PACKAGES`, `RUNTIME` registers hooks owned by the runtime itself. Its first entry is
-`("runtime.agents", charliebot_agents::register_runtime)`. It installs `agent_environment` and then
-`session_cgroups` as pre-recovery steps: the environment snapshot is available before recovery, and cgroup startup
-logging and stale sweeping happen before recovery and early services.
-`("runtime.usage", charliebot_usage::register)` follows them and inserts the one `SessionUsage` into startup state
-before the session API routes serve requests. The runtime owns these steps, so they do not appear in
-`PACKAGES`.
-
-Each entry names its package's `register` function. `packages::registry()` calls `register_package` for each entry;
-the first failure stops the server with exit code 1.
+`charliebot_wiring::hooks()` runs the same list for the CLI processes that read the config and never serve a route.
+`seed_default_cron_tasks` and `seed_memory_store` are the boot-time seeds the list owns.
 
 ## Hook kinds
 
 Each entry gives the Rust registration method and one example registration. The `&mut self`
-receiver is `Registry`, and every method returns `Result<(), RegistryError>` unless noted.
+receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unless noted.
 
 ### Routers
 
@@ -77,7 +71,7 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 ### Startup checks
 
 - Rust: `startup_check(name: &'static str, check: StartupCheckFn)`, where
-  `StartupCheckFn = fn(&Registry, &CharlieBotConfig) -> Result<(), String>`. The check reads the registry, so it can
+  `StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), String>`. The check reads the registry, so it can
   resolve the usage sources and backend attributions the packages registered. The server runs each check once, after
   the config loads, and refuses to start on an `Err`.
 - Example: `registry.startup_check("backend_ids", check_backend_ids)?;`
@@ -166,7 +160,7 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 - Rust: `turn_contribution(name: &'static str, contribution: Arc<dyn TurnContribution>)`. The contribution may add
   instruction segments, a workflow-rules file, an input preamble, a status goal, event renderers, turn-end ownership,
   notice delivery, and a failed-turn action. Its other methods default to adding nothing. `repo` is the checkout the
-  server serves (`RepoRoot`); a contribution reads its prompt docs through it, and `Registry::instruction_segments`
+  server serves (`RepoRoot`); a contribution reads its prompt docs through it, and `RuntimeHooks::instruction_segments`
   passes the same `repo` to each contribution in registration order. Two contributions that render the same event type
   fail.
 - Example: `registry.turn_contribution("memory", Arc::new(MemoryTurn))?;`
@@ -177,9 +171,8 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
   that no contribution answers fails the checkpoint. `show_turn_notice` delivers a passing check's notice.
   `after_failed_turn` preserves the contribution's existing behavior for a failure or quota handoff, after `master_done`
   is persisted.
-- Context: the server calls `Registry::bind_feature_context` once after it builds the context and before the lifespan
-  starts. Cron sequence controllers read the bound context through the registry's `Weak` link; the link avoids a strong
-  cycle with the store.
+- Context: the cron sequence controllers take the task objects through a late cell (`Late<TaskRuntime>`), which the
+  wiring fills once it builds the task objects over the feature context, before the lifespan starts.
 
 ### Sidebar contributions
 
@@ -216,7 +209,7 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 
 - Rust: `account_provider(backend_type: &'static str, provider: Arc<dyn AccountProvider>)`. A backend type that runs
   under personal-subscription logins registers one provider. The trait `AccountProvider`
-  (`charliebot_registry::account_usage`) has `provider_id`, `accounts_for_option`, `quota_buckets`, `read_usage`,
+  (`charliebot_services::account_usage`) has `provider_id`, `accounts_for_option`, `quota_buckets`, `read_usage`,
   `account_env`, and three defaults: `can_hot_relay` and `reserves_five_hour_headroom`, both `false`, and
   `recorded_label`, which returns `None`. A provider whose session metadata records a login label overrides it to
   name that label.
@@ -252,7 +245,7 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 - Rust: `usage_resolver(backend_type: &'static str, constructor: UsageResolverConstructor)`, where
   `UsageResolverConstructor = Arc<dyn Fn(&UsageResolverHost) -> Arc<dyn UsageResolver> + Send + Sync>`.
   `UsageResolverHost` carries the hot-reloaded config and store; the store owns the events cache and chat-events path.
-  The registry stores cloneable constructors only. `charliebot-usage::SessionUsage` builds each resolver once per
+  The registry stores cloneable constructors only. `charliebot-agents::usage::SessionUsage` builds each resolver once per
   backend type and retains it.
 - Example:
   ```rust
@@ -272,7 +265,7 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 - `UsageSourceImpl::logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>>` receives the loaded
   config. The source reads config through `cfg`.
 - `UsageSourceImpl::quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>>` derives
-  accounts from the loaded config. `Registry::quota_accounts` returns the first source error.
+  accounts from the loaded config. `RuntimeHooks::quota_accounts` returns the first source error.
 - `QuotaAccount::fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>>` returns `Ok(Some(_))`
   for a reading, `Ok(None)` for no reading, and `Err` for a failed fetch.
 - The poll loop logs each fetch error once as `ext_usage_poll_error`, with provider, account, and error, then skips that
@@ -355,26 +348,26 @@ route's dependencies run. `Form::required_file`, `Form::required_text`, `Form::f
 parsed fields. A route reads query parameters with `QueryParam::<T>::required` or `optional`, which answer 422 at
 `["query", name]` for an absent or unparseable value.
 
-## The typed startup state
+## Runtime services and late cells
 
-`FeatureContext` holds the config and credentials (`Arc<HotReload<_>>`), the store, the registry and the
-`StartupState`. The state holds one value per Rust type: a lifespan step or service inserts its value with `insert`, a
-second value of one type fails, and a route handler reads it with `get` or `require`. A pre-recovery step that
-fills a value makes it visible to a ready service, which reads it at start.
-`AgentBaseEnvironment` is the startup state's one owner of the base agent environment. Code with a `FeatureContext`
-reads it through `features.startup.require::<AgentBaseEnvironment>()?`; one-shot calls and launch contexts carry the
-environment explicitly.
+`FeatureContext` holds the config and credentials (`Arc<HotReload<_>>`), the store, the hooks and `RuntimeServices`.
+`RuntimeServices` is the typed set of runtime-layer services: `repo_root`, `templating`, `agent_base` (the base agent
+environment, which one-shot calls and launch contexts carry explicitly), `startup_stop` and `ready_at`. Code reads a
+service through its field, for example `features.services.repo_root`. The fields are typed, so no lookup can miss one.
+
+A registration that needs a task object or the handles takes a `Late<T>` cell and reads it when it serves a request or
+starts. The wiring fills each cell once, after the feature context is built.
 
 ## Rendering pages
 
-Two values in the startup state serve pages. `run()` inserts both before the lifespan starts, so a lifespan step or
-a service reads them at start, and a route handler reads them per request.
+Two runtime services serve pages. The server builds both before the lifespan starts, so a lifespan step or a service reads
+them at start, and a route handler reads them per request.
 
 - `RepoRoot` (`charliebot_core::repo_root`) is the checkout the server serves. `main.rs` reads the repo root variable
-  once and validates it. Read it with `startup.require::<RepoRoot>()?` and `.path()` when a file lives in the checkout.
+  once and validates it. Read it as `features.services.repo_root` and call `.path()` when a file lives in the checkout.
   A template needs no path: `render_page` searches `web/templates` and each page package's `templates/`.
-- `Templating` (`charliebot_registry::templating`) is the page engine, built once at startup. Read it with
-  `startup.require::<Templating>()?`, then call `render_page(features, name, context, request)`. It evaluates the
+- `Templating` (`charliebot_services::templating`) is the page engine, built once at startup. Read it as
+  `features.services.templating`, then call `render_page(features, name, context, request)`. It evaluates the
   registry's template globals, renders the template with `request` added to the context (the method, the raw path and
   the raw query), and returns the response: status 200 with `text/html; charset=utf-8`. `RenderError::kind()` names the
   failure's exception class for the request log.
@@ -384,12 +377,12 @@ A feature page whose template is `web/features/notes/templates/notes.html`:
 ```rust
 use axum::http::request::Parts;
 use axum::response::Response;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::Templating;
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::Templating;
 use serde_json::json;
 
 fn notes_page(features: &FeatureContext, request: &Parts) -> anyhow::Result<Response> {
-  let templating = features.startup.require::<Templating>()?;
+  let templating = &features.services.templating;
   let context = json!({"title": "Notes"});
   Ok(templating.render_page(features, "notes.html", &context, request)?)
 }
@@ -401,9 +394,9 @@ in two directories fails the first render.
 ## Store hooks
 
 The store calls six traits (`AccountLabelKeeper`, `AnchorFieldReconciler`, `SequenceListingFields`,
-`SequenceArchiveHook`, `SequenceBindingMover` and `RuntimeEventHooks`) and does not name any package. `store_hooks::store_hooks(registry)`
-implements them over the registered lifecycles and sequence controllers, and the server passes the result to
-`Store::new` at startup.
+`SequenceArchiveHook`, `SequenceBindingMover` and `RuntimeEventHooks`) and does not name any package.
+`RuntimeHooks::store_hooks()` implements them over the registered lifecycles and sequence controllers, and the server
+passes the result to `Store::new` at startup.
 
 ## Excluded from the seam
 

@@ -4,9 +4,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use charliebot_agents::cli_host::LazyHost;
-use charliebot_backup::config::{BackupConfig, NAME};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cron::backup::config::{BackupConfig, NAME};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser)]

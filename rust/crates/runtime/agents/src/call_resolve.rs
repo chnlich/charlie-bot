@@ -121,7 +121,7 @@ mod tests {
   use std::sync::Arc;
 
   use charliebot_core::config::{ConfigSchema, load_config};
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
   use charliebot_core::slot::QuotaBucketKey;
@@ -134,7 +134,7 @@ mod tests {
   fn selector_over<'a>(cfg: &'a CharlieBotConfig, ledger: &Arc<QuotaLedger>) -> SlotSelector<'a> {
     SlotSelector::new(
       cfg,
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
       Arc::clone(ledger),
       Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),

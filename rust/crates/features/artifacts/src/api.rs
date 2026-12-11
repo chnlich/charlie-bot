@@ -13,7 +13,7 @@ use charliebot_compat::choices;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -242,7 +242,7 @@ mod tests {
 
   use axum::body::{Body, to_bytes};
   use axum::http::{Method, Request, header};
-  use charliebot_registry::route_claims::RouteClaims;
+  use charliebot_services::route_claims::RouteClaims;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
   use tower::ServiceExt;
 

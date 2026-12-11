@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 
-use charliebot_registry::usage::PANEL_EXPIRED;
+use charliebot_services::usage::PANEL_EXPIRED;
 
 use super::*;
 use crate::drivers::claude_code::test_support;

@@ -5,14 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
-use charliebot_registry::Registry;
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::SequenceCompletion;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::layout::FACT_CHECKPOINT_FILE_NAME;
 use charliebot_store::metadata::{
   SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
@@ -27,7 +23,6 @@ use charliebot_store::{
 };
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
 use regex::Regex;
@@ -1677,35 +1672,8 @@ fn launched_process_run(run_id: &str, pid: u32, pid_start: &str) -> RunRecord {
 
 /// Build the completion owner over one test store, with the dispatch backend its close facts deliver through.
 fn make_completion(store: Arc<Store>, home: &Path) -> Arc<TaskCompletion> {
-  let cfg = store.config().clone();
-  let reload = cfg.clone();
-  let config = Arc::new(HotReload::new(
-    cfg.config_file(),
-    "cross_impl_config_reload_failed",
-    Box::new(move || Ok(reload.clone())),
-  ));
-  let credential_home = home.to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    cfg.credentials_file(),
-    "cross_impl_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  let features = Arc::new(FeatureContext {
-    config,
-    credentials,
-    store: Arc::clone(&store),
-    registry: Arc::new(Registry::new()),
-    startup: Arc::clone(&startup),
-  });
-  let completion = Arc::new(TaskCompletion::new(Arc::clone(&features)));
-  startup.insert(Arc::clone(&completion)).expect("one completion enters startup state");
-  let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
-  let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
-  startup
-    .insert(Dispatcher::new(store, features, sequence_completion, run_completion))
-    .expect("one dispatcher enters startup state");
-  completion
+  let features = charliebot_services::test_home::features_over_store(home, store, Arc::new(RuntimeHooks::new()));
+  TaskCompletion::with_dispatcher(features).0
 }
 
 fn make_store(home: &Path) -> Store {

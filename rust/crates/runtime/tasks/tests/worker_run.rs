@@ -30,9 +30,9 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, LaunchArgs};
-use charliebot_registry::caller::CallerIdentity;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, LaunchArgs};
+use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
@@ -549,7 +549,7 @@ async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -
   assert_eq!(record.input_event_ids, vec![admitted_id.to_string()]);
   let builds = scripts.builds();
   // The scripted type resumes by CLI flag, so the held native id reaches the continuation as `--resume <id>`
-  // (`Registry::resume_parts`); the case reads the same id from its `resume_session_id` keyword.
+  // (`RuntimeHooks::resume_parts`); the case reads the same id from its `resume_session_id` keyword.
   assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-1"]);
   assert!(builds[1].prompt_contains(&upload_path), "the continuation prompt names the upload");
   Ok(())
@@ -685,9 +685,9 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
     .dispatch
     .admit_input(&parent.id, event_types::USER, "Take off and delegate the phrase task.", "user", json!({}))
     .await?;
-  stack.dispatch.set_executor(Some(Arc::new(stack.adapter.clone())));
+  stack.dispatch.set_executor(Some(stack.adapter.clone()));
 
-  let router = charliebot_tasks::routes::routes(&stack.features);
+  let router = charliebot_tasks::routes::routes(&stack.tasks);
   let body = json!({
     "session_id": parent.id,
     "description": task_spec_markdown("## Goal\n\nsay the phrase"),
@@ -1203,7 +1203,7 @@ async fn a_route_naming_the_pool_keeps_the_pool_id_on_the_child() -> anyhow::Res
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1256,14 +1256,14 @@ fn home_config(stack: &Stack, options: &[BackendOption], backends: &str) -> anyh
     option_entries(options),
   );
   std::fs::write(home.join("config.yaml"), yaml)?;
-  Ok(stack.features.registry.load_config(home)?)
+  Ok(stack.features.hooks.load_config(home)?)
 }
 
 /// Delegate `body` through the served configuration and wait for the work run it registers. The run must name one of
 /// `members` as its backend, record that member's model, and end successfully: a run that cannot resolve its backend
 /// fails here, at the launch the live delegation failed at.
 async fn delegate_and_run(stack: &Stack, body: Value, members: &[&str]) -> anyhow::Result<(String, RunRecord)> {
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let run_id = text(&delegated, "run_id")?;
@@ -1510,7 +1510,7 @@ async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() 
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&["fake2"]), &[])?;
-  backend_pool::backend_pool(&stack.features)?.record_member_failure(
+  stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake2",
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
@@ -1518,7 +1518,7 @@ async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() 
     None,
   )?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   let detail = response["detail"].as_str().unwrap_or_default();
   assert!(detail.contains("pool 'fake2' has no selectable member") && detail.contains("recovers at"), "{response}");
@@ -1535,14 +1535,14 @@ async fn every_backend_unavailable_returns_400_with_recovery_times() -> anyhow::
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
-  backend_pool::backend_pool(&stack.features)?.record_member_failure(
+  stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake",
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
     None,
   )?;
-  backend_pool::backend_pool(&stack.features)?.record_member_failure(
+  stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake2",
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
@@ -1550,7 +1550,7 @@ async fn every_backend_unavailable_returns_400_with_recovery_times() -> anyhow::
     None,
   )?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   let detail = response["detail"].as_str().unwrap_or_default();
   assert!(detail.contains("pool 'pool' has no selectable member") && detail.contains("recovers at"), "{response}");
@@ -1569,7 +1569,7 @@ async fn without_a_routing_section_no_router_starts_and_the_pool_decides() -> an
   cfg.backends.routing = None; // the command would fail loudly if the code ever ran it
   stack.replace_config(cfg)?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1588,7 +1588,7 @@ async fn a_pinned_delegation_never_calls_the_router() -> anyhow::Result<()> {
   let mut body = quick_edit_body(&manager);
   body["backend"] = json!("fake2");
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1645,7 +1645,7 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
     "description": task_spec_markdown("confirm the change"),
     "task_type": "verify",
   });
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = delegated["session_id"].as_str().expect("the response names the worker");
   let run_id = delegated["run_id"].as_str().expect("the response names the work run");
@@ -1681,7 +1681,7 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
 
   let body =
     json!({"session_id": manager, "description": task_spec_markdown("implement the change"), "task_type": "implement"});
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1705,7 +1705,7 @@ async fn a_verify_router_failure_takes_the_verify_selection() -> anyhow::Result<
 
   let body =
     json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1734,7 +1734,7 @@ async fn an_unrouted_quick_edit_takes_the_pool_and_records_why() -> anyhow::Resu
     &[],
   )?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1760,7 +1760,7 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
 
   let body =
     json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
@@ -1880,7 +1880,7 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
   assert!(failures.is_empty(), "a failover sends no failure report: {failures:?}");
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
-  assert!(cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake2")?.is_some(), "the failed member cooled");
+  assert!(cooled_until(&stack.pool, "fake2")?.is_some(), "the failed member cooled");
   // The retry's success wakes the parent in the background; wait for the turn it launches before the stack drops.
   settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
   settle_node(&stack, &worker).await?;
@@ -2193,7 +2193,7 @@ async fn assert_single_model_failure(
   assert_eq!(meta.backend, model, "the session keeps its model");
   assert!(meta.extra(model_pool::POOL_MEMBER_FIELD).is_none_or(Value::is_null), "no pool member is recorded");
   assert!(quota_failover_events(stack, worker)?.is_empty(), "no quota failover event");
-  assert!(cooled_until(&*backend_pool::backend_pool(&stack.features)?, model)?.is_some(), "the model is recorded out");
+  assert!(cooled_until(&stack.pool, model)?.is_some(), "the model is recorded out");
   settle_until(|| Ok(stack.child_reports(manager)?.len() == 1)).await?;
   let reports = stack.child_reports(manager)?;
   assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
@@ -2259,7 +2259,7 @@ async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent(
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = worker_on(&stack, &manager.id, "fake3", TaskType::QuickEdit).await?;
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_pool::backend_pool(&stack.features)?.record_member_failure(
+  stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake3",
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
@@ -2293,7 +2293,7 @@ async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::
   let worker = worker_on(&stack, &manager.id, ROTATION_POOL_ID, TaskType::QuickEdit).await?;
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   for member in ["fake2", "fake3"] {
-    backend_pool::backend_pool(&stack.features)?.record_member_failure(
+    stack.pool.record_member_failure(
       &*stack.features.config.get()?,
       member,
       charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
@@ -2476,7 +2476,7 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
       Map::new(),
     )
     .await?;
-  let backends = backend_pool::backend_pool(&stack.features)?;
+  let backends = Arc::clone(&stack.pool);
   let first = backends
     .selector(&stack.cfg)
     .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
@@ -2603,7 +2603,7 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   stack.dispatch.set_executor(None);
   stack.dispatch.admit_input(&parent.id, event_types::USER, "Take off and delegate this.", "user", json!({})).await?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&parent.id)).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&parent.id)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let worker = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&worker).await?;
@@ -2642,10 +2642,7 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
     Some(&json!("fake")),
     "the child's switch leaves the parent's member alone"
   );
-  assert!(
-    cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake")?.is_some(),
-    "the spent member is recorded out"
-  );
+  assert!(cooled_until(&stack.pool, "fake")?.is_some(), "the spent member is recorded out");
 
   let switches: Vec<Value> = quota_failover_events(&stack, &worker)?.iter().map(|event| event.to_value()).collect();
   assert_eq!(switches.len(), 1, "one switch record in the worker's own chat: {switches:?}");
@@ -2690,7 +2687,7 @@ async fn a_delegation_naming_a_pool_keeps_the_pool_and_runs_on_its_member() -> a
     "task_type": "quick-edit",
     "backend": ROTATION_POOL_ID,
   });
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
+  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let run_id = text(&delegated, "run_id")?;
@@ -2727,10 +2724,7 @@ async fn an_explicitly_named_worker_records_it_out_and_is_not_failed_over() -> a
     summary.contains("pool 'fake2' has no selectable member:") && summary.contains("quota_error, recovers at"),
     "a named single-model run reports its model and recovery time: {reports:?}"
   );
-  assert!(
-    cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake2")?.is_some(),
-    "an explicitly named run records its member out"
-  );
+  assert!(cooled_until(&stack.pool, "fake2")?.is_some(), "an explicitly named run records its member out");
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
   assert_eq!(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len(), 1);
@@ -2746,7 +2740,7 @@ async fn failover_with_every_member_cooling_reports_each_recovery_time() -> anyh
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (worker, run) = interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Pool).await?;
   let fake3_reset = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_pool::backend_pool(&stack.features)?.record_member_failure(
+  stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake3",
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
@@ -2864,7 +2858,7 @@ async fn launch_error_event_worker_on(first_events: &[Value], pool: ErrorEventPo
   };
   let (session_backend, first_backend) = match pool_id {
     Some(pool_id) => {
-      let backends = backend_pool::backend_pool(&stack.features)?;
+      let backends = Arc::clone(&stack.pool);
       let member = backends
         .selector(&stack.cfg)
         .select(pool_id, &SelectionContext::new(UtcDateTime::now()))?
@@ -2959,7 +2953,7 @@ fn quota_failover_events(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<
 /// retry's failure.
 async fn assert_failover_to_next_member(error: &ErrorEventRun) -> anyhow::Result<()> {
   let stack = &error.stack;
-  let pool = backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   assert_eq!(error.outcome, RunOutcomeKind::Failed);
   let retry = wait_for_retry(stack, &error.worker_id, &error.failed.id).await?;
   assert!(retry.is_some(), "the temporary error fails the run over to the next member");
@@ -3008,7 +3002,7 @@ async fn assert_no_failover(error: &ErrorEventRun) -> anyhow::Result<()> {
 
 /// No pool member cooled: the run's failure was neither a spent quota nor a temporary failure.
 fn assert_no_member_cooled(error: &ErrorEventRun) -> anyhow::Result<()> {
-  let pool = backend_pool::backend_pool(&error.stack.features)?;
+  let pool = Arc::clone(&error.stack.pool);
   assert!(
     error
       .stack
@@ -3036,7 +3030,7 @@ async fn assert_named_worker(error: &ErrorEventRun) -> anyhow::Result<()> {
 /// The named backend's member recorded out: a spent quota or a temporary failure records every run's member out,
 /// whether a pool chose it or the request named it.
 fn assert_named_member_recorded_out(error: &ErrorEventRun) -> anyhow::Result<()> {
-  let pool = backend_pool::backend_pool(&error.stack.features)?;
+  let pool = Arc::clone(&error.stack.pool);
   assert!(
     cooled_until(&pool, &error.first_backend)?.is_some(),
     "the named backend '{}' is recorded out",
@@ -3147,7 +3141,7 @@ async fn an_access_refused_run_fails_over_to_the_next_member() -> anyhow::Result
   settle_until(|| Ok(stack.child_reports(&error.manager_id)?.len() == 1)).await?;
 
   let first = error.first_backend.as_str();
-  let pool = backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   let row = bucket(&pool, first)?.context("the refused member is recorded out")?;
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
@@ -3188,20 +3182,20 @@ const REFUSED_RECOVERY: &str = "2999-01-02T03:04:05Z";
 
 /// A backend type whose every launch refuses, as the Claude login layer does when no login is usable.
 struct RefusedLaunchLifecycle {
-  failure: charliebot_registry::backend::MemberFailure,
+  failure: charliebot_services::backend::MemberFailure,
   resets_at: Option<UtcDateTime>,
 }
 
-impl charliebot_registry::backend::BackendLifecycle for RefusedLaunchLifecycle {
+impl charliebot_services::backend::BackendLifecycle for RefusedLaunchLifecycle {
   fn place<'a>(
     &'a self,
-    _ctx: &'a charliebot_registry::backend::LaunchContext,
+    _ctx: &'a charliebot_services::backend::LaunchContext,
   ) -> futures_util::future::BoxFuture<
     'a,
-    anyhow::Result<charliebot_registry::backend::Launch, charliebot_registry::backend::LaunchRefused>,
+    anyhow::Result<charliebot_services::backend::Launch, charliebot_services::backend::LaunchRefused>,
   > {
     Box::pin(async move {
-      Err(charliebot_registry::backend::LaunchRefused {
+      Err(charliebot_services::backend::LaunchRefused {
         message: "Claude account pool has no available account (main: auth-failure cooldown until 10:15 UTC); this \
                   run did not complete."
           .to_string(),
@@ -3212,9 +3206,9 @@ impl charliebot_registry::backend::BackendLifecycle for RefusedLaunchLifecycle {
   }
 }
 
-fn refused_traits() -> charliebot_registry::backend::BackendTraits {
-  charliebot_registry::backend::BackendTraits {
-    resume: charliebot_registry::backend::ResumeStyle::CliFlag,
+fn refused_traits() -> charliebot_services::backend::BackendTraits {
+  charliebot_services::backend::BackendTraits {
+    resume: charliebot_services::backend::ResumeStyle::CliFlag,
     restart_reattach: false,
     preassigned_session_id: false,
     family_prefix: None,
@@ -3226,18 +3220,18 @@ fn refused_traits() -> charliebot_registry::backend::BackendTraits {
 
 /// Register the refusing types: an authentication failure with a stated recovery, a missing login recovering at once,
 /// and a quota refusal with a stated reset.
-fn register_refused_launch(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_refused_launch(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   let fixed = UtcDateTime::parse(REFUSED_RECOVERY).expect("the fixed recovery time parses");
   for (type_name, failure, resets_at) in [
-    ("refused-launch", charliebot_registry::backend::MemberFailure::AccessRefused, Some(fixed)),
+    ("refused-launch", charliebot_services::backend::MemberFailure::AccessRefused, Some(fixed)),
     (
       "refused-missing-credentials",
-      charliebot_registry::backend::MemberFailure::AccessRefused,
+      charliebot_services::backend::MemberFailure::AccessRefused,
       Some(UtcDateTime::now()),
     ),
-    ("refused-quota", charliebot_registry::backend::MemberFailure::Quota, Some(fixed)),
+    ("refused-quota", charliebot_services::backend::MemberFailure::Quota, Some(fixed)),
   ] {
-    let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
+    let lifecycle: Arc<dyn charliebot_services::backend::BackendLifecycle> =
       Arc::new(RefusedLaunchLifecycle { failure, resets_at });
     registry.backend_type(scripted_type(type_name, refused_traits(), Some(lifecycle)))?;
   }
@@ -3378,8 +3372,7 @@ fn assert_refused_report(stack: &Stack, manager: &str, model: &str) -> anyhow::R
 #[ignore = "integration"]
 async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
   let stack = refused_manager_turn("refused-launch").await?;
-  let row =
-    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-launch")?.expect("the refused member is recorded");
+  let row = bucket(&stack.pool, "refused-launch")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
@@ -3390,8 +3383,7 @@ async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recover
 #[ignore = "integration"]
 async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-launch", false).await?;
-  let row =
-    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-launch")?.expect("the refused member is recorded");
+  let row = bucket(&stack.pool, "refused-launch")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
@@ -3419,8 +3411,7 @@ async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery
 #[ignore = "integration"]
 async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_once() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-missing-credentials", false).await?;
-  let row = recorded(&*backend_pool::backend_pool(&stack.features)?, "refused-missing-credentials")?
-    .expect("the refused member is recorded");
+  let row = recorded(&stack.pool, "refused-missing-credentials")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
   assert!(remaining < TimeDuration::minutes(1), "the row expires at once instead of after a cooldown: {remaining:?}");
@@ -3432,8 +3423,7 @@ async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_
 #[ignore = "integration"]
 async fn a_worker_refused_for_quota_records_the_quota_reason_and_reset() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-quota", false).await?;
-  let row =
-    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-quota")?.expect("the refused member is recorded");
+  let row = bucket(&stack.pool, "refused-quota")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
@@ -3519,8 +3509,7 @@ async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -
   assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
-  let row =
-    bucket(&*backend_pool::backend_pool(&error.stack.features)?, "fake")?.expect("the named model is recorded out");
+  let row = bucket(&Arc::clone(&error.stack.pool), "fake")?.expect("the named model is recorded out");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.detail, AIGW_SPENT_QUOTA, "the record keeps the quota error");
   assert_no_failover(&error).await
@@ -3621,7 +3610,7 @@ const READABLE_COLD_READ: &str =
 
 /// Delegate one cold read of `page` under `manager_id`. Returns the child's session id and its first run's id.
 async fn delegate_cold_read(stack: &Stack, manager_id: &str, page: &Path) -> anyhow::Result<(String, String)> {
-  let (status, response) = post_delegate(&routes::routes(&stack.features), cold_read_body(manager_id, page)).await?;
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), cold_read_body(manager_id, page)).await?;
   anyhow::ensure!(status == StatusCode::OK, "{response}");
   Ok((text(&response, "session_id")?, text(&response, "run_id")?))
 }
@@ -3839,7 +3828,7 @@ async fn cold_read_retry_selects_the_next_backend_with_the_tried_list() -> anyho
 
   // The delegation resolves the first backend with an empty tried list; the retry passes ["alpha"].
   let cfg = stack.features.config.get()?;
-  let pool = backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   let first =
     spawner_backends::select_verify_backend(&cfg, stack.store(), &manager.id, CallClass::ColdRead, &[], &pool).await?;
   assert_eq!(first.map(|(backend, _, tried)| (backend, tried)), Some(("alpha".to_string(), vec!["alpha".to_string()])));
@@ -3918,7 +3907,7 @@ thread_local! {
   static DEVIN_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
 }
 
-fn register_test_devin(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   let host =
     DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
   charliebot_backends::drivers::devin::register_with_host(registry, host)
@@ -4033,7 +4022,7 @@ async fn launch_devin_error_worker(
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (session_backend, first_backend) = if pool_chosen {
-    let pool = backend_pool::backend_pool(&stack.features)?;
+    let pool = Arc::clone(&stack.pool);
     let member = pool
       .selector(&stack.cfg)
       .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
@@ -4127,7 +4116,7 @@ async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<
     assert_eq!(run.outcome, RunOutcomeKind::Success, "pool_chosen: {pool_chosen}");
     assert_eq!(run.first.backend.as_deref(), Some("devin"));
     assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
-    let pool = backend_pool::backend_pool(&run.stack.features)?;
+    let pool = Arc::clone(&run.stack.pool);
     assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
     assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
     assert_eq!(run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(), 1, "no retry run starts");
@@ -4148,7 +4137,7 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
   let run = launch_devin_error_worker(true, scripts, &[DEVIN_RATE_LIMIT; 4]).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
-  let pool = backend_pool::backend_pool(&run.stack.features)?;
+  let pool = Arc::clone(&run.stack.pool);
   let remaining =
     cooled_until(&pool, "devin")?.expect("devin cools at the reset its error stated") - OffsetDateTime::now_utc();
   assert!(remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5), "{remaining}");
@@ -4184,8 +4173,8 @@ async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap()
 
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
   assert_eq!(devin_call_count(&run.fake_bin)?, "1");
-  let until = recorded_until(&*backend_pool::backend_pool(&run.stack.features)?, "devin")?
-    .expect("the daily quota rejection records Devin cooling");
+  let until =
+    recorded_until(&Arc::clone(&run.stack.pool), "devin")?.expect("the daily quota rejection records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
   Ok(())
 }
@@ -4233,8 +4222,7 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
 
   assert_eq!(stack.wait_terminal(&manager.id, &run).await?, RunOutcomeKind::Failed);
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "1");
-  let until = recorded_until(&*backend_pool::backend_pool(&stack.features)?, "devin")?
-    .expect("the manager records Devin cooling");
+  let until = recorded_until(&stack.pool, "devin")?.expect("the manager records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
   Ok(())
 }
@@ -4249,7 +4237,7 @@ async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_e
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   assert_eq!(devin_call_count(&run.fake_bin)?, "4");
-  let pool = backend_pool::backend_pool(&run.stack.features)?;
+  let pool = Arc::clone(&run.stack.pool);
   assert!(cooled_until(&pool, "devin")?.is_some(), "an explicitly pinned run records its backend out");
   assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
   assert_eq!(run.stack.run_records(&run.worker_id)?.len(), 1, "no retry run starts");

@@ -36,7 +36,7 @@ use charliebot_compat::compression::{
 use charliebot_compat::headers::header_text;
 use charliebot_compat::kept_form;
 use charliebot_core::headers::ACCEPT_ENCODING;
-use charliebot_registry::pages::STATIC_URL_PREFIX;
+use charliebot_services::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
 use http::response::Parts;
 use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -799,7 +799,7 @@ mod tests {
     let home = tempfile::tempdir().expect("a temporary home");
     std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
       .expect("the credentials file");
-    let (app, features) = crate::packages::composed_app(home.path());
+    let (app, features) = crate::composition::composed_app(home.path());
     // The events route reads the file at the session's path and does not look the session up, so the test writes the
     // file under a fixed id rather than creating a session through the store.
     let session_id = "5e551011-0000-4000-8000-00000000c1c1";
@@ -862,7 +862,7 @@ mod tests {
     let home = tempfile::tempdir().expect("a temporary home");
     std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
       .expect("the credentials file");
-    let (app, features) = crate::packages::composed_app(home.path());
+    let (app, features) = crate::composition::composed_app(home.path());
     features
       .store
       .create_task(

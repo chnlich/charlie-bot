@@ -478,43 +478,22 @@ fn test_cmd_exit_3_writes_the_launch_record_and_the_exit_file() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_missing_cmd_wakes_as_watch_failed() {
+  use charliebot_agents::backend_pool::build_pool;
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry};
+  use charliebot_services::{RuntimeHooks, test_home};
+  use charliebot_session_api::build_handles;
   use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec};
-  use charliebot_store::{CreateTask, Store, TaskCaller};
-  use charliebot_tasks::completion::TaskCompletion;
-  use charliebot_tasks::dispatch::Dispatcher;
-  use charliebot_triggers::triggers::TriggerManager;
+  use charliebot_store::{CreateTask, TaskCaller};
 
   let sandbox = Sandbox::new();
   let stub = StubApi::start(registering(sandbox.home.clone()));
   sandbox.write_config(stub.port);
   fs::write(sandbox.home.join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
-  let registry = Arc::new(Registry::new());
-  let config_value = registry.load_config(&sandbox.home).expect("test config");
-  let store = Arc::new(
-    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-      .expect("test store"),
-  );
-  let config_registry = Arc::clone(&registry);
-  let config_home = sandbox.home.clone();
-  let config = Arc::new(HotReload::new(
-    config_value.config_file(),
-    "trigger_test_config_reload_failed",
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credential_home = sandbox.home.clone();
-  let credentials = Arc::new(HotReload::new(
-    sandbox.home.join(CREDENTIALS_FILENAME),
-    "trigger_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let features =
-    Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
+  let hooks = Arc::new(RuntimeHooks::new());
+  let features = test_home::features_over(&sandbox.home, Arc::clone(&hooks));
+  let handles = build_handles(Arc::clone(&features), build_pool(&sandbox.home, hooks, false));
+  // The watch-failed wake runs with no executor, so no agent process starts.
+  handles.tasks.dispatch.set_executor(None);
   features
     .store
     .create_task(
@@ -542,11 +521,6 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
     )
     .await
     .expect("create task");
-  let completion = Arc::new(TaskCompletion::new(Arc::clone(&features)));
-  features
-    .startup
-    .insert(Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), completion.clone(), completion))
-    .expect("install dispatcher");
 
   let run = sandbox.run(&[
     "--session",
@@ -572,7 +546,7 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
       .expect("format deadline")
   );
   fs::write(trigger_path, stored.to_string()).expect("set the watch deadline");
-  let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
+  let manager = Arc::clone(&handles.triggers);
   manager.recover_pending().await.expect("recover the registered watch");
   let fired = tokio::time::timeout(PROCESS_TIMEOUT, async {
     loop {

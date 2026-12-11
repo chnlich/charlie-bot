@@ -7,13 +7,13 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::RotationPositions;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
 /// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
 fn test_pool() -> Arc<BackendPool> {
   let home = tempfile::tempdir().unwrap();
   Arc::new(BackendPool::new(
-    Arc::new(Registry::new()),
+    Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
     Arc::new(RotationPositions::default()),
@@ -22,7 +22,6 @@ fn test_pool() -> Arc<BackendPool> {
 use charliebot_agents::event_builders::make_master_done_event;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_registry::context::{FeatureContext, StartupState};
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, SessionStatus, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
@@ -31,8 +30,7 @@ use charliebot_store::{ChatEvent, CreateTask, StoreError, StoreResult, TaskCalle
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{
-  DispatchExecutor, child_report_text, dispatcher, inputs_not_pending_conflict, note_run_liveness,
-  unprocessed_input_blocker,
+  DispatchExecutor, child_report_text, inputs_not_pending_conflict, note_run_liveness, unprocessed_input_blocker,
 };
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::{MasterQueue, PersistAndBroadcastFn};
@@ -41,20 +39,6 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use dispatch_support::{Harness, claim, input_fields, new_run, register_run};
-
-#[test]
-fn dispatcher_requires_its_typed_startup_state() {
-  let harness = Harness::new();
-  assert!(Arc::ptr_eq(&dispatcher(&harness.features).unwrap(), &harness.dispatcher));
-  let empty_state = FeatureContext {
-    config: Arc::clone(&harness.features.config),
-    credentials: Arc::clone(&harness.features.credentials),
-    store: Arc::clone(&harness.store),
-    registry: Arc::clone(&harness.registry),
-    startup: Arc::new(StartupState::default()),
-  };
-  assert!(dispatcher(&empty_state).err().unwrap().to_string().contains("Dispatcher"));
-}
 
 struct DecliningExecutor;
 
@@ -406,6 +390,7 @@ async fn elone_redelivers_a_subtree_close_report_before_the_source_closes() {
   assert_eq!(harness.dispatcher.undelivered_report_blockers(&child.id).unwrap().len(), 1);
 
   let completion = TaskCompletion::new(Arc::clone(&harness.features));
+  completion.set_dispatcher(Arc::clone(&harness.dispatcher));
   harness.store.elone_session(&source.id, 0, None, &*harness.dispatcher, &completion).await.unwrap();
 
   let facts = harness.store.load_all_facts(&source.id).unwrap();
@@ -493,7 +478,9 @@ async fn trigger_master_redirects_to_successor_and_pulls_back_archived_node() {
   let source = harness.create_task("source", None, TaskProfile::Manager, "Source").await;
   let successor = harness.create_task("successor", None, TaskProfile::Manager, "Successor").await;
   harness.set_successor(&source.id, &successor.id).await;
-  trigger_master(&harness.features, TriggerMasterRequest::new(&source.id, "wake successor")).await.unwrap();
+  trigger_master(&harness.features, &harness.dispatcher, TriggerMasterRequest::new(&source.id, "wake successor"))
+    .await
+    .unwrap();
   let successor_inputs = harness.dispatcher.pending_inputs(&successor.id).unwrap();
   assert_eq!(successor_inputs.len(), 1);
   assert_eq!(successor_inputs[0]["from_session"], source.id);
@@ -501,7 +488,9 @@ async fn trigger_master_redirects_to_successor_and_pulls_back_archived_node() {
 
   let archived = harness.create_task("archived", None, TaskProfile::Manager, "Archived").await;
   harness.archive_task(&archived.id).await;
-  trigger_master(&harness.features, TriggerMasterRequest::new(&archived.id, "pull back")).await.unwrap();
+  trigger_master(&harness.features, &harness.dispatcher, TriggerMasterRequest::new(&archived.id, "pull back"))
+    .await
+    .unwrap();
   assert_eq!(harness.store.task_state(&archived.id).unwrap(), "open");
   assert_eq!(harness.dispatcher.pending_inputs(&archived.id).unwrap().len(), 1);
 }
@@ -527,7 +516,7 @@ async fn trigger_master_dispatches_an_existing_stable_input_once() {
   request.from_session = Some(&task.id);
   request.from_session_name = Some("Synthetic");
 
-  trigger_master(&harness.features, request).await.unwrap();
+  trigger_master(&harness.features, &harness.dispatcher, request).await.unwrap();
 
   let events = harness.store.load_all_facts(&task.id).unwrap();
   assert_eq!(events.iter().filter(|event| event["id"] == "existing-wake").count(), 1);
@@ -844,7 +833,9 @@ async fn user_admission_lifts_only_the_target_node() {
 
   // Archiving the middle node archives the leaf beneath it. A message to the leaf reopens the archived ancestor
   // and the leaf, and lifts only the leaf.
-  let archived = TaskCompletion::new(Arc::clone(&harness.features))
+  let completion = TaskCompletion::new(Arc::clone(&harness.features));
+  completion.set_dispatcher(Arc::clone(&harness.dispatcher));
+  let archived = completion
     .archive_subtree(&middle.id, Some("archive-amid"), "archived", &[], &[], &ArchiveAuthority::Operator)
     .await
     .unwrap();
@@ -972,8 +963,17 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
   let harness = Harness::new();
   let task = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   register_run(&harness, &task.id, "run-turn").await;
-  let queue = Arc::new(MasterQueue::new(test_pool()));
-  let adapter = TaskExecutionAdapter::new(Arc::clone(&harness.features), queue, Arc::clone(&harness.dispatcher));
+  let pool = test_pool();
+  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+    Arc::clone(&harness.features.config),
+    Arc::clone(&harness.features.store),
+    Arc::clone(&harness.features.hooks),
+  ));
+  let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), usage));
+  let completion = Arc::new(TaskCompletion::new(Arc::clone(&harness.features)));
+  completion.set_dispatcher(Arc::clone(&harness.dispatcher));
+  let adapter =
+    TaskExecutionAdapter::new(Arc::clone(&harness.features), pool, completion, queue, Arc::clone(&harness.dispatcher));
   let option = BackendOption {
     id: "synthetic-backend".to_string(),
     label: "Synthetic backend".to_string(),

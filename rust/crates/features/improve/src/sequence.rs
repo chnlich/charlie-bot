@@ -25,7 +25,7 @@ use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_
 use charliebot_core::parallel_walk;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
-use charliebot_registry::sequence::SequenceTree;
+use charliebot_services::sequence::SequenceTree;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
   BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,

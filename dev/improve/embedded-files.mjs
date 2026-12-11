@@ -5,8 +5,8 @@
 //
 // The set has two sources:
 //
-// - The web files that build.rs of charliebot-inline-js embeds. The names are the COMPRESSED and PASS_THROUGH lists of
-//   rust/crates/runtime/inline-js/src/names.rs. Each name resolves the way build.rs resolves it: the first tier that
+// - The web files that build.rs of charliebot-server embeds. The names are the COMPRESSED and PASS_THROUGH lists of
+//   rust/crates/app/server/src/inline_js/names.rs. Each name resolves the way build.rs resolves it: the first tier that
 //   holds it, among web/templates, the templates of each package, web/static and the static trees of each package.
 //   Packages are the directories under web/features and web/backends. Two holders in one tier fail, as build.rs does.
 // - The files that production Rust code includes with include_str!, include_bytes! or include!. Production code is what
@@ -27,7 +27,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCAN = path.join(path.dirname(fileURLToPath(import.meta.url)), 'rust-production-scan.mjs');
-const NAMES = 'rust/crates/runtime/inline-js/src/names.rs';
+const NAMES = 'rust/crates/app/server/src/inline_js/names.rs';
 const MAX_BUFFER = 512 * 1024 * 1024;
 const INCLUDE_CALL = /\binclude(?:_str|_bytes)?!\s*\(/g;
 const LITERAL_INCLUDE = /\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\\]*)"\s*\)/g;
@@ -55,7 +55,7 @@ function inlineNames(text, where) {
   return [...lists.get('COMPRESSED'), ...lists.get('PASS_THROUGH')];
 }
 
-// The file that build.rs of charliebot-inline-js embeds for one name.
+// The file that build.rs of charliebot-server embeds for one name.
 function resolveWebName(name, files) {
   const packages = new Set();
   for (const file of files) {

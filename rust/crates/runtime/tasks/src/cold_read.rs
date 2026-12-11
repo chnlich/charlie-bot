@@ -16,7 +16,7 @@ use charliebot_agents::{backend_types, one_shot_text};
 use charliebot_core::config::CallClass;
 use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
-use charliebot_registry::backend::LaunchArgs;
+use charliebot_services::backend::LaunchArgs;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
@@ -457,11 +457,11 @@ mod tests {
   use charliebot_core::config::{
     BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
   };
-  use charliebot_registry::backend::{
+  use charliebot_services::backend::{
     AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
     TransportKind,
   };
-  use charliebot_registry::{Registry, RegistryError};
+  use charliebot_services::{HookError, RuntimeHooks};
   use charliebot_store::metadata::UtcDateTime;
   use futures_util::future::BoxFuture;
   use serde_json::Value;
@@ -546,7 +546,7 @@ mod tests {
     }
   }
 
-  fn register_failing(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.backend_type(BackendTypeRegistration {
       type_name: "failing-probe",
       traits: BackendTraits {
@@ -801,15 +801,15 @@ mod tests {
   #[tokio::test]
   async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
     // The probe records both failures as `RuntimeError`, the first with an empty message.
-    let mut registry = Registry::new();
-    registry.register_package("tests.cold_read", register_failing).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("tests.cold_read", register_failing).unwrap();
     let registry = Arc::new(registry);
     let home = tempfile::tempdir().unwrap();
     let host = CliHost {
       cfg: probe_cfg(["alpha", "beta"]),
       registry: Arc::clone(&registry),
       repo_root: PathBuf::from("/synthetic/repo"),
-      base_env: charliebot_agents::agent_environment::AgentBaseEnvironment {
+      base_env: charliebot_services::child_env::AgentBaseEnvironment {
         values: Env::from([
           ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
           (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),
@@ -835,8 +835,8 @@ mod tests {
 
   #[tokio::test]
   async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
-    let mut registry = Registry::new();
-    registry.register_package("tests.cold_read", register_failing).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("tests.cold_read", register_failing).unwrap();
     let registry = Arc::new(registry);
     let home = tempfile::tempdir().unwrap();
     let mut cfg = probe_cfg(["alpha", "beta"]);
@@ -853,7 +853,7 @@ mod tests {
       cfg,
       registry,
       repo_root: PathBuf::from("/synthetic/repo"),
-      base_env: charliebot_agents::agent_environment::AgentBaseEnvironment {
+      base_env: charliebot_services::child_env::AgentBaseEnvironment {
         values: Env::from([
           ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
           (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),

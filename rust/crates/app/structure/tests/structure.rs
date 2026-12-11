@@ -32,15 +32,12 @@ const CHAT_CHANNELS: [&str; 3] = ["slack", "discord", "feishu"];
 ///
 /// A runtime crate depends only on its own layer or a lower layer. The table must cover every runtime crate and name
 /// no missing one.
-const RUNTIME_LAYERS: [(&str, usize); 11] = [
+const RUNTIME_LAYERS: [(&str, usize); 8] = [
   ("store", 1),
-  ("inline-js", 1),
-  ("registry", 2),
+  ("services", 2),
   ("user_text_checks", 3),
-  ("usage", 3),
   ("backend_check", 3),
   ("agents", 4),
-  ("acp", 5),
   ("tasks", 5),
   ("triggers", 6),
   ("session-api", 7),
@@ -936,43 +933,43 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "storage_cool_dir_scan_failed",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::SWEEP_DIR_SCAN_FAILED_EVENT`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::SWEEP_DIR_SCAN_FAILED_EVENT`.",
   },
   OwnerRow {
     name: "storage_cool_file_stat_failed",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::SWEEP_FILE_STAT_FAILED_EVENT`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::SWEEP_FILE_STAT_FAILED_EVENT`.",
   },
   OwnerRow {
     name: "storage_cool_file_delete_failed",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::SWEEP_FILE_DELETE_FAILED_EVENT`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::SWEEP_FILE_DELETE_FAILED_EVENT`.",
   },
   OwnerRow {
     name: "ext_usage_poll_error",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
   },
   OwnerRow {
     name: "claude-transcripts",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::CLAUDE_TRANSCRIPTS_CATEGORY`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::CLAUDE_TRANSCRIPTS_CATEGORY`.",
   },
   OwnerRow {
     name: "codex-rollouts",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::CODEX_ROLLOUTS_CATEGORY`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::CODEX_ROLLOUTS_CATEGORY`.",
   },
   OwnerRow {
     name: "claude_session_id",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::backend::CLAUDE_SESSION_ID_FIELD`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::backend::CLAUDE_SESSION_ID_FIELD`.",
   },
   OwnerRow {
     name: "claude_account",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::backend::CLAUDE_ACCOUNT_FIELD`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::backend::CLAUDE_ACCOUNT_FIELD`.",
   },
   OwnerRow { name: "config_dir", owner: "infra/core", hint: "Use `charliebot_core::accounts::CONFIG_DIR_FIELD`." },
   OwnerRow {
@@ -997,13 +994,13 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "AGENTS.md",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::backend::AGENTS_INSTRUCTIONS_FILE_NAME`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::backend::AGENTS_INSTRUCTIONS_FILE_NAME`.",
   },
   OwnerRow {
     name: "CLAUDE.md",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::backend::CLAUDE_INSTRUCTIONS_FILE_NAME`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::backend::CLAUDE_INSTRUCTIONS_FILE_NAME`.",
   },
   OwnerRow {
     name: "task.md",
@@ -1024,7 +1021,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "plans.json",
     owner: "features/artifacts",
-    hint: "Read the plan registry through `Registry::plan_registry_reader`, which `features/artifacts` registers.",
+    hint: "Read the plan registry through `RuntimeHooks::plan_registry_reader`, which `features/artifacts` registers.",
   },
   OwnerRow { name: "config.yaml", owner: "infra/core", hint: "Use `charliebot_core::config::CONFIG_FILENAME`." },
   OwnerRow {
@@ -1464,32 +1461,32 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "/static/",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::pages::STATIC_URL_PREFIX`; the router mounts it, the access-key gate leaves it \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::pages::STATIC_URL_PREFIX`; the router mounts it, the access-key gate leaves it \
            public, and the template engine inlines a stylesheet from it.",
   },
   OwnerRow {
     name: "static_asset_version",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::templating::STATIC_ASSET_VERSION_KEY`; every page context inserts its version \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::templating::STATIC_ASSET_VERSION_KEY`; every page context inserts its version \
            under it.",
   },
   OwnerRow {
     name: "web",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::pages::web_directory` for the frontend root, or its `web_templates_directory` \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::pages::web_directory` for the frontend root, or its `web_templates_directory` \
            and `web_static_directory` for the web app's asset directories.",
   },
   OwnerRow {
     name: "templates",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::pages::package_templates_directory` for a page package's template directory, \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::pages::package_templates_directory` for a page package's template directory, \
            or `web_templates_directory` for the web app's.",
   },
   OwnerRow {
     name: "static",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::pages::package_static_directory` for a page package's static directory, or \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::pages::package_static_directory` for a page package's static directory, or \
            `web_static_directory` for the web app's.",
   },
   OwnerRow {
@@ -1655,8 +1652,8 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "chrome", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CHROME_EXE`." },
   OwnerRow {
     name: "offline-shell-worker.js",
-    owner: "runtime/inline-js",
-    hint: "Use `charliebot_inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME`.",
+    owner: "app/server",
+    hint: "Use `crate::inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME`.",
   },
   OwnerRow {
     name: "acceptance",
@@ -1850,13 +1847,13 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "separator", owner: "infra/core", hint: "Use `charliebot_core::event_types::SEPARATOR_ROLE`." },
   OwnerRow {
     name: "scheduler",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::service_names::SCHEDULER`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::service_names::SCHEDULER`.",
   },
   OwnerRow {
     name: "merge_pool",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::service_names::MERGE_POOL`.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::service_names::MERGE_POOL`.",
   },
   OwnerRow {
     name: "HOME",
@@ -1901,19 +1898,19 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "needs_user",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::host_row::RowState::NeedsUser.id()`, the state word of a host row that asks the \
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::host_row::RowState::NeedsUser.id()`, the state word of a host row that asks the \
            user.",
   },
   OwnerRow {
     name: "cache_read",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::SNAPSHOT_CACHE_READ_TOKENS` for the cache-read token category.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::SNAPSHOT_CACHE_READ_TOKENS` for the cache-read token category.",
   },
   OwnerRow {
     name: "cache_write",
-    owner: "runtime/registry",
-    hint: "Use `charliebot_registry::usage::SNAPSHOT_CACHE_WRITE_TOKENS` for the cache-write token category.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::SNAPSHOT_CACHE_WRITE_TOKENS` for the cache-write token category.",
   },
 ];
 
@@ -3244,9 +3241,7 @@ fn the_checks_find_each_break() {
     "crates/features/alpha",
     "crates/features/beta",
     "crates/runtime/store",
-    "crates/runtime/inline-js",
-    "crates/runtime/registry",
-    "crates/runtime/usage",
+    "crates/runtime/services",
     "crates/runtime/backend_check",
     "crates/runtime/agents",
     "crates/runtime/tasks",
@@ -3263,9 +3258,7 @@ fn the_checks_find_each_break() {
       ("crates/features/alpha/Cargo.toml", crate_manifest("alpha", &[("beta", "../beta")], &[])),
       ("crates/features/beta/Cargo.toml", crate_manifest("beta", &[], &[])),
       ("crates/runtime/store/Cargo.toml", crate_manifest("store-crate", &[("triggers-crate", "../triggers")], &[])),
-      ("crates/runtime/inline-js/Cargo.toml", crate_manifest("inline-js-crate", &[], &[])),
-      ("crates/runtime/registry/Cargo.toml", crate_manifest("registry-crate", &[], &[])),
-      ("crates/runtime/usage/Cargo.toml", crate_manifest("usage-crate", &[], &[])),
+      ("crates/runtime/services/Cargo.toml", crate_manifest("registry-crate", &[], &[])),
       ("crates/runtime/backend_check/Cargo.toml", crate_manifest("backend-check-crate", &[], &[])),
       ("crates/runtime/agents/Cargo.toml", crate_manifest("agents-crate", &[], &[])),
       ("crates/runtime/tasks/Cargo.toml", crate_manifest("tasks-crate", &[], &[])),
@@ -3318,7 +3311,6 @@ fn the_checks_find_each_break() {
     stale_layer_failures(&groups),
     vec![
       "user_text_checks: names no runtime module; remove it from the layer table.".to_string(),
-      "acp: names no runtime module; remove it from the layer table.".to_string(),
       "session-api: names no runtime module; remove it from the layer table.".to_string(),
     ],
     "case 5: the layer table names a crate that does not exist"

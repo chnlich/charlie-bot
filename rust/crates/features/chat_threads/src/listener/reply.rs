@@ -13,7 +13,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
@@ -173,12 +174,13 @@ fn thread_id_of(platform: &ThreadPlatform, origin: &Value) -> Result<String, Thr
 /// which the post reads its own posts from.
 pub async fn judge_reply(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   reply: &ReplyTarget,
   summon: Option<&str>,
   config: &CharlieBotConfig,
 ) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let messages = match adapter.read_for_reply(&reply.origin, config).await {
     Ok(messages) => messages,
@@ -189,7 +191,7 @@ pub async fn judge_reply(
       return Err(named_refusal(THREAD_READ_FAILED, StatusCode::BAD_GATEWAY, &message));
     }
   };
-  assert_fresh(adapter, features, session_id, reply, summon, &messages).await?;
+  assert_fresh(adapter, handles, session_id, reply, summon, &messages).await?;
   Ok(messages)
 }
 
@@ -199,12 +201,13 @@ pub async fn judge_reply(
 /// the answered message have to be in the read (409 `answered_message_missing`). The judgment is `reply_list::judge`.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   reply: &ReplyTarget,
   summon: Option<&str>,
   messages: &[ThreadMessage],
 ) -> Result<(), ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let thread_id = thread_id_of(platform, &reply.origin)?;
   let (meta, _) = session_and_origin(features, platform, session_id).await?;
@@ -225,7 +228,7 @@ pub async fn assert_fresh(
     record_refusal(features, platform, session_id, summon, &text).await?;
     return Err(ThreadReplyError::refused(StatusCode::FORBIDDEN, text));
   }
-  let judgment = reply_list::judge(adapter, features, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
+  let judgment = reply_list::judge(adapter, handles, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
   if !judgment.listed.is_empty() {
     let count = judgment.listed.len();
     let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();

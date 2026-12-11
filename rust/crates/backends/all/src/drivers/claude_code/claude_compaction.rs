@@ -18,7 +18,7 @@ use charliebot_core::model_id;
 use charliebot_core::subagent::AGENT_TOOL;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::web_search::TOOL_NAME;
-use charliebot_registry::backend::{EmitFn, Env};
+use charliebot_services::backend::{EmitFn, Env};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunKind;
 use nix::sys::signal::Signal;
@@ -71,7 +71,7 @@ fn extra_compaction_tools() -> String {
   .join(",")
 }
 
-pub use charliebot_registry::backend::{CompactionOutcome, CompactionRun};
+pub use charliebot_services::backend::{CompactionOutcome, CompactionRun};
 
 /// The option `backends.calls.compaction` names, or `None` when the key is unset: an unset key compacts nothing.
 fn compaction_option(cfg: &CharlieBotConfig) -> Option<&BackendOption> {
@@ -597,7 +597,7 @@ mod tests {
   use std::os::unix::fs::symlink;
   use std::sync::{Arc, Mutex};
 
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
   use crate::drivers::claude_code::test_support::fake_program_bin;
@@ -647,8 +647,10 @@ mod tests {
   fn load(home: &Path, yaml: &str) -> CharlieBotConfig {
     fs::create_dir_all(home).unwrap();
     fs::write(home.join("config.yaml"), yaml).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::drivers::claude_code::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .unwrap();
     registry.load_config(home).unwrap()
   }
 

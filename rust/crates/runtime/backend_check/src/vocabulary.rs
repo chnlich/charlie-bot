@@ -12,7 +12,7 @@ use charliebot_core::config::{self, API_BASE_KEY, CharlieBotConfig};
 use charliebot_core::list_price;
 use charliebot_core::providers::GEMINI_HOST;
 use charliebot_core::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
 /// The words a scan matches: option, pool and model ids, endpoint hosts, and registered id prefixes.
 #[derive(Debug, Default)]
@@ -27,7 +27,7 @@ pub struct Vocabulary {
 impl Vocabulary {
   /// The vocabulary the check reads from files: the registered packages, the `config.yaml` under `home` when it exists,
   /// and the configuration example under `repo` when a repository is given. `charliebot backend check` and CI read it.
-  pub fn load(registry: &Registry, home: &Path, repo: Option<&Path>) -> anyhow::Result<Self> {
+  pub fn load(registry: &RuntimeHooks, home: &Path, repo: Option<&Path>) -> anyhow::Result<Self> {
     let schema = registry.config_schema();
     let mut vocab = Vocabulary::registered(registry)?;
     if home.join(config::CONFIG_FILENAME).is_file() {
@@ -44,7 +44,7 @@ impl Vocabulary {
 
   /// The vocabulary of a gate that runs on the configuration already loaded: the registered packages and `cfg`. The
   /// server's gates read the host's configuration this way, and so never load the repository's example.
-  pub fn of_config(registry: &Registry, cfg: &CharlieBotConfig) -> anyhow::Result<Self> {
+  pub fn of_config(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> anyhow::Result<Self> {
     let mut vocab = Vocabulary::registered(registry)?;
     vocab.add_config(cfg);
     Ok(vocab)
@@ -52,7 +52,7 @@ impl Vocabulary {
 
   /// The words that every vocabulary holds: the id prefixes of the registered backend types, the Gemini host, and the
   /// models of the price table.
-  fn registered(registry: &Registry) -> anyhow::Result<Self> {
+  fn registered(registry: &RuntimeHooks) -> anyhow::Result<Self> {
     let mut vocab = Vocabulary::default();
     for backend_type in &registry.config_schema().backend_types {
       if let Some(source) = registry.usage_source_for(backend_type)? {

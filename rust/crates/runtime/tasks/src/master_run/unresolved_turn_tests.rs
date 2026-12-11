@@ -1,10 +1,7 @@
-use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_core::test_support::LogCapture;
 
 use super::*;
-use crate::master_queue::MasterQueue;
 use crate::test_fixtures;
 
 #[tokio::test]
@@ -29,10 +26,10 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
     "      rule: priority\n",
     "      members: [alpha-opus, beta-haiku]\n",
   );
-  let features = test_fixtures::claude_features(home.path(), config);
+  let tasks = test_fixtures::claude_tasks(home.path(), config);
+  let features = &tasks.features;
   let cfg = features.config.get().unwrap();
-  insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
-  let pool = features.startup.require::<BackendPool>().unwrap();
+  let pool = Arc::clone(&tasks.pool);
   let reset = UtcDateTime::parse("2999-01-02T03:04:05Z").unwrap();
   pool
     .record_member_failure(&cfg, "alpha-opus", CooldownReason::QuotaError.event_reason(), "API Error: 402", Some(reset))
@@ -42,11 +39,11 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
     .unwrap();
   // The session names the pool but records no member, so the resolver has none to run the turn on.
   let meta =
-    test_fixtures::manager_session(&features, "unresolved-pool-turn", "human-communication", None, "unresolved-cc")
+    test_fixtures::manager_session(features, "unresolved-pool-turn", "human-communication", None, "unresolved-cc")
       .await;
-  let queue = Arc::new(MasterQueue::new(pool));
+  let queue = Arc::clone(&tasks.queue);
   let tracking: Arc<dyn RunTracking> = queue.clone();
-  let mut item = test_fixtures::work_item(&queue, &features, meta.clone());
+  let mut item = test_fixtures::work_item(&queue, features, meta.clone());
 
   let logs = LogCapture::default();
   let _capture = logs.install();

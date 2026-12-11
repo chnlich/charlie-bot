@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use crate::drivers::claude_code::claude_lifecycle::ClaudeCliLifecycle;
-use charliebot_registry::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
-use charliebot_registry::usage::CLAUDE_READING_KIND;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
+use charliebot_services::usage::CLAUDE_READING_KIND;
+use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
 use crate::drivers::anthropic_compatible::options::{self, TYPE_NAME};
@@ -18,7 +18,7 @@ pub const PACKAGE: &str = "backends.anthropic_compatible";
 
 /// The `cc-anthropic-compatible` type's registration: its backend type, option schema, reading limits, host alias and
 /// usage attribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   register_type(
     registry,
     TypeRegistration {

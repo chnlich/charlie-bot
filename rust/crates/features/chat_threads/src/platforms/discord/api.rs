@@ -13,7 +13,7 @@ use axum::response::Response;
 use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN};
 use charliebot_compat::extract::{ValidatedJson, between_non_null};
 use charliebot_compat::routing::post_only;
-use charliebot_registry::FeatureContext;
+use charliebot_session_api::Handles;
 use serde::Deserialize;
 
 use crate::platforms::discord::discord_client::BASE_URL;
@@ -38,17 +38,17 @@ pub(crate) const READ_PATH: &str = "/api/internal/discord/read";
 pub(crate) const CHECK_PATH: &str = "/api/internal/discord/check";
 
 /// The route table on Discord's REST base.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
-  routes_at(features, BASE_URL)
+pub fn routes(handles: &Arc<Handles>) -> Router {
+  routes_at(handles, BASE_URL)
 }
 
 /// The route table with the REST base `base_url`. The tests point it at a loopback fake.
-pub fn routes_at(features: &Arc<FeatureContext>, base_url: &str) -> Router {
+pub fn routes_at(handles: &Arc<Handles>, base_url: &str) -> Router {
   Router::new()
     .route(REPLY_PATH, post_only(post_reply))
     .route(READ_PATH, post_only(post_read))
     .route(CHECK_PATH, post_only(post_check))
-    .with_state(Bot::new(Arc::clone(features), base_url))
+    .with_state(Bot::new(Arc::clone(handles), base_url))
 }
 
 /// Whether a path is one of the Discord routes, whatever the method (the trailing-slash redirect asks this).
@@ -58,7 +58,7 @@ pub fn matches(path: &str) -> bool {
 
 /// `POST /api/internal/discord/reply`: checks the thread is fresh, then posts the text to it.
 async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
-  let features = Arc::clone(&bot.features);
+  let features = Arc::clone(&bot.handles.features);
   channel_service::post_reply_response(
     &features,
     request,

@@ -20,12 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::quota_ledger::LedgerEntry;
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_agents::test_final_stdout;
 use charliebot_backends::drivers::anthropic_compatible;
 use charliebot_backends::drivers::charlie_code;
@@ -38,23 +35,19 @@ use charliebot_backends::drivers::claude_code::claude_pool;
 use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_backends::drivers::codex;
 use charliebot_backends::drivers::codex::CodexHost;
-use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types as ET;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_registry::Registry;
-use charliebot_registry::RegistryError;
-use charliebot_registry::backend::{
+use charliebot_services::HookError;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, Launch, LaunchArgs, LaunchRefused,
   LaunchWatch, ResumeStyle, Translate, TransportKind,
 };
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_store::Store;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskSpec, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RAW_LOG_NAME;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::worker::{self, QuotaExhaustedError, SpawnedFn, Worker, WorkerSpec};
 use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
@@ -186,7 +179,7 @@ impl Translate for IdentityTranslate {
 
 fn scripted_type(
   type_name: &'static str,
-  lifecycle: Option<Arc<dyn charliebot_registry::backend::BackendLifecycle>>,
+  lifecycle: Option<Arc<dyn charliebot_services::backend::BackendLifecycle>>,
 ) -> BackendTypeRegistration {
   BackendTypeRegistration {
     type_name,
@@ -210,30 +203,34 @@ thread_local! {
   /// The Claude account state of the next `cc-claude` registration. The test sets it just before registering, on the
   /// thread that registers.
   static CLAUDE_STATE: RefCell<Option<Arc<ClaudeAccountState>>> = const { RefCell::new(None) };
+  /// The `cc-claude` lifecycle that the last registration built. `Setup::new` binds it to the task pool, as the
+  /// server's wiring binds the lifecycle to the pool it builds.
+  static CLAUDE_LIFECYCLE: RefCell<Option<Arc<ClaudeCodeLifecycle>>> = const { RefCell::new(None) };
 }
 
-fn register_scripted_types(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_scripted_types(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(scripted_type("codex", None))?;
   registry.backend_type(scripted_type("cc-anthropic-compatible", None))?;
   registry.backend_type(scripted_type("worker_script", None))
 }
 
-fn register_scripted_claude(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_scripted_claude(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let state = CLAUDE_STATE
     .with(|cell| cell.borrow_mut().take())
     .expect("the test sets the Claude account state before registering");
-  let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
-    Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
+  let lifecycle = Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
+  CLAUDE_LIFECYCLE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&lifecycle)));
+  let lifecycle: Arc<dyn charliebot_services::backend::BackendLifecycle> = lifecycle;
   registry.backend_type(scripted_type("cc-claude", Some(lifecycle)))?;
   registry.account_provider("cc-claude", Arc::new(ClaudeAccounts::new(state)))
 }
 
 /// A registry of the scripted types, with `cc-claude` driving the given account state.
-fn scripted_registry(state: &Arc<ClaudeAccountState>) -> anyhow::Result<Registry> {
+fn scripted_registry(state: &Arc<ClaudeAccountState>) -> anyhow::Result<RuntimeHooks> {
   CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(state)));
-  let mut registry = Registry::new();
-  registry.register_package("test.worker_scripts", register_scripted_types)?;
-  registry.register_package("test.worker_claude", register_scripted_claude)?;
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.worker_scripts", register_scripted_types)?;
+  registry.install_package("test.worker_claude", register_scripted_claude)?;
   Ok(registry)
 }
 
@@ -493,50 +490,33 @@ impl LaunchWatch for RecordingWatch {
   }
 }
 
-/// A test's world: the feature context over the root's charliebot home, the configuration its `config.yaml` loads to,
-/// and the guard that kills the processes the test's runs start.
+/// A test's world: the feature context over the root's charliebot home, the task objects over it, the configuration its
+/// `config.yaml` loads to, and the guard that kills the processes the test's runs start.
 struct Setup {
   features: Arc<FeatureContext>,
+  tasks: Arc<TaskRuntime>,
   cfg: CharlieBotConfig,
   guard: Arc<ProcessGroupGuard>,
 }
 
 impl Setup {
-  fn new(root: &Root, registry: Registry, config: &str) -> anyhow::Result<Self> {
+  fn new(root: &Root, registry: RuntimeHooks, config: &str) -> anyhow::Result<Self> {
     let home = root.home();
     fs::create_dir_all(&home)?;
     fs::write(home.join("config.yaml"), config)?;
     let cfg = registry.load_config(&home)?;
-    let registry = Arc::new(registry);
-    let store = Store::new(cfg.clone(), registry.metadata_slots(), store_hooks(Arc::clone(&registry)))?;
-    let startup = Arc::new(StartupState::default());
-    startup
-      .insert(AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(&home, "/usr/bin") })?;
-    // The owners the server attaches at startup: the pool the Claude lifecycle is bound to, over this test's home.
-    insert_owners(&startup, &home, Arc::clone(&registry), true)?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
       .ancestors()
       .nth(4)
       .context("tasks crate manifest has no repository root ancestor")?;
     let served_repo = charliebot_tasks::test_support::served_checkout(checkout, &home)?;
-    startup.insert(RepoRoot::new(Some(served_repo.into_os_string()))?)?;
-    let config_value = Arc::new(cfg.clone());
-    let config_reload =
-      HotReload::new(cfg.config_file(), "worker_config_reload_failed", Box::new(move || Ok((*config_value).clone())));
-    let credential_home = cfg.charliebot_home.clone();
-    let credentials_reload = HotReload::new(
-      cfg.credentials_file(),
-      "worker_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    );
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::new(store),
-      registry,
-      startup,
-    });
-    Ok(Self { features, cfg, guard: Arc::new(ProcessGroupGuard::new()) })
+    let agent_env = charliebot_agents::gh_wrapper::stub_environment(&home, "/usr/bin");
+    let features = charliebot_services::test_home::features_at(&home, &served_repo, agent_env, Arc::new(registry));
+    let tasks = charliebot_tasks::test_support::task_runtime_over(Arc::clone(&features));
+    if let Some(lifecycle) = CLAUDE_LIFECYCLE.with(|cell| cell.borrow_mut().take()) {
+      lifecycle.bind_pool(Arc::clone(&tasks.pool))?;
+    }
+    Ok(Self { features, tasks, cfg, guard: Arc::new(ProcessGroupGuard::new()) })
   }
 
   /// The spec of a task run on `option_id`, with its thread's Claude conversation when one is given.
@@ -573,7 +553,7 @@ impl Setup {
     if let Some(option) = self.cfg.backends.options.iter().find(|option| option.id == id) {
       return Ok(option.clone());
     }
-    let selector = SlotSelector::from_features(&self.features, &self.cfg)?;
+    let selector = self.tasks.pool.selector(&self.cfg);
     let choice = selector
       .select(id, &SelectionContext::new(UtcDateTime::now()))?
       .choice
@@ -669,7 +649,7 @@ async fn test_worker_raises_pool_exhausted_when_no_account_is_left() -> anyhow::
 
   assert!(error.message.contains(POOLED), "{}", error.message);
   assert!(error.resets_at.is_some(), "the refusal names the earliest recovery");
-  assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Quota);
+  assert_eq!(error.failure, charliebot_services::backend::MemberFailure::Quota);
   Ok(())
 }
 
@@ -759,7 +739,7 @@ fn record_failure(
   resets_at: Option<UtcDateTime>,
   message: &str,
 ) -> anyhow::Result<Option<OffsetDateTime>> {
-  let pool = setup.features.startup.require::<BackendPool>()?;
+  let pool = Arc::clone(&setup.tasks.pool);
   let entry = pool.record_member_failure(
     &setup.cfg,
     &pooled_member("main"),
@@ -772,14 +752,14 @@ fn record_failure(
 
 /// The instant `option` becomes selectable again from its logins' own rows, or `None` when a slot is selectable now.
 fn pool_recovery(setup: &Setup, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
-  let pool = setup.features.startup.require::<BackendPool>()?;
+  let pool = Arc::clone(&setup.tasks.pool);
   let until = pool.selector(&setup.cfg).cooling_until(option, &SelectionContext::new(UtcDateTime::now()))?;
   Ok(until.map(|until| until.into_inner()))
 }
 
 /// The ledger entry that holds `option`'s own quota bucket at this instant, if any.
 fn option_entry(setup: &Setup, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
-  let pool = setup.features.startup.require::<BackendPool>()?;
+  let pool = Arc::clone(&setup.tasks.pool);
   let key = QuotaBucketKey::Option { option_id: option.to_string() };
   pool.ledger().active(&key, UtcDateTime::now())
 }
@@ -794,7 +774,7 @@ fn reject_login(setup: &Setup, label: &str, info: &Value, model: Option<&str>) -
   let Some(rejection) = claude_accounts::rejection_of(info, model) else {
     return Ok(());
   };
-  let pool = setup.features.startup.require::<BackendPool>()?;
+  let pool = Arc::clone(&setup.tasks.pool);
   let member = pooled_member(label);
   let option =
     setup.cfg.backends.options.iter().find(|option| option.id == member).context("the login's member is configured")?;
@@ -913,7 +893,7 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
 
   let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
-  assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::TokenShort);
+  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   Ok(())
@@ -935,7 +915,7 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
 
   let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
-  assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::AccessRefused);
+  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   Ok(())
 }
@@ -978,7 +958,7 @@ async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()
 
   let error = task_worker.run().await.expect_err("an overloaded login fails the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a quota failure")?;
-  assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::Quota);
+  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::Quota);
   assert_eq!(scripts.builds().len(), 1, "a temporary failure is not relayed to another login");
   assert_eq!(quota.account_label(), None, "the overload names no login");
   let until = record_failure(&setup, None, &quota.to_string())?;
@@ -1015,19 +995,18 @@ fn hidden_codex() -> CodexHost {
 }
 
 /// The CLI types that resolve a binary when they are built, with every binary hidden.
-fn register_hidden_binary_types(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry
-    .register_package("test.charlie_code", |registry| charlie_code::register_with_host(registry, hidden_cli()))?;
-  registry.register_package("test.antigravity", |registry| antigravity::register_with_host(registry, hidden_cli()))?;
-  registry.register_package("test.gemini", |registry| gemini::register_with_host(registry, hidden_cli()))?;
-  registry.register_package("test.codex", |registry| codex::register_with_host(registry, &hidden_codex()))
+fn register_hidden_binary_types(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.install_package("test.charlie_code", |registry| charlie_code::register_with_host(registry, hidden_cli()))?;
+  registry.install_package("test.antigravity", |registry| antigravity::register_with_host(registry, hidden_cli()))?;
+  registry.install_package("test.gemini", |registry| gemini::register_with_host(registry, hidden_cli()))?;
+  registry.install_package("test.codex", |registry| codex::register_with_host(registry, &hidden_codex()))
 }
 
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()> {
   let root = Root::new()?;
-  let mut registry = Registry::new();
+  let mut registry = RuntimeHooks::new();
   register_hidden_binary_types(&mut registry)?;
   let types = ["antigravity", "codex", "gemini", "charlie-code"];
   let options: Vec<String> = types
@@ -1060,8 +1039,8 @@ async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()
 #[ignore = "integration"]
 async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> anyhow::Result<()> {
   let root = Root::new()?;
-  let mut registry = Registry::new();
-  registry.register_package("test.claude_code", claude_code::register)?;
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))?;
   let config = config_text(&root, &[], &[option_yaml("fable", "cc-claude", None)])?;
   let setup = Setup::new(&root, registry, &config)?;
   let mut spec = setup.spec(&root, Some("fable"), None)?;
@@ -1337,8 +1316,8 @@ fn anthropic_compatible_option_requires_a_resolved_model_and_keeps_its_endpoint(
   fs::create_dir_all(root.home())?;
   let option = option_yaml("anthro", "cc-anthropic-compatible", None);
   fs::write(root.home().join("config.yaml"), config_text(&root, &[], &[option])?)?;
-  let mut registry = Registry::new();
-  registry.register_package("backends.anthropic_compatible", anthropic_compatible::register)?;
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.anthropic_compatible", anthropic_compatible::register)?;
   let config = registry.load_config(&root.home())?;
 
   let refused = charliebot_tasks::spawner_backends::resolve_backend_option(&config, "anthro", Some(""));
@@ -1389,7 +1368,7 @@ thread_local! {
   static DEVIN_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
 }
 
-fn register_test_devin(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let host =
     DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
   charliebot_backends::drivers::devin::register_with_host(registry, host)
@@ -1436,8 +1415,8 @@ fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST
     .with(|cell| *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() }));
-  let mut registry = Registry::new();
-  registry.register_package("test.devin", register_test_devin)?;
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.devin", register_test_devin)?;
   let config = config_text(root, &[], &[option_yaml("devin", "devin", None)])?;
   Setup::new(root, registry, &config)
 }

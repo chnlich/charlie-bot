@@ -32,20 +32,20 @@ pub use usage_logs::USAGE_SOURCE;
 pub(crate) mod tests {
   use std::path::PathBuf;
 
-  use charliebot_registry::usage::{SNAPSHOT_READING_KIND, UsageOps};
-  use charliebot_registry::{Registry, RegistryError};
+  use charliebot_services::usage::{SNAPSHOT_READING_KIND, UsageOps};
+  use charliebot_services::{HookError, RuntimeHooks};
 
   use super::*;
   use crate::drivers::opencode::entry::{register_backend_type, register_source};
 
-  pub(super) fn register_synthetic(registry: &mut Registry) -> Result<(), RegistryError> {
+  pub(super) fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     let host = OpenCodeHost::with_program(
       PathBuf::from("/synthetic/opencode/bin/opencode"),
       Vec::new(),
       PathBuf::from("/synthetic/opencode/bin/opencode"),
       PathBuf::from("/synthetic/repo"),
       PathBuf::from("/synthetic/home"),
-      charliebot_registry::backend::Env::new(),
+      charliebot_services::backend::Env::new(),
     );
     register_backend_type(registry, host, ServerTimeouts::default())?;
     register_source(
@@ -60,7 +60,7 @@ pub(crate) mod tests {
   fn config_loads_extra_body_on_an_endpoint_and_an_opencode_option() {
     use std::fs;
 
-    use charliebot_registry::backend::{BackendFactory, Env, LaunchArgs};
+    use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
     use serde_json::{Value as JsonValue, json};
 
     use crate::drivers::anthropic_compatible;
@@ -97,9 +97,9 @@ pub(crate) mod tests {
       ),
     )
     .unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.opencode", register_synthetic).unwrap();
-    registry.register_package("backends.anthropic_compatible", anthropic_compatible::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("backends.opencode", register_synthetic).unwrap();
+    registry.install_package("backends.anthropic_compatible", anthropic_compatible::register).unwrap();
     let cfg = registry.load_config(&home).unwrap();
     let extra_body = json!({"cache": {"no-store": true, "no-cache": true}});
 
@@ -119,8 +119,8 @@ pub(crate) mod tests {
   fn registration_matches_the_usage_source() {
     // The name, id prefixes and run_logs_only of the opencode source, and the attribution of the
     // opencode backend type.
-    let mut registry = Registry::new();
-    registry.register_package("backends.opencode", register_synthetic).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("backends.opencode", register_synthetic).unwrap();
 
     let source = registry.usage_source_for("opencode").unwrap().unwrap();
     assert_eq!(source.name, USAGE_SOURCE);
@@ -137,8 +137,8 @@ pub(crate) mod tests {
     use std::fs;
 
     let root = tempfile::tempdir().unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.opencode", register_synthetic).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("backends.opencode", register_synthetic).unwrap();
 
     let without = root.path().join("without");
     fs::create_dir_all(&without).unwrap();

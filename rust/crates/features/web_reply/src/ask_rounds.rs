@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use anyhow::Context;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_core::event_types::{COLD_READ_CHECK, USER};
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_tasks::{cold_read, cold_read_shorthand};
 use serde_json::Value;

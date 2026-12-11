@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as AnyhowContext;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre};
@@ -20,7 +20,7 @@ pub async fn run_assertions(
   config: &CharlieBotConfig,
   repo_root: PathBuf,
   only: Option<Vec<String>>,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
   run_assertions_with_chrome(
     genre,
@@ -45,7 +45,7 @@ pub async fn run_assertions_with_chrome(
   checks_config: UserTextChecksConfig,
   home: PathBuf,
   only: Option<Vec<String>>,
-  registry: &Registry,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
   let taste = taste_gate::wanted_hooks(registry)?;
   let wants_shape = only.as_ref().is_none_or(|only| only.iter().any(|name| name == FORK_RESOLVED_SHAPE));
@@ -79,9 +79,9 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let artifact = home.path().join("plan_test.html");
     std::fs::write(&artifact, "<html><head><title>Plan</title></head><body></body></html>").unwrap();
-    let mut registry = Registry::new();
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("tests.taste", crate::test_support::register_taste_stub)
+      .install_package("tests.taste", crate::test_support::register_taste_stub)
       .expect("the taste hooks register");
 
     let outcomes = run_assertions_with_chrome(

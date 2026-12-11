@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use charliebot_core::paths;
 use charliebot_core::text_repr::{self, is_truthy};
-use charliebot_registry::sidebar::SidebarContribution;
+use charliebot_services::sidebar::SidebarContribution;
 use charliebot_store::Store;
 use charliebot_store::sidebar_state;
 use serde_json::{Map, Value};

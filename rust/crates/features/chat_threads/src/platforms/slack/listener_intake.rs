@@ -15,7 +15,8 @@ use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError, arm_follow_trigger};
 use crate::thread_entry::ThreadMessage;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -70,10 +71,11 @@ pub(crate) fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadRepl
 pub(crate) async fn handle_message(
   event: &Value,
   team_id: Option<&str>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let result = accept_message(event, team_id, features, client).await;
+  let features = &handles.features;
+  let result = accept_message(event, team_id, handles, client).await;
   if let Err(error) = &result {
     let sender = event.get(USER).and_then(Value::as_str).unwrap_or("unavailable");
     notify_handler_failure(features, THREAD_MESSAGE_CHECK, event, sender, error).await;
@@ -89,9 +91,10 @@ pub(crate) async fn handle_message(
 async fn accept_message(
   event: &Value,
   team_id: Option<&str>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
+  let features = &handles.features;
   if !is_new_message(event) {
     log_not_new_message(features, event)?;
     return Ok(None);
@@ -132,7 +135,7 @@ async fn accept_message(
     return Ok(None);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(&origin));
-  arm_follow_trigger(&SLACK, features, &target.session_id, &log_fields).await?;
+  arm_follow_trigger(&SLACK, handles, &target.session_id, &log_fields).await?;
   Ok(Some(target.session_id))
 }
 
@@ -188,11 +191,12 @@ fn log_workspace_mismatch(features: &FeatureContext, event: &Value) -> Result<()
 pub(crate) async fn handle_mention(
   event: &Value,
   team_id: &str,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: Arc<SlackClient>,
   slack_config: &SlackConfig,
   sender: &str,
 ) -> Result<Option<String>, ThreadReplyError> {
+  let features = &handles.features;
   let origin = message_origin(event, team_id)?;
   let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
     return Ok(None);
@@ -216,21 +220,19 @@ pub(crate) async fn handle_mention(
     backfill::log_roster_refusal(adapter.as_ref(), &target, &message).await?;
     return Ok(None);
   }
-  mention::take_mention(&adapter, features, &target, &origin, &message, role).await?;
+  mention::take_mention(&adapter, handles, &target, &origin, &message, role).await?;
   Ok(Some(target.session_id))
 }
 
 /// Connect-time catch-up of every listened place of Slack: the thread listeners through `backfill`, then each channel
 /// listener through its history. An archived session is skipped. Returns the count of places that landed messages.
-pub async fn backfill_on_connect(
-  features: &Arc<FeatureContext>,
-  client: Arc<SlackClient>,
-) -> Result<usize, ThreadReplyError> {
+pub async fn backfill_on_connect(handles: &Arc<Handles>, client: Arc<SlackClient>) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
-  let mut places = backfill::catch_up_listened_threads(&adapter, features).await?;
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(&client)));
+  let mut places = backfill::catch_up_listened_threads(&adapter, handles).await?;
   for (key, file) in catch_up::channel_listeners(features, &SLACK)? {
-    if catch_up_channel(&client, &adapter, features, &key, &file).await? > 0 {
+    if catch_up_channel(&client, &adapter, handles, &key, &file).await? > 0 {
       places += 1;
     }
   }
@@ -239,18 +241,19 @@ pub async fn backfill_on_connect(
 
 /// The catch-up of one reopened session's listened place, thread or channel. A session that listens to no Slack place
 /// does nothing.
-pub async fn catch_up_session(features: &Arc<FeatureContext>, session_id: &str) -> anyhow::Result<()> {
+pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyhow::Result<()> {
+  let features = &handles.features;
   let home = arrival::home_of(features)?;
   let Some((key, file)) = listener_files::listener_of_session(&home, PLATFORM, session_id)? else {
     return Ok(());
   };
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(features)));
+  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   if (SLACK.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(&adapter, features, session_id).await?;
+    backfill::catch_up_reopened_thread(&adapter, handles, session_id).await?;
     return Ok(());
   }
   let client = SlackClient::from_features(features)?;
-  catch_up_channel(&client, &adapter, features, &key, &file).await?;
+  catch_up_channel(&client, &adapter, handles, &key, &file).await?;
   Ok(())
 }
 
@@ -259,10 +262,11 @@ pub async fn catch_up_session(features: &Arc<FeatureContext>, session_id: &str) 
 async fn catch_up_channel(
   client: &SlackClient,
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   if !catch_up::takes_catch_up(features, &SLACK, key, file).await? {
     return Ok(0);
   }
@@ -284,7 +288,7 @@ async fn catch_up_channel(
     let ts = required_text(post, "ts")?;
     if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point)) && is_new_message(post) {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): ts});
-      if backfill::accept_arrival(adapter, features, &origin, &thread_message(post, false)?).await?.is_some() {
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post, false)?).await?.is_some() {
         landed += 1;
       }
     }
@@ -297,7 +301,7 @@ async fn catch_up_channel(
   }
   let threads_landed = catch_up::catch_up_threads(
     adapter,
-    features,
+    handles,
     &SLACK,
     key,
     file,

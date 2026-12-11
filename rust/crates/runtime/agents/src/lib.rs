@@ -1,5 +1,6 @@
 //! Agent process transport, backend implementations, launch planning, and environment setup.
 
+pub mod acp;
 pub mod agent_environment;
 pub mod backend_pool;
 pub mod backend_run;
@@ -33,7 +34,8 @@ pub mod temporary_unavailable;
 pub mod test_final_stdout;
 pub mod transport;
 pub mod upstream_refusal;
+pub mod usage;
 
 pub use backend_types::build_backend;
-pub use entry::register_runtime;
+pub use entry::register;
 pub use one_shot::{agent_one_shot_text, one_shot_text};

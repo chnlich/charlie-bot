@@ -8,15 +8,11 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use charliebot_core::RepoRoot;
-use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::hot_reload::HotReload;
+use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::paths::PROBE_FILE_NAME;
-use charliebot_registry::context::StartupState;
-use charliebot_registry::taste_hooks::PageForksSource;
-use charliebot_registry::templating::Templating;
-use charliebot_registry::{FeatureContext, Registry, store_hooks};
+use charliebot_services::child_env::Env;
+use charliebot_services::taste_hooks::PageForksSource;
+use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_PATH;
@@ -104,7 +100,7 @@ pub(crate) fn precedent_ids(text: &str) -> BTreeSet<String> {
   regex::Regex::new(r"\bT(\d+)").unwrap().captures_iter(text).map(|found| found[1].to_owned()).collect()
 }
 
-impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
+impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
   fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
     Ok((true, "no citations".to_owned()))
   }
@@ -161,50 +157,25 @@ impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
 }
 
 /// Registers the stub taste hooks, which the artifact assertions and the manager's checks read through the registry.
-pub(crate) fn register_taste_stub(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+pub(crate) fn register_taste_stub(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
 }
 
 /// A feature context over the home at `home`, with the artifacts package registered and the checkout as the repo root.
 fn features_in(home: &Path) -> Arc<FeatureContext> {
-  let mut registry = Registry::new();
+  let mut registry = RuntimeHooks::new();
   registry
-    .register_package("features.user_text_checks", charliebot_user_text_checks::register)
+    .install_package("features.user_text_checks", charliebot_user_text_checks::register)
     .expect("the user text checks package registers");
-  registry.register_package("tests.taste", register_taste_stub).expect("the taste stub registers");
-  registry.register_package(crate::PACKAGE, crate::register).expect("the artifacts package registers");
-  let registry = Arc::new(registry);
-  let config_value = registry.load_config(home).expect("the default config loads");
-  let store = Arc::new(
-    Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-      .expect("the store opens over the temporary home"),
-  );
-  let config_registry = Arc::clone(&registry);
-  let config_home = home.to_path_buf();
-  let config = Arc::new(HotReload::new(
-    config_value.config_file(),
-    "artifacts_test_config_reload_failed",
-    Box::new(move || config_registry.load_config(&config_home)),
-  ));
-  let credentials_home = home.to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.join(CREDENTIALS_FILENAME),
-    "artifacts_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credentials_home)),
-  ));
-  let repo_root = repo_root();
-  let startup = StartupState::default();
-  startup.insert(Templating::new(&repo_root, &[crate::PACKAGE])).expect("the template engine enters startup state");
-  startup
-    .insert(RepoRoot::new(Some(repo_root.clone().into_os_string())).expect("the checkout is a non-empty path"))
-    .expect("the repo root enters startup state");
-  Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) })
+  registry.install_package("tests.taste", register_taste_stub).expect("the taste stub registers");
+  registry.install_package(crate::PACKAGE, crate::register).expect("the artifacts package registers");
+  test_home::features_at(home, &repo_root(), Env::new(), Arc::new(registry))
 }
 
 /// A root session's metadata written through the registered slots, so the store reads it back as the store writes
 /// it.
 pub(crate) fn write_session(features: &FeatureContext, session_id: &str) {
-  let slots = features.registry.metadata_slots();
+  let slots = features.hooks.metadata_slots();
   let meta = SessionMetadata::new(session_id, session_id, TaskProfile::Manager);
   let path = features.store.metadata_path(session_id);
   fs::create_dir_all(path.parent().expect("a session file has a directory")).expect("the session directory is created");

@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use charliebot_session_api::Handles;
+
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::{CredentialValue, Credentials};
-use charliebot_registry::listener::ResolvedPlace;
-use charliebot_registry::{FeatureContext, service_names};
+use charliebot_services::listener::ResolvedPlace;
+use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
@@ -39,12 +41,12 @@ impl ChannelDriver for DiscordDriver {
     Ok(configured_settings(config.section::<DiscordConfig>(NAME), &credentials))
   }
 
-  fn run_listener(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-    Box::pin(run_listener(features))
+  fn run_listener(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(run_listener(handles))
   }
 
-  fn backfill_lost_summons(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<usize>> {
-    Box::pin(async move { backfill_lost_summons(&features).await })
+  fn backfill_lost_summons(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<usize>> {
+    Box::pin(async move { backfill_lost_summons(&handles).await })
   }
 
   fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
@@ -53,8 +55,9 @@ impl ChannelDriver for DiscordDriver {
     Ok(answers.then(thread_contract_part))
   }
 
-  fn adapter(features: &Arc<FeatureContext>) -> Arc<dyn ThreadAdapter> {
-    Bot::new(Arc::clone(features), api_base_of(features)).adapter()
+  fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
+    let _features = &handles.features;
+    Bot::new(Arc::clone(handles), api_base_of(&handles.features)).adapter()
   }
 
   fn resolve_link<'a>(
@@ -64,11 +67,12 @@ impl ChannelDriver for DiscordDriver {
     listener_platform::resolve_link(features, link)
   }
 
-  fn session_reopened<'a>(features: &'a Arc<FeatureContext>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
+      let features = &handles.features;
       let client = client_of(features, &api_base_of(features))?;
-      let adapter = listener_adapter(features, client.clone());
-      listener_intake::catch_up_session(&adapter, &client, features, session_id).await
+      let adapter = listener_adapter(&handles, client.clone());
+      listener_intake::catch_up_session(&adapter, &client, &handles, session_id).await
     })
   }
 

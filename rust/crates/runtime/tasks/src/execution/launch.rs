@@ -17,7 +17,7 @@ use anyhow::anyhow;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
-use charliebot_registry::registry::ReattachHold;
+use charliebot_services::hooks::ReattachHold;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
@@ -271,11 +271,11 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     option: &BackendOption,
   ) -> anyhow::Result<PromptSnapshot> {
-    let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
+    let checkout = self.features.services.repo_root.clone();
     let coherent = prompts::assemble_coherent_snapshot_for_launch(
       &self.features.store,
       cfg,
-      Arc::clone(&self.features.registry),
+      Arc::clone(&self.features.hooks),
       checkout,
       meta,
       run.kind.as_str(),

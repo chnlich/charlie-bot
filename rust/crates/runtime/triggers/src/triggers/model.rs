@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use charliebot_compat::extract;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
+use charliebot_tasks::dispatch::Dispatcher;
 use serde::{Deserialize, Serialize};
 
 use super::renewal_record::RenewalState;
@@ -213,6 +214,8 @@ impl std::error::Error for TriggerCreateError {}
 /// The runtime that persists, recovers, waits for, and fires triggers.
 pub struct TriggerManager {
   pub(super) features: Arc<FeatureContext>,
+  /// The dispatcher a task-tree trigger admits its message through.
+  pub(super) dispatcher: Arc<Dispatcher>,
   pub(super) tasks: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
   pub(super) create_locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
   pub(super) probe_programs: ProbePrograms,

@@ -19,11 +19,10 @@ use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
-use charliebot_tasks::completion::pause_reason;
 use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_LANDED};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
@@ -47,7 +46,7 @@ fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   BackendPool::new(
-    std::sync::Arc::new(Registry::new()),
+    std::sync::Arc::new(RuntimeHooks::new()),
     std::sync::Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
     Arc::new(RotationPositions::default()),
@@ -1112,7 +1111,7 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   let worker =
     stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
   stack.dispatch.set_executor(None);
-  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake",
@@ -1154,7 +1153,7 @@ async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery
   cfg.backends.calls = [(CallClass::Review, CallTarget::Backend("fake2".to_string()))].into_iter().collect();
   stack.replace_config(cfg)?;
   stack.dispatch.set_executor(None);
-  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake",
@@ -1211,7 +1210,7 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &first_review.id).join("launch_prompt.md"))?;
   assert!(prompt.contains("If you find issues, fix them and commit each kept change"), "{prompt}");
   assert!(prompt.contains("11. This step is the review's delivery"), "{prompt}");
-  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, "fake2").is_some(), "the reviewer that spent its quota cools");
 
   let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
@@ -1236,7 +1235,7 @@ async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_review
   let worker =
     stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
   stack.dispatch.set_executor(None);
-  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake2",
@@ -1645,7 +1644,7 @@ async fn failed_work_with_pending_trigger_still_reports_and_keeps_the_task_open(
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("failed work run remains recorded")?;
   assert!(Path::new(work.worktree_path.as_deref().context("failed run keeps its worktree")?).exists());
-  assert!(pause_reason(&stack.features, &worker.id)?.is_some());
+  assert!(stack.completion.pause_reason(&worker.id)?.is_some());
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review));
   Ok(())
 }
@@ -2423,7 +2422,7 @@ async fn review_with_pending_trigger_pauses_merge_and_continues_the_review() -> 
   }
   fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
-  assert!(pause_reason(&stack.features, &worker.id)?.is_some());
+  assert!(stack.completion.pause_reason(&worker.id)?.is_some());
   fs::write(control.path().join("release-1"), "release")?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
   stack.node_pass(&worker.id).await?;
@@ -2689,7 +2688,7 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   assert_eq!(continuation.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
 
-  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, "fake2").is_some(), "the spent reviewer cools");
   let retry = wait_for_new_run(
     &stack,

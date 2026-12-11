@@ -13,8 +13,8 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::str_methods;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::turn::{
+use charliebot_services::FeatureContext;
+use charliebot_services::turn::{
   CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution, TurnInput,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -201,9 +201,9 @@ mod tests {
 
   #[test]
   fn every_manager_turn_gets_the_reply_rules_but_worker_turns_do_not() {
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
-    charliebot_registry::thread_origin::register_origin_field("discord", "discord_origin");
-    charliebot_registry::thread_origin::register_origin_field("feishu", "feishu_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("discord", "discord_origin");
+    charliebot_services::thread_origin::register_origin_field("feishu", "feishu_origin");
     let (_dir, repo) = checkout("rules");
     let web = manager(json!({}));
     let worker = SessionMetadata::new("synthetic-worker", "Worker", TaskProfile::Worker);
@@ -246,7 +246,7 @@ mod tests {
   /// without a stored Goal, has none to give.
   #[test]
   fn the_status_goal_is_the_stored_goal_of_any_manager_session() {
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
     let contribution = WebReplyTurnContribution;
     let with_goal = manager(json!({"web_status": {"goal": "ship the release", "waiting": []}}));
     let without_goal = manager(json!({"web_status": {"now": "building", "waiting": []}}));
@@ -276,7 +276,7 @@ mod tests {
 
   #[test]
   fn every_manager_session_claims_the_turn_end_unread_mark_and_applies_its_checks() {
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
     let contribution = WebReplyTurnContribution;
     let manager = SessionMetadata::new("synthetic-session", "Session 1", TaskProfile::Manager);
     let worker = SessionMetadata::new("synthetic-worker", "Worker", TaskProfile::Worker);

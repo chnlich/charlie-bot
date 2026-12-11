@@ -3,8 +3,11 @@
 
 use std::sync::Arc;
 
+use charliebot_services::Late;
+use charliebot_session_api::Handles;
+
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, ThreadSlot, validate_thread_slot};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 
 use crate::channel_service::ChannelService;
@@ -22,9 +25,10 @@ const THREAD_SLOT: ThreadSlot = ThreadSlot {
 };
 
 /// `register`: the service, the routes and the package's other registrations, in server order.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.service(Arc::new(ChannelService::<DiscordDriver>::default()))?;
-  registry.router(api::routes, api::matches)?;
+pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+  registry.service(Arc::new(ChannelService::<DiscordDriver>::new(handles.clone())))?;
+  let api_handles = handles.clone();
+  registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
   registry.config_section(config::section())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
@@ -39,6 +43,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("discord", THREAD_SLOT.origin_field)?;
-  registry.listener_platform("discord", Arc::new(ChannelListenerHook::<DiscordDriver>::default()));
-  registry.turn_contribution("discord", Arc::new(ChannelTurn::<DiscordDriver>::default()))
+  registry.listener_platform("discord", Arc::new(ChannelListenerHook::<DiscordDriver>::new(handles.clone())));
+  registry.turn_contribution("discord", Arc::new(ChannelTurn::<DiscordDriver>::new(handles.clone())))
 }

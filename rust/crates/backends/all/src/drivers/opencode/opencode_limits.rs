@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use charliebot_registry::backend::ContextLimits;
+use charliebot_services::backend::ContextLimits;
 use charliebot_store::run_records::RunKind;
 
 pub const OPENCODE_HTTP_API_TIMEOUT: Duration = Duration::from_secs(30);

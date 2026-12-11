@@ -14,8 +14,8 @@ use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::text_repr::type_name;
-use charliebot_registry::backend::LaunchArgs;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::backend::LaunchArgs;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde_json::Value;
@@ -170,9 +170,9 @@ async fn generate_name(
   session_id: &str,
 ) -> anyhow::Result<String> {
   let launch = LaunchArgs { cgroup_session_id: Some(session_id.to_string()), ..LaunchArgs::default() };
-  let built = backend_types::build_backend(Arc::clone(&features.registry), &choice.option, cfg, launch)?;
+  let built = backend_types::build_backend(Arc::clone(&features.hooks), &choice.option, cfg, launch)?;
   let base_env = agent_environment::spawn_base_environment(features)?;
-  let env = slot_environment::with_slot_env(&base_env.values, &features.registry, cfg, &choice.slot)?;
+  let env = slot_environment::with_slot_env(&base_env.values, &features.hooks, cfg, &choice.slot)?;
   charliebot_agents::one_shot_text(built, &env, prompt, system_prompt, Some(LIGHT_ONESHOT_TIMEOUT)).await
 }
 
@@ -306,7 +306,7 @@ mod tests {
   use charliebot_core::config::{
     BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
   };
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::UtcDateTime;
   use serde_yaml::Mapping;
   use std::path::PathBuf;
@@ -317,7 +317,7 @@ mod tests {
   /// A pool whose availability owner reads the empty state of `home` and persists to it.
   fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),

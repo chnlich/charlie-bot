@@ -1,7 +1,7 @@
 //! The two status checks under the age rule: a turn owes a status command only when the newest set or confirm before
 //! it is a day old, and either command starts a new day.
 
-use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_web_reply::audit::{STATUS_REREAD_ENTRY, WEB_STATUS_ENTRY, check_status_reread, check_web_status};
 use serde_json::{Value, json};

@@ -1,6 +1,6 @@
 //! The dispatcher half of live user-message delivery for web manager turns.
 //!
-//! The delivery state lives in the runtime (`charliebot_registry::midturn_delivery`), and each backend writes into it
+//! The delivery state lives in the runtime (`charliebot_services::midturn_delivery`), and each backend writes into it
 //! through its codec. This module offers the pending inputs to the live Run, records the acknowledgements on the
 //! manager item, and claims the inputs the Run delivered, as its persisted `input_delivered` events name them, at the
 //! finish.
@@ -12,9 +12,9 @@ use charliebot_agents::backend_types::{self, BuiltBackend};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::text_repr::field_text;
-use charliebot_registry::backend::{AgentBackend, LaunchArgs};
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::midturn_delivery::{is_gated_turn, offer as offer_write};
+use charliebot_services::backend::{AgentBackend, LaunchArgs};
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::midturn_delivery::{is_gated_turn, offer as offer_write};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
@@ -25,8 +25,8 @@ use serde_json::{Map, Value};
 use crate::task_input_prompt::compose_input_prompt;
 use crate::turn_merge;
 
-/// True for a manager session (`charliebot_registry::midturn_delivery::is_manager_session`).
-pub use charliebot_registry::midturn_delivery::is_manager_session;
+/// True for a manager session (`charliebot_services::midturn_delivery::is_manager_session`).
+pub use charliebot_services::midturn_delivery::is_manager_session;
 
 /// One fresh whole-file translator: the mutable event projection of one raw-log scan.
 pub type FreshTranslate = Box<dyn FnMut(Value) -> anyhow::Result<Vec<Value>> + Send>;
@@ -128,7 +128,7 @@ pub fn build_resumed_backend(
   run_id: &str,
   log_dir: &Path,
 ) -> anyhow::Result<Option<BuiltBackend>> {
-  let launch = match features.registry.lifecycle_for(&option.backend_type) {
+  let launch = match features.hooks.lifecycle_for(&option.backend_type) {
     Ok(lifecycle) => {
       let backend_kwargs = lifecycle.midturn_launch_kwargs(meta, true, RunKind::ManagerTurn, Some(run_id))?;
       LaunchArgs { backend_kwargs, log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() }
@@ -136,7 +136,7 @@ pub fn build_resumed_backend(
     // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
     Err(_) => LaunchArgs { log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() },
   };
-  match backend_types::build_backend(std::sync::Arc::clone(&features.registry), option, cfg, launch) {
+  match backend_types::build_backend(std::sync::Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => {
       if let Some(state) = built.backend.midturn_state() {
         state.set_run_dir(log_dir)?;
@@ -167,7 +167,7 @@ pub fn fresh_translate(
   let Some(option) = option else {
     return Ok(Box::new(|event| Ok(vec![event])));
   };
-  let launch = match features.registry.lifecycle_for(&option.backend_type) {
+  let launch = match features.hooks.lifecycle_for(&option.backend_type) {
     Ok(lifecycle) => {
       let backend_kwargs = lifecycle.midturn_launch_kwargs(meta, true, RunKind::ManagerTurn, Some(run_id))?;
       LaunchArgs { backend_kwargs, log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() }
@@ -175,7 +175,7 @@ pub fn fresh_translate(
     // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
     Err(_) => LaunchArgs::default(),
   };
-  match backend_types::build_backend(std::sync::Arc::clone(&features.registry), option, cfg, launch) {
+  match backend_types::build_backend(std::sync::Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => translator_from_backend(built.backend.as_ref(), log_dir),
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "master_cc_resume_translate_unresolved");
@@ -189,8 +189,8 @@ mod tests {
   use std::sync::{Arc, Mutex};
 
   use charliebot_agents::backend_types;
-  use charliebot_registry::backend::LaunchArgs;
-  use charliebot_registry::midturn_delivery as claude_midturn;
+  use charliebot_services::backend::LaunchArgs;
+  use charliebot_services::midturn_delivery as claude_midturn;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use charliebot_store::run_records::RunKind;
   use serde_json::json;
@@ -229,18 +229,15 @@ mod tests {
 
   #[tokio::test]
   async fn midturn_offer_writes_manager_user_messages_and_stops_at_result() {
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
-    charliebot_registry::thread_origin::register_origin_field("discord", "discord_origin");
-    charliebot_registry::thread_origin::register_origin_field("feishu", "feishu_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("discord", "discord_origin");
+    charliebot_services::thread_origin::register_origin_field("feishu", "feishu_origin");
     let home = tempfile::tempdir().unwrap();
-    let features = test_fixtures::features_with_packages(
-      &home.path().join("home"),
-      &test_fixtures::claude_config(None),
-      &[
-        ("backends.claude_code", charliebot_backends::drivers::claude_code::register),
-        ("features.web_reply", charliebot_web_reply::register),
-      ],
-    );
+    let checkout = home.path().join("home");
+    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks)?;
+      charliebot_web_reply::register(hooks)
+    });
     let cfg = features.config.get().unwrap();
     let option = cfg.get_backend_option("fable").unwrap().clone();
     let run_id = "11111111-2222-3333-4444-555555555552";
@@ -254,7 +251,7 @@ mod tests {
         ]),
         ..LaunchArgs::default()
       };
-      backend_types::build_backend(Arc::clone(&features.registry), &option, &cfg, launch).unwrap().backend
+      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch).unwrap().backend
     };
     let meta = SessionMetadata::new("session", "Web", TaskProfile::Manager);
     let run = test_fixtures::run_record(&meta.id, run_id, RunKind::ManagerTurn);

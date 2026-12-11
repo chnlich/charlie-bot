@@ -27,7 +27,7 @@ const BOT: &str = "600000000000000001";
 const UNLISTED: &str = "700000000000000003";
 
 fn bot(home: &Home) -> Bot {
-  Bot::new(Arc::clone(&home.features), home.api.clone())
+  Bot::new(Arc::clone(&home.handles), home.api.clone())
 }
 
 fn origin() -> Value {

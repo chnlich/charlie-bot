@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as AnyhowContext;
-use charliebot_registry::Registry;
-use charliebot_registry::taste_hooks::{PageForksReader, TasteHooks};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::taste_hooks::{PageForksReader, TasteHooks};
 
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre, TASTE_CITED};
 use crate::fork_resolved_shape;
@@ -42,7 +42,7 @@ fn question_text(nodes: &[Element], question: usize) -> String {
 }
 
 /// The taste hooks every assertion run needs, because the `taste-cited` assertion always runs for its genre.
-pub(crate) fn wanted_hooks(registry: &Registry) -> anyhow::Result<Arc<dyn TasteHooks>> {
+pub(crate) fn wanted_hooks(registry: &RuntimeHooks) -> anyhow::Result<Arc<dyn TasteHooks>> {
   registry.taste_hooks()
 }
 

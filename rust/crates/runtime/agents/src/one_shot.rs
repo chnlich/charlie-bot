@@ -16,7 +16,7 @@ use crate::runner::{AgentRunner, EventFn, RunRequest};
 /// The final answer of one run of a built backend with `base_env` in a temporary working directory.
 pub async fn agent_one_shot_text(
   mut built: BuiltBackend,
-  base_env: &charliebot_registry::backend::Env,
+  base_env: &charliebot_services::backend::Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,
@@ -29,7 +29,7 @@ pub async fn agent_one_shot_text(
   let mut request = RunRequest::new(
     frame_system_prompt(system_prompt, prompt),
     cwd.path().to_path_buf(),
-    crate::agent_environment::AgentBaseEnvironment { values: base_env.clone() },
+    charliebot_services::child_env::AgentBaseEnvironment { values: base_env.clone() },
     crate::transport::cgroup::SessionCgroupConfig::disabled(),
     built.registry,
   );
@@ -95,7 +95,7 @@ impl FinalResult {
 /// [`agent_one_shot_text`].
 pub async fn one_shot_text(
   mut built: BuiltBackend,
-  base_env: &charliebot_registry::backend::Env,
+  base_env: &charliebot_services::backend::Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,
@@ -127,8 +127,8 @@ pub(crate) mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
 
-  use charliebot_registry::Registry;
-  use charliebot_registry::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
   use serde_json::json;
 
   pub(crate) struct ScriptedBackend {
@@ -256,7 +256,7 @@ pub(crate) mod tests {
         manager_turn: false,
       },
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     };
 
     let agent_path = "/synthetic/agent-entry-points:/synthetic/system-bin:/bin:/usr/bin";
@@ -298,7 +298,7 @@ pub(crate) mod tests {
       }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     };
     assert_eq!(one_shot_text(native, &base_env, "prompt", "system", None).await.unwrap(), "native");
 
@@ -311,7 +311,7 @@ pub(crate) mod tests {
       }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     };
     assert_eq!(one_shot_text(tool_capable, &base_env, "prompt", "system", None).await.unwrap(), "tool-capable");
   }

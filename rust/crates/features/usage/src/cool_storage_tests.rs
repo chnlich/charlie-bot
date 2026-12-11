@@ -17,8 +17,8 @@ use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::opencode::usage_logs::OpencodeLogs;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::paths::realpath;
-use charliebot_registry::usage::{CategoryResult, NativeCacheRead, UsageSource};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::usage::{CategoryResult, NativeCacheRead, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{CURSOR_NAME, DATA_DIR_NAME, RAW_LOG_NAME, STDERR_LOG_NAME};
 use serde_json::{Map, Value, json};
@@ -70,7 +70,7 @@ struct TreeHosts {
   opencode_db: PathBuf,
 }
 
-fn register_test_sources(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_test_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let hosts = TREE_HOSTS.with(|slot| slot.borrow_mut().take()).expect("the test sets its hosts before it registers");
   let http = QuotaHttp::from_process().expect("the test HTTP client builds");
   claude_code::register_with_host(registry, hosts.claude, http)?;
@@ -79,8 +79,8 @@ fn register_test_sources(registry: &mut Registry) -> Result<(), RegistryError> {
     name: "opencode",
     id_prefixes: &["opencode-", "oc-"],
     run_logs_only: false,
-    native_input: charliebot_registry::usage::NativeInput::Inclusive,
-    native_scope: charliebot_registry::usage::NativeScope::PerRun,
+    native_input: charliebot_services::usage::NativeInput::Inclusive,
+    native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(OpencodeLogs::new(hosts.opencode_db, PathBuf::from("/proc"), Arc::default()))),
   })
@@ -91,7 +91,7 @@ fn register_test_sources(registry: &mut Registry) -> Result<(), RegistryError> {
 struct Fixture {
   tree: tempfile::TempDir,
   cfg: Arc<CharlieBotConfig>,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
 }
 
 impl Fixture {
@@ -116,8 +116,8 @@ impl Fixture {
         opencode_db,
       })
     });
-    let mut registry = Registry::new();
-    registry.register_package("usage-cool-storage-tests", register_test_sources).expect("the test sources register");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("usage-cool-storage-tests", register_test_sources).expect("the test sources register");
     let cfg = registry.load_config(&charlie).expect("the synthetic config loads");
     Self { tree, cfg: Arc::new(cfg), registry: Arc::new(registry) }
   }

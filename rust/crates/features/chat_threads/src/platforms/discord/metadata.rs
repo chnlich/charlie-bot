@@ -1,6 +1,6 @@
 //! The Discord fields of a session.
 
-use charliebot_registry::thread_origin;
+use charliebot_services::thread_origin;
 use charliebot_store::metadata::SessionMetadata;
 use serde::Deserialize;
 

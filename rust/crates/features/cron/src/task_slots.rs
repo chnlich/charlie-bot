@@ -1,6 +1,6 @@
 //! The per-task entries of a bound session's schedule slots.
 
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::TASK_SCHEDULE_SLOTS;
 use serde_json::Value;
 

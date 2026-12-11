@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use charliebot_agents::backend_pool;
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, session_cgroup_dir};
 use charliebot_agents::launch_loop;
 use charliebot_agents::model_pool;
@@ -40,9 +40,9 @@ use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::{RUN_TOKEN_ENV, RunTokenClaims, sign_run_token};
 use charliebot_core::text_repr;
-use charliebot_registry::backend::Env;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::{SequenceCompletion, SequenceExecutor, SequenceLaunchSettlement};
+use charliebot_services::backend::Env;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::sequence::{SequenceExecutor, SequenceLaunchSettlement};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
@@ -56,7 +56,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use crate::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
+use crate::completion::TaskCompletion;
+use crate::dispatch::{DispatchExecutor, Dispatcher};
 use crate::git;
 use crate::handoff::{self};
 use crate::kept_worktree_detach;
@@ -87,9 +88,17 @@ impl TaskExecutionAdapter {
 
 impl TaskExecutionAdapter {
   /// Build the adapter that dispatches manager turns on `queue`.
-  pub fn new(features: Arc<FeatureContext>, queue: Arc<MasterQueue>, dispatch: Arc<Dispatcher>) -> Self {
+  pub fn new(
+    features: Arc<FeatureContext>,
+    pool: Arc<BackendPool>,
+    completion: Arc<TaskCompletion>,
+    queue: Arc<MasterQueue>,
+    dispatch: Arc<Dispatcher>,
+  ) -> Self {
     Self {
       features,
+      pool,
+      completion,
       queue,
       dispatch,
       launches: Arc::new(Mutex::new(LaunchState::default())),
@@ -156,7 +165,7 @@ impl TaskExecutionAdapter {
         }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
         // Turn start runs before the run is built, so the run records the member this turn runs on.
-        let (change, exhausted) = match model_pool::start_turn(&self.features, &cfg, &mut meta)
+        let (change, exhausted) = match model_pool::start_turn(&self.features, &self.pool, &cfg, &mut meta)
           .await
           .map_err(|error| StoreError::invalid(error.to_string()))?
         {
@@ -364,7 +373,7 @@ impl TaskExecutionAdapter {
         .await?;
     }
     let mut thread = worker_binding(run_id, session_id, run);
-    let lifecycle = self.features.registry.lifecycle_for(&option.backend_type)?;
+    let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
     lifecycle.assign_thread_native_id(&mut thread, held_native_id.as_deref());
     let mut worker = Worker::new(
       Arc::clone(&self.features),
@@ -425,7 +434,7 @@ impl TaskExecutionAdapter {
       let activity = features.store.task_tree_activity(id)?;
       Ok((activity.has_running_tasks, activity.work_state))
     });
-    self.queue.session_callbacks(Arc::clone(&self.features), tree_activity)
+    self.queue.session_callbacks(Arc::clone(&self.features), Arc::clone(&self.completion), tree_activity)
   }
 
   /// The finish recorder both manager-turn paths hand the master queue: it records the run's evidence, lands the
@@ -531,7 +540,7 @@ impl TaskExecutionAdapter {
           Ok(true)
         }
         .await;
-        charliebot_registry::midturn_delivery::release_run(&run_id);
+        charliebot_services::midturn_delivery::release_run(&run_id);
         if let Err(error) = finished {
           tracing::error!(
             target: "charliebot_tasks",
@@ -667,30 +676,6 @@ impl SequenceExecutor for TaskExecutionAdapter {
       Err(StoreError::new(format!("run {run_id} settled without a terminal fact or launch verdict")))
     })
   }
-}
-
-/// Build the task execution runtime before recovery begins.
-pub fn pre_recovery_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move {
-    let pool = backend_pool::backend_pool(&features)?;
-    features.startup.insert(MasterQueue::new(pool))?;
-    let queue = features.startup.require::<MasterQueue>()?;
-    features.startup.insert(crate::completion::TaskCompletion::new(Arc::clone(&features)))?;
-    let completion = features.startup.require::<crate::completion::TaskCompletion>()?;
-    let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
-    let run_completion: Arc<dyn RunFinishedCompletion> = completion;
-    features.startup.insert(Dispatcher::new(
-      Arc::clone(&features.store),
-      Arc::clone(&features),
-      sequence_completion,
-      run_completion,
-    ))?;
-    let dispatch = features.startup.require::<Dispatcher>()?;
-    let adapter = Arc::new(TaskExecutionAdapter::new(Arc::clone(&features), Arc::clone(&queue), Arc::clone(&dispatch)));
-    dispatch.set_executor(Some(adapter.clone()));
-    features.startup.insert((*adapter).clone())?;
-    Ok(())
-  })
 }
 
 #[cfg(test)]

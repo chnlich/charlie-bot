@@ -2,7 +2,7 @@ use std::path::Path;
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::test_support::LogCapture;
-use charliebot_registry::backend::{Launch, LoginRecord};
+use charliebot_services::backend::{Launch, LoginRecord};
 use serde_json::Map;
 
 use super::turn_launch::log_turn_start;

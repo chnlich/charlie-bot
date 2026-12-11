@@ -35,7 +35,7 @@ enum UsageVerb {
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: UsageCli = cli_args::parse("charliebot usage", args);
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   let home = charliebot_home_or_exit()?;
   let cfg = registry.load_config(&home).map_err(|error| CliExit::error(error.to_string()))?;
   let path = match &cli.verb {

@@ -29,16 +29,16 @@ pub use window::{Window, cron_window};
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
 
   #[test]
   fn register_adds_no_router_and_no_service() {
-    let mut registry = Registry::new();
-    registry.register_package("features.failure_triage", register).expect("the package registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.failure_triage", register).expect("the package registers");
     assert!(registry.routers().is_empty());
-    assert!(registry.services_in(charliebot_registry::wiring::Phase::Early).is_empty());
-    assert!(registry.services_in(charliebot_registry::wiring::Phase::Ready).is_empty());
+    assert!(registry.services_in(charliebot_services::hooks::Phase::Early).is_empty());
+    assert!(registry.services_in(charliebot_services::hooks::Phase::Ready).is_empty());
   }
 }

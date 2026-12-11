@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use charliebot_registry::backend::{ServeTransport, TransportKind};
+use charliebot_services::backend::{ServeTransport, TransportKind};
 use rusqlite::{Connection, OpenFlags};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;

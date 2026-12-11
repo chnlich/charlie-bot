@@ -5,7 +5,7 @@ use charliebot_core::backend_types;
 use charliebot_core::config::{
   API_BASE_KEY, CONTEXT_WINDOW_KEY, CREDENTIAL_KEY, OptionField, OptionFieldDefault, PROXY_URL_KEY,
 };
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle, optional_text};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle, optional_text};
 use serde_yaml::{Mapping, Value};
 
 use crate::shared::options::{flag, optional_positive_integer};

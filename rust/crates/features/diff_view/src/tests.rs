@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::CONFIG_RELOAD_FAILED_EVENT;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -58,7 +58,7 @@ fn path_text(path: &Path) -> &str {
   path.to_str().expect("the temp path is UTF-8")
 }
 
-fn register_memory_root(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_memory_root(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.diff_root("memory", memory_root)
 }
 
@@ -70,9 +70,9 @@ fn memory_root(cfg: &CharlieBotConfig) -> PathBuf {
 /// The state of the `/api/git` routes over a home whose config names `workspace` as its one workspace directory. With
 /// `with_memory_root`, the registry holds the memory package's diff root.
 fn state_for(home: &Path, workspace: &Path, with_memory_root: bool) -> Arc<GitState> {
-  let mut registry = Registry::new();
+  let mut registry = RuntimeHooks::new();
   if with_memory_root {
-    registry.register_package("features.memory", register_memory_root).expect("the memory root registers");
+    registry.install_package("features.memory", register_memory_root).expect("the memory root registers");
   }
   let registry = Arc::new(registry);
   fs::create_dir_all(home).expect("the home exists");

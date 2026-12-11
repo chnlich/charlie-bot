@@ -47,14 +47,16 @@ pub fn enable_subagents(cfg: &CharlieBotConfig) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
 
   #[test]
   fn the_subagent_switch_defaults_to_off_and_refuses_a_value_that_is_not_a_bool() {
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::drivers::claude_code::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .unwrap();
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), "server:\n  port: 18499\n").unwrap();
     assert!(!enable_subagents(&registry.load_config(home.path()).unwrap()), "an omitted section is off");

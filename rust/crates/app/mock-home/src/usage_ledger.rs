@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use charliebot_registry::usage::{RecordKind, UsageRecord};
+use charliebot_services::usage::{RecordKind, UsageRecord};
 use charliebot_usage_page::{UsageLedger, Week};
 use chrono::{DateTime, TimeDelta};
 use clap::ValueEnum;

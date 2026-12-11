@@ -242,8 +242,7 @@ mod tests {
   use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
   use charliebot_core::config::sessions_dir_in;
   use charliebot_core::event_types::{MASTER_DONE, USER, WEB_REPLY};
-  use charliebot_registry::Registry;
-  use charliebot_registry::store_hooks::store_hooks;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::{Store, encode_line, layout};
   use serde_json::json;
 
@@ -336,11 +335,11 @@ mod tests {
     let log = layout::chat_events_path(&sessions.join(&id));
     let lines = fs::read_to_string(&log).unwrap().lines().count();
 
-    let mut registry = Registry::new();
-    registry.register_package("features.web_reply", charliebot_web_reply::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.web_reply", charliebot_web_reply::register).unwrap();
     let registry = Arc::new(registry);
     let config = registry.load_config(&charliebot_home).unwrap();
-    let store = Store::new(config, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
+    let store = Store::new(config, registry.metadata_slots(), registry.store_hooks()).unwrap();
     let shown = store.for_you_rows_before(&id, lines).unwrap();
 
     let cards: Vec<&str> = shown

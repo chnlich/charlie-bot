@@ -9,7 +9,7 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
   PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
@@ -286,7 +286,7 @@ fn model_key(model: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::usage::{PANEL_STATUS_ROWS, PANEL_WINDOW_NAME};
+  use charliebot_services::usage::{PANEL_STATUS_ROWS, PANEL_WINDOW_NAME};
   use serde_json::json;
 
   use super::*;

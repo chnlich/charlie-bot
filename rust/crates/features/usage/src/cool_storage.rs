@@ -18,12 +18,12 @@ use charliebot_core::paths::realpath;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_core::utc_datetime::instant_of_stamp;
-use charliebot_registry::usage::{
+use charliebot_services::usage::{
   CLAUDE_TRANSCRIPTS_CATEGORY, CODEX_ROLLOUTS_CATEGORY, CategoryResult, SWEEP_DIR_SCAN_FAILED_EVENT, SessionFacts,
   SweepScope,
 };
-use charliebot_registry::usage_sweep::SweepCounter;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::usage_sweep::SweepCounter;
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   CC_SESSION_ID_FIELD, STATUS_FIELD, SessionStatus, UPDATED_AT_FIELD, UtcDateTime, read_metadata,
@@ -56,7 +56,7 @@ pub fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::R
     let context_for_sweep = Arc::clone(&context);
     let categories = tokio::task::spawn_blocking(move || {
       let config = context_for_sweep.config.get()?;
-      run_cool_sweep(config, &context_for_sweep.registry, UtcDateTime::now())
+      run_cool_sweep(config, &context_for_sweep.hooks, UtcDateTime::now())
     })
     .await??;
     tracing::info!(total_bytes = total_bytes(&categories), "cool_storage_handler_done");
@@ -69,7 +69,7 @@ pub fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::R
 /// files, then each source's categories in registration order.
 pub fn run_cool_sweep(
   cfg: Arc<CharlieBotConfig>,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   now: UtcDateTime,
 ) -> anyhow::Result<Vec<CategoryResult>> {
   // The capture guards every deletion: it runs before the scan, and its failure propagates so nothing is deleted.

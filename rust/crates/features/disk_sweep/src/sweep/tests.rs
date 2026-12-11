@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use charliebot_registry::worktree_removal::WorktreeRemoval;
+use charliebot_services::worktree_removal::WorktreeRemoval;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::json;

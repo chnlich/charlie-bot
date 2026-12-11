@@ -4,16 +4,21 @@
 //! A round is the worker that a task's fire or a `--bound-task` delegation started, under the bound session, and the
 //! trigger input that a fire queued there. Both are read from persisted state, so a restart keeps a round in flight.
 
+use std::sync::Arc;
+
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::backend_types;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::registry::{
-  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart,
+use charliebot_services::hooks::{
+  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart, ScheduledRoundStarter,
 };
+use charliebot_services::{FeatureContext, Late};
 use charliebot_store::CompactValue;
 use charliebot_store::metadata::{TaskApprover, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{HostBoot, RunRecord};
+use charliebot_tasks::dispatch::Dispatcher;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
@@ -24,9 +29,30 @@ use crate::{host_gate, loader, steps};
 /// The skip reason of a fire whose bound session is archived.
 pub(crate) const ARCHIVED_BINDING_SKIP: &str = "binding unavailable: archived";
 
-/// The reader set that `runtime.tasks` reads scheduled tasks through, registered once by this crate.
-pub(crate) fn bound_round_readers() -> BoundRoundReaders {
-  BoundRoundReaders { binding: binding_reader, round: round_reader, round_in_flight: round_in_flight_reader }
+/// The reader set that `runtime.tasks` reads scheduled tasks through, registered once by this crate. The round starter
+/// picks each round's member from `pool`.
+pub(crate) fn bound_round_readers(tasks: Late<TaskRuntime>) -> BoundRoundReaders {
+  BoundRoundReaders {
+    binding: binding_reader,
+    round: Arc::new(RoundStarter { tasks }),
+    round_in_flight: round_in_flight_reader,
+  }
+}
+
+/// The round starter over the backend pool that selects a round's member.
+struct RoundStarter {
+  tasks: Late<TaskRuntime>,
+}
+
+impl ScheduledRoundStarter for RoundStarter {
+  fn start<'a>(
+    &'a self,
+    features: &'a FeatureContext,
+    task: &'a str,
+    note: Option<&'a str>,
+  ) -> BoxFuture<'a, anyhow::Result<ScheduledRoundStart>> {
+    round_reader(features, self.tasks.get().pool.clone(), task, note)
+  }
 }
 
 /// The member kinds that the improve launcher accepts, one per line. `dev/improve/remote-launch.sh`,
@@ -118,12 +144,12 @@ fn keyed_members_refusal(cfg: &CharlieBotConfig, kinds: &[&str], backend: &str) 
 /// or the run that holds it. Other inputs of the session do not count.
 pub(crate) fn trigger_input_in_flight(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   task: &ScheduledTaskConfig,
   session_id: &str,
 ) -> anyhow::Result<Option<String>> {
   let prefix = input_prefix(task);
   let is_trigger = |event: &CompactValue| event_id(event).starts_with(&prefix);
-  let dispatcher = charliebot_tasks::dispatch::dispatcher(features)?;
   if let Some(event) = dispatcher.pending_inputs(session_id)?.iter().find(|event| is_trigger(event)) {
     return Ok(Some(format!("input {}", event_id(event))));
   }
@@ -292,6 +318,7 @@ fn binding_reader<'a>(
 
 fn round_reader<'a>(
   features: &'a FeatureContext,
+  pool: Arc<BackendPool>,
   name: &'a str,
   note: Option<&'a str>,
 ) -> BoxFuture<'a, anyhow::Result<ScheduledRoundStart>> {
@@ -311,7 +338,7 @@ fn round_reader<'a>(
     if let Some(reason) = session_backend_refusal(&cfg, &configured, task.improve_host.is_some())? {
       return Ok(ScheduledRoundStart::Refused(reason));
     }
-    let option = match steps::select_step_member(features, &cfg, &configured, &[], task.improve_host.is_some())? {
+    let option = match steps::select_step_member(&pool, &cfg, &configured, &[], task.improve_host.is_some())? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => return Ok(ScheduledRoundStart::Refused(message)),
     };

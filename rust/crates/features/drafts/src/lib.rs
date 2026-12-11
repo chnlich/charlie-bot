@@ -3,7 +3,7 @@
 //! (`draft_registered`, `draft_sent`, `draft_failed`).
 //!
 //! A platform's target validation and sender live in that platform's own feature module and reach this package only
-//! through the [`charliebot_registry::draft::DraftPlatform`] trait. A new platform adds only its own module.
+//! through the [`charliebot_services::draft::DraftPlatform`] trait. A new platform adds only its own module.
 
 mod api;
 mod card;

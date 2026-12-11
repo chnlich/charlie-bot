@@ -15,21 +15,22 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::colleague_gate::guard_agent_work;
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::colleague_gate::guard_agent_work;
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::StoreResult;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_USER};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::session_fork::{
   ELONE_BOOTSTRAP_OPENER, FORK_BOOTSTRAP_OPENER, HISTORY_LOCATION_NOTE, child_task_list_note,
 };
-use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{self, Dispatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::SessionRouteState;
 use crate::api;
 use crate::route_support::store_error;
 use crate::write_routes::{config, resolve_requested_backend};
@@ -51,6 +52,7 @@ struct EloneFields {
 /// `POST /api/sessions/{session_id}/fork`: a clone of the session's history, opened by the fork bootstrap.
 async fn fork_session(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   headers: HeaderMap,
   body: Body,
@@ -70,10 +72,7 @@ async fn fork_session(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let dispatch = match dispatch::dispatcher(&features) {
-    Ok(dispatch) => dispatch,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let dispatch = Arc::clone(&handles.0.tasks.dispatch);
   let fields: ForkFields = match fork_fields(json) {
     Ok(fields) => fields,
     Err(response) => return *response,
@@ -85,7 +84,7 @@ async fn fork_session(
   let backend = match resolve_requested_backend(
     fields.backend.as_deref(),
     &cfg,
-    &features.registry,
+    &features.hooks,
     parent_backend_or_default(&parent, &cfg).as_deref(),
   ) {
     Ok(backend) => backend,
@@ -110,6 +109,7 @@ async fn fork_session(
 /// `POST /api/sessions/{session_id}/elone`: a fresh successor that starts from the history up to `event_index`.
 async fn elone_session(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   headers: HeaderMap,
   body: Body,
@@ -129,14 +129,8 @@ async fn elone_session(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let dispatch = match dispatch::dispatcher(&features) {
-    Ok(dispatch) => dispatch,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
-  let completion = match features.startup.require::<TaskCompletion>() {
-    Ok(completion) => completion,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let dispatch = Arc::clone(&handles.0.tasks.dispatch);
+  let completion = Arc::clone(&handles.0.tasks.completion);
   let fields: EloneFields = match elone_fields(json) {
     Ok(fields) => fields,
     Err(response) => return *response,
@@ -148,7 +142,7 @@ async fn elone_session(
   let backend = match resolve_requested_backend(
     fields.backend.as_deref(),
     &cfg,
-    &features.registry,
+    &features.hooks,
     parent_backend_or_default(&parent, &cfg).as_deref(),
   ) {
     Ok(backend) => backend,
@@ -226,7 +220,7 @@ async fn start_successor_run(
 }
 
 /// The fork and elone routes, merged into the session router.
-pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
+pub(crate) fn routes() -> Router<SessionRouteState> {
   Router::new()
     .route(api::SESSION_FORK_PATH, post_only(fork_session))
     .route(api::SESSION_ELONE_PATH, post_only(elone_session))
@@ -245,9 +239,8 @@ mod tests {
   use serde_json::Map;
 
   use super::*;
-  use crate::test_support::{
-    RefuseAgentWork, answer, feature_context, install_dispatcher, json_request, launched_agent_token,
-  };
+  use crate::Handles;
+  use crate::test_support::{answer, feature_context, json_request, launched_agent_token};
 
   /// Records the session and input contents of every launched run. Each run is reported as `run-1`.
   #[derive(Default)]
@@ -272,12 +265,11 @@ mod tests {
   }
 
   /// A feature context whose dispatcher launches through a recording executor.
-  fn recording_features() -> (crate::test_support::GatedHome, Arc<FeatureContext>, Arc<RecordingExecutor>) {
-    let (home, features) = feature_context();
-    install_dispatcher(&features);
+  fn recording_features() -> (crate::test_support::GatedHome, Arc<Handles>, Arc<RecordingExecutor>) {
+    let (home, handles) = feature_context();
     let executor = Arc::new(RecordingExecutor::default());
-    dispatch::dispatcher(&features).expect("installed dispatcher").set_executor(Some(executor.clone()));
-    (home, features, executor)
+    handles.tasks.dispatch.set_executor(Some(executor.clone()));
+    (home, handles, executor)
   }
 
   /// A manager root pinned to `backend`, with one user message in its chat log.
@@ -299,12 +291,30 @@ mod tests {
     parent
   }
 
-  async fn post_route(route: &str, features: &Arc<FeatureContext>, session_id: &str, body: Value) -> Response {
+  async fn post_route(route: &str, handles: &Arc<Handles>, session_id: &str, body: Value) -> Response {
     let (headers, body) = json_request(body);
     let session_id = session_id.to_string();
     match route {
-      "fork" => fork_session(State(Arc::clone(features)), AxumPath(session_id), headers, body).await,
-      "elone" => elone_session(State(Arc::clone(features)), AxumPath(session_id), headers, body).await,
+      "fork" => {
+        fork_session(
+          State(Arc::clone(&handles.features)),
+          State(SessionRouteState(Arc::clone(handles))),
+          AxumPath(session_id),
+          headers,
+          body,
+        )
+        .await
+      }
+      "elone" => {
+        elone_session(
+          State(Arc::clone(&handles.features)),
+          State(SessionRouteState(Arc::clone(handles))),
+          AxumPath(session_id),
+          headers,
+          body,
+        )
+        .await
+      }
       _ => unreachable!("the route tests post to fork or elone"),
     }
   }
@@ -333,11 +343,12 @@ mod tests {
   /// Backend validation precedes every side effect: the route answers 400, creates no session directory,
   /// launches nothing, and leaves the parent's status unchanged.
   async fn assert_unresolvable_backend_persists_nothing(route: &str, parent_backend: &str, body: Value) {
-    let (_home, features, executor) = recording_features();
+    let (_home, handles, executor) = recording_features();
+    let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, parent_backend).await;
     let dirs_before = session_dir_names(&features);
 
-    let (status, _) = answer(post_route(route, &features, &parent.id, body).await).await;
+    let (status, _) = answer(post_route(route, &handles, &parent.id, body).await).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(session_dir_names(&features), dirs_before);
@@ -349,11 +360,10 @@ mod tests {
   /// Fork and elone from a colleague-started run are refused with 403 and persist no successor.
   #[tokio::test]
   async fn fork_and_elone_refuse_a_colleague_run_with_403() {
-    let (home, features, _executor) = recording_features();
+    let (home, handles) = crate::test_support::feature_context_refusing_agent_work();
+    let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, "synthetic-backend").await;
     let token = launched_agent_token(&home, &features, &parent.id, "parent-run");
-    let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
-    features.startup.insert(gate).expect("the colleague gate inserts once");
     let sessions_before = session_dir_names(&features);
 
     for route in ["fork", "elone"] {
@@ -363,8 +373,26 @@ mod tests {
         axum::http::HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
       );
       let response = match route {
-        "fork" => fork_session(State(Arc::clone(&features)), AxumPath(parent.id.clone()), headers, body).await,
-        _ => elone_session(State(Arc::clone(&features)), AxumPath(parent.id.clone()), headers, body).await,
+        "fork" => {
+          fork_session(
+            State(Arc::clone(&features)),
+            State(SessionRouteState(Arc::clone(&handles))),
+            AxumPath(parent.id.clone()),
+            headers,
+            body,
+          )
+          .await
+        }
+        _ => {
+          elone_session(
+            State(Arc::clone(&features)),
+            State(SessionRouteState(Arc::clone(&handles))),
+            AxumPath(parent.id.clone()),
+            headers,
+            body,
+          )
+          .await
+        }
       };
       let (status, detail) = answer(response).await;
       assert_eq!(status, StatusCode::FORBIDDEN, "{route}");
@@ -375,10 +403,11 @@ mod tests {
 
   #[tokio::test]
   async fn fork_inherits_the_parent_backend_and_launches_only_its_bootstrap() {
-    let (_home, features, executor) = recording_features();
+    let (_home, handles, executor) = recording_features();
+    let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, "synthetic-b").await;
 
-    let (status, meta) = answer(post_route("fork", &features, &parent.id, json!({})).await).await;
+    let (status, meta) = answer(post_route("fork", &handles, &parent.id, json!({})).await).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(meta["backend"], "synthetic-b");
@@ -387,10 +416,11 @@ mod tests {
 
   #[tokio::test]
   async fn elone_inherits_the_parent_backend_and_launches_only_its_bootstrap() {
-    let (_home, features, executor) = recording_features();
+    let (_home, handles, executor) = recording_features();
+    let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, "synthetic-b").await;
 
-    let (status, meta) = answer(post_route("elone", &features, &parent.id, json!({"event_index": 1})).await).await;
+    let (status, meta) = answer(post_route("elone", &handles, &parent.id, json!({"event_index": 1})).await).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(meta["backend"], "synthetic-b");
@@ -433,7 +463,15 @@ mod tests {
     let parent = seed_parent(stack.store(), "fake").await;
 
     let (headers, body) = json_request(json!({"backend": "pool"}));
-    let response = fork_session(State(Arc::clone(&stack.features)), AxumPath(parent.id.clone()), headers, body).await;
+    let handles = crate::test_support::stack_handles(&stack.features, &stack.tasks);
+    let response = fork_session(
+      State(Arc::clone(&stack.features)),
+      State(SessionRouteState(handles)),
+      AxumPath(parent.id.clone()),
+      headers,
+      body,
+    )
+    .await;
     let (status, meta) = answer(response).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     let child_id = meta["id"].as_str().expect("the successor has an id").to_string();

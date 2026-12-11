@@ -4,10 +4,11 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::service_names;
-use charliebot_registry::usage::QuotaAccount;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
+use charliebot_services::service_names;
+use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::usage::QuotaAccount;
 use charliebot_store::SIDEBAR_CHANNEL;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -60,7 +61,7 @@ struct ServerHost(Arc<FeatureContext>);
 impl PollHost for ServerHost {
   fn quota_accounts(&self) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     let cfg = self.0.config.get().context("loading config.yaml for the quota panel")?;
-    self.0.registry.quota_accounts(&cfg)
+    self.0.hooks.quota_accounts(&cfg)
   }
 
   fn now(&self) -> UtcDateTime {
@@ -77,42 +78,14 @@ impl PollHost for ServerHost {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::Registry;
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_store::Store;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::test_home::features_over;
   use futures_util::FutureExt;
 
   use super::*;
 
   fn feature_context(home: &std::path::Path) -> Arc<FeatureContext> {
-    let registry = Arc::new(Registry::new());
-    let config_home = home.to_path_buf();
-    let config_registry = Arc::clone(&registry);
-    let config = Arc::new(HotReload::new(
-      home.join(CONFIG_FILENAME),
-      CONFIG_RELOAD_FAILED_EVENT,
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credentials_home = home.to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.join(CREDENTIALS_FILENAME),
-      CREDENTIALS_RELOAD_FAILED_EVENT,
-      Box::new(move || load_credentials(&credentials_home)),
-    ));
-    let cfg: CharlieBotConfig = registry.load_config(home).unwrap();
-    let store = Store::new(cfg, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
-    Arc::new(FeatureContext {
-      config,
-      credentials,
-      store: Arc::new(store),
-      registry,
-      startup: Arc::new(StartupState::default()),
-    })
+    features_over(home, Arc::new(RuntimeHooks::new()))
   }
 
   #[tokio::test]

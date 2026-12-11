@@ -1,12 +1,12 @@
-//! The public entry of the `codex` package: its package label and the two registrations that `app/packages` and the
+//! The public entry of the `codex` package: its package label and the two registrations that `app/wiring` and the
 //! tests call.
 
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_registry::backend::{BackendTraits, ResumeStyle};
-use charliebot_registry::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
-use charliebot_registry::{Registry, RegistryError, registration_step};
+use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::codex::account_provider::CodexLogin;
 use crate::drivers::codex::factory::CodexFactory;
@@ -22,13 +22,13 @@ use crate::shared::register::{TypeRegistration, Usage, default_traits, register_
 pub const PACKAGE: &str = "backends.codex";
 
 /// The registration of the codex backend type, its usage resolver, its usage source, and the source's attribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  let host = registration_step(PACKAGE, CodexHost::from_process())?;
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  let host = registration_step(CodexHost::from_process())?;
   register_with_host(registry, &host)
 }
 
 /// [`register`] over an explicit host.
-pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(), RegistryError> {
+pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Result<(), HookError> {
   let sessions_dir = codex_home(host).join(rollout::CODEX_SESSIONS_DIR_NAME);
   let codex_home_dir = codex_home(host);
   register_type(

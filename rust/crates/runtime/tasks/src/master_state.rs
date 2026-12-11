@@ -5,12 +5,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::Env;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::backend::Env;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use tokio::sync::{oneshot, watch};
+
+use charliebot_agents::backend_pool::BackendPool;
+
+use crate::completion::TaskCompletion;
 
 pub type PersistAndBroadcastFn = Arc<dyn Fn(String, Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 pub type MarkUnreadFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
@@ -31,6 +35,10 @@ pub type AfterRoundFn =
 #[derive(Clone)]
 pub struct SessionCallbacks {
   pub features: Arc<FeatureContext>,
+  /// The completion owner a turn that ends in an error notifies its parent through.
+  pub completion: Arc<TaskCompletion>,
+  /// The backend pool the turn's member choices read.
+  pub pool: Arc<BackendPool>,
   pub persist_and_broadcast: PersistAndBroadcastFn,
   pub mark_unread: MarkUnreadFn,
   pub persist_cc_session_id: PersistNativeIdFn,

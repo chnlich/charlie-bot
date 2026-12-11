@@ -26,7 +26,7 @@ use charliebot_compat::compression::{
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
@@ -35,6 +35,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::{self, SidebarFields};
+use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, RunRecords, history_response};
 
@@ -67,8 +68,11 @@ fn bucket_seconds(range: &str) -> i64 {
 pub(crate) const ROUTE_PATTERNS: &[&str] = &[NOW_PATH, HISTORY_PATH];
 
 /// The two read-only concurrency routes, with the shared feature context as their state.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route(NOW_PATH, get_only(now)).route(HISTORY_PATH, get_only(history)).with_state(Arc::clone(features))
+pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
+  Router::new()
+    .route(NOW_PATH, get_only(now))
+    .route(HISTORY_PATH, get_only(history))
+    .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// How many agents run right now, and the manager/worker split of that number.
@@ -93,7 +97,7 @@ impl LiveCount {
 /// request.
 struct LiveCountMemo {
   store: Weak<Store>,
-  registry: Weak<Registry>,
+  registry: Weak<RuntimeHooks>,
   generation: u64,
   archived: Arc<Vec<String>>,
   sequence_roots: Arc<HashMap<String, String>>,
@@ -120,7 +124,7 @@ static LIVE_COUNT_MEMO: LazyLock<Mutex<Option<LiveCountMemo>>> = LazyLock::new(|
 /// archive set and the sidebar state still hold. A busy interval opening or closing, a probe storing a snapshot and a
 /// changed corpus each move the sidebar generation, and a metadata write moves the corpus generation. The hit still
 /// polls the sidebar state, because the periodic self-heal sweep is what catches an edit from outside the server.
-pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<Registry>) -> StoreResult<LiveCount> {
+pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> StoreResult<LiveCount> {
   let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
   let archived = store.derived_archived_ids()?;
   let roots = store.subtree_roots_shared()?;
@@ -172,7 +176,7 @@ pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<Registry>) -> StoreR
 /// The count the last request derived while every input it read still holds, polled for the self-heal sweep.
 fn memoized_live_count(
   store: &Arc<Store>,
-  registry: &Arc<Registry>,
+  registry: &Arc<RuntimeHooks>,
   generation: u64,
   archived: &Arc<Vec<String>>,
   roots: &SharedSubtreeRoots,
@@ -640,7 +644,7 @@ fn bucket_peaks(spans: &[Span], from: OffsetDateTime, to: OffsetDateTime, bucket
 
 async fn now(State(features): State<Arc<FeatureContext>>) -> Response {
   let store = Arc::clone(&features.store);
-  let registry = Arc::clone(&features.registry);
+  let registry = Arc::clone(&features.hooks);
   match blocking_store(move || Ok(live_count(&store, &registry)?.to_json(UtcDateTime::now()))).await {
     Ok(body) => responses::fast_json(StatusCode::OK, &body),
     Err(error) => store_error(error),
@@ -974,7 +978,8 @@ mod tests {
   /// sequence-owned session counts nowhere.
   #[tokio::test]
   async fn the_live_count_reads_both_inputs_over_the_listed_rows() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let busy = test_support::create_node(&features.store, "live-busy-manager", None, TaskProfile::Manager).await;
     let worker = test_support::create_node(&features.store, "live-running-worker", None, TaskProfile::Worker).await;
     // The Slack thread session is a sidebar view's row, which the Threads tab lists and the Workspace tab hides.
@@ -990,38 +995,38 @@ mod tests {
     write_running_run(&features.store, &thread.id, "review");
     write_running_run(&features.store, &scheduled.id, "manager_turn");
 
-    let count = live_count(&features.store, &features.registry).unwrap();
+    let count = live_count(&features.store, &features.hooks).unwrap();
     assert_eq!(count, LiveCount { running: 3, manager: 1, worker: 2 }, "the sequence-owned session is not listed");
   }
 
   /// A repeat poll serves the count the earlier poll derived, and a busy change moves the count the next poll derives.
   #[tokio::test]
   async fn a_repeat_live_count_follows_a_busy_change() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let worker = test_support::create_node(&features.store, "memo-worker", None, TaskProfile::Worker).await;
-    assert_eq!(live_count(&features.store, &features.registry).unwrap(), LiveCount::default());
+    assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount::default());
     features.store.mark_busy(&worker.id, UtcDateTime::now()).unwrap();
-    assert_eq!(
-      live_count(&features.store, &features.registry).unwrap(),
-      LiveCount { running: 1, manager: 0, worker: 1 }
-    );
+    assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount { running: 1, manager: 0, worker: 1 });
     features.store.clear_busy(&worker.id);
-    assert_eq!(live_count(&features.store, &features.registry).unwrap(), LiveCount::default());
+    assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount::default());
   }
 
   /// An idle sidebar counts nothing.
   #[tokio::test]
   async fn an_idle_workspace_counts_no_running_agent() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     test_support::create_node(&features.store, "idle-manager", None, TaskProfile::Manager).await;
     test_support::create_node(&features.store, "idle-worker", None, TaskProfile::Worker).await;
-    assert_eq!(live_count(&features.store, &features.registry).unwrap(), LiveCount::default());
+    assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount::default());
   }
 
   /// `/now` answers the four fields, and its counts stay split correctly.
   #[tokio::test]
   async fn the_now_route_answers_the_live_count_shape() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let worker = test_support::create_node(&features.store, "now-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
@@ -1037,7 +1042,8 @@ mod tests {
   /// `/history` answers the designed shape for each range, and an unknown range is a 400 naming the valid values.
   #[tokio::test]
   async fn the_history_route_answers_each_range_and_refuses_another() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     for (range, bucket) in BUCKETS {
       let request =
         Request::builder().uri(format!("/api/concurrency/history?range={range}")).body(Body::empty()).unwrap();
@@ -1079,7 +1085,9 @@ mod tests {
   async fn the_history_route_sends_its_own_gzip_form() {
     use std::io::Read;
 
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+
+    let features = Arc::clone(&handles.features);
     let plain = {
       let request = Request::builder().uri(HISTORY_PATH).body(Body::empty()).unwrap();
       let response = history(State(Arc::clone(&features)), request).await;
@@ -1140,7 +1148,8 @@ mod tests {
   /// The series' points stand on the bucket grid, and its window ends at the bucket that holds the request.
   #[tokio::test]
   async fn the_history_series_ends_at_the_bucket_that_holds_the_instant() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let now = at("2026-11-01T12:02:17.5Z");
     let (series, _) = history_series(&features.store, "7d", UtcDateTime::from(now)).unwrap();
     assert_eq!(series.to, at("2026-11-01T12:05:00Z"), "the window ends at the current bucket's end");
@@ -1154,7 +1163,8 @@ mod tests {
   /// A repeat request inside one bucket answers the body it built, and a moved record set builds a new one.
   #[tokio::test]
   async fn a_repeat_request_in_one_bucket_answers_its_body() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let now = UtcDateTime::now();
     let first = history_answer(&features.store, "7d", now, ResponseEncoding::Identity).unwrap();
     let repeat = history_answer(&features.store, "7d", now, ResponseEncoding::Identity).unwrap();
@@ -1175,7 +1185,8 @@ mod tests {
   /// A run record written to the home reaches the series, at the instant it started.
   #[tokio::test]
   async fn the_history_reads_the_run_records_of_the_home() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let worker = test_support::create_node(&features.store, "history-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
@@ -1188,7 +1199,8 @@ mod tests {
   /// A repeat scan takes the records it already read until a session directory moves the key.
   #[tokio::test]
   async fn a_records_memo_reuses_its_scan_until_a_session_directory_moves() {
-    let (_home, features) = test_support::feature_context();
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
     let mut memo = None;
     let (first, first_generation) = scan_records(&mut memo, &features.store).unwrap();
     let (repeat, repeat_generation) = scan_records(&mut memo, &features.store).unwrap();

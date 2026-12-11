@@ -5,14 +5,14 @@ use std::path::Path;
 use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig};
 use charliebot_improve::command::{self, ImproveLoopAlreadyRunningError, Reservation};
 use charliebot_improve::judgment;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use serde_json::{Value, json};
 
 const SESSION: &str = "synthetic-improve-session";
 
 fn config(home: &Path) -> CharlieBotConfig {
   std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
-  Registry::new().load_config(home).expect("default test config")
+  RuntimeHooks::new().load_config(home).expect("default test config")
 }
 
 fn reservation<'a>(goal: &'a str, work_branch: &'a str, plan: Option<&'a str>) -> Reservation<'a> {

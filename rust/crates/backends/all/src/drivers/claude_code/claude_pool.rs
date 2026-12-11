@@ -15,7 +15,7 @@ use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
 use charliebot_core::slot::Slot;
-use charliebot_registry::backend::MemberFailure;
+use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::drivers::claude_code::account_provider::account_bucket;

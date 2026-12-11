@@ -17,7 +17,7 @@ use charliebot_core::event_types;
 use charliebot_core::event_types::EventFields;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::timefmt;
-use charliebot_registry::backend::{UsageResolver, UsageResolverHost};
+use charliebot_services::backend::{UsageResolver, UsageResolverHost};
 use charliebot_store::SharedChatEvent;
 use charliebot_store::Store;
 use charliebot_store::metadata::SessionMetadata;

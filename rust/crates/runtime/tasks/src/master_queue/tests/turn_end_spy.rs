@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::turn::TurnContribution;
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
@@ -13,7 +13,7 @@ pub(super) static TURN_END_CALLS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::n
 
 struct TurnEndSpy;
 
-impl charliebot_registry::turn::TurnContribution for TurnEndSpy {
+impl TurnContribution for TurnEndSpy {
   fn applies_to_turn(&self, _meta: &SessionMetadata) -> bool {
     true
   }
@@ -35,6 +35,6 @@ impl charliebot_registry::turn::TurnContribution for TurnEndSpy {
   }
 }
 
-pub(super) fn register_turn_end_spy(registry: &mut Registry) -> Result<(), RegistryError> {
+pub(super) fn register_turn_end_spy(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution("turn-end-spy", Arc::new(TurnEndSpy))
 }

@@ -4,13 +4,13 @@
 use std::sync::Arc;
 
 use charliebot_core::config::ConfigSection;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::{api, artifact_check, artifact_view, cli, headless_render, plans, sidebar, taste_gate};
 
 /// `register`: the file view, the sessions router, the `publish:` section, then
 /// the sidebar contribution.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.file_view("artifacts", Arc::new(artifact_view::ArtifactView))?;
   registry.router_patterns(api::routes, api::ROUTE_PATTERNS)?;
   registry.config_section(ConfigSection {
@@ -21,7 +21,10 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   })?;
   registry.sidebar_contribution("artifacts", Arc::new(sidebar::ArtifactsSidebar))?;
   registry.plan_registry(plans::read_session_plans)?;
-  registry.recovery_step("headless_renderer_orphans", headless_render::sweep_headless_renderer_orphans_at_startup)?;
+  registry.recovery_step(
+    "headless_renderer_orphans",
+    Arc::new(headless_render::sweep_headless_renderer_orphans_at_startup),
+  )?;
   registry.fork_assertions(artifact_check::registered_fork_assertions)?;
   registry.page_genre(artifact_check::page_genre_name)?;
   registry.register_page_forks(Arc::new(taste_gate::PageForks))?;

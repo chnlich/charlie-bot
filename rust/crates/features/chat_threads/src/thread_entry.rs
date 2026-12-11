@@ -50,9 +50,9 @@ use charliebot_core::event_types;
 use charliebot_core::paths;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, REPLY_BUDGET_CHARS, is_over_budget};
 use charliebot_core::str_methods;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::turn::{CheckResult, TurnInput};
-use charliebot_registry::turn::{DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE};
+use charliebot_services::FeatureContext;
+use charliebot_services::turn::{CheckResult, TurnInput};
+use charliebot_services::turn::{DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE};
 use charliebot_store::ChatEvent;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
@@ -70,6 +70,7 @@ use tokio::task::JoinHandle;
 
 use crate::archive_policy;
 use crate::summon_backlog::{unread_before_mention, with_backlog};
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 
 use crate::listener::arrival;
@@ -551,23 +552,25 @@ pub async fn require_thread_session(
 /// posts nothing. 502 also when a chunk exhausted its retries (nothing is persisted then).
 pub async fn post_reply(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   text: &str,
 ) -> Result<Value, ThreadReplyError> {
-  post_reply_with_caller_context(adapter, features, session_id, text, None, None).await
+  let _features = &handles.features;
+  post_reply_with_caller_context(adapter, handles, session_id, text, None, None).await
 }
 
 /// Post a keyed reply with the caller's run start time for Discord's content lookup.
 pub async fn post_reply_with_caller_context(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   text: &str,
   request_id: Option<&str>,
   run_started_at: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
-  post_reply_to_thread(adapter, features, session_id, text, None, request_id, run_started_at).await
+  let _features = &handles.features;
+  post_reply_to_thread(adapter, handles, session_id, text, None, request_id, run_started_at).await
 }
 
 /// Post `text` to the session's reply target: the thread `thread` names when the session listens to a whole channel,
@@ -575,13 +578,14 @@ pub async fn post_reply_with_caller_context(
 /// first.
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   text: &str,
   thread: Option<&str>,
   request_id: Option<&str>,
   run_started_at: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
+  let features = &handles.features;
   let _session_guard = session_lock_for(session_id).lock_owned().await;
   if let Some(reason) = features.refuse_unglossed(&[text]).map_err(ThreadReplyError::failure)? {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
@@ -630,7 +634,7 @@ pub async fn post_reply_to_thread(
   }
 
   let thread_messages =
-    reply::judge_reply(adapter, features, session_id, &reply_target, summon.as_deref(), &config).await?;
+    reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config).await?;
   let post_request_id = request_id
     .map(str::to_string)
     .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
@@ -734,12 +738,13 @@ pub async fn post_reply_to_thread(
 /// Post one reply while retaining the caller's stable request id for delivery.
 pub async fn post_reply_with_request_id(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   text: &str,
   request_id: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
-  post_reply_with_caller_context(adapter, features, session_id, text, request_id, None).await
+  let _features = &handles.features;
+  post_reply_with_caller_context(adapter, handles, session_id, text, request_id, None).await
 }
 
 fn reply_receipt(event: &Value, operator_only_links: &[String], platform: &ThreadPlatform) -> Value {
@@ -860,10 +865,11 @@ fn failed_turn_guidance(platform: &ThreadPlatform) -> String {
 /// Preserves the thread's existing nudge and notice path for a run that ended on a member failure or quota handoff.
 pub async fn audit_failed_turn(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   done: &Value,
 ) -> Result<bool, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let Some(meta) = features.store.get_session(session_id).await? else {
     return Ok(false);
@@ -905,8 +911,7 @@ pub async fn audit_failed_turn(
       }
     }
     block.insert(event_types::NUDGE_OF.to_string(), json!(summon_id));
-    let dispatcher =
-      features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
+    let dispatcher = &handles.tasks.dispatch;
     let stored = dispatcher
       .admit_input(
         session_id,
@@ -923,7 +928,7 @@ pub async fn audit_failed_turn(
       .await?;
     let nudge_id = stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id");
     spawn_master_wake(
-      features,
+      handles,
       format!("{}-nudge-{session_id}", platform.name),
       session_id,
       &text,
@@ -1064,8 +1069,9 @@ pub async fn show_turn_notice(
 /// log.
 pub async fn backfill_lost_summons(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   // Archived sessions are included: a thread can be summoned again.
   let sessions = blocking(features, |store| store.load_session_metas(None)).await?;
@@ -1074,7 +1080,7 @@ pub async fn backfill_lost_summons(
     if origin_of(&meta, platform).is_none() {
       continue;
     }
-    if master_queue::session_is_busy(features, &meta.id).map_err(ThreadReplyError::failure)? {
+    if master_queue::session_is_busy(&handles.tasks.queue, &meta.id) {
       continue;
     }
     {
@@ -1110,14 +1116,15 @@ pub async fn backfill_lost_summons(
 /// The mention round claims its thread for the session and cancels the armed follows (`consume_mention`).
 pub async fn consume_mention(
   platform: &ThreadPlatform,
-  features: &FeatureContext,
+  handles: &Arc<Handles>,
   session_id: &str,
   origin: &Value,
   label: &str,
   mention_id: &str,
 ) -> Result<(), ThreadReplyError> {
+  let features = &handles.features;
   arrival::claim_thread_for_mention(platform, features, session_id, origin, label, mention_id).await?;
-  let cancelled = cancel_armed_follow_triggers(platform, features, session_id).await?;
+  let cancelled = cancel_armed_follow_triggers(platform, handles, session_id).await?;
   if cancelled > 0 {
     let event = format!("{}_follow_trigger_cancelled_for_mention", platform.name);
     tracing::info!(%event, session = session_id, cancelled);
@@ -1168,10 +1175,11 @@ pub struct Summon<'a> {
 /// (`thread not routed`, `router failed: …`).
 async fn route_thread_session(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &FeatureContext,
+  handles: &Handles,
   session_id: &str,
   origin: &Value,
 ) -> Result<(Option<String>, Option<backend_pool::BackendRoute>), ThreadReplyError> {
+  let features = &handles.features;
   let cfg = features.config.get().map_err(ThreadReplyError::failure)?;
   if cfg.backends.routing.is_none() {
     return Ok((unrouted_backend(&cfg), None));
@@ -1193,7 +1201,7 @@ async fn route_thread_session(
     .map(|option| option.id.clone())
     .chain(cfg.backends.pools.iter().map(|pool| pool.id.clone()))
     .collect::<Vec<_>>();
-  let pool = backend_pool::backend_pool(features).map_err(ThreadReplyError::failure)?;
+  let pool = &handles.tasks.pool;
   let decided = match pool.route(&cfg, CallClass::Thread.key(), &text, &candidates, None).await {
     Ok(answer) => pool.decide(&cfg, CallClass::Thread.key(), answer).map_err(ThreadReplyError::failure)?,
     Err(error) => {
@@ -1247,9 +1255,10 @@ async fn summon_backlog(
 /// the mention, and the read point moves to the mention once that input is admitted. Returns the session id.
 pub async fn accept_summon(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   summon: Summon<'_>,
 ) -> Result<String, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let mut fields = match adapter.log_fields(summon.block) {
     Value::Object(fields) => fields,
@@ -1290,7 +1299,7 @@ pub async fn accept_summon(
   match existing_session {
     None => {
       let name = format!("{} {}", summon.label, local_time());
-      let (backend, route) = route_thread_session(adapter, features, session_id, summon.origin).await?;
+      let (backend, route) = route_thread_session(adapter, handles, session_id, summon.origin).await?;
       features
         .store
         .create_task(
@@ -1336,8 +1345,7 @@ pub async fn accept_summon(
     }
   }
 
-  let dispatcher =
-    features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
+  let dispatcher = &handles.tasks.dispatch;
   // A mention reopens an archived chain, an archived ancestor's included, before its input is admitted. A non-mention
   // message never reaches this path, so an archived session takes no input from one (`backfill::land_taken`).
   // The backlog is read before the read point moves. The round input carries it, and the mention consumes the read point
@@ -1360,14 +1368,14 @@ pub async fn accept_summon(
       }),
     )
     .await?;
-  consume_mention(platform, features, session_id, summon.origin, summon.label, mention_id).await?;
+  consume_mention(platform, handles, session_id, summon.origin, summon.label, mention_id).await?;
   let round_event_id =
     stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id").to_string();
   let event = format!("{}_mention_round_started", platform.name);
   tracing::info!(%event, thread = %thread, session = session_id, user_event_id = %round_event_id);
 
   spawn_master_wake(
-    features,
+    handles,
     format!("{}-round-{session_id}", platform.name),
     session_id,
     &content,
@@ -1449,21 +1457,22 @@ where
 
 /// Wake the session's manager on one input, as a logged task (the round wake and the nudge wake).
 pub(crate) fn spawn_master_wake(
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   task_name: String,
   session_id: &str,
   content: &str,
   input_id: &str,
   from_session_name: &str,
 ) {
-  let features = Arc::clone(features);
+  let handles = Arc::clone(handles);
   let session_id = session_id.to_string();
   let content = content.to_string();
   let input_id = input_id.to_string();
   let from_session_name = from_session_name.to_string();
   spawn_logged(task_name, async move {
     master_trigger::trigger_master(
-      &features,
+      &handles.features,
+      &handles.tasks.dispatch,
       TriggerMasterRequest {
         session_id: &session_id,
         summary: &content,

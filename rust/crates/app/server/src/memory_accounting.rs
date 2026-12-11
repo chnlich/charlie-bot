@@ -166,7 +166,7 @@ mod tests {
   const ALLOCATOR_FIELDS: [&str; 0] = [];
 
   fn fixture_store(home: &Path) -> Arc<Store> {
-    let registry = Arc::new(crate::packages::registry().expect("the listed packages register"));
+    let registry = charliebot_wiring::hooks().expect("the listed packages register");
     let cfg = synthetic_config(home);
     Arc::new(crate::store_setup::create(cfg, registry).expect("the store opens"))
   }

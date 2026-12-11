@@ -14,14 +14,15 @@ use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_registry::colleague_gate::{guard_agent_work, refuse_colleague_work};
+use charliebot_services::colleague_gate::{guard_agent_work, refuse_colleague_work};
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::{self, CallerIdentity};
-use charliebot_registry::registry::{ScheduledKind, ScheduledRoundStart};
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::{self};
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::{ScheduledKind, ScheduledRoundStart};
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{
@@ -37,22 +38,22 @@ use uuid::Uuid;
 use crate::completion::{self, CompletionEvidence};
 use crate::delegate_replay;
 use crate::dispatch;
-use crate::execution::TaskExecutionAdapter;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use crate::session_relay;
 use crate::spawner_backends::SubagentBackend;
+use crate::task_runtime::{TaskRouteState, TaskRuntime};
 use crate::task_sessions;
 use crate::text_length;
 
 struct RequiredTaskSession(SessionMetadata);
 
-impl FromRequestParts<Arc<FeatureContext>> for RequiredTaskSession {
+impl FromRequestParts<TaskRouteState> for RequiredTaskSession {
   type Rejection = Response;
 
-  async fn from_request_parts(parts: &mut Parts, features: &Arc<FeatureContext>) -> Result<Self, Self::Rejection> {
+  async fn from_request_parts(parts: &mut Parts, state: &TaskRouteState) -> Result<Self, Self::Rejection> {
     let Path(session_id) =
-      Path::<String>::from_request_parts(parts, features).await.map_err(IntoResponse::into_response)?;
-    features.store.require_session(&session_id).await.map(Self).map_err(task_http_error)
+      Path::<String>::from_request_parts(parts, state).await.map_err(IntoResponse::into_response)?;
+    state.0.features.store.require_session(&session_id).await.map(Self).map_err(task_http_error)
   }
 }
 
@@ -90,7 +91,7 @@ pub const DELEGATE_BOUND_TASK_FIELD: &str = "bound_task";
 pub const ARCHIVE_NON_CHILD_FIELD: &str = "non_child";
 
 /// Build the task orchestration routes.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
+pub fn routes(runtime: &Arc<TaskRuntime>) -> Router {
   Router::new()
     .route("/api/chat/{session_id}/upload", post_only(crate::upload::upload_file).layer(DefaultBodyLimit::disable()))
     .route(CHAT_MESSAGE_PATH, post_only(send_message))
@@ -103,7 +104,7 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
     .route("/api/sessions/{session_id}/unarchive", post_only(unarchive_task))
     .route(DELEGATE_PATH, post_only(delegate_task))
     .route(SESSION_MESSAGE_PATH, post_only(session_message))
-    .with_state(Arc::clone(features))
+    .with_state(TaskRouteState(Arc::clone(runtime)))
 }
 
 /// The route patterns `routes` mounts. The registry's trailing-slash redirect matches a path against them.
@@ -318,7 +319,8 @@ fn delegate_invocation_event_payload(request: &DelegateRequest) -> Value {
   })
 }
 
-async fn delegate_task(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
+async fn delegate_task(State(runtime): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -349,8 +351,7 @@ async fn delegate_task(State(features): State<Arc<FeatureContext>>, request: axu
   }
   // Detach post-auth delegation from the connection future so a client timeout or disconnect cannot abort an
   // in-flight delegation between child creation and run launch.
-  let features = Arc::clone(&features);
-  let handle = tokio::spawn(async move { run_delegation(features, request, caller_identity, session_meta).await });
+  let handle = tokio::spawn(async move { run_delegation(runtime, request, caller_identity, session_meta).await });
   match handle.await {
     Ok(response) => response,
     Err(error) => {
@@ -361,13 +362,14 @@ async fn delegate_task(State(features): State<Arc<FeatureContext>>, request: axu
 }
 
 async fn run_delegation(
-  features: Arc<FeatureContext>,
+  runtime: Arc<TaskRuntime>,
   request: DelegateRequest,
   caller_identity: CallerIdentity,
   session_meta: SessionMetadata,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   if request.bound_task.is_some() {
-    return match delegate_bound_round(&features, &request, &caller_identity).await {
+    return match delegate_bound_round(&runtime, &request, &caller_identity).await {
       Ok(response) => responses::json(StatusCode::OK, &response),
       Err(error) => delegate_error_response(error),
     };
@@ -380,10 +382,7 @@ async fn run_delegation(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let pool = match charliebot_agents::backend_pool::backend_pool(&features) {
-    Ok(pool) => pool,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
   // path runs when routing is unset or the router gives no answer.
   let named_backend = request.backend.as_deref();
@@ -477,7 +476,7 @@ async fn run_delegation(
     Ok(None) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": "no backend is available" })),
     Err(error) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() })),
   };
-  match delegate_task_tree(&features, &request, &caller_identity, &task_spec, &subagent, route.as_ref()).await {
+  match delegate_task_tree(&runtime, &request, &caller_identity, &task_spec, &subagent, route.as_ref()).await {
     Ok(response) => responses::json(StatusCode::OK, &response),
     Err(error) => delegate_error_response(error),
   }
@@ -487,9 +486,6 @@ fn delegate_error_response(error: DelegateError) -> Response {
   match error {
     DelegateError::Task(error) => task_http_error(error),
     DelegateError::Internal(error) => responses::internal_error("RuntimeError", error),
-    DelegateError::AdapterMissing => {
-      responses::json(StatusCode::SERVICE_UNAVAILABLE, &json!({ "detail": "task execution adapter is not installed" }))
-    }
     DelegateError::Refused(status, detail) => responses::json(status, &json!({ "detail": detail })),
   }
 }
@@ -497,7 +493,6 @@ fn delegate_error_response(error: DelegateError) -> Response {
 enum DelegateError {
   Task(charliebot_store::StoreError),
   Internal(String),
-  AdapterMissing,
   /// A delegation the server refuses, with its status and the detail it answers.
   Refused(StatusCode, String),
 }
@@ -506,12 +501,13 @@ enum DelegateError {
 /// host hold are checked first, each answering its refusal. The one-round check, the worker's creation and its run
 /// registration then share the tree control lock, so a second delegation of the task cannot start between them.
 async fn delegate_bound_round(
-  features: &FeatureContext,
+  runtime: &TaskRuntime,
   request: &DelegateRequest,
   caller_identity: &CallerIdentity,
 ) -> Result<Value, DelegateError> {
+  let features = &runtime.features;
   let bound_task = request.bound_task.as_deref().expect("a bound delegation names its task");
-  let readers = features.registry.bound_round_readers().map_err(|error| DelegateError::Internal(error.to_string()))?;
+  let readers = features.hooks.bound_round_readers().map_err(|error| DelegateError::Internal(error.to_string()))?;
   let internal = |error: anyhow::Error| DelegateError::Internal(format!("{error:#}"));
   let binding = (readers.binding)(features, bound_task).await.map_err(internal)?.ok_or_else(|| {
     DelegateError::Refused(StatusCode::NOT_FOUND, format!("scheduled task {bound_task} does not exist"))
@@ -545,7 +541,7 @@ async fn delegate_bound_round(
   if let Some(worker) = (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
-  let round = match (readers.round)(features, bound_task, note).await.map_err(internal)? {
+  let round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => return Err(DelegateError::Refused(StatusCode::CONFLICT, message)),
   };
@@ -613,7 +609,7 @@ async fn delegate_bound_round(
     .map_err(|error| DelegateError::Internal(error.to_string()))?;
   features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
   drop(guard);
-  let adapter = features.startup.require::<TaskExecutionAdapter>().map_err(|_| DelegateError::AdapterMissing)?;
+  let adapter = Arc::clone(&runtime.adapter);
   adapter.launch(&child.id, &run_id)?;
   let mut task_event = json!({
     "type": event_types::TASK_DELEGATED,
@@ -652,13 +648,14 @@ impl From<charliebot_store::StoreError> for DelegateError {
 }
 
 async fn delegate_task_tree(
-  features: &FeatureContext,
+  runtime: &TaskRuntime,
   request: &DelegateRequest,
   caller_identity: &CallerIdentity,
   task_spec: &TaskSpec,
   subagent: &SubagentBackend,
   route: Option<&BackendRoute>,
 ) -> Result<Value, DelegateError> {
+  let features = &runtime.features;
   let caller = caller_identity.task_caller();
   let request_id = delegate_request_id(request);
   let name = if request.task_type == TaskType::ColdRead {
@@ -758,7 +755,7 @@ async fn delegate_task_tree(
     features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
   }
   drop(guard);
-  let adapter = features.startup.require::<TaskExecutionAdapter>().map_err(|_| DelegateError::AdapterMissing)?;
+  let adapter = Arc::clone(&runtime.adapter);
   adapter.launch(&child.id, &run_id)?;
   let mut task_event = json!({
     "type": charliebot_core::event_types::TASK_DELEGATED,
@@ -794,10 +791,11 @@ async fn require_session(features: &FeatureContext, session_id: &str) -> Result<
 }
 
 async fn send_message(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   Path(session_id): Path<String>,
   request: axum::http::Request<Body>,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -841,10 +839,7 @@ async fn send_message(
     (event_types::FROM_SESSION_NAME): from_session_name,
     (event_types::INPUT_MODE): input_mode,
   });
-  let dispatch = match dispatch::dispatcher(&features) {
-    Ok(dispatch) => dispatch,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let dispatch = Arc::clone(&runtime.dispatch);
   let admitted = match dispatch
     .admit_input(
       &session_id,
@@ -914,7 +909,8 @@ async fn send_message(
 /// The agent relay behind `charliebot session send`: one `agent_message` admitted into the target session, then
 /// dispatched. The sender is the verified caller: the run token's session, or the operator's caller-session header.
 /// An over-limit message is refused before any lookup.
-async fn session_message(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
+async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -964,10 +960,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Target session not found" })),
     Err(error) => return task_http_error(error),
   }
-  let dispatch = match dispatch::dispatcher(&features) {
-    Ok(dispatch) => dispatch,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let dispatch = Arc::clone(&runtime.dispatch);
   let request_id = identity.claims().map(|claims| {
     control_events::derived_agent_send_request_id(
       &claims.run_id,
@@ -1013,10 +1006,11 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
 }
 
 async fn cancel_chat(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   Path(session_id): Path<String>,
   headers: HeaderMap,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   if let Err(response) = caller::resolve_caller(&headers, &features) {
     return response;
   }
@@ -1070,10 +1064,11 @@ struct RetryRunRequest {
 }
 
 async fn retry_run(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   Path(session_id): Path<String>,
   request: axum::http::Request<Body>,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -1121,20 +1116,12 @@ async fn retry_run(
   };
   // The operator's retry is the manual resume that clears a node's upstream refusal, so the node's next boot and resume
   // run it again.
-  let adapter = match features.startup.require::<TaskExecutionAdapter>() {
-    Ok(adapter) => adapter,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
+  let adapter = Arc::clone(&runtime.adapter);
   if let Err(error) = adapter.clear_upstream_refusal(&session_id) {
     return responses::internal_error("RuntimeError", error.to_string());
   }
-  match dispatch::dispatcher(&features) {
-    Ok(dispatch) => {
-      if let Err(error) = dispatch.dispatch_pending(&session_id).await {
-        return task_http_error(error);
-      }
-    }
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+  if let Err(error) = runtime.dispatch.dispatch_pending(&session_id).await {
+    return task_http_error(error);
   }
   responses::json(StatusCode::OK, &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }))
 }
@@ -1146,10 +1133,11 @@ struct CancelRunRequest {
 }
 
 async fn cancel_run(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   Path((session_id, run_id)): Path<(String, String)>,
   request: axum::http::Request<Body>,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -1234,7 +1222,8 @@ async fn body_session_caller(
 /// `POST /api/sessions/{session_id}/archive`: an operator archives the open subtree; an agent's own manager task
 /// archives after its Run succeeds, and an agent manager archives a task of its subtree, or another task with
 /// `non_child`. All paths reach the one completion owner.
-async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn archive_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<Body>) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
@@ -1243,9 +1232,7 @@ async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Requ
     Ok(fields) => fields,
     Err(response) => return *response,
   };
-  let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
-    return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
-  };
+  let completion = Arc::clone(&runtime.completion);
   let evidence = CompletionEvidence {
     summary: fields.summary.unwrap_or_default(),
     result_refs: fields.result_refs.unwrap_or_default(),
@@ -1271,7 +1258,8 @@ async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Requ
   responses::json(StatusCode::OK, &detail)
 }
 
-async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn cancel_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<Body>) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
@@ -1280,9 +1268,7 @@ async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Reque
     Ok(fields) => fields,
     Err(response) => return *response,
   };
-  let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
-    return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
-  };
+  let completion = Arc::clone(&runtime.completion);
   let result = match completion.cancel_task(&meta.id, &fields.request_id, &fields.reason, &caller).await {
     Ok(result) => result,
     Err(error) => return task_http_error(error),
@@ -1303,7 +1289,8 @@ async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Reque
   responses::json(StatusCode::OK, &Value::Object(detail.clone()))
 }
 
-async fn acknowledge_task_inputs(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn acknowledge_task_inputs(State(runtime): State<Arc<TaskRuntime>>, request: Request<Body>) -> Response {
+  let features = Arc::clone(&runtime.features);
   let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
     Err(response) => return response,
@@ -1312,9 +1299,7 @@ async fn acknowledge_task_inputs(State(features): State<Arc<FeatureContext>>, re
     Ok(fields) => fields,
     Err(response) => return *response,
   };
-  let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
-    return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
-  };
+  let completion = Arc::clone(&runtime.completion);
   match completion
     .acknowledge_inputs(&meta.id, &fields.request_id, &fields.input_ids, &fields.note.unwrap_or_default(), &caller)
     .await
@@ -1325,7 +1310,7 @@ async fn acknowledge_task_inputs(State(features): State<Arc<FeatureContext>>, re
 }
 
 async fn unarchive_task(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   RequiredTaskSession(meta): RequiredTaskSession,
   caller: CallerIdentity,
 ) -> Response {
@@ -1335,9 +1320,7 @@ async fn unarchive_task(
       &json!({ "detail": "unarchiving a task requires operator credentials" }),
     );
   }
-  let Some(completion) = features.startup.get::<completion::TaskCompletion>() else {
-    return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
-  };
+  let completion = Arc::clone(&runtime.completion);
   match completion.restore_task(&meta.id, &Uuid::new_v4().to_string(), "sidebar unarchive", &caller).await {
     Ok(response) => responses::json(StatusCode::OK, &json!({ "restored": response["restored"] })),
     Err(error) => task_http_error(error),
@@ -1350,15 +1333,12 @@ mod tests {
   use axum::body::{Body, to_bytes};
   use axum::http::{Method, Request, StatusCode, header};
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
+
   use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_registry::context::StartupState;
-  use charliebot_registry::route_claims::RouteClaims;
-  use charliebot_registry::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry};
+  use charliebot_services::route_claims::RouteClaims;
+  use charliebot_services::{FeatureContext, RuntimeHooks};
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-  use charliebot_store::{CreateTask, RunKind, RunRecord, Store, StoreError, StoreResult, TaskCaller};
+  use charliebot_store::{CreateTask, RunKind, RunRecord, StoreError, StoreResult, TaskCaller};
   use futures_util::future::BoxFuture;
   use serde_json::{Value, json};
   use tower::ServiceExt;
@@ -1406,32 +1386,16 @@ mod tests {
 
   const INVALID_RUN_TOKEN: &str = "invalid-synthetic-run-token";
 
-  fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  /// The task objects over a synthetic home whose hooks are `hooks`, with no executor: an admitted input is recorded
+  /// and no run launches, as a home without an execution adapter records it.
+  fn feature_context(hooks: RuntimeHooks) -> (tempfile::TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
       .unwrap();
-    let registry = Arc::new(Registry::new());
-    let config_value = registry.load_config(home.path()).unwrap();
-    let store = Arc::new(
-      Store::new(config_value.clone(), registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry)))
-        .unwrap(),
-    );
-    let config_registry = Arc::clone(&registry);
-    let config_home = home.path().to_path_buf();
-    let config = Arc::new(HotReload::new(
-      config_value.config_file(),
-      "task_routes_test_config_reload_failed",
-      Box::new(move || config_registry.load_config(&config_home)),
-    ));
-    let credential_home = home.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      home.path().join(CREDENTIALS_FILENAME),
-      "task_routes_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let features =
-      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) });
-    (home, features)
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+    let tasks = crate::test_support::task_runtime_over(features);
+    tasks.dispatch.set_executor(None);
+    (home, tasks)
   }
 
   async fn send(router: &Router, method: Method, path: &str, body: &str) -> axum::response::Response {
@@ -1485,22 +1449,10 @@ mod tests {
     let metadata = SessionMetadata::new(session_id, "Synthetic task route session", TaskProfile::Manager);
     let directory = features.store.session_dir(session_id);
     std::fs::create_dir_all(directory.join("data")).unwrap();
-    std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.registry.metadata_slots(), true))
+    std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.hooks.metadata_slots(), true))
       .unwrap();
     std::fs::write(directory.join("data").join("chat_events.jsonl"), "").unwrap();
     features.store.invalidate_cache(session_id);
-  }
-
-  /// Install the dispatcher that the send-message route reads, the way the execution stage does.
-  fn install_dispatcher(features: &Arc<FeatureContext>) {
-    features.startup.insert(crate::completion::TaskCompletion::new(Arc::clone(features))).unwrap();
-    let completion = features.startup.require::<crate::completion::TaskCompletion>().unwrap();
-    let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-    let run: Arc<dyn dispatch::RunFinishedCompletion> = completion;
-    features
-      .startup
-      .insert(dispatch::Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence, run))
-      .unwrap();
   }
 
   struct FailingExecutor;
@@ -1614,10 +1566,10 @@ mod tests {
   /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
   struct RefuseAgentWork;
 
-  impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
+  impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
     fn run_read_only<'a>(
       &'a self,
-      _features: &'a charliebot_registry::FeatureContext,
+      _features: &'a charliebot_services::FeatureContext,
       _session_id: &'a str,
       _run_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
@@ -1627,7 +1579,7 @@ mod tests {
     fn refuse_agent_work<'a>(
       &'a self,
       _features: &'a FeatureContext,
-      _caller: &'a charliebot_registry::caller::CallerIdentity,
+      _caller: &'a charliebot_services::caller_identity::CallerIdentity,
     ) -> BoxFuture<'a, Option<&'static str>> {
       Box::pin(async { Some("refused: synthetic colleague thread") })
     }
@@ -1635,14 +1587,14 @@ mod tests {
 
   #[tokio::test]
   async fn agent_work_entries_refuse_a_colleague_run_with_403() {
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-sender").await;
-    create_upload_session(&features, "synthetic-target").await;
-    install_dispatcher(&features);
-    let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefuseAgentWork);
-    features.startup.insert(gate).expect("the colleague gate inserts once");
-    let token = register_agent_run(&features, "synthetic-sender", "synthetic-run").await;
-    let router = routes(&features);
+    let mut hooks = RuntimeHooks::new();
+    hooks.set_colleague_gate(Arc::new(RefuseAgentWork)).expect("the colleague gate registers once");
+    let (_home, tasks) = feature_context(hooks);
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-sender").await;
+    create_upload_session(features, "synthetic-target").await;
+    let token = register_agent_run(features, "synthetic-sender", "synthetic-run").await;
+    let router = routes(&tasks);
     let auth = format!("Bearer {token}");
     let cases = [
       ("/api/chat/synthetic-sender/message", r#"{"content":"synthetic"}"#),
@@ -1666,12 +1618,12 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn session_message_replays_for_a_run_and_newly_admits_for_an_operator() {
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-sender").await;
-    create_upload_session(&features, "synthetic-target").await;
-    install_dispatcher(&features);
-    let token = register_agent_run(&features, "synthetic-sender", "synthetic-run").await;
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-sender").await;
+    create_upload_session(features, "synthetic-target").await;
+    let token = register_agent_run(features, "synthetic-sender", "synthetic-run").await;
+    let router = routes(&tasks);
     let body = br#"{"target_session_id":"synthetic-target","content":"same send"}"#;
     for _ in 0..2 {
       let response = send_body(
@@ -1725,8 +1677,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn task_routes_refuse_head_and_put_and_serve_post() {
-    let (_home, features) = feature_context();
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let _features = &tasks.features;
+    let router = routes(&tasks);
     // The session dependency resolves before the caller, so
     // the four completion routes answer 404 for an unknown session before any credential check.
     let route_cases = [
@@ -1795,8 +1748,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn delegate_field_contract_and_unknown_session_match_recorded() {
-    let (_home, features) = feature_context();
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let _features = &tasks.features;
+    let router = routes(&tasks);
     let missing_cold_read = send_operator(
       &router,
       "/api/internal/delegate",
@@ -1827,8 +1781,9 @@ mod tests {
 
   #[tokio::test]
   async fn a_bound_delegation_refuses_each_field_the_unbound_path_defaults_and_a_cron_id_outside_one() {
-    let (_home, features) = feature_context();
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let _features = &tasks.features;
+    let router = routes(&tasks);
     for field in [
       r#""backend":null"#,
       r#""task_type":"implement""#,
@@ -1852,8 +1807,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn delegate_checks_the_runtime_gate_before_creating_a_child() {
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-manager").await;
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-manager").await;
     features
       .store
       .append_chat_event("synthetic-manager", json!({"type": "task_closed", "outcome": "completed"}))
@@ -1861,7 +1817,7 @@ mod tests {
       .unwrap();
     let before_children = features.store.child_ids("synthetic-manager").unwrap();
     let before_events = features.store.load_chat_events_sync("synthetic-manager").unwrap();
-    let router = routes(&features);
+    let router = routes(&tasks);
     let response = send_operator(
       &router,
       "/api/internal/delegate",
@@ -1878,10 +1834,11 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn chat_upload_saves_file_name_and_overwrites_existing_file() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
     const SESSION_ID: &str = "synthetic-upload-session";
-    create_upload_session(&features, SESSION_ID).await;
-    let router = routes(&features);
+    create_upload_session(features, SESSION_ID).await;
+    let router = routes(&tasks);
     let config = features.config.get().unwrap();
     let uploads_dir = config.sessions_dir().join(SESSION_ID).join("uploads");
 
@@ -1918,10 +1875,11 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn chat_upload_copies_a_payload_across_the_copy_buffer_boundary() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
     const SESSION_ID: &str = "synthetic-large-upload-session";
-    create_upload_session(&features, SESSION_ID).await;
-    let router = routes(&features);
+    create_upload_session(features, SESSION_ID).await;
+    let router = routes(&tasks);
     let config = features.config.get().unwrap();
     // Two and a half 1 MiB copy buffers plus three bytes: the copy crosses buffer boundaries and ends mid-buffer.
     let payload: Vec<u8> = (0..2_621_443_u32).map(|index| (index % 251) as u8).collect();
@@ -1941,8 +1899,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn chat_upload_checks_session_after_multipart_parsing() {
-    let (_home, features) = feature_context();
-    let response = routes(&features)
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let _features = &tasks.features;
+    let response = routes(&tasks)
       .oneshot(multipart_upload("/api/chat/synthetic-missing-session/upload", "synthetic.txt", b"content"))
       .await
       .unwrap();
@@ -1954,14 +1913,15 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn chat_upload_returns_server_error_when_upload_directory_is_a_file() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
     const SESSION_ID: &str = "synthetic-upload-failure";
-    create_upload_session(&features, SESSION_ID).await;
+    create_upload_session(features, SESSION_ID).await;
     let config = features.config.get().unwrap();
     let uploads_dir = config.sessions_dir().join(SESSION_ID).join("uploads");
     std::fs::write(&uploads_dir, b"not a directory").unwrap();
 
-    let response = routes(&features)
+    let response = routes(&tasks)
       .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic.txt", b"content"))
       .await
       .unwrap();
@@ -1973,14 +1933,15 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn chat_upload_reports_an_unwritable_destination_as_save_failure() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
     const SESSION_ID: &str = "synthetic-upload-unwritable";
-    create_upload_session(&features, SESSION_ID).await;
+    create_upload_session(features, SESSION_ID).await;
     let config = features.config.get().unwrap();
     let uploads_dir = config.sessions_dir().join(SESSION_ID).join("uploads");
     std::fs::create_dir_all(uploads_dir.join("synthetic.txt")).unwrap();
 
-    let response = routes(&features)
+    let response = routes(&tasks)
       .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic.txt", b"content"))
       .await
       .unwrap();
@@ -1995,10 +1956,10 @@ mod tests {
     // A valid body answers 202; without an executor the
     // dispatch records "execution adapters register in the next stage"
     // so the body carries launch false with that reason.
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-session").await;
-    install_dispatcher(&features);
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-session").await;
+    let router = routes(&tasks);
     let path = "/api/chat/synthetic-session/message";
     let valid = r#"{"content":"synthetic message","request_id":"synthetic-send-1","uploaded_files":[{"filename":"sample.txt","path":"/tmp/sample.txt","size":2}],"input_mode":"chat"}"#;
     let response = send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
@@ -2030,9 +1991,10 @@ mod tests {
   async fn send_message_reports_the_first_field_error_in_key_order() {
     // serde stops at the first failing key of the body, so a wrong content and a bad item report only the content
     // error. The item's own error is checked in a request of its own below.
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-session").await;
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-session").await;
+    let router = routes(&tasks);
     let path = "/api/chat/synthetic-session/message";
     let response = send_operator(
       &router,
@@ -2107,9 +2069,10 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn send_message_validation_reports_request_body_errors() {
-    let (_home, features) = feature_context();
-    add_session(&features, "synthetic-session");
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    add_session(features, "synthetic-session");
+    let router = routes(&tasks);
     let path = "/api/chat/synthetic-session/message";
 
     assert_validation(
@@ -2196,10 +2159,10 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn send_message_requires_request_id_and_replays_one_event() {
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-request-session").await;
-    install_dispatcher(&features);
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-request-session").await;
+    let router = routes(&tasks);
     let path = "/api/chat/synthetic-request-session/message";
 
     for (body, error_type) in
@@ -2246,11 +2209,11 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn dispatch_error_after_admission_returns_accepted_with_error() {
-    let (_home, features) = feature_context();
-    create_upload_session(&features, "synthetic-dispatch-error").await;
-    install_dispatcher(&features);
-    features.startup.require::<dispatch::Dispatcher>().unwrap().set_executor(Some(Arc::new(FailingExecutor)));
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    create_upload_session(features, "synthetic-dispatch-error").await;
+    tasks.dispatch.set_executor(Some(Arc::new(FailingExecutor)));
+    let router = routes(&tasks);
 
     let response = send_operator(
       &router,
@@ -2276,9 +2239,10 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn retry_run_model_requires_strings_and_forbids_extras() {
-    let (_home, features) = feature_context();
-    add_session(&features, "synthetic-session");
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let features = &tasks.features;
+    add_session(features, "synthetic-session");
+    let router = routes(&tasks);
     let path = "/api/sessions/synthetic-session/retry";
     let valid = r#"{"request_id":"synthetic-request","run_id":"synthetic-run"}"#;
     let response = send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
@@ -2366,8 +2330,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn cancel_run_model_requires_request_id_and_forbids_extras() {
-    let (_home, features) = feature_context();
-    let router = routes(&features);
+    let (_home, tasks) = feature_context(RuntimeHooks::new());
+    let _features = &tasks.features;
+    let router = routes(&tasks);
     let path = "/api/sessions/synthetic-session/runs/synthetic-run/cancel";
     let valid = br#"{"request_id":"synthetic-request"}"#.to_vec();
     assert_eq!(

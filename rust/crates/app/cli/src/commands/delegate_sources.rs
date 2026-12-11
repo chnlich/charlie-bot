@@ -116,7 +116,7 @@ pub(super) fn check_source_files(spec: &str, repo: &Path) -> Result<(), CliExit>
 /// workspace dir that holds `.git`. The spec names a path as an absolute or `~/` form anywhere in its text, or as a
 /// repo-relative `dir/file` token that exists in a checkout. Host files and session artifacts lie in no checkout.
 pub(super) fn check_repo_less_implement(spec: &str, home: &Path) -> Result<(), CliExit> {
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   let cfg = registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?;
   let workspaces: Vec<PathBuf> = cfg.paths.workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
   let checkouts = checkouts(&workspaces)?;

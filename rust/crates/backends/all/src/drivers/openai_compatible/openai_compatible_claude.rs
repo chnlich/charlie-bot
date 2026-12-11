@@ -2,7 +2,7 @@
 //! access key.
 
 use anyhow::bail;
-use charliebot_registry::backend::LaunchArgs;
+use charliebot_services::backend::LaunchArgs;
 
 use crate::drivers::claude_code::AnthropicEndpointBackend;
 use charliebot_core::cgroup::SessionCgroupConfig;
@@ -80,7 +80,7 @@ mod tests {
       SessionCgroupConfig::disabled(),
     )
     .unwrap();
-    let env = charliebot_registry::backend::AgentBackend::prepare_env(&backend, Default::default()).unwrap();
+    let env = charliebot_services::backend::AgentBackend::prepare_env(&backend, Default::default()).unwrap();
     assert_eq!(env["ANTHROPIC_BASE_URL"], "http://localhost:8000/proxy");
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "charliebot-key");
     assert_eq!(env["ANTHROPIC_MODEL"], "nvidia/GLM-5.2-NVFP4");

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use charliebot_agents::backend_types;
 use charliebot_backends::drivers::claude_code;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{Env, LaunchArgs};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{Env, LaunchArgs};
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as YamlValue};
 
@@ -64,7 +64,7 @@ fn option(case: &Value) -> BackendOption {
   }
 }
 
-fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<Registry>) -> Value {
+fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<RuntimeHooks>) -> Value {
   let mut kwargs = Map::new();
   if !case["claude_session_id"].is_null() {
     kwargs.insert("claude_session_id".to_string(), case["claude_session_id"].clone());
@@ -130,8 +130,8 @@ fn materialize_paths(value: &mut Value) {
 fn registered_claude_factory_matches_the_argv_and_env_matrix() {
   let cases = cases();
   let cfg = main_module();
-  let mut registry = Registry::new();
-  registry.register_package("backends.claude_code", claude_code::register).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
   let registry = Arc::new(registry);
   let expected_rust = cases.iter().map(|case| rust_result(case, &cfg, &registry)).collect::<Vec<_>>();
   let fixture: Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();

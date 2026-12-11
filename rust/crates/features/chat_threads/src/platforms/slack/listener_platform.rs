@@ -2,8 +2,8 @@
 //! attaches. A place's listener file key is `<team>-<channel>[-<thread_ts>]`; the team is the workspace the bot is in.
 
 use anyhow::{Context, Result};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::ResolvedPlace;
+use charliebot_services::FeatureContext;
+use charliebot_services::listener::ResolvedPlace;
 use charliebot_store::layout::ARCHIVES_DIR_NAME;
 use futures_util::future::BoxFuture;
 

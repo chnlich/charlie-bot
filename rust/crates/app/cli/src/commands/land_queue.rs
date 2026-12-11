@@ -183,7 +183,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
 fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let caller = caller_run_token()?;
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let end = runtime()?
     .block_on(charliebot_tasks::land::run_queued(
       &registry,

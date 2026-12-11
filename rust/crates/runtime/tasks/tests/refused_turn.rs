@@ -11,18 +11,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_core::test_support::{RecordedEvents, install_events};
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::control_events::{self, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
-use charliebot_tasks::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING, TaskCompletion};
+use charliebot_tasks::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_ID, Stack, last_child_report, script_option, scripted_type, settle_until, stage_raw_error, synthetic_run,
   task_spec_markdown,
@@ -141,7 +141,7 @@ async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_notifies_the_parent_onc
   let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
   let content = the_notice_text(&notices)?;
   let cfg = stack.features.config.get()?;
-  let selector = SlotSelector::from_features(&stack.features, &cfg)?;
+  let selector = stack.pool.selector(&cfg);
   let exhausted = selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   Ok(())
@@ -231,7 +231,7 @@ impl BackendLifecycle for SpentQuotaLifecycle {
   }
 }
 
-fn register_spent_quota(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_spent_quota(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(scripted_type(
     "spent_quota",
     BackendTraits {
@@ -324,7 +324,7 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_its_parent_once(
   let notices = wait_for_notice(&stack, &parent.id, &child.id, &run_id).await?;
   let content = the_notice_text(&notices)?;
   let cfg = stack.features.config.get()?;
-  let selector = SlotSelector::from_features(&stack.features, &cfg)?;
+  let selector = stack.pool.selector(&cfg);
   let exhausted = selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
@@ -383,7 +383,8 @@ async fn pool_stack(script: &str) -> anyhow::Result<Stack> {
 /// Record a pool member out until the far-future reset, as a quota end of the member does.
 fn record_out(stack: &Stack, member: &str) -> anyhow::Result<()> {
   let cfg = stack.features.config.get()?;
-  charliebot_agents::backend_pool::backend_pool(&stack.features)?
+  stack
+    .pool
     .record_member_failure(
       &cfg,
       member,
@@ -534,7 +535,7 @@ async fn e7_a_run_error_notice_to_an_archived_parent_is_skipped() -> anyhow::Res
   let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
   archive_session(&stack, &parent.id).await?;
 
-  let completion = stack.features.startup.require::<TaskCompletion>()?;
+  let completion = stack.completion.clone();
   completion.notify_initiator_of_run_error(&child.id, "run-closed", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
 
   assert!(run_error_notices(&stack, &parent.id, &child.id, "run-closed")?.is_empty());
@@ -621,7 +622,7 @@ async fn e3_the_refused_launch_notice_logs_one_refused_turn_notice_line() -> any
 #[ignore = "integration"]
 async fn a_run_error_notice_is_admitted_once_and_skipped_for_an_archived_parent() -> anyhow::Result<()> {
   let (stack, parent, child) = spent_quota_stack_with_child().await?;
-  let completion = stack.features.startup.require::<TaskCompletion>()?;
+  let completion = stack.completion.clone();
 
   completion.notify_initiator_of_run_error(&child, "run-1", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
   assert_eq!(run_error_notices(&stack, &parent, &child, "run-1")?.len(), 1);

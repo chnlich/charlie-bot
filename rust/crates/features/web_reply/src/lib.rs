@@ -47,7 +47,7 @@ mod test_support;
 mod tests {
   use axum::body::Body;
   use charliebot_core::event_types;
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
   use http::{Method, Request, StatusCode};
   use serde_json::{Map, Value, json};
@@ -58,8 +58,8 @@ mod tests {
 
   #[test]
   fn registers_one_router_that_claims_the_web_reply_paths_only() {
-    let mut registry = Registry::new();
-    registry.register_package("features.web_reply", register).expect("the web reply package registers");
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("features.web_reply", register).expect("the web reply package registers");
 
     let routers = registry.routers();
     assert_eq!(routers.len(), 1);
@@ -327,7 +327,7 @@ mod tests {
   async fn session_api_get(home: &test_support::Home, uri: &str) -> Value {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
     let response =
-      charliebot_session_api::routes(&home.features).oneshot(request).await.expect("the router is infallible");
+      charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the router is infallible");
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     serde_json::from_slice(&bytes).expect("the body is JSON")

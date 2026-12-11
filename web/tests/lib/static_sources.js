@@ -13,7 +13,7 @@ const INDEX_HTML = path.join(WEB_ROOT, 'templates', 'index.html');
 // The page's scripts stand in the tail partial index.html names, so the harness reads both files in page order.
 const CHAT_SCRIPTS = path.join(WEB_ROOT, 'templates', 'partials', 'chat_scripts.html');
 
-// Server-artifact mode: CHARLIEBOT_INLINE_JS_TABLE names the JSON object that `inline-js-table` (charliebot-inline-js)
+// Server-artifact mode: CHARLIEBOT_INLINE_JS_TABLE names the JSON object that `inline-js-table` (charliebot-server)
 // prints, the minified text the server serves for each inline module body. A module the object names reads as that
 // text, so a suite checks what the page carries. Any other file reads from its source, and a named file that is
 // missing fails the read.
@@ -132,7 +132,7 @@ function runStaticModules(context, files) {
 
 // The meaning table the page carries: each meaning's Lucide file, its fill flag when set, and the children of the
 // file's <svg> root. The children are read as the server reads them (svg_children in
-// rust/crates/runtime/registry/src/icons.rs), so a test's markup matches the server's. The table is built from the
+// rust/crates/runtime/services/src/icons.rs), so a test's markup matches the server's. The table is built from the
 // committed icons.json and the Lucide files.
 function iconTable() {
   const iconsDir = path.join(WEB_ROOT, 'static', 'icons');

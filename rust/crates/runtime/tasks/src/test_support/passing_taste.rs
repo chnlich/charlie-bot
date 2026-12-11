@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+use charliebot_services::{HookError, RuntimeHooks};
 
 struct PassingTasteHooks;
 
@@ -64,6 +64,6 @@ impl TasteHooks for PassingTasteHooks {
 }
 
 /// Registers the pass-through taste hooks as the package `tests.taste`.
-pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub(crate) fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_taste_hooks(Arc::new(PassingTasteHooks))
 }

@@ -6,14 +6,16 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::Registry;
-use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
+use charliebot_services::child_env::AgentBaseEnvironment;
+use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
+use charliebot_services::templating::Templating;
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{
@@ -311,7 +313,7 @@ impl DispatchExecutor for ScriptedExecutor {
 
 pub struct Harness {
   pub _home: TempDir,
-  pub registry: Arc<Registry>,
+  pub registry: Arc<RuntimeHooks>,
   pub store: Arc<Store>,
   pub completion: Arc<ScriptedCompletion>,
   pub dispatcher: Arc<Dispatcher>,
@@ -319,26 +321,26 @@ pub struct Harness {
   pub hooks: Arc<TestHooks>,
 }
 
+/// The origin slots a thread session carries; the tests that name a session kind set them through the store.
+fn register_origin_slots(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  for (owner, field) in [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")] {
+    registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
+      owner,
+      on: charliebot_core::metadata_slot::MetadataFile::Session,
+      after: None,
+      fields: vec![charliebot_core::metadata_slot::SlotField { name: field, default: serde_json::Value::Null }],
+    })?;
+    registry.thread_origin_field(owner, field)?;
+  }
+  Ok(())
+}
+
 impl Harness {
   pub fn new() -> Harness {
     let home = tempfile::tempdir().expect("temporary CharlieBot home is available");
     let cfg = Arc::new(config(home.path()));
-    let mut registry = Registry::new();
-    // The origin slots a thread session carries; the tests that name a session kind set them through the store.
-    registry
-      .register_package("dispatch_support_origins", |registry| {
-        for (owner, field) in [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")] {
-          registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
-            owner,
-            on: charliebot_core::metadata_slot::MetadataFile::Session,
-            after: None,
-            fields: vec![charliebot_core::metadata_slot::SlotField { name: field, default: serde_json::Value::Null }],
-          })?;
-          registry.thread_origin_field(owner, field)?;
-        }
-        Ok(())
-      })
-      .expect("origin slots register");
+    let mut registry = RuntimeHooks::new();
+    register_origin_slots(&mut registry).expect("origin slots register");
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks::default());
     let store = Arc::new(
@@ -363,7 +365,6 @@ impl Harness {
     });
     let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
     let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
-    let startup = Arc::new(StartupState::default());
     let config_value = Arc::clone(&cfg);
     let config_reload =
       HotReload::new(cfg.config_file(), "test_config_reload_failed", Box::new(move || Ok((*config_value).clone())));
@@ -373,17 +374,22 @@ impl Harness {
       "test_credentials_reload_failed",
       Box::new(move || load_credentials(&credential_home)),
     );
-    let features = Arc::new(FeatureContext {
-      config: Arc::new(config_reload),
-      credentials: Arc::new(credentials_reload),
-      store: Arc::clone(&store),
-      registry: Arc::clone(&registry),
-      startup: Arc::clone(&startup),
-    });
-    startup
-      .insert(Dispatcher::new(Arc::clone(&store), Arc::clone(&features), sequence_completion, run_completion))
-      .expect("dispatcher enters startup state once");
-    let dispatcher = charliebot_tasks::dispatch::dispatcher(&features).expect("dispatcher is in startup state");
+    let repo_root = RepoRoot::new(Some(home.path().as_os_str().to_owned())).expect("the temporary home is a path");
+    let services = RuntimeServices::new(
+      Arc::new(repo_root),
+      Arc::new(Templating::new(home.path(), registry.page_packages(), None)),
+      Arc::new(AgentBaseEnvironment { values: Default::default() }),
+      StartupStop::default(),
+    );
+    let features = Arc::new(FeatureContext::new(
+      Arc::new(config_reload),
+      Arc::new(credentials_reload),
+      Arc::clone(&store),
+      Arc::clone(&registry),
+      services,
+    ));
+    let dispatcher =
+      Arc::new(Dispatcher::new(Arc::clone(&store), Arc::clone(&features), sequence_completion, run_completion));
     Harness { _home: home, registry, store, completion, dispatcher, features, hooks }
   }
 

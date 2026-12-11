@@ -61,7 +61,7 @@ jobs:
         working-directory: rust
         run: |
           mkdir -p ../web/target
-          cargo run --locked --quiet -p charliebot-inline-js --bin inline-js-table > ../web/target/inline-js-table.json
+          cargo run --locked --quiet -p charliebot-server --bin inline-js-table > ../web/target/inline-js-table.json
 
       # One suite per web/tests/*.test.{js,mjs} file on disk, minus the integration suites, which the Integration
       # workflow runs. The glob is the single source, so a suite file that lands runs here without a registration

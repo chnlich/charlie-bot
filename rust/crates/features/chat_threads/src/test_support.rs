@@ -1,14 +1,9 @@
 //! Test fixtures shared by platform feature crates.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_store::{ChatEvent, StoreResult};
-use charliebot_tasks::completion::TaskCompletion;
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
-use futures_util::future::BoxFuture;
+use charliebot_core::event_types::INPUT_EVENT_IDS;
+use charliebot_services::FeatureContext;
 use serde_json::{Value, json};
 
 /// Stores `summon` in the session and writes the record of the round that claimed it, as a summon's round leaves it. The
@@ -23,35 +18,11 @@ pub async fn store_claimed_summon(features: &FeatureContext, session_id: &str, s
     "id": run_id,
     "session_id": session_id,
     "kind": "manager_turn",
-    (event_types::INPUT_EVENT_IDS): [input],
+    (INPUT_EVENT_IDS): [input],
     "started_at": stored["timestamp"],
   });
   std::fs::write(&run_path, run.to_string()).expect("the run record");
   stored
-}
-
-struct NoopExecutor;
-
-impl DispatchExecutor for NoopExecutor {
-  fn launch<'a>(
-    &'a self,
-    _session_id: &'a str,
-    _pending_inputs: &'a [ChatEvent],
-    _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
-    Box::pin(async { Ok(None) })
-  }
-}
-
-/// Install the dispatcher a platform test home needs without launching agent processes.
-pub fn install_test_dispatcher(features: &Arc<FeatureContext>) {
-  features.startup.insert(TaskCompletion::new(Arc::clone(features))).expect("the completion owner inserts once");
-  let completion = features.startup.require::<TaskCompletion>().expect("the completion is in startup");
-  let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-  let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
-  let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence, run);
-  dispatcher.set_executor(Some(Arc::new(NoopExecutor)));
-  features.startup.insert(dispatcher).expect("the task dispatcher inserts once");
 }
 
 /// Restores the production keyed-post retry delays when dropped (`post_with_retry`).

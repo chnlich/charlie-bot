@@ -131,7 +131,7 @@ async fn an_approved_branch_delivery_completes_without_moving_the_base_and_repla
   register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
 
   let record =
-    branch_delivery::deliver(&stack.features.registry, stack.home.path(), &worker.id, &LandOptions::default()).await?;
+    branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &LandOptions::default()).await?;
   assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_APPROVED_NOT_LANDED, commit.as_str()));
 
   stack.node_pass(&worker.id).await?;

@@ -1,0 +1,142 @@
+//! The server's registration list: the runtime registrations, then the listed packages, in registration order. Each entry
+//! names its package by label and runs the package's `register`, which lists the package's page parts after the earlier
+//! packages'. A package that serves the session routes, the task objects or the trigger manager captures a late cell.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_cron::seed::SeedReport;
+use charliebot_services::{HookError, RuntimeHooks};
+
+use crate::objects::LateObjects;
+use crate::ui_text_config;
+
+/// The hooks with every registration run, and the late cells the registrations captured.
+pub struct Wired {
+  pub hooks: Arc<RuntimeHooks>,
+  pub late: LateObjects,
+}
+
+/// The frozen hooks of every registration, for the CLI processes that read the config and never serve a route.
+pub fn hooks() -> Result<Arc<RuntimeHooks>, HookError> {
+  Ok(register_all()?.hooks)
+}
+
+/// Runs every registration in the server's order and freezes the hooks for read-only sharing.
+pub fn register_all() -> Result<Wired, HookError> {
+  let late = LateObjects::default();
+  let mut hooks = RuntimeHooks::new();
+  let hooks_ref = &mut hooks;
+  package(hooks_ref, "runtime.agents", charliebot_agents::register)?;
+  package(hooks_ref, "runtime.session_api", |hooks| charliebot_session_api::register(hooks, &late.handles))?;
+  package(hooks_ref, "runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late.tasks))?;
+  package(hooks_ref, "runtime.triggers", |hooks| charliebot_triggers::register(hooks, &late.triggers))?;
+  package(hooks_ref, "features.user_text_checks", charliebot_user_text_checks::register)?;
+  package(hooks_ref, charliebot_artifacts::PACKAGE, charliebot_artifacts::register)?;
+  package(hooks_ref, charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)?;
+  package(hooks_ref, "features.chat_threads", |hooks| charliebot_chat_threads::register(hooks, &late.handles))?;
+  package(hooks_ref, "features.code_server", charliebot_code_server::register)?;
+  package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.diag", charliebot_diag::register)?;
+  package(hooks_ref, "features.drafts", |hooks| charliebot_drafts::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.slack", |hooks| {
+    charliebot_chat_threads::platforms::slack::register(hooks, &late.handles)
+  })?;
+  package(hooks_ref, "features.github", charliebot_github::register)?;
+  package(hooks_ref, "features.discord", |hooks| {
+    charliebot_chat_threads::platforms::discord::register(hooks, &late.handles)
+  })?;
+  package(hooks_ref, "features.feishu", |hooks| {
+    charliebot_chat_threads::platforms::feishu::register(hooks, &late.handles)
+  })?;
+  package(hooks_ref, "features.disk_sweep", charliebot_disk_sweep::register)?;
+  package(hooks_ref, "features.web_reply", charliebot_web_reply::register)?;
+  package(hooks_ref, "features.host_auth", |hooks| charliebot_host_auth::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.diff_view", charliebot_diff_view::register)?;
+  package(hooks_ref, "features.explain", |hooks| charliebot_explain::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.failure_triage", charliebot_failure_triage::register)?;
+  package(hooks_ref, "features.improve", |hooks| charliebot_improve::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.memory", charliebot_memory::register)?;
+  package(hooks_ref, "features.taste", charliebot_taste::register)?;
+  package(hooks_ref, "features.terminal", charliebot_terminal::register)?;
+  package(hooks_ref, "features.trace", charliebot_trace::register)?;
+  package(hooks_ref, "features.usage", charliebot_usage_page::register)?;
+  package(hooks_ref, "features.voice", charliebot_voice::register)?;
+  package(hooks_ref, "features.web_search", charliebot_web_search::register)?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::openai_compatible::PACKAGE,
+    charliebot_backends::drivers::openai_compatible::register,
+  )?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::antigravity::PACKAGE,
+    charliebot_backends::drivers::antigravity::register,
+  )?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::charlie_code::PACKAGE,
+    charliebot_backends::drivers::charlie_code::register,
+  )?;
+  package(hooks_ref, charliebot_backends::drivers::claude_code::PACKAGE, |hooks| {
+    ui_text_config::register_claude_code(hooks, &late.claude)
+  })?;
+  package(hooks_ref, charliebot_backends::drivers::codex::PACKAGE, charliebot_backends::drivers::codex::register)?;
+  package(hooks_ref, charliebot_backends::drivers::devin::PACKAGE, charliebot_backends::drivers::devin::register)?;
+  package(hooks_ref, charliebot_backends::drivers::gemini::PACKAGE, charliebot_backends::drivers::gemini::register)?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::anthropic_compatible::PACKAGE,
+    charliebot_backends::drivers::anthropic_compatible::register,
+  )?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::opencode::PACKAGE,
+    charliebot_backends::drivers::opencode::register,
+  )?;
+  package(hooks_ref, "features.files", charliebot_files::register)?;
+  Ok(Wired { hooks: Arc::new(hooks), late })
+}
+
+/// The run of one package's registration, which lists the package's page parts after the earlier packages'.
+fn package(
+  hooks: &mut RuntimeHooks,
+  label: &'static str,
+  register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
+) -> Result<(), HookError> {
+  register(hooks)?;
+  hooks.add_page_package(label)
+}
+
+/// The boot-time seeding the package list owns: the cron package writes the repo's default cron tasks into
+/// `config.d/cron.d/` on every server start, before the store opens. The server's startup calls this after
+/// `init_charliebot_home`; a package that must seed before the store opens adds its call here.
+pub fn seed_default_cron_tasks(cfg: &CharlieBotConfig, repo_root: &Path) -> Result<Vec<SeedReport>, String> {
+  charliebot_cron::seed::seed_default_cron_tasks(cfg, repo_root, false)
+}
+
+/// The memory store's boot seeding: its scaffold and commit gate, written on every server start, so the gate names the
+/// running release's `charliebot`. A failure stops the server's startup.
+pub fn seed_memory_store(home: &Path) -> Result<(), String> {
+  charliebot_memory::seed_at_boot(home).map_err(|error| format!("{error:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+
+  use super::*;
+
+  /// The boot seeding writes the store's commit gate on a fresh home. The gate names the `charliebot` beside the
+  /// running executable, which is the release's own binary on a server.
+  #[test]
+  #[ignore = "integration"]
+  fn seed_memory_store_writes_the_gate_for_the_running_release() {
+    let home = tempfile::tempdir().unwrap();
+    seed_memory_store(home.path()).unwrap();
+    let hook = fs::read_to_string(home.path().join("memory/.git/hooks/pre-commit")).unwrap();
+    let charliebot = std::env::current_exe().unwrap().parent().unwrap().join("charliebot");
+    assert!(hook.contains(&format!("exec '{}' backend check --staged", charliebot.display())), "{hook}");
+  }
+}

@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
-use charliebot_registry::backend::Env;
+use charliebot_services::backend::Env;
 use serde_json::{Map, Value, json};
 use tempfile::{Builder, TempDir};
 use tokio::sync::watch::{self, Receiver};

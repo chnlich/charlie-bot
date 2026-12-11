@@ -1,7 +1,7 @@
 //! The `status-reread` check answers each JSON sample of a turn: the verdict and the reason's named parts. No sample
 //! names a status command before its turn, so the command is due in each.
 
-use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_web_reply::audit::check_status_reread;
 use serde::Deserialize;

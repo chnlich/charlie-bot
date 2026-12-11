@@ -21,8 +21,8 @@ use charliebot_agents::slot_selector::{Choice, SelectionContext};
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::QUOTA_REASON_TIMEOUT;
 use charliebot_core::slot::Slot;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{Env, LaunchArgs};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{Env, LaunchArgs};
 use charliebot_store::metadata::UtcDateTime;
 use regex::Regex;
 use serde::Deserialize;
@@ -167,7 +167,7 @@ fn headings(candidates: &[LessonCandidate]) -> String {
 /// its child inherits, and the judge contract that each call sends as its system prompt.
 pub struct JudgeBackends<'a> {
   pub cfg: &'a CharlieBotConfig,
-  pub registry: Arc<Registry>,
+  pub registry: Arc<RuntimeHooks>,
   pub base_env: &'a Env,
   pub pool: Arc<BackendPool>,
   pub timeout: Duration,
@@ -178,7 +178,7 @@ impl<'a> JudgeBackends<'a> {
   /// The judge's dependencies with the thirty-second cap.
   pub fn new(
     cfg: &'a CharlieBotConfig,
-    registry: Arc<Registry>,
+    registry: Arc<RuntimeHooks>,
     base_env: &'a Env,
     pool: Arc<BackendPool>,
     system_prompt: &'a str,
@@ -360,8 +360,8 @@ mod tests {
   use charliebot_agents::slot_selector::RotationPositions;
   use charliebot_core::config::BackendOption;
   use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_registry::RegistryError;
-  use charliebot_registry::backend::{
+  use charliebot_services::HookError;
+  use charliebot_services::backend::{
     AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle, Translate, TransportKind,
   };
   use futures_util::future::BoxFuture;
@@ -465,7 +465,7 @@ mod tests {
   /// A pool over the quota ledger of `home`, which persists to it.
   fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
-      Arc::new(Registry::new()),
+      Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),
@@ -564,7 +564,7 @@ mod tests {
     let pool = test_pool(home.path());
     let backends = JudgeBackends {
       cfg: &config,
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
@@ -584,8 +584,8 @@ mod tests {
     let env = env();
     let home = tempfile::tempdir().unwrap();
     let pool = test_pool(home.path());
-    let mut registry = Registry::new();
-    registry.register_package("test.judge", register_scripted).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.judge", register_scripted).unwrap();
     let backends = JudgeBackends {
       cfg: &config,
       registry: Arc::new(registry),
@@ -610,7 +610,7 @@ mod tests {
     let pool = test_pool(home.path());
     let backends = JudgeBackends {
       cfg: &config,
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
@@ -641,7 +641,7 @@ mod tests {
     let pool = test_pool(home.path());
     let backends = JudgeBackends {
       cfg: &config,
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
@@ -671,7 +671,7 @@ mod tests {
       .unwrap();
     let backends = JudgeBackends {
       cfg: &config,
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
@@ -757,7 +757,7 @@ mod tests {
       backend: Box::new(ScriptedBackend { answer: answer.map(str::to_string), error: None, delay }),
       backend_type: "synthetic".to_string(),
       launch: LaunchArgs::default(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     }
   }
 
@@ -791,7 +791,7 @@ mod tests {
     }
   }
 
-  fn register_scripted(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn register_scripted(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.backend_type(BackendTypeRegistration {
       type_name: "synthetic",
       traits: BackendTraits {

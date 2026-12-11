@@ -12,7 +12,7 @@ use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_automata_regex;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::str_methods;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 #[cfg(test)]
 use charliebot_store::ChatEvent;
 use charliebot_store::for_you;
@@ -92,7 +92,7 @@ static HAN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[㐀-
 static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[A-Za-z]"));
 
 /// True for a manager session, whether or not a chat thread is bound to it.
-pub use charliebot_registry::midturn_delivery::is_manager_session;
+pub use charliebot_services::midturn_delivery::is_manager_session;
 
 /// The manager session named by `session_id`: 404 for an unknown session, 409 for a worker.
 pub async fn require_manager_session(
@@ -522,7 +522,7 @@ mod tests {
     let metadata = SessionMetadata::new(session_id, "Synthetic web session", TaskProfile::Manager);
     let metadata_path = home.features.store.metadata_path(session_id);
     fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
-    fs::write(&metadata_path, metadata.to_json_string(&home.features.registry.metadata_slots(), true)).unwrap();
+    fs::write(&metadata_path, metadata.to_json_string(&home.features.hooks.metadata_slots(), true)).unwrap();
 
     let events_path = home.features.store.chat_events_path(session_id);
     fs::create_dir_all(events_path.parent().unwrap()).unwrap();
@@ -908,7 +908,7 @@ mod tests {
 
   #[test]
   fn a_manager_session_is_a_manager_whether_or_not_a_thread_is_bound() {
-    charliebot_registry::thread_origin::register_origin_field("slack", "slack_origin");
+    charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
     let mut slack = SessionMetadata::new("s", "s", TaskProfile::Manager);
     slack.extra.insert(
       "slack_origin".to_string(),

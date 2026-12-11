@@ -1,6 +1,6 @@
 use super::{
   TaskExecutionAdapter, free_disk_gib, free_disk_gib_from_statvfs, is_out_of_space_error, native_continuation_matches,
-  nearest_existing_ancestor, pre_recovery_step,
+  nearest_existing_ancestor,
 };
 use charliebot_core::config::BackendOption;
 use charliebot_store::control_events;
@@ -82,37 +82,14 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
 async fn the_startup_step_inserts_the_master_queue_that_reports_an_idle_session() {
   use std::sync::Arc;
 
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry, StartupState};
-  use charliebot_store::Store;
+  use crate::test_support::task_runtime_over;
+  use charliebot_services::RuntimeHooks;
 
   let home = tempfile::tempdir().expect("temporary directory exists");
-  let registry = Arc::new(Registry::new());
-  let loaded = registry.load_config(home.path()).expect("an empty home loads with the defaults");
-  let reload_config = loaded.clone();
-  let config = Arc::new(HotReload::new(
-    loaded.config_file(),
-    "execution_test_config_reload_failed",
-    Box::new(move || Ok(reload_config.clone())),
-  ));
-  let store = Arc::new(
-    Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-  );
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join("credentials.yaml"),
-    "execution_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let tasks = task_runtime_over(Arc::clone(&features));
 
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-  pre_recovery_step(Arc::clone(&features)).await.expect("the startup step runs");
-
-  let busy = crate::master_queue::session_is_busy(&features, "synthetic-session").expect("the queue is in startup");
+  let busy = crate::master_queue::session_is_busy(&tasks.queue, "synthetic-session");
   assert!(!busy, "no turn runs in an idle queue");
 }
 
@@ -122,44 +99,26 @@ async fn a_running_turn_reports_the_session_busy_and_acknowledges_a_delivered_in
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::time::Duration;
 
-  use crate::master_queue::{MasterQueue, PersistAndBroadcastFn};
+  use crate::master_queue::PersistAndBroadcastFn;
   use crate::master_state::{MasterTurnRequest, TaskRunBinding};
-  use charliebot_core::credentials::load_credentials;
-  use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::store_hooks::store_hooks;
-  use charliebot_registry::{FeatureContext, Registry, StartupState};
-  use charliebot_store::Store;
+  use crate::test_support::task_runtime_over;
+  use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 
   let home = tempfile::tempdir().expect("temporary directory exists");
-  let registry = Arc::new(Registry::new());
-  let loaded = registry.load_config(home.path()).expect("an empty home loads with the defaults");
-  let reload_config = loaded.clone();
-  let config = Arc::new(HotReload::new(
-    loaded.config_file(),
-    "execution_test_config_reload_failed",
-    Box::new(move || Ok(reload_config.clone())),
-  ));
-  let store = Arc::new(
-    Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-  );
-  let credential_home = home.path().to_path_buf();
-  let credentials = Arc::new(HotReload::new(
-    home.path().join("credentials.yaml"),
-    "execution_test_credentials_reload_failed",
-    Box::new(move || load_credentials(&credential_home)),
-  ));
-  let startup = Arc::new(StartupState::default());
-  crate::test_fixtures::insert_checkout(&startup, home.path());
-  let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
+  crate::test_fixtures::write_checkout(home.path());
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let tasks = task_runtime_over(Arc::clone(&features));
 
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-  pre_recovery_step(Arc::clone(&features)).await.expect("the startup step runs");
-  let queue = features.startup.require::<MasterQueue>().expect("the startup step inserts the queue");
+  let queue = Arc::clone(&tasks.queue);
   let entered = Arc::new(tokio::sync::Notify::new());
   let release = Arc::new(tokio::sync::Notify::new());
   let first_persist = Arc::new(AtomicBool::new(true));
-  let mut callbacks = queue.session_callbacks(Arc::clone(&features), Arc::new(|_| Ok((false, String::new()))));
+  let mut callbacks = queue.session_callbacks(
+    Arc::clone(&features),
+    Arc::clone(&tasks.completion),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   callbacks.persist_and_broadcast = {
     let entered = Arc::clone(&entered);
     let release = Arc::clone(&release);
@@ -239,17 +198,19 @@ async fn await_terminal_reuses_one_node_state_fold_across_polls() {
   use serde_json::json;
 
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-  pre_recovery_step(Arc::clone(&features)).await.unwrap();
-  let meta = test_fixtures::manager_session(&features, "await-terminal-count", "fable", None, "claude-await").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let meta = test_fixtures::manager_session(features, "await-terminal-count", "fable", None, "claude-await").await;
   features.store.append_chat_event(&meta.id, json!({"type":"user","content":"synthetic input"})).await.unwrap();
   features
     .store
     .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":"terminal-count","outcome":"success"}))
     .await
     .unwrap();
-  let adapter = features.startup.require::<super::TaskExecutionAdapter>().unwrap();
+  let adapter = Arc::clone(&tasks.adapter);
   let event_count = features.store.load_chat_events_shared_sync(&meta.id).unwrap().len() as u64;
   let before = features.store.history_work();
 
@@ -274,10 +235,12 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
   use crate::test_fixtures;
 
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-  pre_recovery_step(Arc::clone(&features)).await.unwrap();
-  let meta = test_fixtures::manager_session(&features, "launch-history-count", "fable", None, "claude-launch").await;
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let meta = test_fixtures::manager_session(features, "launch-history-count", "fable", None, "claude-launch").await;
   for (id, content) in [("input-a", "first input"), ("input-b", "second input")] {
     features.store.append_chat_event(&meta.id, json!({"id":id,"type":"user","content":content})).await.unwrap();
   }
@@ -291,7 +254,7 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
   drop(guard);
   let event_count = features.store.load_chat_events_shared_sync(&meta.id).unwrap().len() as u64;
   features.store.evict_recovery_history(&meta.id);
-  let adapter = features.startup.require::<super::TaskExecutionAdapter>().unwrap();
+  let adapter = Arc::clone(&tasks.adapter);
   let option = BackendOption {
     id: "fable".to_string(),
     label: "Fable".to_string(),

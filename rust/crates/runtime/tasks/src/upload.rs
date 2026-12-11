@@ -10,16 +10,18 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::extract;
 use charliebot_compat::responses;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::task_errors::task_http_error;
 use tokio::io::{AsyncWriteExt, BufReader};
+
+use crate::task_runtime::TaskRuntime;
 
 /// The upload request's body, parsed before session lookup, then validated and saved as the required file.
 pub async fn upload_file(
-  State(features): State<Arc<FeatureContext>>,
+  State(runtime): State<Arc<TaskRuntime>>,
   AxumPath(session_id): AxumPath<String>,
   request: axum::extract::Request,
 ) -> Response {
+  let features = Arc::clone(&runtime.features);
   let form = match extract::read_form(request).await {
     Ok(form) => form,
     Err(response) => return *response,

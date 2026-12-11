@@ -4,7 +4,7 @@
 //! states this module assigns. A row that needs the user on the page needs them in the status JSON too. The vocabulary
 //! itself lives in the registry, which the other features read it from.
 
-pub use charliebot_registry::host_row::{Finding, RowState};
+pub use charliebot_services::host_row::{Finding, RowState};
 
 use crate::probe::ProbeStatus;
 

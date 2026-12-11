@@ -1,7 +1,7 @@
 //! The cron turn contribution: it renders a skipped scheduled run as a system message in the transcript.
 
 use charliebot_core::text_repr;
-use charliebot_registry::turn::{EventRenderer, TurnContribution};
+use charliebot_services::turn::{EventRenderer, TurnContribution};
 use serde_json::{Value, json};
 
 pub(crate) struct CronTurnContribution;

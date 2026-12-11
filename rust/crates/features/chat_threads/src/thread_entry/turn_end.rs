@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_tasks::session_turn;
 use charliebot_tasks::turn_hooks::received_receipts;
 

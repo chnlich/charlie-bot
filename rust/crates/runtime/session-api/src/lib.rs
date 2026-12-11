@@ -1,6 +1,7 @@
 //! Session listing routes and the shared listing helpers.
 
 pub mod api;
+pub use handles::{Handles, SessionRouteState, build_handles};
 #[cfg(test)]
 mod archived_cursor_tests;
 mod backend_routes;
@@ -8,6 +9,7 @@ mod concurrency;
 pub mod detail;
 mod entry;
 mod fork_routes;
+mod handles;
 #[cfg(test)]
 mod hash_count_tests;
 mod listener_overlay;

@@ -1,7 +1,7 @@
 //! The voice turn contribution: the note that the model reads before a turn whose input was dictated.
 
 use charliebot_core::event_types;
-use charliebot_registry::turn::TurnContribution;
+use charliebot_services::turn::TurnContribution;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 

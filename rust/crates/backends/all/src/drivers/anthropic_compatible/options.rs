@@ -5,7 +5,7 @@ use charliebot_core::backend_types;
 use charliebot_core::config::{
   API_BASE_KEY, CONTEXT_WINDOW_KEY, CREDENTIAL_KEY, EXTRA_BODY_KEY, OptionField, OptionFieldDefault,
 };
-use charliebot_registry::option_model::{self, UnknownOptionFieldStyle, optional_text};
+use charliebot_services::option_model::{self, UnknownOptionFieldStyle, optional_text};
 use serde_json::{Map, Value as JsonValue};
 use serde_yaml::{Mapping, Value};
 

@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::ChatEvent;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
@@ -114,10 +115,11 @@ pub async fn land_taken(
 /// the decision and the store are the same on every platform.
 pub async fn accept_arrival(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let Some(target) = arrival::resolve(features, platform, origin)? else {
     return Ok(None);
@@ -127,7 +129,7 @@ pub async fn accept_arrival(
     return Ok(None);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  arm_follow_trigger(platform, features, &target.session_id, &log_fields).await?;
+  arm_follow_trigger(platform, handles, &target.session_id, &log_fields).await?;
   Ok(Some(target.session_id))
 }
 
@@ -135,14 +137,15 @@ pub async fn accept_arrival(
 /// no longer listens to that thread lands nothing (`catch_up_target`).
 pub async fn catch_up_thread(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
   origin: &Value,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let Some(target) = arrival::thread_target(features, adapter.platform(), origin, session_id)? else {
     return Ok(0);
   };
-  catch_up_target(adapter, features, &target, origin).await
+  catch_up_target(adapter, handles, &target, origin).await
 }
 
 /// Catch the thread `origin` names up into the listener `target` names: read the thread, land the messages above its
@@ -151,10 +154,11 @@ pub async fn catch_up_thread(
 /// land nothing.
 pub async fn catch_up_target(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   target: &Target,
   origin: &Value,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
   let Some(meta) = features.store.get_session(session_id).await? else {
@@ -188,7 +192,7 @@ pub async fn catch_up_target(
     return Ok(0);
   }
   if gated
-    && !charliebot_registry::colleague_gate::admits_wake(features, session_id, &follow_wake_label(platform)).await
+    && !charliebot_services::colleague_gate::admits_wake(features, session_id, &follow_wake_label(platform)).await
   {
     let event = format!("{}_follow_backfill_not_admitted", platform.name);
     tracing::info!(%event, session = session_id, thread = %log_fields);
@@ -204,7 +208,7 @@ pub async fn catch_up_target(
   }
   let landed = land_all(adapter, features, target, origin, &unread).await?;
   if landed > 0 {
-    arm_follow_trigger(platform, features, session_id, &log_fields).await?;
+    arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
   }
   Ok(landed)
 }
@@ -232,8 +236,9 @@ pub async fn land_all(
 /// crate).
 pub async fn catch_up_listened_threads(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let home = arrival::home_of(features)?;
   let mut landed_threads = 0;
@@ -241,7 +246,7 @@ pub async fn catch_up_listened_threads(
     let Some(origin) = (platform.listener.origin_of_key)(&key) else {
       continue;
     };
-    match catch_up_thread(adapter, features, &file.session_id, &origin).await {
+    match catch_up_thread(adapter, handles, &file.session_id, &origin).await {
       Ok(0) => {}
       Ok(_) => landed_threads += 1,
       Err(error) => {
@@ -257,13 +262,14 @@ pub async fn catch_up_listened_threads(
 /// from its listener file. Returns the count of messages landed.
 pub async fn catch_up_reopened_thread(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   let platform = adapter.platform();
   let home = arrival::home_of(features)?;
   let Some(origin) = arrival::listened_origin(platform, &home, session_id)? else {
     return Ok(0);
   };
-  catch_up_thread(adapter, features, session_id, &origin).await
+  catch_up_thread(adapter, handles, session_id, &origin).await
 }

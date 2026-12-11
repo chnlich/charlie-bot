@@ -3,20 +3,24 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
+use charliebot_services::child_env::AgentBaseEnvironment;
 use serde_json::Value;
 
 #[ignore = "integration"]
 #[tokio::test]
 async fn registered_claude_child_edits_apply_at_the_spawn_boundary() {
   let root = tempfile::tempdir().unwrap();
-  let mut registry = Registry::new();
-  registry.register_package("backends.claude_code", charliebot_backends::drivers::claude_code::register).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry
+    .install_package("backends.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
+    .unwrap();
   let registry = Arc::new(registry);
   let inherited = Env::from([
     ("PATH".to_string(), "/bin".to_string()),
@@ -50,7 +54,7 @@ async fn run_one_shell(
   root: &Path,
   name: &str,
   env: Env,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   session_id: Option<&str>,
   script: &str,
 ) -> Value {

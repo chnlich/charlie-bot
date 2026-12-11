@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_registry::backend::{AgentBackend, Env, FinalStdoutOutcome, RetryAfter, Translate, TransportKind};
-use charliebot_registry::midturn_delivery::{DeliveryState, ExitedProbe};
+use charliebot_services::backend::{AgentBackend, Env, FinalStdoutOutcome, RetryAfter, Translate, TransportKind};
+use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::io::AsyncWrite;

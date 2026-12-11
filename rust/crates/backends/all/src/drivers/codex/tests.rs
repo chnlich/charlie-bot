@@ -6,9 +6,9 @@ use std::sync::{Arc, OnceLock};
 
 use charliebot_agents::cli_base::user_local_bin;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::backend::{BackendTraits, ResumeStyle, UsageResolverHost};
-use charliebot_registry::usage::UsageOps;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::backend::{BackendTraits, ResumeStyle, UsageResolverHost};
+use charliebot_services::usage::UsageOps;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::json;
@@ -25,11 +25,11 @@ fn host_paths_follow_the_home_directory() {
   assert_eq!(codex_home(&host), PathBuf::from("/synthetic/home/.codex"));
 }
 
-fn register_synthetic_host(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_synthetic_host(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   register_with_host(registry, &CodexHost { path: "/synthetic/bin".to_string(), home: synthetic_home().to_path_buf() })
 }
 
-fn usage_resolver_host(registry: Arc<Registry>, home: &std::path::Path) -> UsageResolverHost {
+fn usage_resolver_host(registry: Arc<RuntimeHooks>, home: &std::path::Path) -> UsageResolverHost {
   let config_value = registry.load_config(home).unwrap();
   let config_file = config_value.config_file();
   let reload_value = config_value.clone();
@@ -39,15 +39,15 @@ fn usage_resolver_host(registry: Arc<Registry>, home: &std::path::Path) -> Usage
     Box::new(move || Ok(reload_value.clone())),
   ));
   let slots = registry.metadata_slots();
-  let hooks = charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry));
+  let hooks = registry.store_hooks();
   let store = Store::new(config_value, slots, hooks).unwrap();
   UsageResolverHost { config, store: Arc::new(store) }
 }
 
 #[test]
 fn registration_matches_the_backend_and_usage_source() {
-  let mut registry = Registry::new();
-  registry.register_package("backends.codex", register_synthetic_host).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.codex", register_synthetic_host).unwrap();
 
   let backend = registry.backend_type_of("codex").unwrap();
   assert_eq!(
@@ -93,8 +93,8 @@ fn registered_usage_resolver_reads_the_synthetic_host_codex_home() {
   let contents: String = records.iter().map(|record| format!("{record}\n")).collect();
   std::fs::write(rollout, contents).unwrap();
 
-  let mut registry = Registry::new();
-  registry.register_package("backends.codex", register_synthetic_host).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.codex", register_synthetic_host).unwrap();
   let registry = Arc::new(registry);
   let host = usage_resolver_host(Arc::clone(&registry), home);
   let constructor = registry.usage_resolver_for("codex").unwrap();

@@ -7,7 +7,7 @@
 use anyhow::Result;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::turn::{DELIVERY_INDEX, PromptSource, RuleSegment, SCOPE_TASTE, TurnContribution};
+use charliebot_services::turn::{DELIVERY_INDEX, PromptSource, RuleSegment, SCOPE_TASTE, TurnContribution};
 use charliebot_store::metadata::SessionMetadata;
 
 use crate::store::{self, taste_dir};
@@ -48,7 +48,7 @@ mod tests {
   use std::path::Path;
 
   use charliebot_core::test_support::synthetic_config;
-  use charliebot_registry::turn::TurnContribution;
+  use charliebot_services::turn::TurnContribution;
   use serde_json::json;
 
   use super::*;

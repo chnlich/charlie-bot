@@ -10,9 +10,9 @@ use charliebot_core::config::{
 };
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
-use charliebot_registry::Registry;
-use charliebot_registry::RegistryError;
-use charliebot_registry::turn::TurnContribution;
+use charliebot_services::HookError;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::turn::TurnContribution;
 use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{
   ChainLink, OverlayError, PromptBlock, PromptEnv, PromptSnapshot, PromptSource, RuleInputs, RuleSegment, SessionGoals,
@@ -316,13 +316,13 @@ impl TurnContribution for GoldenContribution {
   }
 }
 
-fn register_golden(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_golden(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution("golden_synthetic", Arc::new(GoldenContribution))
 }
 
-fn registry() -> Registry {
-  let mut registry = Registry::new();
-  registry.register_package("test.golden_contribution", register_golden).unwrap();
+fn registry() -> RuntimeHooks {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("test.golden_contribution", register_golden).unwrap();
   registry
 }
 
@@ -390,7 +390,7 @@ fn prepare(case: &Case) -> Prepared {
 }
 
 /// The Rust side of one case: the snapshot the same inputs assemble to, and its `to_json_dict` entry.
-fn rust_case(case: &Case, home: &Path, registry: &Registry, checkout: &RepoRoot) -> (Value, PromptSnapshot) {
+fn rust_case(case: &Case, home: &Path, registry: &RuntimeHooks, checkout: &RepoRoot) -> (Value, PromptSnapshot) {
   let cfg = config(home);
   let mut meta = SessionMetadata::new(case.meta.id, case.meta.name, profile(case.meta.profile));
   meta.task = case.meta.task.map(|task| TaskSpec {

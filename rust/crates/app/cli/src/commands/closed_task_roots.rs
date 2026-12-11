@@ -16,7 +16,6 @@ use std::sync::Arc;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
-use charliebot_registry::store_hooks::store_hooks;
 use charliebot_store::Store;
 use clap::Parser;
 
@@ -35,10 +34,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !sessions_dir_exists(&home)? {
     return Ok(());
   }
-  let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let config = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let registry = Arc::new(registry);
-  let store = Store::new(config, registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
+  let store = Store::new(config, registry.metadata_slots(), registry.store_hooks())
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let pairs = root_states(&store).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let pair_refs = pairs.iter().map(|(root, state)| (root.as_str(), state.as_str()));
@@ -157,11 +156,10 @@ mod tests {
     for (id, root, outcome) in sessions {
       write_session(home.path(), id, root, outcome);
     }
-    let registry = charliebot_packages::registry().expect("the registry");
+    let registry = charliebot_wiring::hooks().expect("the registry");
     let config = registry.load_config(home.path()).expect("the config loads");
     let registry = Arc::new(registry);
-    let store =
-      Store::new(config, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens");
+    let store = Store::new(config, registry.metadata_slots(), registry.store_hooks()).expect("the store opens");
 
     let pairs = root_states(&store).expect("the root states");
     let roots = closed_roots(pairs.iter().map(|(root, state)| (root.as_str(), state.as_str())));

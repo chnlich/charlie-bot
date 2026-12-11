@@ -8,8 +8,8 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
 use serde_json::json;
 
 /// The page's path: its router mounts it, its matcher claims it, and the home card links to it. The file-link
@@ -27,10 +27,7 @@ pub(crate) fn matches(path: &str) -> bool {
 
 /// `diff.html` with the host name and the static asset version.
 async fn diff_viewer(State(features): State<Arc<FeatureContext>>, parts: Parts) -> Response {
-  let templating = match features.startup.require::<Templating>() {
-    Ok(templating) => templating,
-    Err(error) => return responses::internal_error("StateError", error.to_string()),
-  };
+  let templating = Arc::clone(&features.services.templating);
   let static_asset_version = match templating.static_asset_version() {
     Ok(version) => version,
     Err(error) => return responses::internal_error("OSError", error.to_string()),

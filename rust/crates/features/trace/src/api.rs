@@ -17,8 +17,8 @@ use charliebot_compat::routing::get_only;
 use charliebot_compat::static_files::StaticDirectory;
 use charliebot_compat::urlquote::encode_pairs;
 use charliebot_compat::{responses, static_files};
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
 use serde_json::{Value, json};
 
 use crate::merge::{self, ArtifactShape, BuildFailure, BuildMode};
@@ -174,8 +174,7 @@ fn serve_cached_trace(cache_path: &Path, headers: &HeaderMap) -> Response {
 }
 
 fn render_perfetto(features: &FeatureContext, context: &Value, request: &Parts) -> Result<Response, Failure> {
-  let templating =
-    features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let templating = &features.services.templating;
   let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
   let mut context = context.clone();
   context

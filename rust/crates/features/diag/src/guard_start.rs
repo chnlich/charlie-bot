@@ -13,7 +13,7 @@ use axum::response::Response;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
@@ -83,7 +83,7 @@ impl GuardStartRoute {
   async fn alert(&self, failures: u32, error: &str) {
     tracing::warn!(failures, error, "foreground_guard_start_alert");
     let text = alert_text(failures, error);
-    let sent = match self.features.registry.owner_dm_sender() {
+    let sent = match self.features.hooks.owner_dm_sender() {
       Ok(send) => send(&self.features, &text).await,
       Err(error) => Err(error),
     };

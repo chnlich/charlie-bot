@@ -1,18 +1,18 @@
 //! The antigravity command, child environment and live input. Each turn runs `agy acp`, which speaks the Agent Client
 //! Protocol on its stdio: the initial prompt and each message that arrives mid-turn are `session/prompt` requests on
-//! one session (`charliebot_acp`). agy's output goes to the raw log, which the follower translates line by line, and its
-//! input is the run's named pipe.
+//! one session (`charliebot_agents::acp`). agy's output goes to the raw log, which the follower translates line by line,
+//! and its input is the run's named pipe.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
-use charliebot_acp::codec::{AcpCodec, SharedSession};
-use charliebot_acp::handshake::{self, HandshakeSpec, SessionStart};
+use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
+use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionStart};
 use charliebot_agents::cli_base::{SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys};
 use charliebot_agents::foreground::agy_hooks::{agy_hooks_path, ensure_cap_hook};
-use charliebot_registry::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
-use charliebot_registry::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
+use charliebot_services::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
+use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use futures_util::future::BoxFuture;
 use serde_json::Value;

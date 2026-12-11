@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use charliebot_compat::file_urls;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -13,8 +13,8 @@ fn loaded_checks(config_text: &str) -> (TempDir, UserTextChecks) {
   let sessions = home.path().join("sessions");
   fs::create_dir(&sessions).expect("the sessions directory exists");
   fs::write(home.path().join("config.yaml"), config_text).expect("the synthetic config writes");
-  let mut registry = Registry::new();
-  registry.register_package("tests.user_text_checks", register).expect("the user text checks package registers");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("tests.user_text_checks", register).expect("the user text checks package registers");
   let config = registry.load_config(home.path()).expect("the synthetic config loads");
   let checks = UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
     .expect("the checker reads the synthetic session directories");
@@ -49,8 +49,8 @@ fn invalid_pattern_refuses_config_load_with_the_pattern_named() {
   let home = tempfile::tempdir().expect("the synthetic home exists");
   fs::write(home.path().join("config.yaml"), "user_text_checks:\n  internal_id_patterns: ['[']\n")
     .expect("the synthetic config writes");
-  let mut registry = Registry::new();
-  registry.register_package("tests.user_text_checks", register).expect("the user text checks package registers");
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("tests.user_text_checks", register).expect("the user text checks package registers");
 
   let error = registry.load_config(home.path()).expect_err("the invalid pattern fails config load").to_string();
 
@@ -257,8 +257,8 @@ fn page_scripts_and_styles_are_not_user_text() {
   let (home, _) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let mut registry = Registry::new();
-  registry.register_package("tests.user_text_checks", register).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("tests.user_text_checks", register).unwrap();
   let config = registry.load_config(home.path()).unwrap();
   let checks = UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path()).unwrap();
   let html =

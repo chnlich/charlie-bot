@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
-use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
+use charliebot_services::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
 use futures_util::future::BoxFuture;
 use http::header;
 use serde_json::{Value, json};
@@ -160,7 +160,7 @@ mod tests {
   use std::thread;
   use std::time::Duration;
 
-  use charliebot_registry::draft::DraftFailureOutcome;
+  use charliebot_services::draft::DraftFailureOutcome;
 
   use super::*;
 

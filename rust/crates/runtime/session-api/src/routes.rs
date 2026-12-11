@@ -22,8 +22,8 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{extract, responses};
 use charliebot_core::headers::ACCEPT_ENCODING;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::task_errors::task_http_error;
+use charliebot_services::FeatureContext;
+use charliebot_services::task_errors::task_http_error;
 use charliebot_store::ArchiveCursor;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, RUN_BACKEND,
@@ -36,6 +36,7 @@ use crate::api;
 use crate::listing::{self, CompactListingMemo, ListingForm, SessionsListMemos};
 use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::SidebarFields;
+use crate::{Handles, SessionRouteState};
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
@@ -313,7 +314,7 @@ pub(crate) const ROUTE_PATTERNS: &[&str] = &[
 ];
 
 /// Every supported listing route below `/api/sessions`.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
+pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
   Router::new()
     .route(api::SESSIONS_PATH, refuse_other_methods(get(list_active).post(write_routes::create_session), "GET"))
     .route(api::SESSION_BACKEND_PATH, post_only(write_routes::switch_backend))
@@ -330,7 +331,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
       api::SESSION_PATH,
       refuse_other_methods(get(crate::detail::session_detail).patch(write_routes::patch_session), "GET"),
     )
-    .with_state(Arc::clone(features))
+    .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 async fn list_active(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
@@ -345,7 +346,7 @@ async fn list_active(State(features): State<Arc<FeatureContext>>, request: Reque
       );
     }
     let response = blocking_store(move || {
-      let page = listing::active_page_rows_for(&features.store, &features.registry, &ids)?;
+      let page = listing::active_page_rows_for(&features.store, &features.hooks, &ids)?;
       let text = listing::row_refresh_text(&features.store, &page, &ids)?;
       Ok(responses::fast_json_rendered(StatusCode::OK, text.into_bytes()))
     })
@@ -387,7 +388,7 @@ async fn list_active(State(features): State<Arc<FeatureContext>>, request: Reque
   let response = blocking_store(move || {
     // The sidebar corpus is already filtered to the rows the Workspace lists, and it is kept until the corpus, the
     // subtree roots or the overlays move.
-    let page = listing::active_page_rows(&features.store, &features.registry)?;
+    let page = listing::active_page_rows(&features.store, &features.hooks)?;
     Ok(match compact {
       Some(ListingForm::Sidebar) => {
         COMPACT_LISTING_MEMO.response(&request, &features.store, &page, ListingForm::Sidebar, screen, active.as_deref())
@@ -458,8 +459,8 @@ fn archived_page_body(
     rows.drain(..).map(|row| (false, row)).chain(context.into_iter().map(|row| (true, row))).collect();
   merged.sort_by(|left, right| right.1.updated_at.cmp(&left.1.updated_at).then_with(|| right.1.id.cmp(&left.1.id)));
   let ids: Vec<String> = merged.iter().map(|(_, row)| row.id.clone()).collect();
-  let ids = charliebot_registry::sequence::listing_session_ids(features.registry.sequence_controllers(), &ids);
-  let listing_fields = features.registry.sequence_listing_fields(&ids, UtcDateTime::now());
+  let ids = charliebot_services::sequence::listing_session_ids(features.hooks.sequence_controllers(), &ids);
+  let listing_fields = features.hooks.sequence_listing_fields(&ids, UtcDateTime::now());
   let page_rows: Vec<Arc<SessionMetadata>> = merged
     .iter()
     .filter(|(context_only, row)| !context_only && page_ids.contains(&row.id))
@@ -469,7 +470,7 @@ fn archived_page_body(
     merged.iter().filter(|(context_only, _)| *context_only).map(|(_, row)| Arc::new(row.clone())).collect();
   let status = sidebar::resolve_sidebar_state(
     &features.store,
-    &features.registry,
+    &features.hooks,
     &page_rows,
     SidebarFields { running: true, trigger: true, plan: false, waiting: true },
     false,
@@ -477,7 +478,7 @@ fn archived_page_body(
   // A context row paints no running or trigger indicator, but the reader's sidebar still reads its waiting flag.
   let context_status = sidebar::resolve_sidebar_state(
     &features.store,
-    &features.registry,
+    &features.hooks,
     &context_rows,
     SidebarFields { running: false, trigger: false, plan: false, waiting: true },
     false,
@@ -536,7 +537,7 @@ fn starred_response(features: &FeatureContext, request: &Request<Body>) -> Respo
   };
   let derived = match sidebar::resolve_sidebar_state(
     &features.store,
-    &features.registry,
+    &features.hooks,
     &listed.rows,
     SidebarFields { running: true, trigger: true, plan: false, waiting: true },
     false,
@@ -671,7 +672,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
   let generation = sidebar_state::derived_generation();
   let mut page = None;
   let key = match filter {
-    Some("all") => match listing::page_corpus_rows(&features.store, &features.registry, false) {
+    Some("all") => match listing::page_corpus_rows(&features.store, &features.hooks, false) {
       Ok(corpus) => {
         let overlay = ListingOverlay(corpus.derived);
         page = Some((corpus.rows, overlay.clone()));
@@ -682,7 +683,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
     name => {
       let members = match name {
         None => Vec::new(),
-        Some(name) => match listing::status_filter_ids(&features.store, &features.registry, name) {
+        Some(name) => match listing::status_filter_ids(&features.store, &features.hooks, name) {
           Ok(Some(rows)) => rows,
           Ok(None) => {
             return responses::json(
@@ -753,7 +754,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
       Some((rows, _)) => rows.as_slice(),
       None => &[],
     };
-    if let Err(error) = sidebar::count_memoized_read(&features.store, &features.registry, sessions) {
+    if let Err(error) = sidebar::count_memoized_read(&features.store, &features.hooks, sessions) {
       return store_error(error);
     }
     return status_response(request, &body);
@@ -797,7 +798,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
   };
   let derived = match sidebar::resolve_sidebar_state(
     &features.store,
-    &features.registry,
+    &features.hooks,
     &sessions,
     SidebarFields { running: true, trigger: true, plan: true, waiting: true },
     force,
@@ -912,7 +913,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   let query = Query::new(&request);
   let q = query.get("q").unwrap_or_default().trim().to_string();
   let store = Arc::clone(&features.store);
-  let registry = Arc::clone(&features.registry);
+  let registry = Arc::clone(&features.hooks);
   // Read the generation before the rows, so a state change during this request leaves the body this request keeps
   // stamped with a generation no later request serves.
   let generation = sidebar_state::derived_generation();
@@ -924,7 +925,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   {
     // The body resolved its sidebar fields when it was rendered, but the read still counts. The periodic self-heal
     // sweep a memoized answer starts is what catches an edit made outside the server.
-    if let Err(error) = sidebar::count_memoized_read(&features.store, &features.registry, &rows) {
+    if let Err(error) = sidebar::count_memoized_read(&features.store, &features.hooks, &rows) {
       return store_error(error);
     }
     return search_response(&request, (*body).clone());
@@ -1039,625 +1040,4 @@ fn parse_session_ids(ids: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-  use std::sync::Arc;
-
-  use super::{StatusBody, status_memo};
-  use axum::body::{Bytes, to_bytes};
-  use axum::http::StatusCode;
-  use base64::Engine;
-  use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-  use charliebot_compat::compression::{gzip_memoized_body, zstd_dynamic_body};
-  use charliebot_registry::route_claims::RouteClaims;
-  use charliebot_registry::{Registry, store_hooks};
-  use charliebot_store::Store;
-  use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
-
-  use super::*;
-
-  #[test]
-  fn the_status_answer_takes_gzip_alone_and_the_identity_body_is_handler_negotiated() {
-    // A client that takes only zstd gets the identity body the parent served. The marker keeps the transport from
-    // compressing it with zstd, which it would do to an identity response of this size.
-    let body = StatusBody::new(Bytes::from(vec![b' '; 2048]));
-    let zstd_only = Request::builder().header(header::ACCEPT_ENCODING, "zstd").body(Body::empty()).unwrap();
-    let identity = status_response(&zstd_only, &body);
-    assert!(identity.headers().get(header::CONTENT_ENCODING).is_none());
-    assert!(identity.extensions().get::<HandlerNegotiated>().is_some());
-    let gzip = Request::builder().header(header::ACCEPT_ENCODING, "gzip, zstd").body(Body::empty()).unwrap();
-    let gzipped = status_response(&gzip, &body);
-    assert_eq!(gzipped.headers()[header::CONTENT_ENCODING], "gzip");
-  }
-
-  #[test]
-  fn route_claims_follow_the_mounted_patterns_and_refuse_an_unrouted_sub_path() {
-    // Starlette redirects a slash-toggled path only when a route matches it, so an unrouted sub-path answers 404.
-    let claims = RouteClaims::new(ROUTE_PATTERNS).expect("the session route patterns are distinct");
-    for path in ["/api/sessions/", "/api/sessions/groups/rename", "/api/sessions/s1", "/api/sessions/s1/read"] {
-      assert!(claims.claims(path), "{path} should be claimed");
-    }
-    for path in ["/api/sessions/s1/resource-class", "/api/sessions/s1/unknown"] {
-      assert!(!claims.claims(path), "{path} should not be claimed");
-    }
-  }
-
-  #[test]
-  fn session_ids_trim_drop_empty_and_keep_first_occurrence() {
-    assert_eq!(parse_session_ids(" alpha, ,beta,alpha, beta "), ["alpha", "beta"]);
-  }
-
-  #[tokio::test]
-  async fn active_list_rebuilds_one_metadata_corpus_per_call() {
-    let (_home, features) = crate::test_support::feature_context();
-    crate::test_support::create_node(&features.store, "listing-first", None, TaskProfile::Manager).await;
-    let (_, before_generation) =
-      features.store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)).unwrap();
-    crate::test_support::create_node(&features.store, "listing-added", None, TaskProfile::Manager).await;
-
-    let request = Request::builder().uri("/api/sessions/").body(Body::empty()).unwrap();
-    let response = list_active(State(Arc::clone(&features)), request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let (_, after_generation) =
-      features.store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)).unwrap();
-
-    assert_eq!(after_generation, before_generation + 1);
-  }
-
-  /// The Workspace route keeps its row array by default and answers `compact=1` with the page's column object.
-  #[tokio::test]
-  async fn the_active_list_answers_compact_requests_with_the_page_columns() {
-    let (_home, features) = crate::test_support::feature_context();
-    crate::test_support::create_node(&features.store, "compact-route", None, TaskProfile::Manager).await;
-
-    let compact = Request::builder().uri("/api/sessions/?compact=1").body(Body::empty()).unwrap();
-    let response = list_active(State(Arc::clone(&features)), compact).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert!(payload.get("$encoded").is_some(), "the compact listing declares its column encodings");
-
-    let rows = Request::builder().uri("/api/sessions/").body(Body::empty()).unwrap();
-    let response = list_active(State(features), rows).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert!(payload.is_array(), "a request without compact keeps the row array");
-  }
-
-  /// `screen=1` answers the sidebar's first-screen form: the page's columns with each group's whole row count under
-  /// `$screen`. The every-row form carries that key only when it leaves rows out, so the pair differs by the key
-  /// alone here. A request naming a screen on another form is refused.
-  #[tokio::test]
-  async fn a_screen_request_answers_the_first_screen_form_and_another_form_refuses_one() {
-    let (_home, features) = crate::test_support::feature_context();
-    crate::test_support::create_node(&features.store, "screen-route", None, TaskProfile::Manager).await;
-
-    let screen = Request::builder().uri("/api/sessions/?compact=1&screen=1").body(Body::empty()).unwrap();
-    let (status, payload) = crate::test_support::answer(list_active(State(Arc::clone(&features)), screen).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(payload["$screen"]["partial"], json!(false), "one row fits the first screen");
-    assert_eq!(payload["$screen"]["counts"][""], json!(1), "the keyless group counts its whole tree");
-    assert_eq!(payload["name"], json!(["screen-route"]));
-
-    let every = Request::builder().uri("/api/sessions/?compact=1").body(Body::empty()).unwrap();
-    let (status, payload) = crate::test_support::answer(list_active(State(Arc::clone(&features)), every).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(payload.get("$screen").is_none(), "the every-row form carries no first-screen key");
-    assert_eq!(payload["name"], json!(["screen-route"]), "both forms carry the one row");
-
-    let move_screen = Request::builder().uri("/api/sessions/?compact=move&screen=1").body(Body::empty()).unwrap();
-    let response = list_active(State(features), move_screen).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "only the sidebar form carries counts");
-  }
-
-  /// A row refresh answers the named rows in the compact form, and names each id the Workspace no longer lists.
-  #[tokio::test]
-  async fn a_row_refresh_answers_the_named_rows_and_the_ids_the_list_no_longer_holds() {
-    let (_home, features) = crate::test_support::feature_context();
-    let kept = crate::test_support::create_node(&features.store, "refresh-kept", None, TaskProfile::Manager).await;
-    crate::test_support::create_node(&features.store, "refresh-other", None, TaskProfile::Manager).await;
-    let request = Request::builder()
-      .uri(format!("/api/sessions/?compact=1&ids={},missing-session", kept.id))
-      .body(Body::empty())
-      .unwrap();
-
-    let (status, payload) = crate::test_support::answer(list_active(State(features), request).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(payload["gone"], json!(["missing-session"]));
-    assert_eq!(payload["sessions"]["name"], json!(["refresh-kept"]), "only the named row answers");
-  }
-
-  /// A group list read over the corpus the previous read used answers the list that read built. A read over a
-  /// rebuilt corpus answers the rows' current groups.
-  #[tokio::test]
-  async fn a_group_list_repeats_its_names_over_the_corpus_it_read_and_rereads_a_rebuilt_corpus() {
-    let (_home, features) = crate::test_support::feature_context();
-    let first = crate::test_support::create_node(&features.store, "group-first", None, TaskProfile::Manager).await;
-    features.store.set_group(&first.id, Some("alpha")).await.expect("the first session takes a group");
-
-    let names = list_group_names(&features).expect("the corpus answers its names");
-    assert_eq!(names.as_slice(), ["alpha".to_string()]);
-    let repeated = list_group_names(&features).expect("the same corpus answers its names");
-    assert!(Arc::ptr_eq(&names, &repeated), "the corpus the last call read answers the list that call built");
-
-    let second = crate::test_support::create_node(&features.store, "group-second", None, TaskProfile::Manager).await;
-    features.store.set_group(&second.id, Some("beta")).await.expect("the second session takes a group");
-    let rebuilt = list_group_names(&features).expect("the rebuilt corpus answers its names");
-    assert_eq!(rebuilt.as_slice(), ["alpha".to_string(), "beta".to_string()]);
-    assert!(!Arc::ptr_eq(&names, &rebuilt), "a rebuilt corpus reads the rows again");
-  }
-
-  /// `filter=all` names the Workspace's rows and answers the same rows those ids name. An unknown filter is refused.
-  #[tokio::test]
-  async fn a_status_filter_names_the_workspace_rows_and_answers_as_their_ids_do() {
-    let (_home, features) = crate::test_support::feature_context();
-    let first = crate::test_support::create_node(&features.store, "status-first", None, TaskProfile::Manager).await;
-    let second = crate::test_support::create_node(&features.store, "status-second", None, TaskProfile::Manager).await;
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let (code, by_filter) = status("/api/sessions/status?filter=all".to_string()).await;
-    let (_, by_ids) = status(format!("/api/sessions/status?ids={},{}", first.id, second.id)).await;
-
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(by_filter["rows"], by_ids["rows"]);
-    assert!(by_filter["rows"].get(&first.id).is_some() && by_filter["rows"].get(&second.id).is_some());
-    let (code, _) = status("/api/sessions/status?filter=unknown-filter".to_string()).await;
-    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
-  }
-
-  /// `answer=ids` answers the rows the request names while the filter still names the set membership follows. A page
-  /// that paints its first screen therefore does not download every row of the Workspace.
-  #[tokio::test]
-  async fn a_named_status_answer_carries_the_named_rows_alone() {
-    let (_home, features) = crate::test_support::feature_context();
-    let painted = crate::test_support::create_node(&features.store, "named-painted", None, TaskProfile::Manager).await;
-    let other = crate::test_support::create_node(&features.store, "named-other", None, TaskProfile::Manager).await;
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let (code, named) = status(format!("/api/sessions/status?filter=all&answer=ids&ids={}", painted.id)).await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(
-      named["rows"].as_object().expect("rows are an object").keys().collect::<Vec<_>>(),
-      vec![&painted.id],
-      "the answer carries the named row, not every Workspace row"
-    );
-    assert!(named["rows"].get(&other.id).is_none(), "the unnamed Workspace row stays out");
-
-    // The filter still names the set: a session that leaves it is reported gone to a page that carries a token, even
-    // though the page never named that session.
-    let token = named["token"].as_str().expect("a full answer names the state it answers").to_string();
-    let (_, filtered) =
-      status(format!("/api/sessions/status?filter=all&answer=ids&since={token}&ids={}", painted.id)).await;
-    assert_eq!(filtered["gone"], json!([]), "a row still in the filter is not gone");
-    assert!(filtered["rows"].as_object().expect("rows are an object").len() <= 1);
-
-    let (code, _) = status("/api/sessions/status?filter=all&answer=unknown&ids=x".to_string()).await;
-    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
-  }
-
-  /// The parse memo answers one request's ids to another request only when its string names them. A repeat poll
-  /// answers the same rows. The same set named in another order answers those rows too, rather than the list the
-  /// memo kept for the first string.
-  #[tokio::test]
-  async fn a_status_poll_naming_its_ids_answers_those_rows_whatever_order_the_string_names_them_in() {
-    let (_home, features) = crate::test_support::feature_context();
-    let first = crate::test_support::create_node(&features.store, "ids-first", None, TaskProfile::Manager).await;
-    let second = crate::test_support::create_node(&features.store, "ids-second", None, TaskProfile::Manager).await;
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let (code, canonical) = status(format!("/api/sessions/status?ids={},{}", first.id, second.id)).await;
-    assert_eq!(code, StatusCode::OK);
-    let (_, repeated) = status(format!("/api/sessions/status?ids={},{}", first.id, second.id)).await;
-    assert_eq!(repeated["rows"], canonical["rows"], "a repeat poll reads the answer the first poll built");
-    let (_, permuted) = status(format!("/api/sessions/status?ids={},{}", second.id, first.id)).await;
-    assert_eq!(permuted["rows"], canonical["rows"], "another order names the same rows, not another string's list");
-  }
-
-  /// A poll that carries the token of the answer before it names only the row whose state moved. A task-tree change
-  /// then costs one row rather than the whole body.
-  #[tokio::test]
-  async fn a_status_poll_with_a_token_answers_only_the_rows_that_moved() {
-    let (_home, features) = crate::test_support::feature_context();
-    let moved = crate::test_support::create_node(&features.store, "delta-moved", None, TaskProfile::Manager).await;
-    let quiet = crate::test_support::create_node(&features.store, "delta-quiet", None, TaskProfile::Manager).await;
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let (_, full) = status(format!("/api/sessions/status?ids={},{}", moved.id, quiet.id)).await;
-    let token = full["token"].as_str().expect("a full answer names the state it answers").to_string();
-    assert_eq!(full["rows"].as_object().expect("rows are an object").len(), 2);
-
-    features.store.mark_busy(&moved.id, UtcDateTime::parse("2026-11-06T06:00:00Z").unwrap()).unwrap();
-    let (_, delta) = status(format!("/api/sessions/status?ids={},{}&since={token}", moved.id, quiet.id)).await;
-    let rows = delta["rows"].as_object().expect("rows are an object");
-    assert_eq!(rows.keys().collect::<Vec<_>>(), vec![&moved.id], "only the busy row answers");
-    assert_eq!(rows[&moved.id]["thinking_since"], json!("2026-11-06T06:00:00+00:00"));
-
-    let token = delta["token"].as_str().expect("a delta names its state").to_string();
-    let (_, repeat) = status(format!("/api/sessions/status?ids={},{}&since={token}", moved.id, quiet.id)).await;
-    assert!(repeat["rows"].as_object().expect("rows are an object").is_empty(), "nothing moved since the delta");
-  }
-
-  /// A token names a state this process published. Without one, or with one a restart left behind, the answer is the
-  /// whole row set.
-  #[tokio::test]
-  async fn a_status_poll_answers_every_row_without_a_token_from_this_process() {
-    let (_home, features) = crate::test_support::feature_context();
-    let node = crate::test_support::create_node(&features.store, "delta-token", None, TaskProfile::Manager).await;
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let (_, stale) = status(format!("/api/sessions/status?ids={}&since=1-7", node.id)).await;
-    assert_eq!(stale["rows"].as_object().expect("rows are an object").len(), 1);
-    let (_, absent) = status(format!("/api/sessions/status?ids={}", node.id)).await;
-    assert_eq!(absent["rows"].as_object().expect("rows are an object").len(), 1);
-  }
-
-  /// The starred view's row refresh answers the named rows in the compact form and names the ids it no longer holds.
-  #[tokio::test]
-  async fn a_starred_row_refresh_answers_the_named_rows_and_the_ids_the_view_no_longer_holds() {
-    let (_home, features) = crate::test_support::feature_context();
-    let kept = crate::test_support::create_node(&features.store, "starred-kept", None, TaskProfile::Manager).await;
-    crate::test_support::create_node(&features.store, "starred-other", None, TaskProfile::Manager).await;
-    features.store.star_session(&kept.id).await.unwrap();
-    let request = Request::builder()
-      .uri(format!("/api/sessions/starred?ids={},missing-session", kept.id))
-      .body(Body::empty())
-      .unwrap();
-
-    let (status, payload) = crate::test_support::answer(list_starred(State(features), request).await).await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(payload["gone"], json!(["missing-session"]));
-    assert_eq!(payload["sessions"]["name"], json!(["starred-kept"]), "only the named row answers");
-  }
-
-  /// The status answer's bytes do not follow the order the caller named the ids in. A row that moved in the listing
-  /// must not change the body, or the poll answers 200 with no row's state changed.
-  #[tokio::test]
-  async fn the_status_body_ignores_the_order_the_caller_named_the_ids_in() {
-    let (_home, features) = crate::test_support::feature_context();
-    let first = crate::test_support::create_node(&features.store, "order-first", None, TaskProfile::Manager).await;
-    let second = crate::test_support::create_node(&features.store, "order-second", None, TaskProfile::Manager).await;
-    let body = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        let response = session_status(State(features), request).await;
-        to_bytes(response.into_body(), usize::MAX).await.unwrap()
-      }
-    };
-
-    let forward = body(format!("/api/sessions/status?ids={},{}", first.id, second.id)).await;
-    let reverse = body(format!("/api/sessions/status?ids={},{}", second.id, first.id)).await;
-
-    assert_eq!(forward, reverse);
-  }
-
-  /// A repeat `filter=all` poll that carries the token of its last answer answers the listing as it stands now. It
-  /// answers the row whose fact moved and the row that appeared, and not the rows that stand.
-  #[tokio::test]
-  async fn a_repeat_status_filter_answers_the_listing_as_it_stands_now() {
-    let (_home, features) = crate::test_support::feature_context();
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let listed = crate::test_support::create_node(&features.store, "status-listed", None, TaskProfile::Manager).await;
-    let (_, first) = status("/api/sessions/status?filter=all".to_string()).await;
-    let token = first["token"].as_str().expect("a full answer names the state it answers").to_string();
-    assert_eq!(first["rows"][&listed.id][HAS_UNREAD], json!(false));
-
-    features.store.mark_unread(&listed.id).await.expect("the row is marked unread");
-    let later = crate::test_support::create_node(&features.store, "status-later", None, TaskProfile::Manager).await;
-    let (_, repeat) = status(format!("/api/sessions/status?filter=all&since={token}")).await;
-
-    assert_eq!(repeat["rows"][&listed.id][HAS_UNREAD], json!(true), "the repeat poll answers the row's new state");
-    assert!(repeat["rows"].get(&later.id).is_some(), "the repeat poll answers the row that appeared");
-    let answered = repeat["rows"].as_object().expect("rows are an object");
-    assert_eq!(answered.len(), 2, "the repeat poll answers only the rows that moved");
-  }
-
-  /// A repeat poll without a token answers the state as it stands now rather than the body an earlier poll kept. The
-  /// memo answers only while the row corpus and the sidebar state it was built from still hold.
-  #[tokio::test]
-  async fn a_repeat_status_poll_answers_the_state_as_it_stands_now() {
-    let (_home, features) = crate::test_support::feature_context();
-    let status = |uri: String| {
-      let features = Arc::clone(&features);
-      async move {
-        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-        crate::test_support::answer(session_status(State(features), request).await).await
-      }
-    };
-
-    let listed = crate::test_support::create_node(&features.store, "status-repeat", None, TaskProfile::Manager).await;
-    let (_, first) = status("/api/sessions/status?filter=all".to_string()).await;
-    assert_eq!(first["rows"][&listed.id][HAS_UNREAD], json!(false));
-
-    features.store.mark_unread(&listed.id).await.expect("the row is marked unread");
-    let (_, repeated) = status("/api/sessions/status?filter=all".to_string()).await;
-
-    assert_eq!(repeated["rows"][&listed.id][HAS_UNREAD], json!(true), "the repeat poll answers the row's new state");
-  }
-
-  #[tokio::test]
-  async fn groups_route_lists_each_nonempty_name_once_in_order() {
-    let (_home, features) = crate::test_support::feature_context();
-    for (name, group) in [
-      ("group alpha one", Some("Alpha")),
-      ("group beta", Some("Beta")),
-      ("group alpha two", Some("Alpha")),
-      ("ungrouped", None),
-    ] {
-      let payload = match group {
-        Some(group) => json!({"name": name, "group": group}),
-        None => json!({"name": name}),
-      };
-      let (headers, body) = crate::test_support::json_request(payload);
-      let created = crate::write_routes::create_session(State(Arc::clone(&features)), headers, body).await;
-      assert_eq!(created.status(), StatusCode::OK, "{name} should be created");
-    }
-
-    let response = list_groups(State(Arc::clone(&features))).await;
-
-    let (status, groups) = crate::test_support::answer(response).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(groups, json!(["Alpha", "Beta"]));
-  }
-
-  #[tokio::test]
-  async fn a_repeat_search_answers_with_its_built_body_until_the_derived_state_moves() {
-    let (_home, features) = crate::test_support::feature_context();
-    let meta = crate::test_support::create_node(&features.store, "search-body", None, TaskProfile::Manager).await;
-    let events = features.store.chat_events_path(&meta.id);
-    std::fs::create_dir_all(events.parent().unwrap()).unwrap();
-    std::fs::write(&events, "{\"content\":\"walrus in the events\"}\n").unwrap();
-    let search = || Request::builder().uri("/api/sessions/search?q=walrus").body(Body::empty()).unwrap();
-
-    let quiet =
-      to_bytes(session_search(State(Arc::clone(&features)), search()).await.into_body(), usize::MAX).await.unwrap();
-    let repeat =
-      to_bytes(session_search(State(Arc::clone(&features)), search()).await.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(quiet, repeat, "a repeat query answers with the body it built");
-    let gzipped = Request::builder()
-      .uri("/api/sessions/search?q=walrus")
-      .header(header::ACCEPT_ENCODING, "gzip")
-      .body(Body::empty())
-      .unwrap();
-    let compressed =
-      to_bytes(session_search(State(Arc::clone(&features)), gzipped).await.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(
-      compressed.as_ref(),
-      charliebot_compat::compression::gzip_memoized_body(&quiet),
-      "the memo keeps the compressed form, so the answer takes the smaller kept-body level"
-    );
-    let zstd = Request::builder()
-      .uri("/api/sessions/search?q=walrus")
-      .header(header::ACCEPT_ENCODING, "gzip, zstd")
-      .body(Body::empty())
-      .unwrap();
-    let zstd_response = session_search(State(Arc::clone(&features)), zstd).await;
-    assert_eq!(zstd_response.headers().get(header::CONTENT_ENCODING).unwrap(), "zstd");
-    assert_eq!(to_bytes(zstd_response.into_body(), usize::MAX).await.unwrap().as_ref(), zstd_dynamic_body(&quiet));
-    let quiet: Value = serde_json::from_slice(&quiet).unwrap();
-    assert_eq!(quiet["thinking_since"][0], Value::Null);
-
-    features.store.mark_busy(&meta.id, UtcDateTime::now()).unwrap();
-    let busy =
-      to_bytes(session_search(State(Arc::clone(&features)), search()).await.into_body(), usize::MAX).await.unwrap();
-    let busy: Value = serde_json::from_slice(&busy).unwrap();
-    assert_ne!(busy["thinking_since"][0], Value::Null, "a moved derived-state generation renders the row again");
-  }
-
-  /// The search answer is the sidebar's column form over exactly the search fields. Its two flags are booleans on every
-  /// row, and the archived row keeps its status while the active row drops it.
-  #[tokio::test]
-  async fn the_search_answer_is_the_27_column_form_with_boolean_flags_and_archived_status() {
-    let (_home, features) = crate::test_support::feature_context();
-    crate::test_support::create_node(&features.store, "search-shape-active", None, TaskProfile::Manager).await;
-    let archived =
-      crate::test_support::create_node(&features.store, "search-shape-archived", None, TaskProfile::Manager).await;
-    features.store.archive_session(&archived.id).await.unwrap();
-
-    let request = Request::builder().uri("/api/sessions/search?q=search-shape").body(Body::empty()).unwrap();
-    let body =
-      to_bytes(session_search(State(Arc::clone(&features)), request).await.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap();
-
-    let mut fields: Vec<&str> = body
-      .as_object()
-      .expect("the search answer is a column object")
-      .keys()
-      .filter(|field| !field.starts_with('$'))
-      .map(String::as_str)
-      .collect();
-    fields.sort_unstable();
-    let mut expected = crate::listing::SEARCH_FIELDS.to_vec();
-    expected.sort_unstable();
-    assert_eq!(fields, expected, "the search answer carries exactly its 27 columns");
-    for flag in ["has_waiting_items", "has_pending_plan_approval"] {
-      let cells = body[flag].as_array().expect("a flag is a column");
-      assert_eq!(cells.len(), 2, "one flag cell per row");
-      assert!(cells.iter().all(|cell| cell.is_boolean()), "{flag} is a boolean on every row");
-    }
-    let names = body["name"].as_array().expect("the name column is an array");
-    let row_of = |name: &str| names.iter().position(|cell| cell == name).expect("the search answers the row");
-    assert_eq!(body["status"][row_of("search-shape-archived")], "archived");
-    assert_eq!(body["status"][row_of("search-shape-active")], Value::Null);
-  }
-
-  /// The `has_waiting_items` cells of a listing body in any shape: a row array, a column object, a row refresh's
-  /// `sessions`, or the archived view's `sessions` array.
-  fn waiting_cells(body: &Value) -> Vec<Value> {
-    if let Some(sessions) = body.get("sessions") {
-      return waiting_cells(sessions);
-    }
-    match body.as_array() {
-      Some(rows) => rows.iter().map(|row| row["has_waiting_items"].clone()).collect(),
-      None => body["has_waiting_items"].as_array().expect("a column object carries the flag column").clone(),
-    }
-  }
-
-  async fn waiting_cells_of(response: Response) -> Vec<Value> {
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
-    let cells = waiting_cells(&body);
-    assert!(!cells.is_empty(), "the shape answers its row");
-    assert!(cells.iter().all(|cell| cell.is_boolean()), "every row carries a boolean waiting flag: {cells:?}");
-    cells
-  }
-
-  /// Every listing shape answers each row's `has_waiting_items` as a boolean. The shapes are the row array, the
-  /// Workspace's and the move picker's column forms, a row refresh, the starred view and the archived view.
-  #[tokio::test]
-  async fn every_listing_shape_answers_a_boolean_waiting_flag() {
-    let (_home, features) = crate::test_support::feature_context();
-    let active = crate::test_support::create_node(&features.store, "shape-active", None, TaskProfile::Manager).await;
-    let archived =
-      crate::test_support::create_node(&features.store, "shape-archived", None, TaskProfile::Manager).await;
-    features.store.star_session(&active.id).await.unwrap();
-    features.store.archive_session(&archived.id).await.unwrap();
-    let get = |uri: String| Request::builder().uri(uri).body(Body::empty()).unwrap();
-    let state = || State(Arc::clone(&features));
-
-    waiting_cells_of(list_active(state(), get("/api/sessions/".to_string())).await).await;
-    waiting_cells_of(list_active(state(), get("/api/sessions/?compact=1".to_string())).await).await;
-    waiting_cells_of(list_active(state(), get("/api/sessions/?compact=move".to_string())).await).await;
-    waiting_cells_of(list_active(state(), get(format!("/api/sessions/?ids={}", active.id))).await).await;
-    waiting_cells_of(list_starred(state(), get("/api/sessions/starred".to_string())).await).await;
-    waiting_cells_of(list_starred(state(), get(format!("/api/sessions/starred?ids={}", active.id))).await).await;
-    let archived_rows = waiting_cells_of(list_archived(state(), get("/api/sessions/archived".to_string())).await).await;
-    assert_eq!(archived_rows.len(), 1, "the archived view lists the archived session");
-  }
-
-  #[tokio::test]
-  async fn a_tree_page_answers_gzip_with_the_bytes_the_transport_would_send() {
-    let (_home, features) = crate::test_support::feature_context();
-    let long_tree_name = format!("tree-gzip-{}", "g".repeat(1200));
-    crate::test_support::create_node(&features.store, &long_tree_name, None, TaskProfile::Manager).await;
-    let page = |accept_encoding: &str| {
-      Request::builder()
-        .uri(api::SESSION_TREE_PATH)
-        .header(header::ACCEPT_ENCODING, accept_encoding)
-        .body(Body::empty())
-        .unwrap()
-    };
-    let answer = |accept_encoding: &'static str| {
-      let features = Arc::clone(&features);
-      async move { session_tree(State(features), page(accept_encoding)).await }
-    };
-
-    let identity = answer("identity").await;
-    assert_eq!(identity.headers().get(header::CONTENT_ENCODING), None);
-    let identity = to_bytes(identity.into_body(), usize::MAX).await.unwrap();
-    assert!(identity.len() >= TRANSPORT_GZIP_MINIMUM_SIZE, "the page is large enough for the transport to deflate");
-
-    let gzip = answer("gzip").await;
-    assert_eq!(gzip.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
-    assert_eq!(gzip.headers().get(header::VARY).unwrap(), "Accept-Encoding");
-    let content_length: usize = gzip.headers().get(header::CONTENT_LENGTH).unwrap().to_str().unwrap().parse().unwrap();
-    let compressed = to_bytes(gzip.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(compressed.len(), content_length);
-    assert_eq!(compressed.as_ref(), charliebot_compat::compression::gzip_memoized_body(&identity));
-
-    let repeat = answer("gzip").await;
-    let repeat = to_bytes(repeat.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(repeat, compressed, "a repeat page answers with the compressed body the memo already holds");
-
-    let zstd = answer("gzip, zstd").await;
-    assert_eq!(zstd.headers().get(header::CONTENT_ENCODING).unwrap(), "zstd");
-    assert_eq!(zstd.headers().get(header::VARY).unwrap(), "Accept-Encoding");
-    let zstd_compressed = to_bytes(zstd.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(zstd_compressed.as_ref(), zstd_dynamic_body(&identity));
-    assert_eq!(to_bytes(answer("zstd").await.into_body(), usize::MAX).await.unwrap(), zstd_compressed);
-  }
-
-  #[tokio::test]
-  async fn a_tree_page_below_the_transport_minimum_answers_uncompressed() {
-    let (_home, features) = crate::test_support::feature_context();
-    crate::test_support::create_node(&features.store, "tree-small", None, TaskProfile::Manager).await;
-    let request = Request::builder()
-      .uri(api::SESSION_TREE_PATH)
-      .header(header::ACCEPT_ENCODING, "gzip")
-      .body(Body::empty())
-      .unwrap();
-
-    let response = session_tree(State(features), request).await;
-
-    assert_eq!(response.headers().get(header::CONTENT_ENCODING), None, "the transport leaves a short body alone");
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(body.len() < TRANSPORT_GZIP_MINIMUM_SIZE);
-  }
-
-  #[tokio::test]
-  async fn stale_tree_cursor_uses_the_shared_task_conflict_shape() {
-    let home = tempfile::tempdir().unwrap();
-    let registry = Arc::new(Registry::new());
-    let config = registry.load_config(home.path()).unwrap();
-    let store = Store::new(config, registry.metadata_slots(), store_hooks::store_hooks(Arc::clone(&registry))).unwrap();
-    let meta = SessionMetadata::new("synthetic-tree-session", "Synthetic tree", TaskProfile::Manager);
-    let metadata_path = store.metadata_path(&meta.id);
-    std::fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
-    std::fs::write(&metadata_path, meta.to_json_string(&[], true)).unwrap();
-    let cursor =
-      URL_SAFE_NO_PAD.encode(br#"{"r":"stale-revision","a":"2026-10-18T10:00:00Z","i":"synthetic-tree-session"}"#);
-    let error = tree::tree_page(&store, None, false, 1, Some(&cursor)).unwrap_err();
-    let detail = "task tree changed during pagination; refresh and re-paginate";
-    assert_eq!(error.to_string(), detail);
-    let response = task_http_error(error);
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(
-      serde_json::from_slice::<Value>(&body).unwrap(),
-      json!({"detail": {"message": detail, "blockers": [detail]}})
-    );
-  }
-
-  #[test]
-  fn the_status_form_compresses_with_the_memo_unlocked() {
-    // session_status writes the global status memo, and every test that calls it holds the sidebar gate through its
-    // fixture. This probe holds the gate too, so no such test holds the memo while the probe reads its lock.
-    let _gate = crate::test_support::hold_sidebar_gate();
-    let memo = status_memo();
-    let plain = Bytes::from_static(b"{\"sessions\":[]}");
-    let form = StatusBody::new(plain.clone()).gzip_bytes(|bytes| {
-      assert!(memo.try_lock().is_ok(), "the status memo lock is free while the form compresses");
-      gzip_memoized_body(bytes)
-    });
-    assert_eq!(form.as_ref(), gzip_memoized_body(&plain).as_slice());
-  }
-}
+mod tests;

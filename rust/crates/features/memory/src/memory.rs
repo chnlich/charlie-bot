@@ -13,7 +13,7 @@ use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::MEMORY_ENTRIES_DIR_NAME;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::str_repr;
-use charliebot_registry::turn::{DELIVERY_FULL, DELIVERY_INDEX};
+use charliebot_services::turn::{DELIVERY_FULL, DELIVERY_INDEX};
 
 use crate::commit_gate;
 

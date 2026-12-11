@@ -1,17 +1,18 @@
 //! Durable notices that a child session admits to its initiator.
 
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::control_events::{self, ACTOR_AGENT};
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::json;
 
-use crate::dispatch;
+use crate::dispatch::Dispatcher;
 
 /// Admit one notice under `notice_id`, then wake the initiator. `content` builds the text from the child's name.
 /// `on_admitted` runs only after a new notice is persisted, before its announcement and the initiator's wake.
 pub(crate) async fn notify<F>(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   notice_id: &str,
   content: impl FnOnce(&str) -> String,
@@ -30,7 +31,6 @@ where
     (event_types::FROM_SESSION): session_id,
     (event_types::FROM_SESSION_NAME): meta.name,
   });
-  let dispatcher = dispatch::dispatcher(features).map_err(|error| StoreError::new(error.to_string()))?;
   let admitted = dispatcher
     .admit_input_with_admission(initiator, event_types::AGENT_MESSAGE, &content, ACTOR_AGENT, fields, || {
       on_admitted(initiator);
@@ -54,8 +54,10 @@ where
 }
 
 /// Admit a manager run-error notice under its stable run id.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn notify_run_error<F>(
   features: &FeatureContext,
+  dispatcher: &Dispatcher,
   session_id: &str,
   run_id: &str,
   error: &str,
@@ -71,6 +73,7 @@ where
     if consumed.is_empty() { String::new() } else { format!("Consumed input:\n{}\n", consumed.join("\n")) };
   notify(
     features,
+    dispatcher,
     session_id,
     &notice_id,
     |name| {

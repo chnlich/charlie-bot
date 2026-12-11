@@ -1,6 +1,6 @@
 //! The must-schedule check: each scheduled handler that its package declares must be scheduled has a cron task naming it.
 //!
-//! The declaration sits with the handler's package (`Registry::must_be_scheduled`). A cron file names a handler through
+//! The declaration sits with the handler's package (`RuntimeHooks::must_be_scheduled`). A cron file names a handler through
 //! its `handler` key, and a file with `enabled: false` names it too: leaving a task disabled is the operator's explicit
 //! choice. The check reads the `handler` value of every cron file, so a file the loader refuses still counts for its
 //! handler; the loader reports that file on its own.
@@ -10,8 +10,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::Registry;
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::hooks::FeatureContext;
 use serde_json::Value;
 
 use crate::loader::{cron_dir, read_task_file};
@@ -19,7 +19,7 @@ use crate::scheduler::CronScheduler;
 
 /// `Ok` when a cron file under `cfg`'s home names every must-be-scheduled handler; otherwise an error that names each
 /// handler no cron file names, and the directory that the file belongs in.
-pub fn check(registry: &Registry, cfg: &CharlieBotConfig) -> Result<(), String> {
+pub fn check(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
   let directory = cron_dir(cfg);
   let named = named_handlers(&directory).map_err(|error| format!("{error:#}"))?;
   let missing: Vec<&str> = registry.must_scheduled_handler_names().filter(|name| !named.contains(*name)).collect();
@@ -46,7 +46,7 @@ pub(crate) async fn report_at_start(scheduler: &CronScheduler, features: &Featur
       return;
     }
   };
-  let Err(problem) = check(&features.registry, &cfg) else {
+  let Err(problem) = check(&features.hooks, &cfg) else {
     return;
   };
   tracing::error!(problem = %problem, "cron_must_schedule_missing");
@@ -79,16 +79,18 @@ fn named_handlers(directory: &Path) -> anyhow::Result<BTreeSet<String>> {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use serde_json::json;
 
   use super::*;
   use crate::test_support::{feature_context, write_task};
 
   /// A registry in which `synthetic_handler` is a scheduled handler that its package declares must be scheduled.
-  fn declaring_registry() -> Registry {
-    let mut registry = Registry::new();
+  fn declaring_registry() -> RuntimeHooks {
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("test.must_schedule", |registry| {
+      .install_package("test.must_schedule", |registry| {
         registry.scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("ok".to_string()) }))?;
         registry.must_be_scheduled("synthetic_handler")
       })
@@ -98,7 +100,8 @@ mod tests {
 
   #[test]
   fn a_must_be_scheduled_handler_with_no_cron_file_fails_and_names_it() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let error = check(&declaring_registry(), &cfg).expect_err("no cron file names the handler");
     assert!(error.contains("`synthetic_handler`"), "{error}");
@@ -108,7 +111,8 @@ mod tests {
 
   #[test]
   fn a_disabled_cron_file_still_names_the_handler() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     write_task(
       home.path(),
       "disabled",
@@ -120,7 +124,8 @@ mod tests {
 
   #[test]
   fn an_enabled_cron_file_names_the_handler() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     write_task(home.path(), "enabled", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));
     let cfg = features.config.get().unwrap();
     check(&declaring_registry(), &cfg).expect("a scheduled task names its handler");
@@ -128,11 +133,12 @@ mod tests {
 
   #[test]
   fn a_handler_that_no_package_declares_needs_no_cron_file() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
-    let mut registry = Registry::new();
+    let mut registry = RuntimeHooks::new();
     registry
-      .register_package("test.plain", |registry| {
+      .install_package("test.plain", |registry| {
         registry.scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("ok".to_string()) }))
       })
       .unwrap();

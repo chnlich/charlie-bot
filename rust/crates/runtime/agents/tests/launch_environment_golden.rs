@@ -13,9 +13,8 @@ use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections, ServerConfig, TelegramConfig,
   UiConfig,
 };
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{BackendFactory, Env, LaunchArgs};
-use charliebot_registry::context::StartupState;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
 use charliebot_store::run_records::RunKind;
 use serde_json::{Value, json};
 use serde_yaml::Mapping;
@@ -56,8 +55,8 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
   assert_eq!(cases.len(), 14);
   assert_eq!(python_cases.len(), cases.len());
 
-  let mut registry = Registry::new();
-  registry.register_package("backends.claude_code", claude_code::register).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
   let registry = Arc::new(registry);
   let cfg = main_config();
   let mut rust_cases = Vec::new();
@@ -66,9 +65,7 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
     let rewritten =
       agent_environment::agent_environment(&case.process_env, &case.server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir)
         .unwrap();
-    let startup = StartupState::default();
-    startup.insert(rewritten).unwrap();
-    let base = startup.require::<agent_environment::AgentBaseEnvironment>().unwrap();
+    let base = rewritten;
     let backend_option = backend_option(case.backend_type);
     let backend = if case.backend_type == "codex" {
       CodexFactory::new(CodexHost {

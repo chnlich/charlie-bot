@@ -69,7 +69,7 @@ static REPO_EXEMPTIONS: [Exemption; 9] = [
     owner: "profile directory names: OPENCODE_DIR_NAME",
   },
   Exemption {
-    path: "rust/crates/runtime/registry/src/usage.rs",
+    path: "rust/crates/runtime/services/src/usage.rs",
     values: Values::Words(&["claude"]),
     owner: "usage reading kinds: CLAUDE_READING_KIND, a read of usage that is no LLM call",
   },
@@ -269,7 +269,7 @@ mod tests {
   #[test]
   fn usage_kind_rows_exempt_the_claude_word_only() {
     for path in [
-      "rust/crates/runtime/registry/src/usage.rs",
+      "rust/crates/runtime/services/src/usage.rs",
       "rust/crates/runtime/services/src/usage.rs",
       "rust/crates/runtime/agents/src/usage.rs",
     ] {

@@ -5,7 +5,7 @@
 //! (`TurnInput::status_checked_at`) to the moment the check runs. Both commands record an event, so each one starts a
 //! new day. A session that stores no status, or recorded no command before the turn, owes the command on every turn.
 
-use charliebot_registry::turn::TurnInput;
+use charliebot_services::turn::TurnInput;
 use charliebot_store::metadata::UtcDateTime;
 use time::Duration;
 

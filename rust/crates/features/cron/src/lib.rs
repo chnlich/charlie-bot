@@ -2,6 +2,7 @@
 
 mod agent_binding;
 mod api;
+pub mod backup;
 pub use api::TASKS_PATH;
 mod boundary;
 pub mod config;
@@ -14,11 +15,14 @@ mod handler_runs;
 #[cfg(test)]
 mod handler_scheduler_tests;
 mod host_gate;
+mod late_scheduler;
 mod loader;
 pub mod must_schedule;
+mod remote_tree_sweep;
 mod rounds;
 #[cfg(test)]
 mod rounds_tests;
+mod run_log_compaction;
 mod schedule;
 mod scheduler;
 mod scheduler_service;

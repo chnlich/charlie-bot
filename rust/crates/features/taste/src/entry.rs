@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
 
 use crate::turn_contribution::TasteTurn;
 use crate::{check_dispatch, citation_check, delivery_gate, gloss_check};
 
 /// The taste package's registration: its turn contribution, then its hooks.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
+pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution("taste", Arc::new(TasteTurn))?;
   registry.register_taste_hooks(Arc::new(TasteGate))
 }

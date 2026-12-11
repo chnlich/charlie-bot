@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use crate::thread_entry::ThreadAdapter;
 use charliebot_core::test_support::LogCapture;
-use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::listener_intake::handle_message;
@@ -43,10 +42,10 @@ async fn operator_reply_shapes_arm_the_follow_like_a_plain_reply() {
     home.thread_session(&session_id, TS).await;
 
     let event = thread_event(subtype, "U_ALLOWED", LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
-    let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+    let triggers = home.handles.triggers.clone();
     let records = triggers.list_triggers(&session_id).await.unwrap();
     assert_eq!(records.len(), 1, "reply shape {subtype:?}");
     assert_eq!(records[0].message, "slack-thread-follow");
@@ -64,7 +63,7 @@ async fn colleague_reply_shapes_run_the_admission_gate_and_arm_when_admitted() {
     home.thread_session(&session_id, TS).await;
 
     let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
     assert!(
@@ -87,7 +86,7 @@ async fn colleague_reply_shapes_run_the_admission_gate_and_log_a_refusal() {
     let _capture = log.install();
 
     let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed, None, "reply shape {subtype:?}");
     assert!(
@@ -95,7 +94,7 @@ async fn colleague_reply_shapes_run_the_admission_gate_and_log_a_refusal() {
       "reply shape {subtype:?} logs the refusal: {}",
       log.text()
     );
-    let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+    let triggers = home.handles.triggers.clone();
     assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty(), "reply shape {subtype:?}");
   }
 }

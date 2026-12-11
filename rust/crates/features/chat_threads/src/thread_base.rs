@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_registry::{FeatureContext, StateError};
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult};
-use charliebot_triggers::triggers::{TriggerCreateError, TriggerManager};
+use charliebot_triggers::triggers::{TriggerCreateError, list_session_triggers};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -67,7 +68,7 @@ pub struct ThreadPlatform {
   /// The whole summon input: one fixed line naming the platform and the event.
   pub summon_line: &'static str,
   /// The platform's listener place functions: the listener file key of a thread, its read-point key, and the reverse.
-  pub listener: charliebot_registry::listener::ListenerPlace,
+  pub listener: charliebot_services::listener::ListenerPlace,
 }
 
 impl ThreadPlatform {
@@ -247,12 +248,6 @@ impl From<StoreError> for ThreadReplyError {
   }
 }
 
-impl From<StateError> for ThreadReplyError {
-  fn from(error: StateError) -> Self {
-    Self::failure(error)
-  }
-}
-
 impl From<anyhow::Error> for ThreadReplyError {
   fn from(error: anyhow::Error) -> Self {
     Self::failure(error)
@@ -301,10 +296,8 @@ pub async fn armed_follow_triggers(
   features: &FeatureContext,
   session_id: &str,
 ) -> Result<Vec<PendingTrigger>, ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
   Ok(
-    triggers
-      .list_triggers(session_id)
+    list_session_triggers(features, session_id)
       .await?
       .into_iter()
       .filter(|trigger| {
@@ -317,13 +310,12 @@ pub async fn armed_follow_triggers(
 /// Cancel every armed thread-follow trigger of the session. Returns how many (`cancel_armed_follow_triggers`).
 pub async fn cancel_armed_follow_triggers(
   platform: &ThreadPlatform,
-  features: &FeatureContext,
+  handles: &Arc<Handles>,
   session_id: &str,
 ) -> Result<usize, ThreadReplyError> {
-  let armed = armed_follow_triggers(platform, features, session_id).await?;
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
+  let armed = armed_follow_triggers(platform, &handles.features, session_id).await?;
   for trigger in &armed {
-    triggers.cancel_trigger(session_id, &trigger.id).await?;
+    handles.triggers.cancel_trigger(session_id, &trigger.id).await?;
   }
   Ok(armed.len())
 }
@@ -338,22 +330,25 @@ pub async fn cancel_armed_follow_triggers(
 /// pending-trigger limit.
 pub async fn arm_follow_trigger(
   platform: &ThreadPlatform,
-  features: &FeatureContext,
+  handles: &Arc<Handles>,
   session_id: &str,
   log_fields: &Value,
 ) -> Result<Option<PendingTrigger>, ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
   let mut chain_start: Option<UtcDateTime> = None;
-  for old in armed_follow_triggers(platform, features, session_id).await? {
+  for old in armed_follow_triggers(platform, &handles.features, session_id).await? {
     if chain_start.is_none() {
       chain_start = Some(old.created_at);
     }
-    triggers.cancel_trigger(session_id, &old.id).await?;
+    handles.triggers.cancel_trigger(session_id, &old.id).await?;
   }
   let now = UtcDateTime::now();
   let start = chain_start.unwrap_or(now);
   let delay = batch_delay_seconds(now.into_inner(), start.into_inner());
-  match triggers.create_trigger(session_id, delay, &follow_wake_label(platform), None, None, Some(start), false).await {
+  match handles
+    .triggers
+    .create_trigger(session_id, delay, &follow_wake_label(platform), None, None, Some(start), false)
+    .await
+  {
     Ok(trigger) => {
       let event = format!("{}_follow_trigger_armed", platform.name);
       tracing::info!(

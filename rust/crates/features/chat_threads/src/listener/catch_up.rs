@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
@@ -74,13 +75,14 @@ pub async fn takes_catch_up(
 /// the thread's origin in the platform's stored shape. Returns the count of messages landed.
 pub async fn catch_up_threads(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   platform: &ThreadPlatform,
   key: &str,
   file: &ListenerFile,
   mut threads: BTreeSet<String>,
   origin_of: impl Fn(&str) -> Value,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   threads.extend(arrival::threads_with_taken_replies(file));
   let mut landed = 0;
   for thread in threads {
@@ -91,7 +93,7 @@ pub async fn catch_up_threads(
     if target.key != key {
       continue;
     }
-    landed += backfill::catch_up_target(adapter, features, &target, &origin).await?;
+    landed += backfill::catch_up_target(adapter, handles, &target, &origin).await?;
   }
   Ok(landed)
 }

@@ -153,7 +153,7 @@ fn config_path(home: &Path) -> PathBuf {
 /// The `backends.options` and `backends.pools` ids of the home's `config.yaml`, loaded by the same loader the server
 /// uses. A `run_on` value is one of them.
 fn live_backend_ids(home: &Path) -> Result<Vec<String>, String> {
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
+  let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(home).map_err(|error| error.to_string())?;
   Ok(
     cfg

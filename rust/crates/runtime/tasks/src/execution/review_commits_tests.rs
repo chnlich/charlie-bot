@@ -15,10 +15,9 @@ async fn review_continuation_records_the_first_attempts_count() {
 
   for (first_count, refused) in [(Some(1), false), (Some(0), true), (None, true)] {
     let home = tempfile::tempdir().unwrap();
-    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-    super::pre_recovery_step(Arc::clone(&features)).await.unwrap();
-    let meta = test_fixtures::manager_session(&features, "continued-review-count", "fable", None, "claude-cont").await;
+    let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let features = &tasks.features;
+    let meta = test_fixtures::manager_session(features, "continued-review-count", "fable", None, "claude-cont").await;
     let repo_path = Some("/synthetic/repo".to_string());
     let work = RunRecord {
       kind: RunKind::Work,
@@ -46,7 +45,7 @@ async fn review_continuation_records_the_first_attempts_count() {
       .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":first_id,"outcome":"success"}))
       .await
       .unwrap();
-    let adapter = features.startup.require::<super::TaskExecutionAdapter>().unwrap();
+    let adapter = Arc::clone(&tasks.adapter);
 
     let mut continued = super::worker_run_record(&meta.id, "run-continued", "fable", None);
     adapter.inherit_worker_continuation(&meta, &mut continued).await.unwrap();
@@ -63,17 +62,15 @@ async fn review_continuation_records_the_first_attempts_count() {
 #[tokio::test]
 async fn review_retry_records_the_first_attempts_count() {
   use charliebot_store::run_records::{RunKind, RunRecord};
-  use std::sync::Arc;
 
   use super::UtcDateTime;
   use crate::test_fixtures;
   use crate::work_commits::first_review_run_id;
 
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
-  super::pre_recovery_step(Arc::clone(&features)).await.unwrap();
-  let meta = test_fixtures::manager_session(&features, "review-retry-count", "fable", None, "claude-retry").await;
+  let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let features = &tasks.features;
+  let meta = test_fixtures::manager_session(features, "review-retry-count", "fable", None, "claude-retry").await;
   let repo_path = Some("/synthetic/repo".to_string());
   let at = |time: &str| Some(UtcDateTime::parse(time).unwrap());
   let work = RunRecord {

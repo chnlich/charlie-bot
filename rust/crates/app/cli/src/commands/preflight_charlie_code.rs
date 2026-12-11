@@ -23,7 +23,7 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::backend_types;
 use charliebot_core::home;
-use charliebot_registry::backend::{BackendFactory, Env, LaunchArgs};
+use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
 use clap::Parser;
 use reqwest::{Client, NoProxy, Proxy, StatusCode};
 use serde_json::Value;
@@ -68,7 +68,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 /// Run the five mechanism checks in order; the error is the failure line.
 fn preflight(backend_id: &str) -> Result<(), String> {
-  let registry = charliebot_packages::registry().map_err(|error| error.to_string())?;
+  let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let home_dir = home::charliebot_home_dir().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;
   let config_file = home::display_path(charliebot_core::config::CONFIG_FILENAME);

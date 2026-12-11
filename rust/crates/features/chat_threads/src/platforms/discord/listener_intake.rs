@@ -19,7 +19,8 @@ use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
 use anyhow::Context;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
@@ -103,12 +104,13 @@ fn gateway_message(value: &Value, eligible: bool) -> anyhow::Result<ThreadMessag
 /// A message in a channel or thread nobody listens to costs no read: the check stops at the listener files.
 pub async fn accept_gateway_message(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: &DiscordClient,
   value: &Value,
   guild_id: &str,
   mentioned: bool,
 ) -> anyhow::Result<Option<String>> {
+  let features = &handles.features;
   let home = arrival::home_of(features)?;
   if listener_files::list_listeners(&home, DISCORD.name)?.is_empty() {
     return Ok(None);
@@ -125,7 +127,7 @@ pub async fn accept_gateway_message(
   let eligible = eligible_message(&message, allowed_users);
   let thread = gateway_message(value, eligible)?;
   if !mentioned {
-    return Ok(backfill::accept_arrival(adapter, features, &origin, &thread).await?);
+    return Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?);
   }
   let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
     return Ok(None);
@@ -135,7 +137,7 @@ pub async fn accept_gateway_message(
     backfill::log_roster_refusal(adapter.as_ref(), &target, &thread).await?;
     return Ok(None);
   }
-  mention::take_mention(adapter, features, &target, &origin, &thread, SenderRole::of(eligible, eligible)).await?;
+  mention::take_mention(adapter, handles, &target, &origin, &thread, SenderRole::of(eligible, eligible)).await?;
   Ok(Some(target.session_id))
 }
 
@@ -153,12 +155,13 @@ fn log_not_new_message(features: &FeatureContext, channel_id: &str, message_id: 
 /// listener through its history. Returns the count of places that landed messages. `adapter` reads through `client`.
 pub async fn backfill_on_connect(
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   client: &DiscordClient,
 ) -> Result<usize, ThreadReplyError> {
-  let mut places = backfill::catch_up_listened_threads(adapter, features).await?;
+  let features = &handles.features;
+  let mut places = backfill::catch_up_listened_threads(adapter, handles).await?;
   for (key, file) in catch_up::channel_listeners(features, &DISCORD)? {
-    if catch_up_channel(client, adapter, features, &key, &file).await? > 0 {
+    if catch_up_channel(client, adapter, handles, &key, &file).await? > 0 {
       places += 1;
     }
   }
@@ -170,18 +173,19 @@ pub async fn backfill_on_connect(
 pub async fn catch_up_session(
   adapter: &Arc<dyn ThreadAdapter>,
   client: &DiscordClient,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   session_id: &str,
 ) -> anyhow::Result<()> {
+  let features = &handles.features;
   let home = arrival::home_of(features)?;
   let Some((key, file)) = listener_files::listener_of_session(&home, DISCORD.name, session_id)? else {
     return Ok(());
   };
   if (DISCORD.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(adapter, features, session_id).await?;
+    backfill::catch_up_reopened_thread(adapter, handles, session_id).await?;
     return Ok(());
   }
-  catch_up_channel(client, adapter, features, &key, &file).await?;
+  catch_up_channel(client, adapter, handles, &key, &file).await?;
   Ok(())
 }
 
@@ -190,10 +194,11 @@ pub async fn catch_up_session(
 async fn catch_up_channel(
   client: &DiscordClient,
   adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
+  handles: &Arc<Handles>,
   key: &str,
   file: &ListenerFile,
 ) -> Result<usize, ThreadReplyError> {
+  let features = &handles.features;
   if !catch_up::takes_catch_up(features, &DISCORD, key, file).await? {
     return Ok(0);
   }
@@ -220,7 +225,7 @@ async fn catch_up_channel(
         (CHANNEL_ID): channel_id,
       });
       let eligible = eligible_message(post, allowed_users);
-      if backfill::accept_arrival(adapter, features, &origin, &thread_message(post, eligible)).await?.is_some() {
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post, eligible)).await?.is_some() {
         landed += 1;
       }
     }
@@ -231,7 +236,7 @@ async fn catch_up_channel(
       }
     }
   }
-  let threads_landed = catch_up::catch_up_threads(adapter, features, &DISCORD, key, file, threads, |thread| {
+  let threads_landed = catch_up::catch_up_threads(adapter, handles, &DISCORD, key, file, threads, |thread| {
     json!({
       (GUILD_ID): guild_id,
       (PARENT_CHANNEL_ID): channel_id,

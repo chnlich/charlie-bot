@@ -1,13 +1,23 @@
-//! The triggers package's registration: the trigger routes, the manager's pre-recovery step and the post-recovery
-//! trigger step.
+//! The triggers package's contributions: the trigger routes over the manager, and the post-recovery step that starts the
+//! durable pending triggers.
 
-use charliebot_registry::{Registry, RegistryError};
+use std::sync::Arc;
 
-use crate::triggers;
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use futures_util::future::BoxFuture;
 
-/// `register`: the trigger routes, the manager's pre-recovery step and the post-recovery trigger step.
-pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.router_patterns(triggers::routes, triggers::ROUTE_PATTERNS)?;
-  registry.pre_recovery_step("trigger_manager", triggers::manager_step)?;
-  registry.trigger_step("triggers", triggers::trigger_step)
+use crate::triggers::{self, TriggerManager};
+
+/// Register the trigger routes and the trigger step over the manager the server built.
+pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Result<(), HookError> {
+  let router_manager = manager.clone();
+  hooks.router_patterns(move |_| triggers::routes(&router_manager.get()), triggers::ROUTE_PATTERNS)?;
+  let step_manager = manager.clone();
+  hooks.trigger_step(
+    "triggers",
+    Arc::new(move |_features| -> BoxFuture<'static, anyhow::Result<()>> {
+      let manager = step_manager.get();
+      Box::pin(async move { manager.recover_pending().await })
+    }),
+  )
 }

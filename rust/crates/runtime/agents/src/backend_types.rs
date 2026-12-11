@@ -1,8 +1,8 @@
 //! Build backend instances through their registered factories.
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, LaunchArgs};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{AgentBackend, LaunchArgs};
 
 /// A backend instance and the launch arguments used to construct it.
 pub struct BuiltBackend {
@@ -10,12 +10,12 @@ pub struct BuiltBackend {
   /// The registered backend type that built `backend`.
   pub backend_type: String,
   pub launch: LaunchArgs,
-  pub registry: std::sync::Arc<Registry>,
+  pub registry: std::sync::Arc<RuntimeHooks>,
 }
 
 /// The built backend for `option`, with the launch arguments the runner reuses.
 pub fn build_backend(
-  registry: std::sync::Arc<Registry>,
+  registry: std::sync::Arc<RuntimeHooks>,
   option: &BackendOption,
   cfg: &CharlieBotConfig,
   launch: LaunchArgs,
@@ -26,7 +26,7 @@ pub fn build_backend(
 
 /// The built translate fallback, which needs no backend option.
 pub fn build_translate_fallback(
-  registry: std::sync::Arc<Registry>,
+  registry: std::sync::Arc<RuntimeHooks>,
   cfg: &CharlieBotConfig,
   launch: LaunchArgs,
 ) -> anyhow::Result<BuiltBackend> {

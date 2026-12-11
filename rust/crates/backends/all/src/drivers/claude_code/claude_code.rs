@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, CLAUDE_SESSION_ID_FIELD, ContextLimits, Env, ExitedProbe, LaunchArgs,
   Translate, TransportKind,
 };
@@ -40,8 +40,8 @@ use super::claude_launch;
 use super::login_dirs;
 use super::midturn_delivery::ClaudeMidturnCodec;
 use super::options;
-use charliebot_registry::backend::MidturnTranslate;
-use charliebot_registry::midturn_delivery::{BACKEND_KWARG, DeliveryState, RUN_ID_KWARG};
+use charliebot_services::backend::MidturnTranslate;
+use charliebot_services::midturn_delivery::{BACKEND_KWARG, DeliveryState, RUN_ID_KWARG};
 
 pub const HEADLESS_DISALLOWED_TOOLS: &str = concat!(
   "Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,ListAgents,",

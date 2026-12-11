@@ -1,6 +1,6 @@
 //! The JSON of a usage record, as the golden tests compare it.
 
-use charliebot_registry::usage::{RecordKind, UsageRecord};
+use charliebot_services::usage::{RecordKind, UsageRecord};
 use serde_json::{Value, json};
 
 pub fn record_json(record: &UsageRecord) -> Value {

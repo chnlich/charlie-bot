@@ -12,26 +12,26 @@ charliebot-agents.workspace = true
 charliebot-backend-check.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
-charliebot-registry.workspace = true
+charliebot-services.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 futures-util.workspace = true
+nix.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 time.workspace = true
 tokio.workspace = true
+zstd.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 charliebot-agents = { workspace = true, features = ["test-support"] }
-charliebot-remote-tree-sweep.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-tasks = { workspace = true, features = ["test-hooks", "test-fixtures"] }
-nix.workspace = true
 tempfile.workspace = true
 tower.workspace = true

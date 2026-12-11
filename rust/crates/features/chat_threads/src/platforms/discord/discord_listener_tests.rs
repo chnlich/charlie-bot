@@ -15,11 +15,10 @@ use axum::serve::ListenerExt;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::ws_client;
 use charliebot_core::event_types;
-use charliebot_registry::turn::TurnContribution;
-use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_services::turn::TurnContribution;
+use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_triggers::triggers::TriggerManager;
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -242,7 +241,7 @@ fn configure_gateway(home: &Home, gateway: &Gateway, flags: u64) {
 
 async fn run_one_connection(home: &Home, gateway: &Gateway) -> anyhow::Result<ConnectionExit> {
   let (sender, receiver) = ws_client::connect(&gateway.url, &socket_options(), &settings()).await?;
-  let result = run_connection(&sender, receiver, TEST_TOKEN, &home.features, discord_client(home)).await;
+  let result = run_connection(&sender, receiver, TEST_TOKEN, &home.handles, discord_client(home)).await;
   let close_result = sender.close().await;
   if let Err(error) = close_result
     && !is_closed(&error)
@@ -363,7 +362,7 @@ async fn test_missing_ack_closes_and_reconnects() {
   tokio::time::timeout(
     Duration::from_secs(4),
     run_listener_loop_with_initial_backoff(
-      Arc::clone(&home.features),
+      Arc::clone(&home.handles),
       discord_client(&home),
       TEST_TOKEN.to_string(),
       settings(),
@@ -411,7 +410,7 @@ async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
   tokio::time::timeout(
     Duration::from_secs(4),
     run_listener_loop_with_initial_backoff(
-      Arc::clone(&home.features),
+      Arc::clone(&home.handles),
       discord_client(&home),
       TEST_TOKEN.to_string(),
       settings(),
@@ -452,7 +451,7 @@ async fn test_stop_close_code_stops_without_reconnecting() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -496,12 +495,12 @@ async fn test_ready_runs_the_backfill_per_connection() {
     .insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "synthetic follow")]);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
   .unwrap();
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let manager = home.handles.triggers.clone();
   assert!(
     manager
       .list_triggers(&sid)
@@ -541,7 +540,7 @@ async fn test_message_create_reaches_the_handler_and_survives_its_errors() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -564,7 +563,7 @@ async fn test_preflight_intent_off_returns_before_connecting() {
   configure_gateway(&home, &gateway, 0);
   tokio::time::timeout(
     Duration::from_secs(1),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -593,7 +592,7 @@ async fn test_preflight_logs_missing_permission_names_and_keeps_running() {
   home.fake().guilds = json!([{"id": GUILD, "name": "synthetic-guild", "permissions": permissions.to_string()}]);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
   )
   .await
   .unwrap()
@@ -606,7 +605,7 @@ async fn test_preflight_logs_missing_permission_names_and_keeps_running() {
 async fn test_text_channel_summon_starts_thread_and_session() {
   let home = Home::new(true).await;
   home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  let sid = handle_message_create(&message(MENTION, PARENT), &home.features, discord_client(&home), BOT_USER)
+  let sid = handle_message_create(&message(MENTION, PARENT), &home.handles, discord_client(&home), BOT_USER)
     .await
     .unwrap()
     .unwrap();
@@ -671,7 +670,7 @@ async fn test_thread_summon_binds_the_thread_and_labels_from_the_parent() {
     .channel_objects
     .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
   home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  let sid = handle_message_create(&message(MENTION, THREAD), &home.features, discord_client(&home), BOT_USER)
+  let sid = handle_message_create(&message(MENTION, THREAD), &home.handles, discord_client(&home), BOT_USER)
     .await
     .unwrap()
     .unwrap();
@@ -698,10 +697,10 @@ async fn test_duplicate_summon_reuses_and_keeps_an_archived_session_archived() {
   home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let client = discord_client(&home);
   let summon = message(MENTION, PARENT);
-  let first = handle_message_create(&summon, &home.features, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
-  let second = handle_message_create(&summon, &home.features, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
+  let first = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
+  let second = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
   home.features.store.archive_session(&first).await.unwrap();
-  let third = handle_message_create(&summon, &home.features, client, BOT_USER).await.unwrap().unwrap();
+  let third = handle_message_create(&summon, &home.handles, client, BOT_USER).await.unwrap().unwrap();
   assert_eq!(first, second);
   assert_eq!(second, third);
   assert_eq!(home.features.store.get_session(&first).await.unwrap().unwrap().status, SessionStatus::Archived);
@@ -730,8 +729,8 @@ async fn test_concurrent_duplicate_discord_message_create_accepts_one_thread_sum
   let client = discord_client(&home);
   let summon = message(MENTION, THREAD);
   let (first, second) = tokio::join!(
-    handle_message_create(&summon, &home.features, Arc::clone(&client), BOT_USER),
-    handle_message_create(&summon, &home.features, Arc::clone(&client), BOT_USER),
+    handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER),
+    handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER),
   );
   let first = first.unwrap().unwrap();
   let second = second.unwrap().unwrap();
@@ -758,7 +757,7 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
   let home = Home::new(true).await;
   let sid = summoned_discord_session(&home).await;
   home.fake().accepted_post_failures_remaining = 1;
-  let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
 
   let result = bot.post_reply(&sid, "accepted before the response failed").await.unwrap();
 
@@ -789,7 +788,7 @@ async fn test_existing_bot_content_blocks_a_post_without_nonce_deduplication() {
       }),
     ],
   );
-  let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
 
   let result = bot.post_reply(&sid, text).await.unwrap();
 
@@ -809,8 +808,8 @@ async fn test_disallowed_user_and_bot_author_create_nothing() {
     "id": MENTION, "guild_id": GUILD, "channel_id": PARENT, "author": {"id": ALLOWED_USER, "bot": true},
     "type": 0, "content": "<@600000000000000001> hi", "mentions": [{"id": BOT_USER}],
   });
-  assert!(handle_message_create(&disallowed, &home.features, Arc::clone(&client), BOT_USER).await.unwrap().is_none());
-  assert!(handle_message_create(&bot, &home.features, client, BOT_USER).await.unwrap().is_none());
+  assert!(handle_message_create(&disallowed, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().is_none());
+  assert!(handle_message_create(&bot, &home.handles, client, BOT_USER).await.unwrap().is_none());
   assert!(home.fake().calls.is_empty());
   assert!(home.features.store.load_session_metas(None).unwrap().is_empty());
 }
@@ -820,7 +819,7 @@ async fn test_allowed_dm_mention_gets_the_notice_only() {
   let home = Home::new(true).await;
   let mut payload = message(MENTION, DM_CHANNEL);
   payload.as_object_mut().unwrap().remove("guild_id");
-  assert!(handle_message_create(&payload, &home.features, discord_client(&home), BOT_USER).await.unwrap().is_none());
+  assert!(handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap().is_none());
   assert_eq!(home.fake().posts, [(DM_CHANNEL.to_string(), DM_NOTICE.to_string())]);
   assert!(home.features.store.load_session_metas(None).unwrap().is_empty());
 }
@@ -840,10 +839,10 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
   assert_eq!(
-    handle_message_create(&payload, &home.features, discord_client(&home), BOT_USER).await.unwrap(),
+    handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap(),
     Some(sid.clone())
   );
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let manager = home.handles.triggers.clone();
   let triggers = manager.list_triggers(&sid).await.unwrap();
   let follow = triggers.iter().find(|trigger| trigger.status == TriggerStatus::Pending).unwrap();
   assert_eq!(follow.message, "discord-thread-follow");
@@ -863,9 +862,9 @@ async fn test_archived_session_skips_an_unmentioned_message() {
   let mut payload = message("1000000000000000100", THREAD);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
-  assert_eq!(handle_message_create(&payload, &home.features, discord_client(&home), BOT_USER).await.unwrap(), None);
+  assert_eq!(handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap(), None);
   assert_eq!(home.features.store.get_session(&sid).await.unwrap().unwrap().status, SessionStatus::Archived);
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  let manager = home.handles.triggers.clone();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
 }
 
@@ -888,14 +887,14 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
   session_archive::write_fields(&home.features.store, &sid, "ttl", Some(long_ago())).await.unwrap();
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "archived");
 
   let mut follow = message(&follow_id, THREAD);
   follow["mentions"] = json!([]);
   follow["content"] = json!("the follow-up");
-  assert_eq!(handle_message_create(&follow, &home.features, discord_client(&home), BOT_USER).await.unwrap(), None);
-  let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  assert_eq!(handle_message_create(&follow, &home.handles, discord_client(&home), BOT_USER).await.unwrap(), None);
+  let manager = home.handles.triggers.clone();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
 
   home.fake().channels.insert(
@@ -905,9 +904,8 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
       thread_message(&mention_id, ALLOWED_USER, false, "plan the release"),
     ],
   );
-  let accepted = handle_message_create(&message(&mention_id, THREAD), &home.features, discord_client(&home), BOT_USER)
-    .await
-    .unwrap();
+  let accepted =
+    handle_message_create(&message(&mention_id, THREAD), &home.handles, discord_client(&home), BOT_USER).await.unwrap();
 
   assert_eq!(accepted, Some(sid.clone()));
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "open");
@@ -929,7 +927,7 @@ async fn test_read_eligible_pages_two_calls_and_drops_bots() {
     .sort_by_key(|message| crate::platforms::discord::discord_client::snowflake_key(message["id"].as_str().unwrap()));
   home.fake().channels.insert(THREAD.to_string(), messages);
   let adapter = DiscordThreadAdapter::with_client(
-    Bot::new(Arc::clone(&home.features), home.api.clone()),
+    Bot::new(Arc::clone(&home.handles), home.api.clone()),
     (*discord_client(&home)).clone(),
   );
   let config = home.features.config.get().unwrap();
@@ -985,7 +983,7 @@ async fn test_post_reply_posts_a_published_url_byte_identical() {
   let home = Home::new(true).await;
   let sid = summoned_discord_session(&home).await;
   let text = "see https://example.test/Ab3dEf6hIj8kLm1nOp2q/page.html for details";
-  let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
   let readback = bot.post_reply(&sid, text).await.unwrap();
   assert_eq!(readback["text"], text);
   assert_eq!(home.fake().posts[0], (THREAD.to_string(), text.to_string()));
@@ -997,7 +995,7 @@ async fn test_post_reply_names_an_application_route_link_for_the_operator() {
   let sid = summoned_discord_session(&home).await;
   let port = home.features.config.get().unwrap().server.port;
   let url = format!("http://127.0.0.1:{port}/diff");
-  let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
   let readback = bot.post_reply(&sid, &format!("open {url}")).await.unwrap();
   assert!(readback["operator_only_note"].as_str().unwrap().contains(&url));
 }
@@ -1006,7 +1004,7 @@ async fn test_post_reply_names_an_application_route_link_for_the_operator() {
 async fn test_post_reply_refuses_422_and_posts_nothing_on_a_file_server_link() {
   let home = Home::new(true).await;
   let sid = discord_session(&home).await;
-  let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
   for link in [
     "http://localhost:18650/absolute_filepath/home/u/artifacts/page.html",
     "https://charliebot.example/absolute_filepath/home/u/artifacts/page.html",
@@ -1058,17 +1056,19 @@ fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_seco
 #[tokio::test]
 async fn test_applies_to_turn_claims_only_a_discord_thread_session() {
   let home = Home::new(true).await;
+  let handles = charliebot_services::Late::default();
+  handles.set(Arc::clone(&home.handles));
   let sid = discord_session(&home).await;
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert!(
-    crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::default()
+    crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
       .applies_to_turn(&meta)
   );
 
   let plain = home.plain_session("plain-session").await.id;
   let plain_meta = home.features.store.get_session(&plain).await.unwrap().unwrap();
   assert!(
-    !crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::default()
+    !crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
       .applies_to_turn(&plain_meta)
   );
 }

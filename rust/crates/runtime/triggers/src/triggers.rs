@@ -10,12 +10,13 @@ use std::time::Duration;
 use anyhow::{Context, anyhow};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::{event_types, text_repr};
-use charliebot_registry::context::FeatureContext;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus, WatchTarget, fresh_uuid};
 use charliebot_store::{StoreError, StoreResult, layout};
 use charliebot_tasks::completion::PendingTriggerCancel;
+use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -42,18 +43,36 @@ pub use model::*;
 use probe::*;
 use renewal_record::{RenewalState, is_not_found};
 use routes::trigger_store_error;
-pub use routes::{manager_step, routes, trigger_step};
+pub use routes::{TriggerRouteState, routes};
 use session_scan::*;
 use target_labels::slurm_label;
 pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
 use watch_targets::*;
 
+/// One session's trigger files, in newest-first creation order. The files are the state, so a listing needs the store's
+/// session directory and no manager.
+pub async fn list_session_triggers(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
+  let directory = layout::triggers_dir(&features.store.session_dir(session_id));
+  tokio::task::spawn_blocking(move || trigger_list::list(&directory)).await.context("trigger-file list task failed")?
+}
+
+/// `list_session_triggers` for a caller already on a blocking thread, through the same list implementation.
+pub fn list_session_triggers_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
+  trigger_list::list(&layout::triggers_dir(&features.store.session_dir(session_id)))
+}
+
 impl TriggerManager {
   /// The one manager held in startup state.
-  pub fn new(features: Arc<FeatureContext>) -> TriggerManager {
+  /// The feature context the manager reads the store, the config and the runtime services from.
+  pub fn features(&self) -> &Arc<FeatureContext> {
+    &self.features
+  }
+
+  pub fn new(features: Arc<FeatureContext>, dispatcher: Arc<Dispatcher>) -> TriggerManager {
     let probe_programs = ProbePrograms { ssh: "ssh".to_string(), sacct: "sacct".to_string() };
     TriggerManager {
       features,
+      dispatcher,
       tasks: StdMutex::new(HashMap::new()),
       create_locks: StdMutex::new(HashMap::new()),
       held: HeldSessions::new(
@@ -263,15 +282,12 @@ impl TriggerManager {
 
   /// One session's trigger files, in newest-first creation order.
   pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
-    let directory = self.triggers_dir(session_id);
-    tokio::task::spawn_blocking(move || trigger_list::list(&directory))
-      .await
-      .context("trigger-file list task failed")?
+    list_session_triggers(&self.features, session_id).await
   }
 
   /// One session's trigger files for a caller already on a blocking thread, through the same list implementation.
   pub fn list_triggers_sync(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
-    trigger_list::list(&self.triggers_dir(session_id))
+    list_session_triggers_sync(&self.features, session_id)
   }
 
   /// One pending trigger cancelled, with its waiter stopped. Returns whether this call cancelled it: a trigger that is
@@ -296,7 +312,7 @@ impl TriggerManager {
   /// order. A trigger task writes only its own file, so reading every file before the first start reads what the
   /// walk would read with the starts in between.
   pub async fn recover_pending(self: &Arc<Self>) -> anyhow::Result<()> {
-    let stop = self.features.startup.stop();
+    let stop = self.features.services.startup_stop.clone();
     let sessions_dir = self.features.store.config().sessions_dir();
     let home = self.features.store.config().charliebot_home.clone();
     // A file this index proves not pending needs no read. Its row is served only while the file keeps the identity the
@@ -372,10 +388,6 @@ impl TriggerManager {
     Ok(None)
   }
 
-  fn triggers_dir(&self, session_id: &str) -> PathBuf {
-    layout::triggers_dir(&self.features.store.session_dir(session_id))
-  }
-
   fn trigger_path(&self, session_id: &str, trigger_id: &str) -> PathBuf {
     trigger_files::trigger_path(&self.features.store.session_dir(session_id), trigger_id)
   }
@@ -428,9 +440,9 @@ impl TriggerManager {
 
   async fn fire_task_tree(&self, trigger: &mut PendingTrigger, message: &str) -> anyhow::Result<()> {
     self.features.store.load_task_meta(&trigger.session_id).await?;
-    let dispatcher = charliebot_tasks::dispatch::dispatcher(&self.features)?;
     let fields = json!({ (event_types::INPUT_ID): trigger.id });
-    match dispatcher
+    match self
+      .dispatcher
       .admit_input(&trigger.session_id, event_types::SCHEDULED_TRIGGER, message, ACTOR_SYSTEM, fields)
       .await
     {
@@ -447,7 +459,7 @@ impl TriggerManager {
       }
       Err(error) => return Err(error.into()),
     }
-    dispatcher.dispatch_pending(&trigger.session_id).await?;
+    self.dispatcher.dispatch_pending(&trigger.session_id).await?;
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,

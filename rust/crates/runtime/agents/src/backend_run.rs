@@ -11,16 +11,16 @@ use anyhow::{Context, bail};
 use charliebot_core::backend_types as type_names;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_registry::Registry;
-use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_FIELD, CLAUDE_SESSION_ID_FIELD, Env, LaunchArgs};
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{CLAUDE_CONFIG_DIR_FIELD, CLAUDE_SESSION_ID_FIELD, Env, LaunchArgs};
 use charliebot_store::run_records::RAW_LOG_NAME;
 
-use crate::agent_environment::AgentBaseEnvironment;
 use crate::backend_types::{self, BuiltBackend};
 use crate::cli_host::CliHost;
 use crate::launch_loop::ChildEnvPolicy;
 use crate::one_shot::FinalResult;
 use crate::runner::{AgentRunner, RunRequest};
+use charliebot_services::child_env::AgentBaseEnvironment;
 
 /// The file that `charliebot backend run` leaves in its working directory: the run's raw event stream. A review record
 /// is a copy of it. The CLI and the script-tests fake backend name it through this const.
@@ -109,7 +109,7 @@ fn launch_for_option(
 /// The launch of a resumed run: the option type's resume style puts the session's flags before the launch's own flags,
 /// or names its native id in the launch. A type without a resume path fails and names itself.
 fn resumed_launch(
-  registry: &Registry,
+  registry: &RuntimeHooks,
   option: &BackendOption,
   start: &RunStart,
   mut launch: LaunchArgs,
@@ -210,7 +210,7 @@ pub async fn one_shot_once(
 
 /// Refuses a backend type without a native tool-less one-shot before its factory runs.
 fn require_tool_less_one_shot(
-  registry: &charliebot_registry::Registry,
+  registry: &charliebot_services::RuntimeHooks,
   option_id: &str,
   backend_type: &str,
 ) -> anyhow::Result<()> {
@@ -245,9 +245,9 @@ mod tests {
 
   use anyhow::bail;
   use charliebot_core::config::{BackendOption, CharlieBotConfig};
-  use charliebot_registry::Registry;
-  use charliebot_registry::RegistryError;
-  use charliebot_registry::backend::{
+  use charliebot_services::HookError;
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::backend::{
     AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
   };
 
@@ -268,7 +268,7 @@ mod tests {
     }
   }
 
-  fn register_unsupported_backend(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn register_unsupported_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.backend_type(BackendTypeRegistration {
       type_name: "codex",
       traits: BackendTraits {
@@ -296,7 +296,7 @@ mod tests {
       }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     }
   }
 
@@ -365,7 +365,7 @@ mod tests {
 
   /// Registers one type per resume style, under the real type names where a test needs them, and one type with no
   /// resume path.
-  fn register_resume_types(registry: &mut Registry) -> Result<(), RegistryError> {
+  fn register_resume_types(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     struct NoBuild;
     impl BackendFactory for NoBuild {
       fn build(
@@ -419,8 +419,8 @@ mod tests {
   /// flag and no new `--session-id`, and a native-id type takes the id in its launch.
   #[test]
   fn a_resumed_run_continues_the_session_through_the_types_resume_style() {
-    let mut registry = Registry::new();
-    registry.register_package("synthetic.backend-run", register_resume_types).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("synthetic.backend-run", register_resume_types).unwrap();
     let start = RunStart::Resume { session_id: "old-session".into(), run_id: "new-run".into() };
 
     let claude = option_of_type(type_names::CC_CLAUDE);
@@ -443,8 +443,8 @@ mod tests {
   /// A type without a resume path refuses a resumed run by name, and a new run on the same type needs no resume path.
   #[test]
   fn a_type_without_a_resume_path_refuses_a_resumed_run_by_name() {
-    let mut registry = Registry::new();
-    registry.register_package("synthetic.backend-run", register_resume_types).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("synthetic.backend-run", register_resume_types).unwrap();
     let option = option_of_type("synthetic-no-resume");
 
     let resumed = RunStart::Resume { session_id: "old-session".into(), run_id: "new-run".into() };
@@ -462,8 +462,8 @@ mod tests {
   /// The type refusal names both option and type before a factory can fail for another reason.
   #[test]
   fn a_backend_type_without_a_tool_less_one_shot_names_its_option_and_type() {
-    let mut registry = Registry::new();
-    registry.register_package("test.unsupported_backend", register_unsupported_backend).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.unsupported_backend", register_unsupported_backend).unwrap();
     let error = require_tool_less_one_shot(&registry, "codex-option", "codex").unwrap_err();
     let message = error.to_string();
     assert!(message.contains("codex-option"), "{message}");
@@ -484,7 +484,7 @@ mod tests {
       }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     };
     assert_eq!(
       one_shot_built("scripted-option", tool_less, &base_env, "prompt", "system").await.unwrap(),
@@ -500,7 +500,7 @@ mod tests {
       }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
-      registry: Arc::new(Registry::new()),
+      registry: Arc::new(RuntimeHooks::new()),
     };
     let error =
       one_shot_built("missing-native-option", missing_native, &base_env, "prompt", "system").await.unwrap_err();

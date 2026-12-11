@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use charliebot_agents::cli_host::CliHost;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 
 use crate::cold_read;
 
@@ -142,7 +142,7 @@ pub fn finding_of(code: &str) -> String {
 }
 
 /// The library ids that `texts` cite, the `CHECKED` line's ids, judged through the registry's taste hooks.
-pub fn checked_ids(registry: &Registry, home: &Path, texts: &[&str]) -> anyhow::Result<BTreeSet<String>> {
+pub fn checked_ids(registry: &RuntimeHooks, home: &Path, texts: &[&str]) -> anyhow::Result<BTreeSet<String>> {
   registry.taste_hooks()?.library_ids_in(texts, home)
 }
 
@@ -153,7 +153,7 @@ pub fn text_rule(host: &CliHost, text: &str) -> anyhow::Result<String> {
 }
 
 /// The SHORTHAND RULE block of a page: the `CHECKED` line names the library ids that the page's visible text cites.
-pub fn page_rule(registry: &Registry, home: &Path, repo: &Path, page_text: &str) -> anyhow::Result<String> {
+pub fn page_rule(registry: &RuntimeHooks, home: &Path, repo: &Path, page_text: &str) -> anyhow::Result<String> {
   let visible = cold_read::visible_text(page_text)?;
   rule_block(repo, &checked_ids(registry, home, &[&visible])?)
 }

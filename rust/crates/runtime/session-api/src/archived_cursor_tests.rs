@@ -14,7 +14,8 @@ use crate::routes::list_archived;
 /// 400 with its reason and no unhandled exception, and a readable cursor answers the page.
 #[tokio::test]
 async fn an_archived_cursor_the_listing_cannot_read_answers_400_and_a_readable_one_the_page() {
-  let (_home, features) = crate::test_support::feature_context();
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
   let archived = crate::test_support::create_node(&features.store, "cursor-archived", None, TaskProfile::Manager).await;
   features.store.archive_session(&archived.id).await.unwrap();
   let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();

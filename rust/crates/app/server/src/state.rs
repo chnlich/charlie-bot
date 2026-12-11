@@ -11,10 +11,10 @@ use charliebot_core::config::{self, CharlieBotConfig, ConfigError};
 use charliebot_core::credentials::{self, Credentials};
 use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
 use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::pages::{
+use charliebot_services::pages::{
   package_static_directory, package_static_prefix, static_mount_prefix, web_static_directory,
 };
-use charliebot_registry::{FeatureContext, Registry};
+use charliebot_services::{FeatureContext, RuntimeHooks};
 
 use crate::buildinfo::BuildInfo;
 
@@ -62,7 +62,7 @@ pub struct AppState {
 }
 
 /// The hot-reloaded `config.yaml` of `home`, loaded with the registry's config schema and checks.
-pub fn config_cache(home: &Path, registry: Arc<Registry>) -> Arc<HotReload<CharlieBotConfig>> {
+pub fn config_cache(home: &Path, registry: Arc<RuntimeHooks>) -> Arc<HotReload<CharlieBotConfig>> {
   let home = home.to_path_buf();
   Arc::new(HotReload::new(
     home.join(config::CONFIG_FILENAME),

@@ -14,7 +14,7 @@ use charliebot_backends::drivers::codex::{CodexHost, codex_home};
 use charliebot_backends::drivers::opencode;
 use charliebot_core::home;
 use charliebot_core::paths::realpath;
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_usage_page::cool_storage::{format_sweep_line, run_cool_sweep};
 use flate2::read::GzDecoder;
@@ -148,10 +148,10 @@ fn sweep(root: &Path) -> Result<String, String> {
     env::set_var("CHARLIEBOT_HOME", &charlie);
     env::set_var("CLAUDE_CONFIG_DIR", &claude_config);
   }
-  let mut registry = Registry::new();
-  registry.register_package("backends.claude_code", claude_code::register).unwrap();
-  registry.register_package("backends.codex", codex::register).unwrap();
-  registry.register_package("backends.opencode", opencode::register_usage_source).unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
+  registry.install_package("backends.codex", codex::register).unwrap();
+  registry.install_package("backends.opencode", opencode::register_usage_source).unwrap();
   let cfg = Arc::new(registry.load_config(&charlie).unwrap());
   // The sandbox guard: every store the sweep reaches resolves inside the tree, checked before the first deletion.
   let claude = ClaudeHost::from_process().unwrap();

@@ -256,11 +256,12 @@ async fn a_backend_literal_the_branch_adds_refuses_the_landing_and_one_main_hold
   assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect("the branch adds no literal");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("the branch adds no literal");
 
   commit(&repo, "scripts/new.sh", "model=claude-opus-5-5\n");
-  let error =
-    backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect_err("the branch adds a literal");
+  let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect_err("the branch adds a literal");
   let text = format!("{error:#}");
   assert!(text.contains("scripts/new.sh:1") && text.contains("claude-opus-5-5"), "{text}");
   assert!(!text.contains("old.sh"), "{text}");
@@ -278,17 +279,18 @@ async fn a_backend_literal_in_a_memory_entry_refuses_the_landing_and_a_clean_ent
   assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect("no entry holds a literal");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("no entry holds a literal");
 
   fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
   fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
-  let error =
-    backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect_err("the entry holds a literal");
+  let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect_err("the entry holds a literal");
   let text = format!("{error:#}");
   assert!(text.contains("memory/entries/integrations/gateway.md:1") && text.contains("claude-opus-5-5"), "{text}");
 
   fs::write(&entry, "Route calls through the gateway.\n").expect("the entry is rewritten");
-  backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect("a clean entry passes");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("a clean entry passes");
 }
 
 /// A landing that adds a literal to its work tree and holds one in a memory entry refuses once and names both sites.
@@ -305,8 +307,9 @@ async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
   fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
   fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
   fetch_main(&repo).await;
-  let error =
-    backend_literal_check(&Registry::new(), &home, &repo, "origin/main").await.expect_err("both sites hold a literal");
+  let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect_err("both sites hold a literal");
   let text = format!("{error:#}");
   assert!(text.contains("scripts/new.sh:1 model-id claude-opus-5-5"), "{text}");
   assert!(text.contains("memory-entry hit: ") && text.contains("memory/entries/integrations/gateway.md:1"), "{text}");
@@ -361,7 +364,7 @@ async fn a_failing_pre_land_check_refuses_the_first_call_before_any_push() {
   fs::create_dir_all(&ctx.session_dir).expect("the session directory is created");
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
-  let error = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &QueueRemote::new(&repo))
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &QueueRemote::new(&repo))
     .await
     .expect_err("the failing check refuses the call");
   let text = format!("{error:#}");
@@ -393,7 +396,7 @@ fn merged_older_feature(root: &Path) -> std::path::PathBuf {
 async fn a_literal_the_default_branch_holds_is_no_site_of_a_merged_feature_landing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = merged_older_feature(root.path());
-  backend_literal_check(&Registry::new(), &root.path().join("home"), &repo, "origin/older")
+  backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/older")
     .await
     .expect("main's literal is not a site of this landing");
 }
@@ -405,7 +408,7 @@ async fn a_literal_the_branch_adds_on_a_merged_feature_landing_is_refused_on_its
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = merged_older_feature(root.path());
   commit(&repo, "scripts/new run.sh", "echo ok\nmodel=claude-opus-5-5\n");
-  let error = backend_literal_check(&Registry::new(), &root.path().join("home"), &repo, "origin/older")
+  let error = backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/older")
     .await
     .expect_err("the branch adds a literal");
   let text = format!("{error:#}");
@@ -422,12 +425,12 @@ async fn a_second_literal_in_a_file_main_holds_is_refused_on_its_own_line() {
   let repo = merged_older_feature(root.path());
   let home = root.path().join("home");
   commit(&repo, "scripts/old.sh", "model=claude-opus-5-5\necho done\n");
-  backend_literal_check(&Registry::new(), &home, &repo, "origin/older")
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/older")
     .await
     .expect("main's literal line is not a site of this landing");
 
   commit(&repo, "scripts/old.sh", "model=claude-opus-5-5\necho done\nmodel=claude-haiku-5-5\n");
-  let error = backend_literal_check(&Registry::new(), &home, &repo, "origin/older")
+  let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/older")
     .await
     .expect_err("the branch adds a second literal");
   let text = format!("{error:#}");
@@ -444,7 +447,7 @@ async fn a_backend_literal_check_whose_default_branch_cannot_be_read_fails() {
   let repo = synthetic_repo(root.path(), "feature");
   let missing = root.path().join("missing.git");
   git_ok(&repo, &["remote", "set-url", "origin", missing.to_str().expect("the path is UTF-8")]);
-  let error = backend_literal_check(&Registry::new(), &root.path().join("home"), &repo, "origin/main")
+  let error = backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/main")
     .await
     .expect_err("the default branch cannot be read");
   assert!(format!("{error:#}").contains("default branch"), "{error:#}");
@@ -1593,7 +1596,7 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
     write_landing_record(&ctx.session_dir, &queue_record(pr, sha)).expect("the landing record is written");
   }
   let remote = QueueRemote::new(&remote_work);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   // A holder keeps the turn while the four entries queue, so the order of the queue is the order they entered it.
   let site = land_queue::Site { worktree: a_work.clone() };
   let main_tip = git_async(&a_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
@@ -1686,7 +1689,7 @@ async fn a_landing_writes_main_while_the_landing_before_it_still_waits_for_its_c
   let remote = QueueRemote::new(&remote_work);
   // A's push run is still going until the test settles it.
   remote.script(&sha_a, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let a_run = queued_landing(&a, &registry, &home, &sha_a, &remote, CADENCE);
   let b_run = async {
     // B enters the queue after A, so A holds the earlier place.
@@ -1752,7 +1755,7 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let mut run = Box::pin(queued_landing(&ctx, &registry, &home, &sha, &remote, CADENCE));
   wait_for_entry(&site, &owner_key, 301, &mut run).await;
   // A repeat call for the same head registers no second command.
@@ -1810,7 +1813,7 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let remote = QueueRemote::new(&outside);
   let mut run = Box::pin(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE));
   let entry = wait_for_entry(&site, &owner_key, 601, &mut run).await;
@@ -1911,7 +1914,7 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let remote = QueueRemote::new(&outside);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let mut run = Box::pin(queued_landing(&ctx, &registry, &home, &sha, &remote, CADENCE));
   wait_for_entry(&site, &owner_key, 701, &mut run).await;
   change(&work);
@@ -1992,7 +1995,7 @@ async fn a_queued_landing_writes_a_red_head_and_records_its_new_failure() {
   let red = synthetic_run("rust-test", "push", Some("failure"));
   remote.fails(&sha, &red, &["land::tests::breaks"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&red))]);
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_CI_FAILED);
   assert!(record.pushed_at.is_some(), "the red head is written before its CI is read");
@@ -2034,7 +2037,7 @@ async fn a_queued_write_refuses_a_head_whose_pre_land_check_fails_before_it_reac
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let mut remote = QueueRemote::new(&outside);
   remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
-  let error = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE)
+  let error = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
     .await
     .err()
     .expect("the failing check refuses the queued write");
@@ -2084,7 +2087,7 @@ async fn refused_before_its_write(root: &Path, session_id: &str, change: impl Fn
   let outside = task_clone(root, "outside");
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let remote = QueueRemote::new(&outside);
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDING_ERROR, "the refusal is a landing error");
   assert_eq!(record.pushed_at, None, "nothing reached main");
@@ -2142,7 +2145,7 @@ async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names
   let remote = QueueRemote::new(&outside);
   remote.fail_observation("GitHub refused the check-run read");
 
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
 
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDING_ERROR);
@@ -2170,7 +2173,7 @@ async fn a_failed_observation_of_a_rebased_write_ends_in_a_stored_landing_error_
   let remote = QueueRemote::new(&outside);
   remote.fail_observation("GitHub refused the check-run read");
 
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
 
   let record = landed_record(end, "the queued landing");
   assert_ne!(record.sha, sha, "the write is rebased onto the moved main");
@@ -2254,7 +2257,7 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
   let mut remote = QueueRemote::new(&outside);
   remote.pr_text = Some(("Credential check".to_string(), "The head carries a planted value.".to_string()));
 
-  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
     Err(error) => error,
     Ok(_) => panic!("the head's credential value is refused"),
   };
@@ -2314,7 +2317,7 @@ async fn a_queued_landing_completes_after_its_session_worktree_is_removed() {
   let ctx = TaskLanding::load(&home, SESSION_WORKTREE_GONE).await.expect("the task loads without its worktree");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDED);
   let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
@@ -2341,7 +2344,7 @@ async fn queued_landing_child() {
   }
   let mut remote = QueueRemote::new(&remote_work);
   remote.ci_pending = std::env::var_os(CHILD_CI_PENDING_ENV).is_some();
-  let outcome = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
+  let outcome = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
     Ok(QueueEnd::Record(record)) => format!("record {}", record.state),
     Ok(QueueEnd::Superseded) => "superseded".to_string(),
     Err(error) => format!("error: {error:#}"),
@@ -2534,7 +2537,7 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   // Main moves before the queued landing, so the landed commit is the head rebased onto it.
   push_main_commit(&remote_work).await.expect("the other landing moves main");
   let remote = QueueRemote::new(&remote_work);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let landed = landed_record(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await, "the queued landing");
   assert_eq!(landed.state, STATE_LANDED_NO_CI);
   assert_ne!(landed.sha, sha, "the landed commit is the head rebased onto the moved main");
@@ -2584,7 +2587,7 @@ async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_con
   commit(&mover, "shared.txt", &numbered.replace("12\n", "twelve\n"));
   git_ok(&mover, &["push", "-q", "origin", "main"]);
   let remote = QueueRemote::new(&remote_work);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let landed = landed_record(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await, "the queued landing");
   assert_eq!(landed.state, STATE_LANDED_NO_CI);
   assert_ne!(landed.sha, sha, "the write is the head merged onto the moved main");
@@ -2638,7 +2641,7 @@ async fn a_waiter_whose_heartbeat_push_is_declined_keeps_its_entry_and_takes_the
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 501, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
   let b_owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
   let entry = wait_for_entry(&site, &b_owner, 502, &mut b_run).await;
@@ -2683,7 +2686,7 @@ async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_la
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 504, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
   let b_owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
   let entry = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
@@ -2843,7 +2846,7 @@ async fn a_holder_whose_heartbeat_is_refused_after_a_newer_call_moved_its_entry_
   write_landing_record(&a.session_dir, &queue_record(403, &sha_b)).expect("the newer landing record is written");
   land_queue::Claim::enter_or_resume(&site, &name, &sha_b).await.expect("the newer call moves the entry");
   let prev = queue_record(403, &sha_a);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let lane = Lane {
     ctx: &a,
     registry: &registry,
@@ -3000,7 +3003,8 @@ async fn a_main_push_from_outside_starts_another_rebase_round() {
   let log = root.path().join("moved.log");
   let flag = root.path().join("moved.flag");
   install_main_mover(&work, &remote_work, &log, Some(&flag));
-  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await.expect("the landing recovers");
+  let end =
+    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await.expect("the landing recovers");
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
   let moved = fs::read_to_string(&log).expect("the mover logged its commit");
@@ -3071,7 +3075,7 @@ async fn a_queued_merge_with_a_moved_base_lands_as_one_commit_on_the_base() {
   remote.pr_text = Some(("Merged work".to_string(), "Both branches, one commit.".to_string()));
 
   let end =
-    queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await.expect("the queued merge lands");
+    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await.expect("the queued merge lands");
 
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
@@ -3106,8 +3110,9 @@ async fn a_queued_head_of_several_commits_publishes_one_squash_commit_under_its_
   let mut remote = QueueRemote::new(&remote_work);
   remote.pr_text = Some(("Routing change".to_string(), "Both commits make one routing change.".to_string()));
 
-  let end =
-    queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await.expect("the queued landing completes");
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
+    .await
+    .expect("the queued landing completes");
 
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
@@ -3149,7 +3154,7 @@ async fn a_queued_head_of_several_commits_without_a_draft_pr_is_refused_by_name(
   write_landing_record(&ctx.session_dir, &record).expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
 
-  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
     Err(error) => format!("{error:#}"),
     Ok(_) => panic!("a head with no draft PR must not land"),
   };
@@ -3536,7 +3541,7 @@ async fn main_that_keeps_moving_past_five_rounds_releases_the_turn() {
   let remote = QueueRemote::new(&remote_work);
   // Main moves before every write of main, so every round's leased main push is refused.
   install_main_mover(&work, &remote_work, &root.path().join("moved.log"), None);
-  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
     Ok(_) => panic!("the landing gives up after five rounds"),
     Err(error) => error,
   };
@@ -3561,7 +3566,7 @@ fn red(name: &str, event: &str) -> ObservedRun {
 
 /// The landing of the head that `queued_task` made, against a scripted `remote`.
 async fn land_scripted(home: &Path, ctx: &TaskLanding, sha: &str, remote: &QueueRemote) -> LandingRecord {
-  landed_record(queued_landing(ctx, &Registry::new(), home, sha, remote, CADENCE).await, "the head")
+  landed_record(queued_landing(ctx, &RuntimeHooks::new(), home, sha, remote, CADENCE).await, "the head")
 }
 
 /// The new failures of a record, named as `(check, test)` pairs.
@@ -3729,7 +3734,7 @@ async fn a_running_parent_is_waited_for_before_the_record_settles() {
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   remote.script(&base, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
-  let registry = Registry::new();
+  let registry = RuntimeHooks::new();
   let land = queued_landing(&ctx, &registry, &home, &sha, &remote, CADENCE);
   // The parent settles once the head's observation has read it while it still runs.
   let settle = async {
@@ -3790,8 +3795,9 @@ async fn a_repeat_call_on_a_red_head_reads_back_its_failures_and_a_fix_lands_alo
   assert_eq!(red_record.state, STATE_CI_FAILED);
   let tip = main_tip(&work).await;
 
-  let repeated =
-    land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await.expect("the repeat call returns");
+  let repeated = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
   assert_eq!(repeated.state, STATE_CI_FAILED);
   assert_eq!(repeated.pushed_at, red_record.pushed_at, "the write time is kept");
   assert_eq!(
@@ -3833,8 +3839,9 @@ async fn a_repeat_call_on_a_head_main_holds_returns_its_timed_out_verdict() {
   write_landing_record(&ctx.session_dir, &timed_out).expect("the record is written");
   let tip = main_tip(&work).await;
 
-  let repeated =
-    land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await.expect("the repeat call returns");
+  let repeated = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
   assert_eq!(repeated.state, STATE_CI_TIMEOUT);
   assert_eq!(repeated.pushed_at, timed_out.pushed_at, "the write time is kept");
   assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
@@ -3861,7 +3868,7 @@ async fn a_landing_past_the_last_fix_round_is_refused_before_it_pushes() {
   commit(&work, "fix.txt", "fix\n");
   let tip = main_tip(&work).await;
 
-  let refused = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await;
+  let refused = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote).await;
   let message = format!("{:#}", refused.expect_err("the fix past the last round is refused"));
   assert!(message.contains("next fix is refused"), "{message}");
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
@@ -3911,7 +3918,7 @@ async fn a_fix_round_that_still_fails_the_test_its_base_failed_is_not_landed_and
 
   commit(&work, "late.txt", "late\n");
   let tip = main_tip(&work).await;
-  let refused = land_in(&ctx, &Registry::new(), &home, &LandOptions::default(), &remote).await;
+  let refused = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote).await;
   let message = format!("{:#}", refused.expect_err("the fix past the last round is refused"));
   assert!(message.contains("next fix is refused"), "{message}");
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");

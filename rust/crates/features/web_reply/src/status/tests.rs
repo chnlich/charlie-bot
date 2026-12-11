@@ -11,15 +11,15 @@ use super::confirmation::SUBTREE_NOTICE_TYPE;
 use super::*;
 use crate::sidebar::WebReplySidebar;
 use crate::test_support::{Home, set_derived_waiting};
-use charliebot_registry::registry::OpenWaitingRow;
-use charliebot_registry::sidebar::SidebarContribution;
+use charliebot_services::hooks::OpenWaitingRow;
+use charliebot_services::sidebar::SidebarContribution;
 use charliebot_store::metadata::TaskApprover;
 use charliebot_store::sidebar_state::HAS_WAITING_ITEMS;
 
 const VALID_SET: &str = r#"{"now": "Running"}"#;
 
 /// Write one archived close fact, as the completion owner's operator archive writes a root's fact.
-async fn archive_task(features: &charliebot_registry::context::FeatureContext, session_id: &str) {
+async fn archive_task(features: &charliebot_services::hooks::FeatureContext, session_id: &str) {
   let guard = features.store.control_lock().await;
   let event = charliebot_store::control_events::archived_close_event(
     session_id,
@@ -635,7 +635,7 @@ async fn the_status_read_shows_no_member_for_a_recorded_member_off_a_pool() {
   metadata.set_extra(POOL_MEMBER_FIELD, json!("retired"));
   fs::write(
     home.features.store.metadata_path(&child),
-    metadata.to_json_string(&home.features.registry.metadata_slots(), true),
+    metadata.to_json_string(&home.features.hooks.metadata_slots(), true),
   )
   .expect("the member is recorded");
 
@@ -653,7 +653,7 @@ fn record_backend(home: &Home, session_id: &str, backend: &str, member: Option<&
   metadata.set_extra(POOL_MEMBER_FIELD, member.map_or(Value::Null, |member| json!(member)));
   fs::write(
     home.features.store.metadata_path(session_id),
-    metadata.to_json_string(&home.features.registry.metadata_slots(), true),
+    metadata.to_json_string(&home.features.hooks.metadata_slots(), true),
   )
   .expect("the backend is recorded");
 }
@@ -2093,10 +2093,8 @@ async fn a_set_that_names_a_kept_item_refuses_until_its_settle_record_exists() {
 async fn session_api_get(home: &Home, uri: &str) -> Value {
   use tower::ServiceExt as _;
   let request = axum::http::Request::builder().uri(uri).body(axum::body::Body::empty()).expect("the request builds");
-  let response = charliebot_session_api::routes(&home.features)
-    .oneshot(request)
-    .await
-    .expect("the session-api router is infallible");
+  let response =
+    charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the session-api router is infallible");
   assert_eq!(response.status(), StatusCode::OK, "{uri}");
   let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   serde_json::from_slice(&bytes).expect("the body is JSON")

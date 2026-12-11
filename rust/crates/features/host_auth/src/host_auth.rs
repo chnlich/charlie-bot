@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_core::{home, ssh};
-use charliebot_registry::registry::HostLogin;
+use charliebot_services::hooks::HostLogin;
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;

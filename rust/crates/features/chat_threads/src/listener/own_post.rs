@@ -3,7 +3,7 @@
 //! session that listens to it. The record itself lives in the store (`listener_posts`); this module is the one place
 //! that writes it and reads it on the listener's side.
 
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::listener_posts;
 
 use crate::listener::arrival::home_of;

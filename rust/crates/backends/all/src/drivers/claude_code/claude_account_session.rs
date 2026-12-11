@@ -1,6 +1,6 @@
 //! Persist the Claude account that a lifecycle launch selected.
 
-use charliebot_registry::backend::LaunchContext;
+use charliebot_services::backend::LaunchContext;
 
 use crate::drivers::claude_code::claude_metadata;
 

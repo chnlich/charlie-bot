@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -13,8 +13,10 @@ use axum::response::Response;
 use charliebot_cli_common::channel_verb::ReplyBody;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
-use charliebot_registry::{FeatureContext, caller};
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
+use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::{FeatureContext, Late, caller};
+use charliebot_session_api::Handles;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,14 +34,22 @@ use crate::thread_entry::{ThreadDetail, ThreadReplyError, spawn_logged};
 /// that never started.
 pub struct ChannelService<D: ChannelDriver> {
   channel: &'static str,
+  handles: Late<Handles>,
   listener_task: Mutex<Option<JoinHandle<()>>>,
   backfill_task: Mutex<Option<JoinHandle<()>>>,
   driver: PhantomData<fn() -> D>,
 }
 
-impl<D: ChannelDriver> Default for ChannelService<D> {
-  fn default() -> Self {
-    Self { channel: D::NAME, listener_task: Mutex::new(None), backfill_task: Mutex::new(None), driver: PhantomData }
+impl<D: ChannelDriver> ChannelService<D> {
+  /// The service of channel `D` over the handle bundle its listener and backfill read.
+  pub fn new(handles: Late<Handles>) -> Self {
+    Self {
+      channel: D::NAME,
+      handles,
+      listener_task: Mutex::new(None),
+      backfill_task: Mutex::new(None),
+      driver: PhantomData,
+    }
   }
 }
 
@@ -72,9 +82,9 @@ impl<D: ChannelDriver> ChannelService<D> {
       tracing::info!(event = %format!("{}_entrypoint_off", self.channel));
       return;
     }
-    let listener_task = spawn_logged(format!("{}-listener", self.channel), D::run_listener(Arc::clone(&ctx.features)));
-    let backfill_features = Arc::clone(&ctx.features);
-    let backfill = run_backfill(ctx.recovery_done, move || D::backfill_lost_summons(backfill_features), self.channel);
+    let listener_task = spawn_logged(format!("{}-listener", self.channel), D::run_listener(self.handles.get()));
+    let backfill_handles = self.handles.get();
+    let backfill = run_backfill(ctx.recovery_done, move || D::backfill_lost_summons(backfill_handles), self.channel);
     let backfill_task = spawn_logged(format!("{}-backfill", self.channel), backfill);
     *self.listener_task.lock().expect("the listener task slot is never poisoned") = Some(listener_task);
     *self.backfill_task.lock().expect("the backfill task slot is never poisoned") = Some(backfill_task);

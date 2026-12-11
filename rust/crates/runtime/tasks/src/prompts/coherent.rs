@@ -8,7 +8,7 @@
 use anyhow::{Context, anyhow};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::Registry;
+use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{ControlGuard, Store};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub struct CoherentSnapshot {
 
 struct LaunchPromptEnv {
   cfg: Arc<CharlieBotConfig>,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   checkout: Arc<RepoRoot>,
 }
 
@@ -77,7 +77,7 @@ pub async fn capture_prompt_chain(
 /// no Goal, so it never fails a child's launch.
 pub async fn capture_session_goals(
   store: &Store,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   meta: &SessionMetadata,
 ) -> anyhow::Result<SessionGoals> {
   let parent = match store.ancestor_ids(&meta.id)?.first() {
@@ -106,7 +106,7 @@ pub async fn capture_session_goals(
 /// returned metadata come from the same tree. A task that vanished mid-assembly fails.
 async fn capture_under_control_lock(
   store: &Store,
-  registry: &Registry,
+  registry: &RuntimeHooks,
   session_id: &str,
 ) -> anyhow::Result<(CapturedView, SessionMetadata)> {
   let guard = store.control_lock().await;
@@ -167,7 +167,7 @@ pub async fn assemble_coherent_snapshot(
 pub async fn assemble_coherent_snapshot_for_launch(
   store: &Store,
   cfg: Arc<CharlieBotConfig>,
-  registry: Arc<Registry>,
+  registry: Arc<RuntimeHooks>,
   checkout: Arc<RepoRoot>,
   meta: &SessionMetadata,
   kind: &str,

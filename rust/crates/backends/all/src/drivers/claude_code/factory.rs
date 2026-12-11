@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use charliebot_core::accounts::CONFIG_DIR_FIELD;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{
+use charliebot_services::backend::{
   AgentBackend, BackendFactory, CLAUDE_ACCOUNT_KWARG, CLAUDE_CONFIG_DIR_FIELD, EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs,
 };
 use serde_json::Value;

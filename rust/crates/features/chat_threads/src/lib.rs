@@ -33,12 +33,14 @@ pub use entry::register;
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::Registry;
+  use charliebot_services::RuntimeHooks;
 
   #[test]
   fn register_adds_the_router_and_the_sidebar_view() {
-    let mut registry = Registry::new();
-    registry.register_package("features.chat_threads", super::register).expect("the package registers");
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("features.chat_threads", |hooks| super::register(hooks, &charliebot_services::Late::default()))
+      .expect("the package registers");
     assert_eq!(registry.routers().len(), 2);
     assert_eq!(registry.sidebar_contributions().count(), 1);
   }

@@ -23,7 +23,7 @@
 
 # The server's answer when a continuation page's task tree changed after its first page. The server raises it in
 # rust/crates/runtime/session-api/src/tree.rs, and routes.rs answers it as HTTP 409 with `detail.message`
-# (rust/crates/runtime/registry/src/task_errors.rs). The CLI prints it on stderr as `error.message`
+# (rust/crates/runtime/services/src/task_errors.rs). The CLI prints it on stderr as `error.message`
 # (rust/crates/infra/cli-common/src/client.rs and rust/crates/app/cli/src/main.rs).
 LIVE_SESSIONS_REPAGINATE='task tree changed during pagination; refresh and re-paginate'
 # The return status of live_sessions_walk for that answer. Any other walk failure returns 1.

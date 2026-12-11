@@ -9,20 +9,22 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
-use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::str_repr;
-use charliebot_registry::FeatureContext;
+use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::{self, PromptEnv, TaskPromptError};
 use serde_json::{Value, json};
 
 use crate::api;
 use crate::route_support::store_error;
+use crate::{Handles, SessionRouteState};
 
 /// The prompt route below `/api/sessions`.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route(api::SESSION_EFFECTIVE_PROMPT_PATH, get_only(effective_prompt)).with_state(Arc::clone(features))
+pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
+  Router::new()
+    .route(api::SESSION_EFFECTIVE_PROMPT_PATH, get_only(effective_prompt))
+    .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// Whether a path falls under the prompt route, for the trailing-slash redirect.
@@ -38,6 +40,7 @@ pub(crate) fn matches(path: &str) -> bool {
 /// The checks run in this order: the session, the run kind, the backend, then the assembly.
 async fn effective_prompt(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   Path(session_id): Path<String>,
   Query(params): Query<HashMap<String, String>>,
 ) -> Response {
@@ -74,11 +77,8 @@ async fn effective_prompt(
     };
     preview_meta.backend = backend;
   }
-  let selector = match charliebot_agents::slot_selector::SlotSelector::from_features(&features, &cfg) {
-    Ok(selector) => selector,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
-  let backend_id = match charliebot_agents::model_pool::turn_member(&features, &cfg, &preview_meta) {
+  let selector = handles.0.tasks.pool.selector(&cfg);
+  let backend_id = match charliebot_agents::model_pool::turn_member(&handles.0.tasks.pool, &cfg, &preview_meta) {
     Ok(Some(backend_id)) => backend_id,
     Ok(None) => match selector.exhausted_message(
       &preview_meta.backend,
@@ -94,11 +94,8 @@ async fn effective_prompt(
   };
   let option =
     cfg.get_backend_option(&backend_id).expect("the model-pool resolver returns a configured backends.options id");
-  let repo_root = match features.startup.require::<RepoRoot>() {
-    Ok(repo_root) => repo_root,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
-  let env = PromptEnv { cfg: &cfg, registry: &features.registry, checkout: &repo_root };
+  let repo_root = features.services.repo_root.clone();
+  let env = PromptEnv { cfg: &cfg, registry: &features.hooks, checkout: &repo_root };
   let coherent = match prompts::assemble_coherent_snapshot(&features.store, &env, &meta, kind, option).await {
     Ok(coherent) => coherent,
     Err(error) => {
@@ -134,7 +131,6 @@ fn is_run_kind(kind: &str) -> bool {
 mod tests {
   use std::collections::HashMap;
 
-  use charliebot_agents::backend_pool::{backend_pool, insert_owners};
   use charliebot_agents::quota_ledger::CooldownReason;
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
@@ -155,28 +151,32 @@ backends:
 ";
 
   /// The preview route as the web client calls it.
-  async fn preview(features: &Arc<FeatureContext>, session_id: &str) -> (StatusCode, Value) {
-    answer(effective_prompt(State(Arc::clone(features)), Path(session_id.to_string()), Query(HashMap::new())).await)
-      .await
-  }
-
-  /// The repo root the prompt assembly reads its templates from.
-  fn repo_root() -> charliebot_core::repo_root::RepoRoot {
-    let checkout = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-      .ancestors()
-      .nth(4)
-      .expect("the repo root is an ancestor")
-      .to_path_buf();
-    charliebot_core::repo_root::RepoRoot::new(Some(checkout.as_os_str().to_os_string())).expect("repo root is valid")
+  async fn preview(handles: &Arc<Handles>, session_id: &str) -> (StatusCode, Value) {
+    answer(
+      effective_prompt(
+        State(Arc::clone(&handles.features)),
+        State(SessionRouteState(Arc::clone(handles))),
+        Path(session_id.to_string()),
+        Query(HashMap::new()),
+      )
+      .await,
+    )
+    .await
   }
 
   /// Entrance #9 of the plan's entry-consistency item, success side. A pool session previews 200 from the member
   /// the next start runs on, the same 200 the model over it alone gets.
   #[tokio::test]
   async fn a_pool_session_previews_200_like_the_model_it_holds() {
-    let (home, features) = feature_context_with_auto(CONFIG);
-    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
-    features.startup.insert(repo_root()).unwrap();
+    let (_home, handles) = feature_context_with_auto(CONFIG);
+    // The preview assembles the prompts the checkout ships, so the test home links the repository's prompts directory.
+    let prompts = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("the repository root is an ancestor")
+      .join("prompts");
+    std::os::unix::fs::symlink(prompts, _home.path().join("prompts")).expect("the prompts link");
+    let features = Arc::clone(&handles.features);
     let mut session_ids = Vec::new();
     for (request_id, backend) in [("preview-model-ok", "synthetic-a"), ("preview-pool-ok", "auto")] {
       let created = features
@@ -200,8 +200,8 @@ backends:
       session_ids.push(created.id);
     }
 
-    let (model_status, model) = preview(&features, &session_ids[0]).await;
-    let (pool_status, pool) = preview(&features, &session_ids[1]).await;
+    let (model_status, model) = preview(&handles, &session_ids[0]).await;
+    let (pool_status, pool) = preview(&handles, &session_ids[1]).await;
     assert_eq!(model_status, StatusCode::OK, "{model}");
     assert_eq!(pool_status, StatusCode::OK, "{pool}");
     assert_eq!(pool["session_id"], session_ids[1]);
@@ -212,8 +212,8 @@ backends:
   /// the same exhaustion, so the preview keeps no pool-or-model branch of its own.
   #[tokio::test]
   async fn a_cooling_model_and_its_singleton_pool_preview_the_same_exhaustion() {
-    let (home, features) = feature_context_with_auto(CONFIG);
-    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
+    let (_home, handles) = feature_context_with_auto(CONFIG);
+    let features = Arc::clone(&handles.features);
     let mut session_ids = Vec::new();
     for (request_id, backend) in [("preview-model", "synthetic-a"), ("preview-pool", "auto")] {
       let created = features
@@ -236,8 +236,9 @@ backends:
         .unwrap();
       session_ids.push(created.id);
     }
-    backend_pool(&features)
-      .unwrap()
+    handles
+      .tasks
+      .pool
       .record_member_failure(
         &features.config.get().unwrap(),
         "synthetic-a",
@@ -247,8 +248,8 @@ backends:
       )
       .unwrap();
 
-    let (model_status, model) = preview(&features, &session_ids[0]).await;
-    let (pool_status, pool) = preview(&features, &session_ids[1]).await;
+    let (model_status, model) = preview(&handles, &session_ids[0]).await;
+    let (pool_status, pool) = preview(&handles, &session_ids[1]).await;
     assert_eq!(model_status, StatusCode::BAD_REQUEST, "{model}");
     assert_eq!(pool_status, StatusCode::BAD_REQUEST, "{pool}");
     for body in [&model, &pool] {

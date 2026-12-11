@@ -1,20 +1,18 @@
 //! The cron task binding and durable `cron_steps` sequence controller.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::home;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
-use charliebot_registry::Registry;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::sequence::{
+use charliebot_services::Late;
+use charliebot_services::sequence::{
   ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
 };
-use charliebot_registry::wiring::{Phase, Service, ServiceContext};
 use charliebot_store::StoreResult;
 use charliebot_store::metadata::{
   SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE,
@@ -24,10 +22,10 @@ use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, Se
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
 use charliebot_tasks::handoff::HandoffSource;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use chrono::{Datelike, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
-use tokio::sync::watch;
 
 use crate::boundary::BoundaryState;
 use crate::config::{ScheduledTaskConfig, StepConfig};
@@ -44,30 +42,7 @@ pub struct CronBinding {
   names: Vec<String>,
   /// Whether a bound task sets `improve_host`, so a round of it launches through the improve launcher.
   keyed: bool,
-  registry: watch::Receiver<Option<Weak<Registry>>>,
-}
-
-impl CronBinding {
-  async fn feature_context(&self) -> anyhow::Result<Arc<FeatureContext>> {
-    feature_context(&self.registry).await
-  }
-}
-
-/// The live feature context, once the binding service has published the registry.
-async fn feature_context(registry: &watch::Receiver<Option<Weak<Registry>>>) -> anyhow::Result<Arc<FeatureContext>> {
-  let mut registry_receiver = registry.clone();
-  let registry = loop {
-    if let Some(registry) = registry_receiver.borrow_and_update().as_ref() {
-      break registry
-        .upgrade()
-        .ok_or_else(|| anyhow::anyhow!("the cron binding registry was dropped before its duties completed"))?;
-    }
-    registry_receiver
-      .changed()
-      .await
-      .map_err(|_| anyhow::anyhow!("the cron binding registry context service stopped before its duties"))?;
-  };
-  registry.feature_context().ok_or_else(|| anyhow::anyhow!("the cron binding registry has no live FeatureContext"))
+  tasks: Arc<TaskRuntime>,
 }
 
 impl SequenceBinding for CronBinding {
@@ -88,7 +63,8 @@ impl SequenceBinding for CronBinding {
     input_events: &'a [Value],
   ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
     Box::pin(async move {
-      let features = self.feature_context().await?;
+      let tasks = &self.tasks;
+      let features = Arc::clone(&tasks.features);
       let mut cc_session_id = meta.cc_session_id.clone();
       if let (Some(_), Some(started_at)) = (cc_session_id.as_ref(), meta.cc_session_started_at) {
         let now = UtcDateTime::now();
@@ -124,7 +100,8 @@ impl SequenceBinding for CronBinding {
 
   fn on_archive<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let features = self.feature_context().await?;
+      let tasks = &self.tasks;
+      let features = Arc::clone(&tasks.features);
       let cfg = features.config.get()?;
       let home = cfg.charliebot_home.clone();
       let names = self.names.clone();
@@ -142,7 +119,7 @@ impl SequenceBinding for CronBinding {
 
 /// The durable `cron_steps` sequence controller.
 pub struct CronSequenceController {
-  registry: watch::Receiver<Option<Weak<Registry>>>,
+  tasks: Late<TaskRuntime>,
   row_schedule_memo: Mutex<Option<RowScheduleMemo>>,
   listing_snapshot: Mutex<Option<ListingSnapshot>>,
 }
@@ -172,8 +149,8 @@ struct ListingSnapshot {
 const LISTING_SNAPSHOT_TTL: Duration = Duration::from_millis(250);
 
 impl CronSequenceController {
-  pub fn new(registry: watch::Receiver<Option<Weak<Registry>>>) -> Self {
-    Self { registry, row_schedule_memo: Mutex::new(None), listing_snapshot: Mutex::new(None) }
+  pub fn new(tasks: Late<TaskRuntime>) -> Self {
+    Self { tasks, row_schedule_memo: Mutex::new(None), listing_snapshot: Mutex::new(None) }
   }
 
   /// The cron tree as the last listing read within [`LISTING_SNAPSHOT_TTL`] saw it, or a fresh read.
@@ -200,56 +177,20 @@ impl CronSequenceController {
     snapshot
   }
 
-  /// The browser-login hosts of the config under `home`, for a listing read that no feature context serves. The bound
-  /// registry loads that config the way the server does.
-  fn listing_login_hosts(&self, home: &Path) -> anyhow::Result<Vec<String>> {
-    let registry = self
-      .registry
-      .borrow()
-      .as_ref()
-      .and_then(Weak::upgrade)
-      .ok_or_else(|| anyhow::anyhow!("no registry is bound to read the cron listing's config"))?;
-    let cfg = registry.load_config(home)?;
-    Ok(crate::config::browser_login_hosts(&cfg))
-  }
-
   fn read_snapshot_for_listing(&self) -> loader::CronSnapshot {
-    if let Some(registry) = self.registry.borrow().as_ref().and_then(Weak::upgrade)
-      && let Some(features) = registry.feature_context()
-    {
-      return match features.config.get() {
-        Ok(cfg) => match loader::load_snapshot(&features, &cfg) {
-          Ok(snapshot) => snapshot,
-          Err(error) => {
-            tracing::error!(error = %error, "cron_listing_snapshot_failed");
-            loader::CronSnapshot::default()
-          }
-        },
-        Err(error) => {
-          tracing::error!(error = %error, "cron_listing_config_failed");
-          loader::CronSnapshot::default()
-        }
-      };
-    }
-
-    // The server binds FeatureContext before requests. The path loader keeps isolated registry tests on the same
-    // fingerprinted snapshot when they invoke listing hooks without starting that service.
-    let home = cron_home();
-    let directory = loader::cron_dir_for_home(&home);
-    match std::env::var_os(REPO_ROOT_ENV).map(PathBuf::from) {
-      Some(repo) => match self
-        .listing_login_hosts(&home)
-        .and_then(|hosts| loader::load_snapshot_for_paths(&directory, &repo, &hosts))
-      {
+    let tasks = self.tasks.get();
+    let features = Arc::clone(&tasks.features);
+    match features.config.get() {
+      Ok(cfg) => match loader::load_snapshot(&features, &cfg) {
         Ok(snapshot) => snapshot,
         Err(error) => {
           tracing::error!(error = %error, "cron_listing_snapshot_failed");
           loader::CronSnapshot::default()
         }
       },
-      None => {
-        tracing::error!(variable = REPO_ROOT_ENV, "cron_listing_repo_root_missing");
-        loader::CronSnapshot { tasks: bound_configs_for_listing(&home), errors: Vec::new(), fingerprint: 0 }
+      Err(error) => {
+        tracing::error!(error = %error, "cron_listing_config_failed");
+        loader::CronSnapshot::default()
       }
     }
   }
@@ -259,7 +200,7 @@ impl CronSequenceController {
     let names = names_for_binding(tasks, session_id);
     let name = names.first()?.clone();
     let keyed = tasks.iter().any(|task| task.session_id.as_deref() == Some(session_id) && task.improve_host.is_some());
-    Some(Arc::new(CronBinding { name, names, keyed, registry: self.registry.clone() }))
+    Some(Arc::new(CronBinding { name, names, keyed, tasks: self.tasks.get() }))
   }
 }
 
@@ -362,48 +303,13 @@ fn row_schedule_fields(
   fields_by_session
 }
 
-/// The service that makes the registry available to cron bindings before crash recovery can wake a session.
-pub struct BindingContextService {
-  registry: watch::Sender<Option<Weak<Registry>>>,
-}
-
-impl BindingContextService {
-  pub fn new(registry: watch::Sender<Option<Weak<Registry>>>) -> Self {
-    Self { registry }
-  }
-}
-
-impl Service for BindingContextService {
-  fn name(&self) -> &'static str {
-    "cron_binding_context"
-  }
-
-  fn phase(&self) -> Phase {
-    Phase::Early
-  }
-
-  fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      self.registry.send_replace(Some(Arc::downgrade(&ctx.features.registry)));
-      Ok(())
-    })
-  }
-
-  fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
 impl SequenceController for CronSequenceController {
   fn sequence_kind(&self) -> &'static str {
     SEQUENCE_KIND
   }
 
   fn redrive<'a>(&'a self, session_id: &'a str, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let features = feature_context(&self.registry).await?;
-      redrive_firing(&features, session_id, tree).await.map(|_| ())
-    })
+    Box::pin(async move { redrive_firing(&self.tasks.get(), session_id, tree).await.map(|_| ()) })
   }
 
   fn launch_context<'a>(
@@ -428,21 +334,20 @@ impl SequenceController for CronSequenceController {
         .as_ref()
         .filter(|sequence| sequence.kind == SEQUENCE_KIND)
         .map(|sequence| sequence.owner_ref.clone());
-      let features = feature_context(&self.registry).await?;
       let result = match quota {
         Some(quota) => {
           let switched = match steps_task_of(run, tree) {
-            Ok(Some(task)) => switch_failed_step(&features, session_id, run, quota, tree, &task).await,
+            Ok(Some(task)) => switch_failed_step(&self.tasks.get(), session_id, run, quota, tree, &task).await,
             Ok(None) => Ok(None),
             Err(error) => Err(error),
           };
           match switched {
             Ok(Some(state)) => Ok(state),
-            Ok(None) => redrive_firing(&features, session_id, tree).await,
+            Ok(None) => redrive_firing(&self.tasks.get(), session_id, tree).await,
             Err(error) => Err(error),
           }
         }
-        None => redrive_firing(&features, session_id, tree).await,
+        None => redrive_firing(&self.tasks.get(), session_id, tree).await,
       };
       if let Some(owner_ref) = owner_ref {
         let state = match &result {
@@ -466,8 +371,7 @@ impl SequenceController for CronSequenceController {
       if outcome.is_none() && run.pid.is_some() {
         return Ok(false);
       }
-      let features = feature_context(&self.registry).await?;
-      redrive_firing(&features, session_id, tree).await?;
+      redrive_firing(&self.tasks.get(), session_id, tree).await?;
       Ok(true)
     })
   }
@@ -592,7 +496,7 @@ fn steps_task_of(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow::Result<Opt
 /// run. Returns the chain's state after the switch, or None when the step is not on a pool and the chain takes its
 /// normal path.
 async fn switch_failed_step(
-  features: &FeatureContext,
+  tasks: &TaskRuntime,
   leaf_id: &str,
   run: &RunRecord,
   quota: &QuotaFailure,
@@ -622,8 +526,17 @@ async fn switch_failed_step(
     .as_deref()
     .filter(|backend| !backend.is_empty())
     .ok_or_else(|| anyhow::anyhow!("step run {} records no backend; refusing to substitute one", run.id))?;
-  match auto_switch::switch_member(features, &pool_id, &leaf, HandoffSource::WorkerRun { run }, from, quota, &[])
-    .await?
+  match auto_switch::switch_member(
+    &tasks.features,
+    &tasks.pool,
+    &pool_id,
+    &leaf,
+    HandoffSource::WorkerRun { run },
+    from,
+    quota,
+    &[],
+  )
+  .await?
   {
     MemberSwitch::Exhausted(message) => {
       deliver_boundary_report(tree, leaf_id, parent_id, task, &firing, Failed, &message).await?;
@@ -654,11 +567,7 @@ async fn switch_failed_step(
   }
 }
 
-async fn redrive_firing(
-  features: &FeatureContext,
-  leaf_id: &str,
-  tree: &dyn SequenceTree,
-) -> anyhow::Result<BoundaryState> {
+async fn redrive_firing(tasks: &TaskRuntime, leaf_id: &str, tree: &dyn SequenceTree) -> anyhow::Result<BoundaryState> {
   // A leaf that is not open has no firing left to drive, so its run records are not read and its task file is not
   // looked up.
   if tree.task_state(leaf_id)? != "open" {
@@ -681,11 +590,11 @@ async fn redrive_firing(
   let Some(leaf_meta) = tree.load_meta(leaf_id).await? else { return Ok(BoundaryState::Finished) };
   let Some(parent_id) = leaf_meta.task_parent_id.as_deref() else { return Ok(BoundaryState::Finished) };
   let Some(parent) = tree.load_meta(parent_id).await? else { return Ok(BoundaryState::Finished) };
-  reconcile_bound_firing(features, &task, &parent, tree, &firing, leaf_id).await
+  reconcile_bound_firing(tasks, &task, &parent, tree, &firing, leaf_id).await
 }
 
 async fn reconcile_bound_firing(
-  features: &FeatureContext,
+  tasks: &TaskRuntime,
   task: &ScheduledTaskConfig,
   parent: &SessionMetadata,
   tree: &dyn SequenceTree,
@@ -748,7 +657,7 @@ async fn reconcile_bound_firing(
     let position = last_position + 1;
     let backend = step_backend_id(steps[position].backend.as_deref(), &parent.backend);
     let exclude = distinct_exclusion(steps, position, &by_position);
-    let option = match select_step_member(features, tree.config(), &backend, &exclude, false)? {
+    let option = match select_step_member(&tasks.pool, tree.config(), &backend, &exclude, false)? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => {
         let summary =
@@ -889,7 +798,7 @@ async fn deliver_boundary_report(
 }
 
 fn schedule_settle(
-  executor: Option<Arc<dyn charliebot_registry::sequence::SequenceExecutor>>,
+  executor: Option<Arc<dyn charliebot_services::sequence::SequenceExecutor>>,
   leaf_id: String,
   run_id: String,
   prompt: String,
@@ -1027,49 +936,6 @@ fn names_for_binding(tasks: &[ScheduledTaskConfig], session_id: &str) -> Vec<Str
   tasks.iter().filter(|task| task.session_id.as_deref() == Some(session_id)).map(|task| task.name.clone()).collect()
 }
 
-fn bound_configs_for_listing(home: &Path) -> Vec<ScheduledTaskConfig> {
-  let cron_dir = loader::cron_dir_for_home(home);
-  let mut paths = match std::fs::read_dir(&cron_dir) {
-    Ok(entries) => entries
-      .filter_map(|entry| match entry {
-        Ok(entry) => Some(entry.path()),
-        Err(error) => {
-          tracing::error!(dir = %cron_dir.display(), error = %error, "cron_listing_dir_entry_unreadable");
-          None
-        }
-      })
-      .collect::<Vec<_>>(),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-    Err(error) => {
-      tracing::error!(dir = %cron_dir.display(), error = %error, "cron_listing_dir_unreadable");
-      return Vec::new();
-    }
-  };
-  paths.sort();
-  paths
-    .into_iter()
-    .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("yaml"))
-    .filter_map(|path| {
-      let name = path.file_stem()?.to_str()?.to_string();
-      let mut body = match loader::read_task_file(&path) {
-        Ok(body) => body,
-        Err(error) => {
-          tracing::error!(path = %path.display(), error = %error, "cron_listing_task_file_unreadable");
-          return None;
-        }
-      };
-      body.insert("name".to_string(), Value::String(name));
-      match serde_json::from_value::<ScheduledTaskConfig>(Value::Object(body)) {
-        Ok(task) => Some(task),
-        Err(error) => {
-          tracing::error!(path = %path.display(), error = %error, "cron_listing_task_decode_failed");
-          None
-        }
-      }
-    })
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
@@ -1079,13 +945,15 @@ mod tests {
   use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
   use charliebot_core::event_types;
   use charliebot_core::test_support::RecordedEvents;
-  use charliebot_registry::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+  use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
   use charliebot_store::control_events::{ACTOR_USER, archived_close_event};
   use charliebot_store::metadata::{SCHEDULE_TASK, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
   use serde_json::{Value, json};
-  use tokio::sync::watch;
+
+  use charliebot_services::Late;
+  use charliebot_tasks::task_runtime::TaskRuntime;
 
   use super::{
     CronBinding, CronSequenceController, last_saturday_1am_utc, redrive_firing, register_step_run, row_schedule_fields,
@@ -1120,13 +988,18 @@ mod tests {
     crate::boundary::remove_boundary(leaf_id, owner_ref);
   }
 
+  /// The task objects in the cell the controller reads them through.
+  fn late_tasks(tasks: &Arc<TaskRuntime>) -> Late<TaskRuntime> {
+    let late = Late::default();
+    late.set(Arc::clone(tasks));
+    late
+  }
+
   #[test]
   fn a_listing_read_serves_the_snapshot_another_read_in_the_window_took() {
-    let (_home, features) = feature_context();
-    features.registry.bind_feature_context(&features).unwrap();
-    let (sender, receiver) = watch::channel(None);
-    sender.send_replace(Some(Arc::downgrade(&features.registry)));
-    let controller = CronSequenceController::new(receiver);
+    let (_home, tasks) = feature_context();
+    let _features = Arc::clone(&tasks.features);
+    let controller = CronSequenceController::new(late_tasks(&tasks));
     let first = controller.listing_snapshot();
     let second = controller.listing_snapshot();
     assert!(Arc::ptr_eq(&first, &second), "a listing read in the window keeps the snapshot the previous read took");
@@ -1134,11 +1007,9 @@ mod tests {
 
   #[test]
   fn a_render_binding_serves_the_snapshot_the_listing_read_took_while_a_write_reads_fresh() {
-    let (home, features) = feature_context();
-    features.registry.bind_feature_context(&features).unwrap();
-    let (sender, receiver) = watch::channel(None);
-    sender.send_replace(Some(Arc::downgrade(&features.registry)));
-    let controller = CronSequenceController::new(receiver);
+    let (home, tasks) = feature_context();
+    let _features = Arc::clone(&tasks.features);
+    let controller = CronSequenceController::new(late_tasks(&tasks));
     let task = |session_id: &str| json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "timezone": "UTC", "session_id": session_id});
     write_cron(home.path(), "synthetic-task", task("synthetic-bound"));
     // The listing's read takes the snapshot a render then answers from.
@@ -1204,25 +1075,23 @@ mod tests {
     );
   }
 
-  fn binding(features: &Arc<charliebot_registry::context::FeatureContext>, names: &[&str]) -> CronBinding {
-    features.registry.bind_feature_context(features).unwrap();
-    let (sender, receiver) = watch::channel(None);
-    sender.send_replace(Some(Arc::downgrade(&features.registry)));
+  fn binding(tasks: &Arc<TaskRuntime>, names: &[&str]) -> CronBinding {
     CronBinding {
       name: names[0].to_string(),
       names: names.iter().map(|name| (*name).to_string()).collect(),
       keyed: false,
-      registry: receiver,
+      tasks: Arc::clone(tasks),
     }
   }
 
   #[test]
   fn a_keyed_binding_refuses_a_session_backend_the_launcher_refuses() {
-    let (_home, features) = crate::test_support::feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) = crate::test_support::feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let features = Arc::clone(&tasks.features);
     let mut cfg = features.config.get().unwrap().as_ref().clone();
-    let base = binding(&features, &["synthetic-keyed"]);
+    let base = binding(&tasks, &["synthetic-keyed"]);
     let unkeyed =
-      CronBinding { keyed: false, name: base.name.clone(), names: base.names.clone(), registry: base.registry.clone() };
+      CronBinding { keyed: false, name: base.name.clone(), names: base.names.clone(), tasks: Arc::clone(&base.tasks) };
     let keyed = CronBinding { keyed: true, ..base };
     assert_eq!(keyed.backend_refusal(&cfg, crate::test_support::KEYED_BACKEND_ID).unwrap(), None);
     let refusal = keyed
@@ -1284,7 +1153,8 @@ mod tests {
 
   #[tokio::test]
   async fn stale_anchor_wake_recycles_chat_events_and_keeps_worker_threads() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let node = manager(&features, "synthetic-stale-anchor-node").await.unwrap();
     features
       .store
@@ -1305,7 +1175,7 @@ mod tests {
     std::fs::write(&thread_file, "retained").unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
 
-    let prefix = binding(&features, &["synthetic-cron"])
+    let prefix = binding(&tasks, &["synthetic-cron"])
       .on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})])
       .await
       .unwrap()
@@ -1328,7 +1198,8 @@ mod tests {
 
   #[tokio::test]
   async fn live_anchor_wake_keeps_its_conversation_and_has_no_prefix() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let node = manager(&features, "synthetic-live-anchor-node").await.unwrap();
     features.store.persist_cc_session_id(&node.id, "synthetic-live-native", Some("synthetic")).await.unwrap();
     let events_path = features.store.chat_events_path(&node.id);
@@ -1337,10 +1208,8 @@ mod tests {
     std::fs::write(&events_path, format!("{}\n", serde_json::to_string(&old_event).unwrap())).unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
 
-    let prefix = binding(&features, &["synthetic-cron"])
-      .on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})])
-      .await
-      .unwrap();
+    let prefix =
+      binding(&tasks, &["synthetic-cron"]).on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})]).await.unwrap();
 
     assert_eq!(prefix, None);
     let fresh = features.store.get_session(&node.id).await.unwrap().unwrap();
@@ -1357,7 +1226,8 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_quota_end_on_an_auto_step_reruns_that_step_on_the_next_member() {
-    let (_home, features) = feature_context_with_auto(&["member-a", "member-b"]);
+    let (_home, tasks) = feature_context_with_auto(&["member-a", "member-b"]);
+    let features = Arc::clone(&tasks.features);
     let parent = auto_manager(&features, "synthetic-auto-steps-parent", "member-a").await.unwrap();
     let leaf = features
       .store
@@ -1408,8 +1278,7 @@ mod tests {
       steps: Some(vec![step("select", "Select candidates."), step("review", "Review the diff.")]),
       improve_host: None,
     };
-    charliebot_tasks::execution::pre_recovery_step(Arc::clone(&features)).await.unwrap();
-    let adapter = features.startup.require::<charliebot_tasks::execution::TaskExecutionAdapter>().unwrap();
+    let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
     let firing = "2026-10-21T03:00:00-07:00";
     let failed =
@@ -1423,7 +1292,7 @@ mod tests {
       account_label: None,
     };
 
-    let state = switch_failed_step(&features, &leaf.id, &failed, &quota, &tree, &task).await.unwrap();
+    let state = switch_failed_step(&tasks, &leaf.id, &failed, &quota, &tree, &task).await.unwrap();
     assert_eq!(state, Some(BoundaryState::Running), "the chain waits on the rerun");
 
     let runs = features.store.list_run_records_sync(&leaf.id).unwrap();
@@ -1448,7 +1317,7 @@ mod tests {
     assert_eq!(switches[0]["to"], "member-b");
     assert_eq!(switches[0]["set"], AUTO_POOL_ID);
     let cfg = features.config.get().unwrap();
-    let pool = charliebot_agents::backend_pool::backend_pool(&features).unwrap();
+    let pool = Arc::clone(&tasks.pool);
     assert!(
       pool.selector(&cfg).cooling_until("member-a", &SelectionContext::new(UtcDateTime::now())).unwrap().is_some(),
       "the spent member is recorded out"
@@ -1464,7 +1333,7 @@ mod tests {
     );
     // A later step of the chain selects from its pool, which the switch left on the next member.
     let cfg = features.config.get().unwrap();
-    let later_step = match crate::steps::select_step_member(&features, &cfg, AUTO_POOL_ID, &[], false).unwrap() {
+    let later_step = match crate::steps::select_step_member(&tasks.pool, &cfg, AUTO_POOL_ID, &[], false).unwrap() {
       crate::steps::StepMember::Selected(option) => option.id,
       crate::steps::StepMember::Exhausted(message) => panic!("{message}"),
     };
@@ -1484,7 +1353,8 @@ mod tests {
 
   #[tokio::test]
   async fn recovered_step_runs_pin_each_configured_prompt_before_chaining() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let parent = manager(&features, "synthetic-step-spec-parent").await.unwrap();
     let leaf = features
       .store
@@ -1543,8 +1413,7 @@ mod tests {
       ]),
       improve_host: None,
     };
-    charliebot_tasks::execution::pre_recovery_step(Arc::clone(&features)).await.unwrap();
-    let adapter = features.startup.require::<charliebot_tasks::execution::TaskExecutionAdapter>().unwrap();
+    let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
 
     let numbered_prompts =
@@ -1573,7 +1442,8 @@ mod tests {
 
   #[tokio::test]
   async fn failed_history_recycle_keeps_the_cleared_anchor_and_wake_prefix() {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let node = manager(&features, "synthetic-recycle-failure-node").await.unwrap();
     features
       .store
@@ -1590,10 +1460,8 @@ mod tests {
     std::fs::create_dir_all(&events_path).unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
 
-    let prefix = binding(&features, &["synthetic-cron"])
-      .on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})])
-      .await
-      .unwrap();
+    let prefix =
+      binding(&tasks, &["synthetic-cron"]).on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})]).await.unwrap();
 
     assert!(prefix.is_some());
     let fresh = features.store.get_session(&node.id).await.unwrap().unwrap();
@@ -1603,7 +1471,8 @@ mod tests {
 
   #[tokio::test]
   async fn archiving_a_bound_node_disables_every_task_and_preserves_other_yaml_fields() {
-    let (home, features) = feature_context();
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let node = manager(&features, "synthetic-archive-bound-node").await.unwrap();
     for name in ["synthetic-nightly", "synthetic-weekly"] {
       write_cron(
@@ -1619,7 +1488,7 @@ mod tests {
       );
     }
 
-    binding(&features, &["synthetic-nightly", "synthetic-weekly"]).on_archive().await.unwrap();
+    binding(&tasks, &["synthetic-nightly", "synthetic-weekly"]).on_archive().await.unwrap();
 
     for name in ["synthetic-nightly", "synthetic-weekly"] {
       let path = home.path().join("config.d/cron.d").join(format!("{name}.yaml"));
@@ -1639,7 +1508,8 @@ mod tests {
     request_id: &str,
     closed: bool,
   ) -> (BoundaryState, Vec<BTreeMap<String, String>>) {
-    let (_home, features) = feature_context();
+    let (_home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
     let parent = manager(&features, &format!("{request_id}-parent")).await.unwrap();
     let leaf = features
       .store
@@ -1689,8 +1559,7 @@ mod tests {
       }]),
       improve_host: None,
     };
-    charliebot_tasks::execution::pre_recovery_step(Arc::clone(&features)).await.unwrap();
-    let adapter = features.startup.require::<charliebot_tasks::execution::TaskExecutionAdapter>().unwrap();
+    let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
     register_step_run(
       &tree,
@@ -1727,7 +1596,7 @@ mod tests {
 
     let recorded = RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(recorded.clone()));
-    let state = redrive_firing(&features, &leaf.id, &tree).await.unwrap();
+    let state = redrive_firing(&tasks, &leaf.id, &tree).await.unwrap();
     (state, recorded.events())
   }
 

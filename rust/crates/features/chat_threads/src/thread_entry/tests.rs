@@ -9,28 +9,26 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use charliebot_agents::backend_pool::insert_owners;
+use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::BackendOption;
-use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
-use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::run_token::RunTokenClaims;
-use charliebot_registry::caller::CallerIdentity;
-use charliebot_registry::store_hooks::store_hooks;
-use charliebot_registry::turn::{CheckResult, TurnInput};
-use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_services::backend::Env;
+use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::turn::{CheckResult, TurnInput};
+use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
+use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::Receipt;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::PendingTrigger;
-use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, Subscription, TaskCaller};
+use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, StoreError, Subscription, TaskCaller};
 use charliebot_tasks::archive_scanner;
-use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
-use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
+use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence};
+use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::session_archive;
-use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -41,7 +39,7 @@ use crate::listener::place::ListenerPlace;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
-use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
+use charliebot_services::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_store::listener_files::{self, ListenerFile};
 use std::collections::BTreeMap;
 
@@ -175,8 +173,8 @@ async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
   let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (first, second) = tokio::join!(
-    post_reply_with_request_id(&dyn_adapter, &home.features, "retry-thread-reply", "the answer", Some("reply-run")),
-    post_reply_with_request_id(&dyn_adapter, &home.features, "retry-thread-reply", "the answer", Some("reply-run")),
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "retry-thread-reply", "the answer", Some("reply-run")),
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "retry-thread-reply", "the answer", Some("reply-run")),
   );
 
   assert_eq!(first, second);
@@ -199,7 +197,7 @@ async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let mut reply_sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
 
-  post_reply_with_request_id(&dyn_adapter, &home.features, "reply-session", "the answer", Some("reply-run"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, "reply-session", "the answer", Some("reply-run"))
     .await
     .expect("the thread reply posts");
 
@@ -291,7 +289,7 @@ impl ListenerPlatform for FakeChatListener {
   }
 }
 
-fn register_fakechat(registry: &mut Registry) -> Result<(), RegistryError> {
+fn register_fakechat(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.metadata_slot(MetadataSlot {
     owner: "fakechat",
     on: MetadataFile::Session,
@@ -306,6 +304,7 @@ fn register_fakechat(registry: &mut Registry) -> Result<(), RegistryError> {
 struct Home {
   _dir: TempDir,
   features: Arc<FeatureContext>,
+  handles: Arc<Handles>,
   executor: Arc<RecordingExecutor>,
 }
 
@@ -348,14 +347,20 @@ impl Home {
   /// The home at `dir` opened as a server start opens it, with `config_body` as its config.yaml.
   fn open(dir: TempDir, config_body: &str, command: Option<Vec<String>>, auto: bool, new_session: bool) -> Self {
     fs::write(dir.path().join("config.yaml"), config_body).expect("the config file writes");
-    let mut registry = Registry::new();
-    registry.register_package("tests.fakechat", register_fakechat).expect("the fakechat slot registers");
-    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    let late_tasks = Late::default();
+    let late_handles = Late::default();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("tests.fakechat", register_fakechat).expect("the fakechat slot registers");
+    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
     registry
-      .register_package("src.runtime.backend_pool", backend_pool::register)
+      .install_package("src.runtime.backend_pool", backend_pool::register)
       .expect("the backend pool metadata slot registers");
-    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
-    registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
+    registry
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
+      .expect("the task slots register");
+    registry
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
+      .expect("the thread archive config registers");
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");
     // Task creation takes the `backends.calls.new_session` target when a create names none.
@@ -416,45 +421,20 @@ impl Home {
       .into_iter()
       .collect();
     }
-    let reload_config = loaded.clone();
-    let config = Arc::new(HotReload::new(
-      loaded.config_file(),
-      "chat_threads_test_config_reload_failed",
-      Box::new(move || Ok(reload_config.clone())),
-    ));
-    let store = Arc::new(
-      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
-    );
-    let credential_home = dir.path().to_path_buf();
-    let credentials = Arc::new(HotReload::new(
-      dir.path().join("credentials.yaml"),
-      "chat_threads_test_credentials_reload_failed",
-      Box::new(move || load_credentials(&credential_home)),
-    ));
-    let startup = StartupState::default();
-    insert_owners(&startup, dir.path(), Arc::clone(&registry), true).expect("the pool owners insert once");
-    let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
-
-    features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("the completion inserts once");
-    let completion = features.startup.require::<TaskCompletion>().expect("the completion is in startup");
-    let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-    let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
+    let features = test_home::features_with_config(dir.path(), dir.path(), Env::new(), loaded, registry);
+    let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&features.hooks), true));
+    late_tasks.set(Arc::clone(&handles.tasks));
+    late_handles.set(Arc::clone(&handles));
     let executor = Arc::new(RecordingExecutor::default());
-    let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run);
     let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
-    dispatcher.set_executor(Some(dyn_executor));
-    features.startup.insert(dispatcher).expect("the dispatcher inserts once");
-    features
-      .startup
-      .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
-      .expect("the trigger manager inserts once");
-    Self { _dir: dir, features, executor }
+    handles.tasks.dispatch.set_executor(Some(dyn_executor));
+    Self { _dir: dir, features, handles, executor }
   }
 
   /// The same directory opened again with `config_body`, as a restart opens it. The stored sessions carry across.
   fn restarted(self, config_body: &str) -> Self {
-    let Self { _dir, features, executor } = self;
-    drop((features, executor));
+    let Self { _dir, features, handles, executor } = self;
+    drop((features, handles, executor));
     Self::open(_dir, config_body, None, false, true)
   }
 
@@ -484,7 +464,7 @@ impl Home {
     };
     let slots = Map::from_iter([("fakechat_origin".to_string(), origin())]);
     self.features.store.create_task(child, TaskCaller::System, slots).await.expect("the child is created");
-    let completion = self.features.startup.require::<TaskCompletion>().expect("the completion is in startup");
+    let completion = self.handles.tasks.completion.clone();
     completion
       .archive_subtree("p1", Some("archive-p1"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
       .await
@@ -617,7 +597,7 @@ impl Home {
   }
 
   async fn triggers(&self, session_id: &str) -> Vec<PendingTrigger> {
-    let manager = self.features.startup.require::<Arc<TriggerManager>>().expect("the manager is in startup");
+    let manager = self.handles.triggers.clone();
     manager.list_triggers(session_id).await.expect("the trigger records read")
   }
 
@@ -1120,7 +1100,7 @@ async fn ack_messages_orders_ids_by_the_platform_id_key() {
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a"), ("100", "b")]);
   let ids = vec!["100".to_string(), "99".to_string()];
 
-  let readback = ack_messages(&adapter, &home.features, "s1", None, &ids).await.unwrap();
+  let readback = ack_messages(&adapter, &home.handles, "s1", None, &ids).await.unwrap();
 
   assert_eq!(readback, json!({"acked": 2, "read_point_id": "100"}));
   assert_eq!(home.read_point("s1").await, Some("100".to_string()));
@@ -1156,7 +1136,7 @@ async fn an_ack_of_a_thread_the_session_does_not_listen_to_records_it_without_a_
   home.unlisten(&origin()).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a")]);
 
-  let readback = ack_messages(&adapter, &home.features, "s1", None, &["99".to_string()])
+  let readback = ack_messages(&adapter, &home.handles, "s1", None, &["99".to_string()])
     .await
     .expect("an ack of an unlistened thread answers without a refusal");
 
@@ -1176,7 +1156,7 @@ async fn a_read_of_a_thread_another_session_listens_to_moves_neither_its_read_po
   home.listen_on(&FAKECHAT, "s1", &origin(), Some("50")).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("50", "a"), ("99", "b")]);
 
-  let readback = ack_messages(&adapter, &home.features, "s2", None, &["99".to_string()])
+  let readback = ack_messages(&adapter, &home.handles, "s2", None, &["99".to_string()])
     .await
     .expect("a read of a thread another session listens to answers without a refusal");
 
@@ -1407,7 +1387,7 @@ async fn a_failed_summon_with_real_text_still_leaves_its_nudge() {
     "exit_code": 1,
   });
 
-  assert!(audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_summon_run).await.unwrap());
+  assert!(audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_summon_run).await.unwrap());
   settle(|| home.launches().len() == 1).await;
   assert!(
     home.events("s1").iter().any(|event| event["fakechat"]["nudge_of"] == summon["id"]),
@@ -1438,7 +1418,7 @@ async fn errored_thread_turns_keep_the_nudge_then_notice_path() {
     "exit_code": 1,
   });
 
-  assert!(audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_summon_run).await.unwrap());
+  assert!(audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_summon_run).await.unwrap());
   settle(|| home.launches().len() == 1).await;
   let nudge = home
     .events("s1")
@@ -1456,7 +1436,7 @@ async fn errored_thread_turns_keep_the_nudge_then_notice_path() {
     "exit_code": 1,
   });
 
-  assert!(audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_nudge_run).await.unwrap());
+  assert!(audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_nudge_run).await.unwrap());
 
   let posts = adapter.posts.lock().expect("the post log is never poisoned");
   assert_eq!(posts.len(), 1);
@@ -1487,7 +1467,7 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
   let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let readback = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let readback = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect("the thread reply posts");
 
@@ -1521,7 +1501,7 @@ async fn a_reply_to_a_follow_up_mention_clears_its_ack() {
   let adapter = FakeAdapter::with_thread(&[("202", "a follow-up question")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect("the thread reply posts");
 
@@ -1602,7 +1582,7 @@ async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let error =
-    post_reply_with_request_id(&dyn_adapter, &home.features, "gloss-session", "推翻 T636 的做法", Some("gloss-run"))
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "gloss-session", "推翻 T636 的做法", Some("gloss-run"))
       .await
       .expect_err("a bare taste id is refused");
 
@@ -1660,7 +1640,7 @@ async fn a_reply_to_a_roster_members_summon_in_an_outsiders_thread_posts() {
   .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect("the reply to the roster member's summon posts");
 
@@ -1680,7 +1660,7 @@ async fn a_reply_to_an_outsiders_summon_is_refused_and_posts_nothing() {
   .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply to an outsider's summon is refused");
 
@@ -1721,7 +1701,7 @@ async fn a_bot_post_after_an_outsiders_summon_is_not_the_answered_message() {
     .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("the outsider's summon is the answered message");
 
@@ -1742,7 +1722,7 @@ async fn a_whole_channel_reply_naming_an_outsiders_message_is_refused() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let error =
-    post_reply_to_thread(&dyn_adapter, &home.features, "s1", "the answer", Some("200"), Some("reply-run"), None)
+    post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
       .await
       .expect_err("a reply naming an outsider's message is refused");
 
@@ -1768,7 +1748,7 @@ async fn a_whole_channel_reply_naming_a_roster_members_message_in_an_outsiders_t
     .expect("the read point of the named thread advances");
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  post_reply_to_thread(&dyn_adapter, &home.features, "s1", "the answer", Some("200"), Some("reply-run"), None)
+  post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
     .await
     .expect("the reply naming the roster member's message posts");
 
@@ -1810,7 +1790,7 @@ async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_n
   let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply whose answered message the read lacks is refused");
 
@@ -1837,7 +1817,7 @@ async fn a_reply_whose_thread_read_fails_is_refused_by_name_and_posts_nothing() 
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply whose thread read fails is refused");
 
@@ -1856,7 +1836,7 @@ async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   let home = Home::new();
   let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("the reply is refused");
   let mut turn = home.events("s1");
@@ -1886,7 +1866,7 @@ async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   let home = Home::new();
   let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("the reply is refused");
   let summon = summon_id(&home);
@@ -1897,7 +1877,7 @@ async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
     "exit_code": 1,
   });
 
-  assert!(audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_summon_run).await.unwrap());
+  assert!(audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_summon_run).await.unwrap());
   settle(|| home.launches().len() == 1).await;
   let nudge = home
     .events("s1")
@@ -1913,7 +1893,7 @@ async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
     "exit_code": 1,
   });
 
-  assert!(!audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_nudge_run).await.unwrap());
+  assert!(!audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_nudge_run).await.unwrap());
   assert!(adapter.posts.lock().unwrap().is_empty(), "no notice reaches the thread");
 }
 
@@ -1928,13 +1908,13 @@ async fn a_session_that_stored_no_person_message_reads_the_thread_and_refuses_by
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
-  let read_failed = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let read_failed = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply whose read fails is refused");
   assert_eq!(read_failed.status, StatusCode::BAD_GATEWAY);
 
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = false;
-  let refused = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let refused = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply with no answered message is refused");
   assert_eq!(refused.status, StatusCode::CONFLICT);
@@ -1952,7 +1932,7 @@ async fn an_unread_message_is_refused_before_a_missing_answered_message() {
   let adapter = summoned_thread(&home, "member", vec![roster_message("300", "member", true)]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply with an unread message is refused");
 
@@ -1972,7 +1952,7 @@ async fn a_turn_whose_reply_was_refused_as_off_roster_posts_no_notice() {
   )
   .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  let refused = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+  let refused = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
     .expect_err("a reply to an outsider's summon is refused");
   assert_eq!(refused.status, StatusCode::FORBIDDEN);
@@ -1995,13 +1975,6 @@ async fn a_turn_whose_reply_was_refused_as_off_roster_posts_no_notice() {
 async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  let backend_pool =
-    home.features.startup.require::<backend_pool::BackendPool>().expect("the backend pool is in startup");
-  home
-    .features
-    .startup
-    .insert(charliebot_tasks::master_queue::MasterQueue::new(backend_pool))
-    .expect("the master queue inserts once");
   let adapter = FakeAdapter::with_thread(&[]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let received = home
@@ -2033,7 +2006,7 @@ async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
     .await;
   let lost_id = lost["id"].as_str().expect("an appended event carries its id").to_string();
 
-  let reported = backfill_lost_summons(&dyn_adapter, &home.features).await.unwrap();
+  let reported = backfill_lost_summons(&dyn_adapter, &home.handles).await.unwrap();
 
   assert_eq!(reported, 1);
   assert_eq!(adapter.posts.lock().unwrap().len(), 1, "only the unreceived summon gets the lost notice");
@@ -2056,13 +2029,6 @@ async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
 async fn a_run_finished_manager_turn_without_a_start_retires_its_summon() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  let backend_pool =
-    home.features.startup.require::<backend_pool::BackendPool>().expect("the backend pool is in startup");
-  home
-    .features
-    .startup
-    .insert(charliebot_tasks::master_queue::MasterQueue::new(backend_pool))
-    .expect("the master queue inserts once");
   let adapter = FakeAdapter::with_thread(&[]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let summon = home
@@ -2093,7 +2059,7 @@ async fn a_run_finished_manager_turn_without_a_start_retires_its_summon() {
   .expect("the pending summons read");
   assert!(pending.is_empty(), "{pending:?}");
 
-  let reported = backfill_lost_summons(&dyn_adapter, &home.features).await.unwrap();
+  let reported = backfill_lost_summons(&dyn_adapter, &home.handles).await.unwrap();
 
   assert_eq!(reported, 0);
   assert!(adapter.posts.lock().unwrap().is_empty());
@@ -2198,7 +2164,7 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
   let input = fakechat_turn(stamped_turn(events, &receipts), 0);
   assert_eq!(check_thread_reply(&FAKECHAT, &input).expect("the check reads the turn"), CheckResult::Pass);
   assert!(home.events(&sid).iter().all(|event| event["fakechat"].get("nudge_of").is_none()));
-  post_reply_with_request_id(&dyn_adapter, &home.features, &sid, "The upstream returned 503.", Some("replay-reply"))
+  post_reply_with_request_id(&dyn_adapter, &home.handles, &sid, "The upstream returned 503.", Some("replay-reply"))
     .await
     .expect("the thread reply posts");
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
@@ -2213,7 +2179,7 @@ async fn consume_mention_advances_the_read_point_by_the_platform_id_key() {
   home.set_read_point("s1", "99").await;
 
   // Integer order: "100" sorts above the "99" read point only as an integer.
-  consume_mention(&FAKECHAT, &home.features, "s1", &origin(), "label", "100").await.unwrap();
+  consume_mention(&FAKECHAT, &home.handles, "s1", &origin(), "label", "100").await.unwrap();
 
   assert_eq!(home.read_point("s1").await, Some("100".to_string()));
   assert!(home.triggers("s1").await.is_empty());
@@ -2224,8 +2190,10 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
   for (body, expected) in [("", "ttl"), ("chat_threads:\n  archive_mode: self\n", "self")] {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("features.chat_threads", crate::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &charliebot_services::Late::default()))
+      .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     assert_eq!(crate::config::configured_mode(&config).as_str(), expected);
   }
@@ -2233,8 +2201,10 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
   for body in ["chat_threads:\n  archive_mode: forever\n", "chat_threads:\n  unknown: 1\n"] {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("features.chat_threads", crate::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &charliebot_services::Late::default()))
+      .unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }
 }
@@ -2281,7 +2251,7 @@ async fn accept_summon_unarchive_broadcasts_the_task_tree_change() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let (origin_value, block) = (origin(), summon_block());
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   assert_eq!(home.meta("s1").await.status, SessionStatus::Active);
@@ -2299,7 +2269,7 @@ async fn accept_summon_reopens_an_archived_ancestor_chain_and_admits_the_mention
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   assert!(!home.features.store.archived_of("s1").unwrap());
@@ -2318,13 +2288,13 @@ async fn summon_creation_and_replay_keep_one_archive_inbound_time() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
   assert_eq!(sid, "s1");
   let first =
     home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().expect("the binding writes the inbound time");
   assert!(first.is_string(), "{first}");
 
-  let replayed = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let replayed = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(replayed, "s1");
   assert_eq!(home.meta("s1").await.extra(session_archive::INBOUND_FIELD), Some(&first));
@@ -2342,7 +2312,7 @@ async fn summon_existing_open_and_archived_sessions_write_the_configured_archive
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
     let (origin_value, block) = (origin(), summon_block());
 
-    accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
     let meta = home.meta("s1").await;
     assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")), "archived={archived}");
@@ -2352,7 +2322,7 @@ async fn summon_existing_open_and_archived_sessions_write_the_configured_archive
 
 #[tokio::test]
 async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
-  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
   let home = Home::new();
   home.thread_session("thread-open", origin()).await;
   home.thread_session("thread-archived", origin()).await;
@@ -2426,7 +2396,7 @@ fn metadata_file(home: &Home, session_id: &str) -> (Vec<u8>, std::time::SystemTi
 
 #[tokio::test]
 async fn reconcile_reaches_a_thread_session_archived_through_its_subtree() {
-  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
   let home = Home::new();
   home.archived_ancestor_session().await;
   assert_eq!(home.meta("s1").await.extra(session_archive::MODE_FIELD), Some(&json!("self")));
@@ -2438,7 +2408,7 @@ async fn reconcile_reaches_a_thread_session_archived_through_its_subtree() {
 
 #[tokio::test]
 async fn reconcile_writes_the_archive_fields_a_thread_session_does_not_store_yet() {
-  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
   let home = Home::new();
   home.thread_session("pre-policy-thread", origin()).await;
   // A thread session stored before the archive fields existed holds neither field. The file is edited while the store
@@ -2466,7 +2436,7 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let (origin_value, block) = (origin(), summon_block());
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   let meta = home.meta("s1").await;
@@ -2509,7 +2479,7 @@ async fn accept_summon_routes_the_full_thread_before_creating_the_session() {
   let mut block = summon_block();
   block["mention_id"] = json!("102");
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-strong");
@@ -2532,7 +2502,7 @@ async fn accept_summon_takes_the_default_backend_when_the_router_fails_without_p
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-fakechat", "the default backend");
@@ -2558,7 +2528,7 @@ async fn accept_summon_takes_the_default_backend_when_the_router_does_not_route_
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-fakechat", "the default backend");
@@ -2572,7 +2542,7 @@ async fn a_thread_session_without_routing_configured_defaults_to_auto() {
   let home = Home::with_auto();
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
 
-  let (backend, route) = route_thread_session(&adapter, &home.features, "s1", &origin()).await.unwrap();
+  let (backend, route) = route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
 
   assert_eq!(backend.as_deref(), Some("auto"));
   assert_eq!(route, None);
@@ -2583,7 +2553,7 @@ async fn a_thread_session_without_backends_auto_keeps_the_empty_default_backend(
   let home = Home::without_calls();
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
 
-  let (backend, route) = route_thread_session(&adapter, &home.features, "s1", &origin()).await.unwrap();
+  let (backend, route) = route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
 
   assert_eq!(backend, None);
   assert_eq!(route, None);
@@ -2603,7 +2573,7 @@ async fn accept_summon_defaults_an_unrouted_thread_to_auto() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "auto");
@@ -2625,7 +2595,7 @@ async fn accept_summon_runs_the_thread_on_the_pool_the_router_names() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "pool");
@@ -2694,7 +2664,7 @@ async fn end_run_at(home: &Home, session_id: &str, run_id: &str, ended_at: UtcDa
 
 #[tokio::test]
 async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_back_to_self() {
-  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
   let home = Home::new();
   home.thread_session("thread-open", origin()).await;
   home.thread_session("thread-archived", origin()).await;
@@ -2719,13 +2689,13 @@ async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds
   assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap(), session_archive::ArchiveMode::SelfMode);
   register_live_run(&home, "s1", "run-1").await;
 
-  let completion = home.features.startup.require::<TaskCompletion>().unwrap();
+  let completion = home.handles.tasks.completion.clone();
   let (status, _) = completion
     .archive_task("s1", "self-archive", &completion_evidence(), &agent_caller("s1", "run-1"), false)
     .await
     .expect("self mode stores the close request");
   assert_eq!(status, 202);
-  let dispatcher = home.features.startup.require::<Dispatcher>().unwrap();
+  let dispatcher = home.handles.tasks.dispatch.clone();
   dispatcher.finish_run("s1", "run-1", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
 
   assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
@@ -2758,19 +2728,19 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
     make_due_ttl(&home, session_id).await;
     register_live_run(&home, session_id, "run-1").await;
   }
-  let completion = home.features.startup.require::<TaskCompletion>().unwrap();
+  let completion = home.handles.tasks.completion.clone();
   for session_id in ["s1", web.id.as_str()] {
     let result = completion
       .archive_task(session_id, "self-archive", &completion_evidence(), &agent_caller(session_id, "run-1"), false)
       .await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{session_id} {result:?}");
   }
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 0);
 
   for session_id in ["s1", web.id.as_str()] {
     end_run_at(&home, session_id, "run-1", long_ago()).await;
   }
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 2);
+  assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 2);
   assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
   assert_eq!(home.features.store.task_state(&web.id).unwrap(), "archived");
 }
@@ -2872,25 +2842,19 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
     .expect("the arrivals store");
   assert_eq!(home.arrivals("s1", "c1-t1"), 2);
 
-  let refused = attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), false)
+  let refused = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false)
     .await
     .expect_err("the holder keeps the place");
   assert_eq!(refused.status, StatusCode::CONFLICT);
   assert!(matches!(&refused.detail, ThreadDetail::Structured(body) if body["held_by"]["session_id"] == "s1"));
 
   let moved =
-    attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+    attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
   assert_eq!(moved["moved_from"], "s1");
   assert_eq!(moved["moved_messages"], 2);
   assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
   assert_eq!(home.arrivals("s2", "c1-t1"), 2);
-  let waiting_in_s1 = home
-    .features
-    .startup
-    .require::<Dispatcher>()
-    .expect("the dispatcher is in startup")
-    .pending_inputs("s1")
-    .expect("the pending inputs read");
+  let waiting_in_s1 = home.handles.tasks.dispatch.pending_inputs("s1").expect("the pending inputs read");
   assert!(waiting_in_s1.iter().all(|event| event.to_value()["fakechat"]["place"] != "c1-t1"));
 }
 
@@ -2898,10 +2862,10 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
 async fn a_session_that_attaches_a_second_place_drops_the_first() {
   let home = Home::new();
   home.plain_session("s2").await;
-  attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false)
     .await
     .expect("the first place attaches");
-  attach::attach(&home.features, "s2", "fakechat:c1-t2", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
     .await
     .expect("the second place attaches");
   assert_eq!(home.listener("c1-t1"), None);
@@ -2923,7 +2887,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   home.plain_session("s2").await;
   home.plain_session("s3").await;
-  attach::attach(&home.features, "s3", "fakechat:c1-t9", Some("fakechat"), false).await.expect("s3 attaches");
+  attach::attach(&home.handles, "s3", "fakechat:c1-t9", Some("fakechat"), false).await.expect("s3 attaches");
   assert_eq!(listener_events(&home, "s3").last().expect("an attach event")["kind"], "attached");
 
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
@@ -2933,7 +2897,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
     .expect("the arrivals store");
   charliebot_store::sidebar_state::discard_dirty(&["s1".to_string(), "s2".to_string(), "s3".to_string()]);
 
-  attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
   let departed = listener_events(&home, "s1").last().expect("the holder's departure").clone();
   assert_eq!(departed["type"], "listener_moved");
   assert_eq!(departed["kind"], "moved_away");
@@ -2947,7 +2911,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   assert_eq!(arrived["from_session_id"], "s1");
   assert!(charliebot_store::sidebar_state::is_dirty("s1") && charliebot_store::sidebar_state::is_dirty("s2"));
 
-  attach::attach(&home.features, "s2", "fakechat:c1-t2", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
     .await
     .expect("s2 switches to a second place");
   let switched: Vec<Value> = listener_events(&home, "s2").into_iter().rev().take(2).collect();
@@ -2956,7 +2920,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   assert_eq!(switched[1]["input_ids"].as_array().map(Vec::len), Some(2));
   assert_eq!(switched[1]["to_session_id"], Value::Null);
 
-  attach::remove(&home.features, "s2").await.expect("s2 removes its listener");
+  attach::remove(&home.handles, "s2").await.expect("s2 removes its listener");
   let removed = listener_events(&home, "s2").last().expect("the removal").clone();
   assert_eq!(removed["kind"], "removed");
   assert_eq!(removed["label"], "fake c1-t2");
@@ -2967,11 +2931,10 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
 async fn attach_answers_422_for_a_link_no_platform_claims_or_a_wrong_platform() {
   let home = Home::new();
   home.plain_session("s2").await;
-  let unclaimed = attach::attach(&home.features, "s2", "https://example.com/x", None, false)
-    .await
-    .expect_err("no platform claims it");
+  let unclaimed =
+    attach::attach(&home.handles, "s2", "https://example.com/x", None, false).await.expect_err("no platform claims it");
   assert_eq!(unclaimed.status, StatusCode::UNPROCESSABLE_ENTITY);
-  let wrong = attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("slack"), false)
+  let wrong = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("slack"), false)
     .await
     .expect_err("slack has no hook here");
   assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2993,7 +2956,7 @@ async fn an_ordinary_session_keeps_its_archive_mode_across_a_restart() {
 
 #[tokio::test]
 async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_place_moves() {
-  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
   let home = Home::new();
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   home.plain_session("s2").await;
@@ -3002,7 +2965,7 @@ async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_pla
   let s2_before = session_archive::mode_of(&home.meta("s2").await).unwrap().as_str().to_string();
   assert_eq!(s1_before, "ttl");
 
-  attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
 
   assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
   assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap().as_str(), s1_before);
@@ -3015,7 +2978,7 @@ async fn a_session_with_no_origin_or_listener_ends_its_run_without_error() {
   home.plain_session("plain").await;
   register_live_run(&home, "plain", "run-1").await;
 
-  let dispatcher = home.features.startup.require::<Dispatcher>().unwrap();
+  let dispatcher = home.handles.tasks.dispatch.clone();
   dispatcher
     .finish_run("plain", "run-1", RunOutcome::new(RunOutcomeKind::Success))
     .await

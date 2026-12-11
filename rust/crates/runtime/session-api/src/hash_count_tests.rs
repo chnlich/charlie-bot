@@ -11,18 +11,18 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use charliebot_compat::compression::entity_tag_hashes;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::Templating;
+use charliebot_services::templating::Templating;
 use charliebot_store::metadata::TaskProfile;
 use tower::ServiceExt;
 
+use crate::Handles;
 use crate::test_support::{create_node, feature_context};
 
 const GZIP: &str = "gzip";
 
 /// The session-api routes this test measures, over one feature context.
-fn router(features: &Arc<FeatureContext>) -> Router {
-  crate::routes::routes(features).merge(crate::concurrency::routes(features))
+fn router(handles: &Arc<Handles>) -> Router {
+  crate::routes::routes(handles).merge(crate::concurrency::routes(handles))
 }
 
 /// One answer through `app`, with the request naming gzip.
@@ -59,7 +59,8 @@ async fn repeat_hash_calls(app: &Router, path: &str) -> u64 {
 /// Every coded answer path hashes no body on a repeat request where the base served the body from its memo.
 #[tokio::test]
 async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_memo() {
-  let (_home, features) = feature_context();
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
   let session = create_node(&features.store, "hash-count-session", None, TaskProfile::Manager).await;
   // Rows past the transport's minimum size keep the tree and search answers coded, so their repeat is the memo path.
   for index in 0..20 {
@@ -71,7 +72,7 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
     .map(|index| format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60)))
     .collect();
   std::fs::write(&events, lines).expect("the events file");
-  let app = router(&features);
+  let app = router(&handles);
   let rows = [
     ("status", "/api/sessions/status?filter=all".to_string()),
     ("search", "/api/sessions/search?q=hash".to_string()),
@@ -96,7 +97,7 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
   // The page path: the templating layer's coded response for one body. The first and second answers serve one kept
   // form, and a changed body takes a new tag.
   let root = tempfile::tempdir().expect("a template root");
-  let templating = Templating::new(root.path(), &[]);
+  let templating = Templating::new(root.path(), &[], None);
   let parts = Request::builder()
     .uri("/page")
     .header(header::ACCEPT_ENCODING, GZIP)

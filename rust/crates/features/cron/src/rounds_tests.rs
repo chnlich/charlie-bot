@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::event_types;
-use charliebot_registry::context::FeatureContext;
-use charliebot_registry::registry::HostLogin;
+use charliebot_services::hooks::FeatureContext;
+use charliebot_services::hooks::HostLogin;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
 };
@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
 use crate::firing::round_request_id;
+use crate::handler_runs::HandlerRuns;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
@@ -26,6 +27,7 @@ use crate::test_support::{
   feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager, manager,
   repo_root, set_host_login, write_prompted_task, write_task,
 };
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 const GATED_ALIAS: &str = "synthetic-login-host";
 const KEYED_HOST: &str = "synthetic-keyed-host";
@@ -141,21 +143,23 @@ fn scheduled_task_with_prompt(prompt: &str, repo: Option<&str>) -> ScheduledTask
 }
 
 /// Tick the scheduler two minutes past the start, so a task that runs every minute is due once.
-async fn tick(features: &Arc<FeatureContext>) {
-  tick_minutes_after_start(features, 2).await;
+async fn tick(tasks: &Arc<TaskRuntime>) {
+  let _features = Arc::clone(&tasks.features);
+  tick_minutes_after_start(tasks, 2).await;
 }
 
 /// Tick the scheduler `minutes` past the start. A task that runs every minute is due at a tick that is at least a
 /// minute after its last fire, so two ticks that run in sequence need minutes that differ by one.
-async fn tick_minutes_after_start(features: &Arc<FeatureContext>, minutes: i64) {
-  let scheduler = CronScheduler::new(Arc::clone(features));
+async fn tick_minutes_after_start(tasks: &Arc<TaskRuntime>, minutes: i64) {
+  let _features = Arc::clone(&tasks.features);
+  let scheduler = CronScheduler::new(Arc::clone(tasks), HandlerRuns::default());
   scheduler.tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
   scheduler.wait_for_handlers().await;
 }
 
 /// The trigger inputs that are pending in `session_id`.
-fn pending_inputs(features: &FeatureContext, session_id: &str) -> Vec<CompactValue> {
-  charliebot_tasks::dispatch::dispatcher(features).unwrap().pending_inputs(session_id).unwrap()
+fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
+  tasks.dispatch.pending_inputs(session_id).unwrap()
 }
 
 /// The events of `session_id` of one type.
@@ -220,7 +224,8 @@ fn keyed_host_answers_ok(features: &FeatureContext) {
 
 /// A round of `task` that is queued in `node`: a worker leaf named by the round's request id, with a registered run
 /// that has not launched. The run is live, so the round is in flight.
-async fn queued_round(features: &Arc<FeatureContext>, task: &ScheduledTaskConfig, node: &SessionMetadata) -> String {
+async fn queued_round(tasks: &Arc<TaskRuntime>, task: &ScheduledTaskConfig, node: &SessionMetadata) -> String {
+  let features = Arc::clone(&tasks.features);
   let leaf = features
     .store
     .create_task(
@@ -276,14 +281,15 @@ async fn queued_round(features: &Arc<FeatureContext>, task: &ScheduledTaskConfig
 
 #[tokio::test]
 async fn a_prompt_task_with_a_repo_fires_its_trigger_into_the_bound_session_with_the_round_template() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-routing-node").await.unwrap();
   let _task = prompt_task(&features, "synthetic-routing-repo", &node.id, Some("/synthetic/repo"));
 
-  tick(&features).await;
+  tick(&tasks).await;
 
-  let inputs = pending_inputs(&features, &node.id);
+  let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1, "one trigger input");
   assert!(text_of(&inputs[0], "id").starts_with("cron:synthetic-routing-repo:"));
   let content = text_of(&inputs[0], "content");
@@ -294,14 +300,15 @@ async fn a_prompt_task_with_a_repo_fires_its_trigger_into_the_bound_session_with
 
 #[tokio::test]
 async fn a_prompt_task_without_a_repo_gets_the_repo_less_template() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-routing-repo-less-node").await.unwrap();
   let _task = prompt_task(&features, "synthetic-routing-repo-less", &node.id, None);
 
-  tick(&features).await;
+  tick(&tasks).await;
 
-  let inputs = pending_inputs(&features, &node.id);
+  let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1);
   let template = std::fs::read_to_string(repo_root().join("prompts/cron/session/repo_less.md")).unwrap();
   assert_eq!(text_of(&inputs[0], "content"), format!("task: synthetic-routing-repo-less\n{template}"));
@@ -309,8 +316,9 @@ async fn a_prompt_task_without_a_repo_gets_the_repo_less_template() {
 
 #[tokio::test]
 async fn a_master_task_fire_sends_its_own_prompt_without_a_template() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-routing-master-node").await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
   write_prompted_task(
@@ -319,9 +327,9 @@ async fn a_master_task_fire_sends_its_own_prompt_without_a_template() {
     &json!({"cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node.id, "mode": "master"}),
   );
 
-  tick(&features).await;
+  tick(&tasks).await;
 
-  let inputs = pending_inputs(&features, &node.id);
+  let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1);
   assert_eq!(text_of(&inputs[0], "content"), format!("{HELD_ROUND_GOAL}\n"));
 }
@@ -329,12 +337,13 @@ async fn a_master_task_fire_sends_its_own_prompt_without_a_template() {
 #[tokio::test]
 async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_worker() {
   let checkout = tempfile::tempdir().unwrap();
-  let (_home, features) = feature_context_with_repo_root(checkout.path());
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_repo_root(checkout.path());
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-unreadable-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-unreadable", &node.id, Some("/synthetic/repo"));
 
-  tick(&features).await;
+  tick(&tasks).await;
 
   let template = checkout.path().join("prompts/cron/session/round.md");
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
@@ -343,7 +352,7 @@ async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_work
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1);
   assert_eq!(text_of(&skips[0], "reason"), format!("prompt template unreadable: {}", template.display()));
-  assert!(pending_inputs(&features, &node.id).is_empty(), "no trigger input is queued");
+  assert!(pending_inputs(&tasks, &node.id).is_empty(), "no trigger input is queued");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
   let node = features.store.get_session(&node.id).await.unwrap().unwrap();
   let slot = &node.extra[TASK_SCHEDULE_SLOTS][&task.name];
@@ -354,15 +363,16 @@ async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_work
 #[tokio::test]
 async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_its_own_time() {
   let checkout = tempfile::tempdir().unwrap();
-  let (_home, features) = feature_context_with_repo_root(checkout.path());
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_repo_root(checkout.path());
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-skip-then-deliver-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-skip-then-deliver", &node.id, Some("/synthetic/repo"));
   let template = checkout.path().join("prompts/cron/session/round.md");
 
   // The template is missing, so the first due fire is skipped.
-  tick_minutes_after_start(&features, 2).await;
-  assert!(pending_inputs(&features, &node.id).is_empty());
+  tick_minutes_after_start(&tasks, 2).await;
+  assert!(pending_inputs(&tasks, &node.id).is_empty());
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   let skipped = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
   assert_eq!(skipped[LAST_RUN_STATUS], "skipped");
@@ -370,8 +380,8 @@ async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_it
   // The template is back, so the next due fire admits its input. The slot then reads delivered, at that fire's time.
   std::fs::create_dir_all(template.parent().unwrap()).unwrap();
   std::fs::write(&template, "Synthetic round template.\n").unwrap();
-  tick_minutes_after_start(&features, 3).await;
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the delivered fire queues its input");
+  tick_minutes_after_start(&tasks, 3).await;
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the delivered fire queues its input");
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   let delivered = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
   assert_eq!(delivered[LAST_RUN_STATUS], "delivered", "{delivered}");
@@ -382,76 +392,83 @@ async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_it
 
 #[tokio::test]
 async fn a_queued_trigger_input_of_the_task_skips_the_due_fire_and_another_tasks_input_does_not() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-t1-input-node").await.unwrap();
   let _first = prompt_task(&features, "synthetic-t1-first", &node.id, Some("/synthetic/repo"));
-  tick_minutes_after_start(&features, 2).await;
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1);
+  tick_minutes_after_start(&tasks, 2).await;
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1);
 
   // The same task is due again while its trigger input is still queued: the fire is skipped with the input's reason.
-  tick_minutes_after_start(&features, 3).await;
+  tick_minutes_after_start(&tasks, 3).await;
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1);
   assert!(text_of(&skips[0], "reason").starts_with("previous round still running (input "), "{skips:?}");
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the skipped fire queues no input");
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the skipped fire queues no input");
 
   // Another task of the same session is not blocked by the first task's input.
   let _second = prompt_task(&features, "synthetic-t1-second", &node.id, Some("/synthetic/repo"));
-  tick(&features).await;
-  let names: Vec<String> = pending_inputs(&features, &node.id).iter().map(|event| text_of(event, "id")).collect();
+  tick(&tasks).await;
+  let names: Vec<String> = pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
   assert!(names.iter().any(|name| name.starts_with("cron:synthetic-t1-second:")), "{names:?}");
 }
 
 #[tokio::test]
 async fn an_open_round_of_the_task_skips_its_due_fire_and_another_tasks_open_round_does_not() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-t1-round-node").await.unwrap();
   let busy = prompt_task(&features, "synthetic-t1-busy", &node.id, Some("/synthetic/repo"));
   let idle = prompt_task(&features, "synthetic-t1-idle", &node.id, Some("/synthetic/repo"));
-  let busy_leaf = queued_round(&features, &busy, &node).await;
+  let busy_leaf = queued_round(&tasks, &busy, &node).await;
 
-  tick(&features).await;
+  tick(&tasks).await;
 
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1, "only the task with an open round skips: {skips:?}");
   assert_eq!(text_of(&skips[0], "task"), "synthetic-t1-busy");
   assert_eq!(text_of(&skips[0], "reason"), format!("previous round still running ({busy_leaf})"));
-  let inputs: Vec<String> = pending_inputs(&features, &node.id).iter().map(|event| text_of(event, "id")).collect();
+  let inputs: Vec<String> = pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
   assert_eq!(inputs.len(), 1, "{inputs:?}");
   assert!(inputs[0].starts_with(&format!("cron:{}:", idle.name)), "{inputs:?}");
 }
 
 #[tokio::test]
 async fn an_archived_binding_skips_each_due_fire_and_advances_the_slot() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-archived-node").await.unwrap();
   let _task = prompt_task(&features, "synthetic-archived", &node.id, Some("/synthetic/repo"));
   archive_task(&features, &node.id).await;
 
-  tick(&features).await;
+  tick(&tasks).await;
 
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1, "one skip for the due fire");
   assert_eq!(text_of(&skips[0], "reason"), "binding unavailable: archived");
-  assert!(pending_inputs(&features, &node.id).is_empty(), "no trigger input is queued into the archived session");
+  assert!(pending_inputs(&tasks, &node.id).is_empty(), "no trigger input is queued into the archived session");
   assert!(events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(), "no error per tick");
 }
 
 #[tokio::test]
 async fn a_round_queued_before_a_restart_skips_the_due_fire_on_a_fresh_scheduler() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-restart-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-restart", &node.id, Some("/synthetic/repo"));
   let previous_version_request_id = format!("cron:{}:{FIRING}:leaf", task.name);
   assert_eq!(round_request_id(&task, FIRING), previous_version_request_id);
-  let leaf = queued_round(&features, &task, &node).await;
+  let leaf = queued_round(&tasks, &task, &node).await;
 
   // A fresh scheduler holds no state of the first one: the skip reads the persisted round only.
-  CronScheduler::new(Arc::clone(&features)).tick_at(Utc::now() + chrono::Duration::minutes(2)).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default())
+    .tick_at(Utc::now() + chrono::Duration::minutes(2))
+    .await
+    .unwrap();
 
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1);
@@ -460,21 +477,23 @@ async fn a_round_queued_before_a_restart_skips_the_due_fire_on_a_fresh_scheduler
 
 #[tokio::test]
 async fn a_bound_delegation_refuses_a_task_that_names_another_session_or_no_known_task() {
-  let (_home, features) = feature_context();
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-refuse-node").await.unwrap();
   let other = manager(&features, "synthetic-refuse-other").await.unwrap();
   let _task = prompt_task(&features, "synthetic-refuse-owner", &other.id, Some("/synthetic/repo"));
 
-  let (status, _) = bound_delegate(&features, &node.id, "synthetic-refuse-missing", "").await;
+  let (status, _) = bound_delegate(&tasks, &node.id, "synthetic-refuse-missing", "").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
-  let (status, _) = bound_delegate(&features, &node.id, "synthetic-refuse-owner", "").await;
+  let (status, _) = bound_delegate(&tasks, &node.id, "synthetic-refuse-owner", "").await;
   assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn a_bound_delegation_requires_expected_outputs_in_the_prompt_or_note() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-expected-outputs-node").await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
   let prompt = home.join("synthetic-note-only-prompt.md");
@@ -492,20 +511,21 @@ async fn a_bound_delegation_requires_expected_outputs_in_the_prompt_or_note() {
     }),
   );
 
-  let (status, body) = bound_delegate(&features, &node.id, "synthetic-note-only", "").await;
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-note-only", "").await;
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert!(body["detail"].as_str().unwrap().contains("declare it in the prompt file or --note"));
   assert!(features.store.child_ids(&node.id).unwrap().is_empty());
 
   let note = "## Expected Outputs\n- (none)";
-  let (status, body) = bound_delegate(&features, &node.id, "synthetic-note-only", note).await;
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-note-only", note).await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn a_bound_delegation_refuses_a_master_steps_or_handler_task_and_a_note_on_a_repo_less_task() {
-  let (_home, features) = feature_context();
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-kind-node").await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
   write_prompted_task(
@@ -534,27 +554,29 @@ async fn a_bound_delegation_refuses_a_master_steps_or_handler_task_and_a_note_on
   let _repo_less = prompt_task(&features, "synthetic-kind-repo-less", &node.id, None);
 
   for name in ["synthetic-kind-master", "synthetic-kind-steps", "synthetic-kind-handler"] {
-    let (status, _) = bound_delegate(&features, &node.id, name, "").await;
+    let (status, _) = bound_delegate(&tasks, &node.id, name, "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
   }
-  let (status, body) = bound_delegate(&features, &node.id, "synthetic-kind-repo-less", "a note").await;
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-kind-repo-less", "a note").await;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "a refused delegation writes no child session");
 }
 
 #[tokio::test]
 async fn a_bound_delegation_is_refused_while_a_round_is_in_flight_and_while_the_host_awaits_approval() {
-  let (_home, features) = feature_context();
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-inflight-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-inflight", &node.id, Some("/synthetic/repo"));
-  let leaf = queued_round(&features, &task, &node).await;
+  let leaf = queued_round(&tasks, &task, &node).await;
 
-  let (status, body) = bound_delegate(&features, &node.id, "synthetic-inflight", "").await;
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-inflight", "").await;
   assert_eq!(status, StatusCode::CONFLICT);
   assert!(body["detail"].as_str().unwrap().contains(&leaf), "{body}");
   assert_eq!(features.store.child_ids(&node.id).unwrap(), vec![leaf], "the refusal starts no second worker");
 
-  let (_gated_home, gated_features) = feature_context_with_login_hosts(&[GATED_ALIAS]);
+  let (_gated_home, gated_tasks) = feature_context_with_login_hosts(&[GATED_ALIAS]);
+  let gated_features = Arc::clone(&gated_tasks.features);
   let gated_node = keyed_manager(&gated_features, "synthetic-gated-node").await.unwrap();
   let gated_home = gated_features.config.get().unwrap().charliebot_home.clone();
   set_host_login(
@@ -568,7 +590,7 @@ async fn a_bound_delegation_is_refused_while_a_round_is_in_flight_and_while_the_
     },
   );
   let _gated_task = gated_prompt_task(&gated_features, &gated_node.id);
-  let (status, body) = bound_delegate(&gated_features, &gated_node.id, "synthetic-gated", "").await;
+  let (status, body) = bound_delegate(&gated_tasks, &gated_node.id, "synthetic-gated", "").await;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
   assert!(body["detail"].as_str().unwrap().contains("needs-interactive-auth"), "{body}");
   assert!(gated_features.store.child_ids(&gated_node.id).unwrap().is_empty());
@@ -592,12 +614,13 @@ fn gated_prompt_task(features: &FeatureContext, node_id: &str) -> ScheduledTaskC
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_bound_delegation_starts_a_round_whose_worker_is_named_by_its_round_request_id() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-bound-round-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-bound-round", &node.id, Some("/synthetic/repo"));
 
-  let (leaf, run) = bound_round_leaf(&features, &task, "Synthetic session note").await;
+  let (leaf, run) = bound_round_leaf(&tasks, &task, "Synthetic session note").await;
 
   assert_eq!(leaf.task_parent_id.as_deref(), Some(node.id.as_str()));
   let spec = leaf.task.as_ref().unwrap();
@@ -620,8 +643,9 @@ async fn a_bound_delegation_starts_a_round_whose_worker_is_named_by_its_round_re
 #[tokio::test]
 #[ignore = "integration"]
 async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refuse_the_other() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-concurrent-node").await.unwrap();
   // A repo-less task: its round needs no worktree, and its prompt holds the worker's process open long enough for the
   // second delegation to meet it in flight.
@@ -629,8 +653,8 @@ async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refus
   let processes = ProcessGroupGuard::new();
 
   let (first, second) = tokio::join!(
-    bound_delegate(&features, &node.id, "synthetic-concurrent", ""),
-    bound_delegate(&features, &node.id, "synthetic-concurrent", ""),
+    bound_delegate(&tasks, &node.id, "synthetic-concurrent", ""),
+    bound_delegate(&tasks, &node.id, "synthetic-concurrent", ""),
   );
   let mut statuses = [first.0, second.0];
   statuses.sort();
@@ -656,13 +680,14 @@ async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refus
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_bound_delegation_of_a_keyed_task_starts_a_round_whose_spec_names_the_host() {
-  let (_home, features) = feature_context_with_login_hosts(&[KEYED_HOST]);
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_login_hosts(&[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   keyed_host_answers_ok(&features);
   let node = keyed_manager(&features, "synthetic-keyed-delegation-node").await.unwrap();
   let task = keyed_prompt_task(&features, "synthetic-keyed-delegation", &node.id, KEYED_HOST);
 
-  let (leaf, _run) = bound_round_leaf(&features, &task, "").await;
+  let (leaf, _run) = bound_round_leaf(&tasks, &task, "").await;
 
   assert_eq!(leaf.task.as_ref().and_then(|spec| spec.improve_host.as_deref()), Some(KEYED_HOST));
 }
@@ -670,17 +695,18 @@ async fn a_bound_delegation_of_a_keyed_task_starts_a_round_whose_spec_names_the_
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_round_that_a_fire_starts_through_the_session_carries_the_improve_host() {
-  let (_home, features) = feature_context_with_login_hosts(&[KEYED_HOST]);
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_login_hosts(&[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   keyed_host_answers_ok(&features);
   let node = keyed_manager(&features, "synthetic-keyed-fire-node").await.unwrap();
   let _task = keyed_prompt_task(&features, "synthetic-keyed-fire", &node.id, KEYED_HOST);
 
-  tick(&features).await;
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the fire reaches the bound session");
+  tick(&tasks).await;
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the fire reaches the bound session");
 
   // The session's turn answers the trigger by delegating the task's round, as its round template asks.
-  let (status, body) = bound_delegate(&features, &node.id, "synthetic-keyed-fire", "").await;
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-keyed-fire", "").await;
   assert_eq!(status, StatusCode::OK, "{body}");
   let leaf_id = body["session_id"].as_str().expect("the response names the worker");
   let leaf = features.store.get_session(leaf_id).await.unwrap().unwrap();
@@ -689,15 +715,16 @@ async fn a_round_that_a_fire_starts_through_the_session_carries_the_improve_host
 
 #[tokio::test]
 async fn a_turn_of_the_bound_session_carries_no_improve_host() {
-  let (_home, features) = feature_context_with_login_hosts(&[KEYED_HOST]);
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_login_hosts(&[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   keyed_host_answers_ok(&features);
   let node = keyed_manager(&features, "synthetic-keyed-turn-node").await.unwrap();
   let _task = keyed_prompt_task(&features, "synthetic-keyed-turn", &node.id, KEYED_HOST);
 
-  tick(&features).await;
+  tick(&tasks).await;
 
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the fire queues the session's turn input");
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the fire queues the session's turn input");
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(
     session.task.as_ref().and_then(|spec| spec.improve_host.as_deref()),
@@ -731,8 +758,9 @@ fn steps_task(features: &FeatureContext, name: &str, node_id: &str) -> Scheduled
 /// the step, and no step starts.
 #[tokio::test]
 async fn a_due_steps_fire_whose_step_declares_no_outputs_is_refused_and_starts_no_step() {
-  let (home, features) = feature_context();
-  install_execution(&features).await;
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-undeclared-node").await.unwrap();
   let step_prompt = home.path().join("undeclared-step.md");
   std::fs::write(&step_prompt, "Select candidates.\n").unwrap();
@@ -745,7 +773,7 @@ async fn a_due_steps_fire_whose_step_declares_no_outputs_is_refused_and_starts_n
     }),
   );
 
-  tick(&features).await;
+  tick(&tasks).await;
 
   let expected = "scheduled task 'undeclared-steps' did not run: step 'select': task spec requires ## Expected Outputs";
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
@@ -755,8 +783,9 @@ async fn a_due_steps_fire_whose_step_declares_no_outputs_is_refused_and_starts_n
 
 #[tokio::test]
 async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_rounds_and_runs_handler_fires() {
-  let (_home, features) = feature_context();
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   let node = manager(&features, "synthetic-stale-node").await.unwrap();
   features.store.switch_backend(&node.id, "gone-id").await.unwrap();
   let prompt = prompt_task(&features, "synthetic-stale-prompt", &node.id, Some("/synthetic/repo"));
@@ -773,12 +802,12 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
     &json!({"cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node.id, "handler": "synthetic_handler"}),
   );
 
-  tick(&features).await;
+  tick(&tasks).await;
 
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
   assert_eq!(errors.len(), 3, "one error per prompt, master and steps fire, none for the handler: {errors:?}");
   assert!(errors.iter().all(|error| text_of(error, "content").contains("'gone-id'")), "{errors:?}");
-  assert!(pending_inputs(&features, &node.id).is_empty(), "no input is queued");
+  assert!(pending_inputs(&tasks, &node.id).is_empty(), "no input is queued");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   for name in [&prompt.name, &master.name, &steps.name] {
@@ -790,14 +819,14 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
   assert!(handler_slot[LAST_SCHEDULED_RUN].is_string(), "the handler fires: {handler_slot}");
   assert_ne!(handler_slot[LAST_RUN_STATUS], "failed", "a handler fire runs whatever the backend names");
 
-  let (status, body) = bound_delegate(&features, &node.id, &prompt.name, "").await;
+  let (status, body) = bound_delegate(&tasks, &node.id, &prompt.name, "").await;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
   assert!(body.to_string().contains("'gone-id'"), "{body}");
   assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 0, "the refused delegation builds no worker");
 
   features.store.switch_backend(&node.id, "pool").await.unwrap();
-  tick_minutes_after_start(&features, 4).await;
-  let inputs = pending_inputs(&features, &node.id);
+  tick_minutes_after_start(&tasks, 4).await;
+  let inputs = pending_inputs(&tasks, &node.id);
   assert!(
     inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", prompt.name))),
     "a pool id takes the prompt fire: {inputs:?}"
@@ -805,8 +834,8 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
 
   features.store.switch_backend(&node.id, "synthetic").await.unwrap();
   let current = prompt_task(&features, "synthetic-stale-current", &node.id, Some("/synthetic/repo"));
-  tick_minutes_after_start(&features, 6).await;
-  let inputs = pending_inputs(&features, &node.id);
+  tick_minutes_after_start(&tasks, 6).await;
+  let inputs = pending_inputs(&tasks, &node.id);
   assert!(
     inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", current.name))),
     "a current option takes the prompt fire: {inputs:?}"
@@ -815,21 +844,22 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
 
 #[tokio::test]
 async fn a_keyed_round_refuses_a_member_kind_the_launcher_refuses() {
-  let (_home, features) = feature_context_with_login_hosts(&[KEYED_HOST]);
-  install_execution(&features).await;
+  let (_home, tasks) = feature_context_with_login_hosts(&[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
   keyed_host_answers_ok(&features);
   let node = keyed_manager(&features, "synthetic-keyed-kind-node").await.unwrap();
   let _task = keyed_prompt_task(&features, "synthetic-keyed-kind", &node.id, KEYED_HOST);
 
-  tick(&features).await;
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "a session on a member kind takes the fire");
+  tick(&tasks).await;
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "a session on a member kind takes the fire");
 
   features.store.switch_backend(&node.id, NON_KEYED_BACKEND_ID).await.unwrap();
-  tick_minutes_after_start(&features, 4).await;
+  tick_minutes_after_start(&tasks, 4).await;
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
   assert_eq!(errors.len(), 1, "{errors:?}");
   assert!(text_of(&errors[0], "content").contains("(type 'gemini')"), "{errors:?}");
-  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the refused fire queues no input");
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the refused fire queues no input");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(session.backend, NON_KEYED_BACKEND_ID, "the refusal leaves the session's backend unchanged");

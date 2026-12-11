@@ -19,10 +19,11 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_core::config::{HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use charliebot_core::event_types;
-use charliebot_registry::FeatureContext;
-use charliebot_registry::caller::resolve_caller;
+use charliebot_services::FeatureContext;
+use charliebot_services::caller::resolve_caller;
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
+use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
@@ -54,16 +55,16 @@ const RETAIN_SEC: i64 = 7 * 24 * 3600;
 pub type RunFn = fn(SudoRecord, ZeroizingBytes) -> BoxFuture<'static, anyhow::Result<Outcome>>;
 
 /// The sudo routes, registered with the application feature context as shared state.
-pub fn routes(features: &Arc<FeatureContext>) -> Router {
-  routes_with_runner(features, run_sudo)
+pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Router {
+  routes_with_runner(features, dispatch, run_sudo)
 }
 
-fn routes_with_runner(features: &Arc<FeatureContext>, run: RunFn) -> Router {
+fn routes_with_runner(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>, run: RunFn) -> Router {
   Router::new()
     .route(REQUESTS_PATH, refuse_other_methods(axum::routing::get(list).post(create), "GET, POST"))
     .route("/api/host-auth/sudo-requests/{id}/approve", post_only(approve))
     .route("/api/host-auth/sudo-requests/{id}/reject", post_only(reject))
-    .with_state(SudoApiState { features: Arc::clone(features), run })
+    .with_state(SudoApiState { features: Arc::clone(features), dispatch: Arc::clone(dispatch), run })
 }
 
 /// The paths the sudo routes answer, for the trailing-slash redirect.
@@ -82,6 +83,7 @@ fn id_action(path: &str) -> Option<(&str, &str)> {
 #[derive(Clone)]
 struct SudoApiState {
   features: Arc<FeatureContext>,
+  dispatch: Arc<Dispatcher>,
   run: RunFn,
 }
 
@@ -194,7 +196,7 @@ async fn list(State(state): State<SudoApiState>, headers: HeaderMap, Query(query
     Ok(home) => home,
     Err(error) => return failure(error),
   };
-  if let Err(error) = expire_due_in(features, &home).await {
+  if let Err(error) = expire_due_in(features, &state.dispatch, &home).await {
     return failure(error);
   }
   match visible(&home, session.as_deref(), timestamps::utc_now()) {
@@ -269,7 +271,7 @@ async fn approve(
     Ok(home) => home,
     Err(error) => return failure(error),
   };
-  match start_execution(features, &home, &id, body.password, &body.expected_sha256, state.run).await {
+  match start_execution(features, &state.dispatch, &home, &id, body.password, &body.expected_sha256, state.run).await {
     Ok(Ok(record)) => responses::json(StatusCode::ACCEPTED, &json!(record)),
     Ok(Err(response)) => response,
     Err(error) => failure(error),
@@ -280,6 +282,7 @@ async fn approve(
 /// the refusal to send back.
 async fn start_execution(
   features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
   home: &Path,
   id: &str,
   password: ZeroizingBytes,
@@ -295,7 +298,7 @@ async fn start_execution(
   }
   let now = timestamps::utc_now();
   if is_due(&record, now)? {
-    expire_locked(features, home, &mut record, now).await;
+    expire_locked(features, dispatch, home, &mut record, now).await;
     return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is expired"))));
   }
   if record.sha256 != expected_sha256 {
@@ -305,7 +308,7 @@ async fn start_execution(
   record.decided_at = Some(rfc3339(now));
   store::write(home, &record)?;
   let started = record.clone();
-  tokio::spawn(execute(Arc::clone(features), home.to_path_buf(), record, password, run));
+  tokio::spawn(execute(Arc::clone(features), Arc::clone(dispatch), home.to_path_buf(), record, password, run));
   Ok(Ok(started))
 }
 
@@ -323,6 +326,7 @@ fn run_sudo(record: SudoRecord, password: ZeroizingBytes) -> BoxFuture<'static, 
 /// until the next restart marks it interrupted.
 async fn execute(
   features: Arc<FeatureContext>,
+  dispatch: Arc<Dispatcher>,
   home: PathBuf,
   record: SudoRecord,
   password: ZeroizingBytes,
@@ -336,13 +340,14 @@ async fn execute(
     }
     Err(error) => (Status::Failed, None, format!("{error:#}")),
   };
-  if let Err(error) = finish(&features, &home, &id, status, exit_code, summary).await {
+  if let Err(error) = finish(&features, &dispatch, &home, &id, status, exit_code, summary).await {
     tracing::error!(request = %id, error = format!("{error:#}"), "sudo_request_finish_failed");
   }
 }
 
 async fn finish(
   features: &FeatureContext,
+  dispatch: &Dispatcher,
   home: &Path,
   id: &str,
   status: Status,
@@ -356,7 +361,7 @@ async fn finish(
   record.output_summary = Some(summary);
   record.finished_at = Some(rfc3339(timestamps::utc_now()));
   store::write(home, &record)?;
-  notify_logged(features, &record, None).await;
+  notify_logged(features, dispatch, &record, None).await;
   Ok(())
 }
 
@@ -397,7 +402,7 @@ async fn reject(
     Ok(home) => home,
     Err(error) => return failure(error),
   };
-  match reject_locked(features, &home, &id, body.reason.as_deref()).await {
+  match reject_locked(features, &state.dispatch, &home, &id, body.reason.as_deref()).await {
     Ok(Ok(record)) => responses::json(StatusCode::OK, &json!(record)),
     Ok(Err(response)) => response,
     Err(error) => failure(error),
@@ -406,6 +411,7 @@ async fn reject(
 
 async fn reject_locked(
   features: &FeatureContext,
+  dispatch: &Dispatcher,
   home: &Path,
   id: &str,
   reason: Option<&str>,
@@ -419,35 +425,41 @@ async fn reject_locked(
   }
   let now = timestamps::utc_now();
   if is_due(&record, now)? {
-    expire_locked(features, home, &mut record, now).await;
+    expire_locked(features, dispatch, home, &mut record, now).await;
     return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is expired"))));
   }
   record.status = Status::Rejected;
   record.decided_at = Some(rfc3339(now));
   record.finished_at = Some(rfc3339(now));
   store::write(home, &record)?;
-  notify_logged(features, &record, reason).await;
+  notify_logged(features, dispatch, &record, reason).await;
   Ok(Ok(record))
 }
 
 /// Ends a pending request whose TTL has run out. The caller holds the request's lock and has checked the record.
-async fn expire_locked(features: &FeatureContext, home: &Path, record: &mut SudoRecord, now: OffsetDateTime) {
+async fn expire_locked(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  home: &Path,
+  record: &mut SudoRecord,
+  now: OffsetDateTime,
+) {
   record.status = Status::Expired;
   record.finished_at = Some(rfc3339(now));
   match store::write(home, record) {
-    Ok(()) => notify_logged(features, record, None).await,
+    Ok(()) => notify_logged(features, dispatch, record, None).await,
     Err(error) => tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_expire_failed"),
   }
 }
 
 /// Expires every pending request whose TTL has run out. Each one is re-read under its lock, so a request that another
 /// path already ended is skipped and its session is never woken twice.
-pub async fn expire_due(features: &FeatureContext) -> anyhow::Result<()> {
-  expire_due_in(features, &home()?).await
+pub async fn expire_due(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
+  expire_due_in(features, dispatch, &home()?).await
 }
 
 /// `expire_due` over the request directory of `home`.
-async fn expire_due_in(features: &FeatureContext, home: &Path) -> anyhow::Result<()> {
+async fn expire_due_in(features: &FeatureContext, dispatch: &Dispatcher, home: &Path) -> anyhow::Result<()> {
   let now = timestamps::utc_now();
   for candidate in store::list(home)? {
     if candidate.status != Status::Pending || !is_due(&candidate, now)? {
@@ -458,7 +470,7 @@ async fn expire_due_in(features: &FeatureContext, home: &Path) -> anyhow::Result
       continue;
     };
     if record.status == Status::Pending && is_due(&record, now)? {
-      expire_locked(features, home, &mut record, now).await;
+      expire_locked(features, dispatch, home, &mut record, now).await;
     }
   }
   Ok(())
@@ -466,12 +478,12 @@ async fn expire_due_in(features: &FeatureContext, home: &Path) -> anyhow::Result
 
 /// At service start: a request that was `running` when the server stopped did not finish, so it is marked `interrupted`
 /// and never retried.
-pub async fn recover_interrupted(features: &FeatureContext) -> anyhow::Result<()> {
-  recover_interrupted_in(features, &home()?).await
+pub async fn recover_interrupted(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
+  recover_interrupted_in(features, dispatch, &home()?).await
 }
 
 /// `recover_interrupted` over the request directory of `home`.
-async fn recover_interrupted_in(features: &FeatureContext, home: &Path) -> anyhow::Result<()> {
+async fn recover_interrupted_in(features: &FeatureContext, dispatch: &Dispatcher, home: &Path) -> anyhow::Result<()> {
   for candidate in store::list(home)? {
     if candidate.status != Status::Running {
       continue;
@@ -486,14 +498,19 @@ async fn recover_interrupted_in(features: &FeatureContext, home: &Path) -> anyho
     record.status = Status::Interrupted;
     record.finished_at = Some(rfc3339(timestamps::utc_now()));
     store::write(home, &record)?;
-    notify_logged(features, &record, None).await;
+    notify_logged(features, dispatch, &record, None).await;
   }
   Ok(())
 }
 
 /// The session message of one ended request, persisted and broadcast, then the session woken with it. `note` replaces
 /// the default detail, which the record's status and outcome give.
-async fn notify(features: &FeatureContext, record: &SudoRecord, note: Option<&str>) -> anyhow::Result<()> {
+async fn notify(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  record: &SudoRecord,
+  note: Option<&str>,
+) -> anyhow::Result<()> {
   let detail = match note {
     Some(note) => note.to_string(),
     None => default_detail(record),
@@ -506,7 +523,7 @@ async fn notify(features: &FeatureContext, record: &SudoRecord, note: Option<&st
     event_types::FROM_SESSION_NAME: SENDER,
   });
   features.store.persist_and_broadcast(&record.session_id, event).await?;
-  charliebot_tasks::dispatch::dispatcher(features)?.dispatch_pending(&record.session_id).await?;
+  dispatch.dispatch_pending(&record.session_id).await?;
   Ok(())
 }
 
@@ -525,8 +542,8 @@ fn default_detail(record: &SudoRecord) -> String {
 
 /// Notifies the session of an ended request. A failure is logged, not raised: the record is already written, so the
 /// request's outcome stands and the session is simply not woken.
-async fn notify_logged(features: &FeatureContext, record: &SudoRecord, note: Option<&str>) {
-  if let Err(error) = notify(features, record, note).await {
+async fn notify_logged(features: &FeatureContext, dispatch: &Dispatcher, record: &SudoRecord, note: Option<&str>) {
+  if let Err(error) = notify(features, dispatch, record, note).await {
     tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_notify_failed");
   }
 }

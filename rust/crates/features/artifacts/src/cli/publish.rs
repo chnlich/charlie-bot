@@ -273,10 +273,10 @@ mod tests {
   use std::path::{Path, PathBuf};
   use std::sync::{Arc, Mutex};
 
-  use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::backend_pool::BackendPool;
-  use charliebot_registry::Registry;
-  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::child_env::AgentBaseEnvironment;
+  use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_shell_harness::write_executable;
   use charliebot_store::layout;
   use serde_yaml::Value;
@@ -343,7 +343,7 @@ mod tests {
     }
   }
 
-  fn register_taste_hooks(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+  fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
     registry.register_taste_hooks(Arc::new(RefusingTasteHooks))
   }
 
@@ -380,9 +380,9 @@ mod tests {
   }
 
   fn test_host(home: &Path) -> CliHost {
-    let mut registry = Registry::new();
-    registry.register_package("tests.taste", register_taste_hooks).unwrap();
-    registry.register_package(crate::PACKAGE, crate::register).unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("tests.taste", register_taste_hooks).unwrap();
+    registry.install_package(crate::PACKAGE, crate::register).unwrap();
     let registry = Arc::new(registry);
     let cfg = registry.load_config(home).unwrap();
     CliHost {

@@ -1,6 +1,7 @@
 //! The delivery's CI check of a work run's landing: whether the landing may be reported delivered, and the note of the
 //! CI reds that the landing does not count against its commit.
 //!
+//! The caller has settled the landing against main (`standing::settle`) and names the commit main holds for the work.
 //! A gated landing whose record needs a judgment (`main_verdict::needs_reread`) is judged again now, against the newest
 //! main commit. A failure that main fixed after the observation, or that the newest main does not hold, does not refuse
 //! the delivery; the note names it and its reason. A failure that the newest main still holds, and the parent does not,
@@ -11,11 +12,10 @@ use std::path::Path;
 use charliebot_store::run_records::RunRecord;
 
 use super::GateApplicability;
-use super::GitHub;
 use super::main_verdict::{self, Ignored};
 use super::post_merge;
 use super::record::{LandingRecord, NewFailure, STATE_LANDED};
-use super::shared::TaskLanding;
+use super::shared::{LandRemote, TaskLanding};
 use crate::review_text;
 
 /// The delivery's outcome for a work run's landing.
@@ -26,20 +26,27 @@ pub(crate) enum Delivery {
   Refused { reason: String },
 }
 
-/// The delivery's CI check of the landing that `record` names for `work` on `base_branch`, in the repository at `repo`.
-pub(crate) async fn check(
+/// The delivery's CI check of the commit `commit` that main holds for `work`, on `base_branch` in the repository at
+/// `repo`. `record` is the session's landing record, whatever commit it names.
+pub(crate) async fn check<R: LandRemote>(
+  remote: &R,
   work: &RunRecord,
   session_dir: &Path,
   repo: &Path,
   base_branch: &str,
   record: Option<&LandingRecord>,
+  commit: &str,
 ) -> anyhow::Result<Delivery> {
   let published = review_text::review_published_branch(base_branch);
   if !matches!(super::gate_applicability(repo, published).await?, GateApplicability::Applies) {
     return Ok(Delivery::Clear { note: String::new() });
   }
-  let Some(record) = record else {
-    return Ok(refused("landed without the CI gate".to_string()));
+  let Some(record) = record.filter(|record| record.sha == commit) else {
+    let fact = match record {
+      Some(record) => format!("the landing record names {}, not {commit}", record.sha),
+      None => "the task holds no landing record".to_string(),
+    };
+    return Ok(refused(format!("landed without the CI gate: {fact}")));
   };
   if !main_verdict::needs_reread(record) {
     if record.state == STATE_LANDED {
@@ -47,12 +54,12 @@ pub(crate) async fn check(
     }
     let error = record.error.as_deref().map(|error| format!(": {error}")).unwrap_or_default();
     return Ok(refused(format!(
-      "landed without the CI gate: the task's landing record holds state {}{error}",
+      "the CI verdict is not settled: the landing record holds state {}{error}",
       record.state
     )));
   }
   let ctx = TaskLanding::for_work(work, session_dir).await?;
-  let verdict = match post_merge::record_verdict(&GitHub, &ctx, record).await {
+  let verdict = match post_merge::record_verdict(remote, &ctx, record).await {
     Ok(verdict) => verdict,
     Err(error) => return Ok(refused(format!("the CI verdict of {} cannot be read: {error:#}", record.sha))),
   };
@@ -61,8 +68,7 @@ pub(crate) async fn check(
     return Ok(Delivery::Clear { note });
   }
   let reason = format!(
-    "the commit {} is on main and its CI reports new failures still red on {}: {}",
-    record.sha,
+    "its CI reports new failures still red on {}: {}",
     verdict.main.as_deref().unwrap_or("main"),
     failure_names(&verdict.new)
   );

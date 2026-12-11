@@ -24,7 +24,7 @@ use super::record::{
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
 use crate::git;
 use crate::github_api::run_gh;
-use crate::land_queue::{self, Cadence};
+use crate::land_queue::Cadence;
 
 /// The file at the repository root that names the required checks, one job name per line.
 const REQUIRED_CHECKS_FILE: &str = "dev/required-checks.txt";
@@ -214,14 +214,23 @@ pub(crate) fn end_queued(ctx: &TaskLanding, named: &str, end: anyhow::Result<Que
   if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
 }
 
+/// The CI judgment of a record's commit, read now.
+pub(crate) enum Read {
+  /// The verdict of the commit's failures against its parent and the newest main commit, with the check rows of the
+  /// commit's runs.
+  Judged { verdict: Verdict, head: Vec<ObservedRun> },
+  /// A run that the verdict needs has not concluded. `detail` names it; `head` holds the runs of the commit.
+  Pending { detail: String, head: Vec<ObservedRun> },
+}
+
 /// The verdict of a landed record's failures, read now: the judgment `observe` made, over the runs that the record's
-/// commit, its parent and the newest main commit hold now. It fails while an expected run of the record's commit or its
-/// parent is missing or running, and while the newest main commit's checks are not complete.
-pub(crate) async fn record_verdict<R: LandRemote>(
+/// commit, its parent and the newest main commit hold now. A run that has not concluded makes the read `Pending`, and a
+/// run that cannot be read is an error.
+pub(crate) async fn read_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: &LandingRecord,
-) -> anyhow::Result<Verdict> {
+) -> anyhow::Result<Read> {
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = remote
@@ -233,61 +242,40 @@ pub(crate) async fn record_verdict<R: LandRemote>(
     .await?
     .context("the primary rate limit is spent; read the record again after it resets")?;
   if !expectation.missing(&head).is_empty() || expectation.running(&head) {
-    anyhow::bail!("the CI of {} is not complete; read the record again when it settles", record.sha);
+    return Ok(Read::Pending { detail: format!("the CI of {} is not complete", record.sha), head });
   }
   if expectation.running(&parent) {
-    anyhow::bail!("the CI of {base} is still running; read the record again when it settles");
+    return Ok(Read::Pending { detail: format!("the CI of {base} is still running"), head });
   }
   let inherits = inherits_parent(record);
   let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
   let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;
   let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
   if against_parent.new.is_empty() {
-    return Ok(against_parent);
+    return Ok(Read::Judged { verdict: against_parent, head });
   }
   match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, None).await? {
-    NewestMain::Head => Ok(against_parent),
+    NewestMain::Head => Ok(Read::Judged { verdict: against_parent, head }),
     NewestMain::Settled { tip, reds } => {
-      Ok(main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))))
+      Ok(Read::Judged { verdict: main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))), head })
     }
-    NewestMain::Pending { tip, pending } => anyhow::bail!(
-      "the CI of main's tip {tip} is still running ({}); read the record again when it settles",
-      pending.join(", ")
-    ),
+    NewestMain::Pending { tip, pending } => Ok(Read::Pending {
+      detail: format!("the CI of main's tip {tip} is still running ({})", pending.join(", ")),
+      head,
+    }),
   }
 }
 
-/// The verdict a repeat `land` call returns for a head that main already holds: the record of its write. A record that
-/// needs a judgment (`main_verdict::needs_reread`) is judged again now, and its state and new failures are that
-/// judgment. A `waiting` record stands while the queued command that observes the commit
-/// is pending; once that command has ended without a verdict, the call fails rather than write the head again. A queued
-/// command is registered under the head it was armed for, `armed` (the local head), which a squash replaced by the
-/// record's sha, so either sha names the command.
-pub(crate) async fn written_verdict<R: LandRemote>(
+/// The verdict of a landed record's failures, read now; `read_verdict` for a caller that needs the verdict. A run that
+/// has not concluded is an error that names it, so the caller reads the record again when it settles.
+pub(crate) async fn record_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: &LandingRecord,
-  armed: &str,
-) -> anyhow::Result<LandingRecord> {
-  if main_verdict::needs_reread(record) {
-    let verdict = record_verdict(remote, ctx, record).await?;
-    let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
-    return Ok(LandingRecord { state: state.to_string(), new_failures: Some(verdict.new), ..record.clone() });
-  }
-  match record.state.as_str() {
-    STATE_WAITING => {
-      let wakes = ctx.queue_owner().pending().await?;
-      let live =
-        land_queue::queued_command_pending(&wakes, armed) || land_queue::queued_command_pending(&wakes, &record.sha);
-      if !live {
-        anyhow::bail!(
-          "{} is on the base branch, and the queued command that observes its CI ended without a verdict",
-          record.sha
-        );
-      }
-      Ok(record.clone())
-    }
-    _ => Ok(record.clone()),
+) -> anyhow::Result<Verdict> {
+  match read_verdict(remote, ctx, record).await? {
+    Read::Judged { verdict, .. } => Ok(verdict),
+    Read::Pending { detail, .. } => anyhow::bail!("{detail}; read the record again when it settles"),
   }
 }
 
@@ -299,7 +287,7 @@ async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectat
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and
 /// no queue entry, since the entry is released by the write.
-fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
+pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
   LandingRecord {
     state: state.to_string(),
     checks: runs.iter().map(ObservedRun::row).collect(),

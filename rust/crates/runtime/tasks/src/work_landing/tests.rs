@@ -58,9 +58,18 @@ async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
   }))
   .expect("the run record parses");
 
-  let (landing, reason) = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
 
-  assert_eq!(landing, None);
-  assert!(reason.contains("branch trial"), "the refusal names the branch that holds the commit: {reason}");
-  assert!(reason.contains("assigned branch feature"), "the refusal names the assigned branch: {reason}");
+  assert_eq!(landing.delivered, None);
+  assert_eq!(landing.on_main, None, "the branch's commit is not on main");
+  assert!(
+    landing.reason.contains("branch trial"),
+    "the refusal names the branch that holds the commit: {}",
+    landing.reason
+  );
+  assert!(
+    landing.reason.contains("assigned branch feature"),
+    "the refusal names the assigned branch: {}",
+    landing.reason
+  );
 }

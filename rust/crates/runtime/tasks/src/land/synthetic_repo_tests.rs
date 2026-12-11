@@ -3869,6 +3869,7 @@ async fn a_repeat_call_on_a_head_main_holds_returns_its_timed_out_verdict() {
   let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
   let timed_out = LandingRecord {
     state: STATE_CI_TIMEOUT.to_string(),
     base_before: Some(base),
@@ -3883,6 +3884,183 @@ async fn a_repeat_call_on_a_head_main_holds_returns_its_timed_out_verdict() {
     .expect("the repeat call returns");
   assert_eq!(repeated.state, STATE_CI_TIMEOUT);
   assert_eq!(repeated.pushed_at, timed_out.pushed_at, "the write time is kept");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}
+
+/// The record of a write that reached main and whose observation ended without a verdict, with no queued command left to
+/// observe it. `base` is the main tip the write replaced. The write pushed `sha`, so the record names it.
+fn unobserved_write(sha: &str, base: &str) -> LandingRecord {
+  LandingRecord { base_before: Some(base.to_string()), pushed_at: Some(now_rfc3339()), ..queue_record(701, sha) }
+}
+
+/// A write that main holds, whose observation ended without a verdict, is judged when its record is read again: the
+/// record becomes `landed`, and the repeat call returns it with no body arguments. This is the sequence of task 3af1b3ad:
+/// the queued command printed `landed` and then ended, the record stayed `waiting` with `pushed_at` set, and the repeat
+/// call started a new landing that needed PR body fields.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_judges_a_write_that_main_holds_and_no_command_observes() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base)).expect("the record is written");
+  let tip = main_tip(&work).await;
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_LANDED, "main holds the commit and its CI is green: {read:?}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDED, "the stored record agrees with main");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}
+
+/// The same write, whose main CI has a red run that names a failing test: the judgment is `ci-failed` with that failure,
+/// which the fix round answers, and the stored record stays free of the new failures.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_judges_an_unobserved_write_whose_main_run_failed_to_ci_failed() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_CI_FAILED);
+  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base)).expect("the record is written");
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_CI_FAILED, "the write is on main and its CI is red: {read:?}");
+  assert_eq!(read.new_failures.as_ref().map(Vec::len), Some(1), "the failure is named: {read:?}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_CI_FAILED);
+  assert_eq!(stored.new_failures, None, "the new failures are read back, not stored");
+}
+
+/// The work run of a task context, as the delivery check reads it.
+fn work_of(ctx: &TaskLanding) -> charliebot_store::run_records::RunRecord {
+  serde_json::from_value(json!({
+    "id": "run-work",
+    "session_id": ctx.session_id,
+    "repo_path": ctx.repo_path,
+    "base_branch": ctx.base_branch,
+    "branch_name": ctx.branch_name,
+    "worktree_path": ctx.worktree,
+  }))
+  .expect("the work run record reads")
+}
+
+/// The delivery check of a `ci-failed` landing that main holds refuses the delivery with the new failure's name. The
+/// refusal does not say the commit is not landed: the commit is on main, and its CI red is why it is not delivered.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_delivery_check_of_a_ci_failed_landing_on_main_names_its_new_failure() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_CI_FAILED);
+  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base)).expect("the record is written");
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_CI_FAILED, "the write is on main and its CI is red: {read:?}");
+
+  let delivery =
+    delivery::check(&remote, &work_of(&ctx), &ctx.session_dir, &ctx.repo_path, &ctx.base_branch, Some(&read), &sha)
+      .await
+      .expect("the delivery check reads");
+  let delivery::Delivery::Refused { reason } = delivery else {
+    panic!("a new failure still red on main refuses the delivery");
+  };
+  assert!(reason.starts_with("its CI reports new failures still red on "), "{reason}");
+  assert!(reason.contains("land::tests::breaks"), "{reason}");
+  assert!(!reason.contains("not landed") && !reason.contains("landed without"), "{reason}");
+}
+
+/// A `landed` record whose commit main does not hold is not landed: the record is settled as `landing-error` and says that
+/// main lacks the commit. A repeat call reports it so, instead of returning `landed` from the record's name alone.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landed_record_naming_a_commit_main_does_not_hold_is_settled_as_a_landing_error() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let claimed = LandingRecord { state: STATE_LANDED.to_string(), ..unobserved_write(&sha, &base) };
+  write_landing_record(&ctx.session_dir, &claimed).expect("the record is written");
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_LANDING_ERROR, "the head is not on main: {read:?}");
+  let cause = read.error.clone().unwrap_or_default();
+  assert!(cause.contains("does not hold it"), "the record names the cause: {cause}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record agrees with main");
+}
+
+/// A CI record, and a write that no command observes, that name a commit main does not hold are settled as a landing
+/// error too. Each is a claim that the commit reached main, so a repeat call must not return it as the landing's state.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_settles_a_claimed_landing_that_main_does_not_hold_as_a_landing_error() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let claims = [
+    LandingRecord { state: STATE_CI_FAILED.to_string(), ..unobserved_write(&sha, &base) },
+    unobserved_write(&sha, &base),
+  ];
+  for claimed in claims {
+    write_landing_record(&ctx.session_dir, &claimed).expect("the record is written");
+    let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+      .await
+      .expect("the repeat call returns");
+    assert_eq!(
+      read.state, STATE_LANDING_ERROR,
+      "the head is not on main, so {} is no landing: {read:?}",
+      claimed.state
+    );
+    let cause = read.error.clone().unwrap_or_default();
+    assert!(cause.contains("does not hold it"), "the record names the cause: {cause}");
+    let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+    assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record agrees with main");
+  }
+}
+
+/// A `landing-error` after a write, whose observation failed, is judged again when it is read: main holds the commit,
+/// and the verdict now readable is `landed`. The record does not stay an error once its CI can be read.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_error_after_its_write_is_judged_again_when_the_record_is_read() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  let failed = LandingRecord {
+    state: STATE_LANDING_ERROR.to_string(),
+    error: Some("the observation failed".to_string()),
+    ..unobserved_write(&sha, &base)
+  };
+  write_landing_record(&ctx.session_dir, &failed).expect("the record is written");
+  let tip = main_tip(&work).await;
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_LANDED, "main holds the commit and its CI is green: {read:?}");
+  assert_eq!(read.error, None, "the judgment replaces the old cause");
   assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
 }
 

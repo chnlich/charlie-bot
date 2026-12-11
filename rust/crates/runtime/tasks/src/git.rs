@@ -672,7 +672,7 @@ pub(crate) fn is_full_sha(raw: &str) -> bool {
 }
 
 /// Whether *commit* is 7 to 40 lowercase hex digits.
-fn is_commit_rev(commit: &str) -> bool {
+pub(crate) fn is_commit_rev(commit: &str) -> bool {
   (7..=40).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 

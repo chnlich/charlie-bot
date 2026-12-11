@@ -550,28 +550,36 @@ impl TaskExecutionAdapter {
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
       let session_dir = self.features.store.session_dir(session_id);
       let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == crate::delivery_mode::Delivery::Branch;
-      let (landing, reason) = if branch_only {
-        crate::branch_delivery::approved_branch(&work_run, &session_dir).await?
+      let crate::work_landing::WorkLanding { delivered, on_main, reason } = if branch_only {
+        let (landing, reason) = crate::branch_delivery::approved_branch(&work_run, &session_dir).await?;
+        crate::work_landing::WorkLanding { delivered: landing, on_main: None, reason }
       } else {
         crate::work_landing::landing_for_work(&work_run, &session_dir).await?
       };
-      let Some((branch, commit, repo_path)) = landing else {
+      let Some((branch, commit, repo_path)) = delivered else {
         // A review that stopped before its push states its verdict in its closing words; the report quotes them.
         let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
         let verdict = read_worker_summary_file(&events_log)
           .await?
           .unwrap_or_else(|| "The review run left no closing words, so its verdict is unknown.".to_string());
+        // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
+        // delivered. Only a work that main does not hold is reported as not landed.
+        let base = work_run.base_branch.as_deref().unwrap_or("the requested base");
+        let head = match on_main {
+          Some(landed) => format!(
+            "review run {} ended with work run {} landed on {base} at {}, and it is not delivered: {reason}",
+            run.id,
+            work_run.id,
+            landed.chars().take(12).collect::<String>()
+          ),
+          None => format!("review run {} ended without landing work run {} on {base}: {reason}", run.id, work_run.id),
+        };
         self
           .report_failure_to_parent_with_decider(
             session_id,
             &work_run,
             "blocked",
-            Some(&format!(
-              "review run {} ended without landing work run {} on {}: {reason}\n\nReview verdict:\n{verdict}",
-              run.id,
-              work_run.id,
-              work_run.base_branch.as_deref().unwrap_or("the requested base")
-            )),
+            Some(&format!("{head}\n\nReview verdict:\n{verdict}")),
             Some(run),
           )
           .await?;

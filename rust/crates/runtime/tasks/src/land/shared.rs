@@ -322,3 +322,15 @@ pub(super) async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow:
   }
   out.split_whitespace().next().map(str::to_string).ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
 }
+
+/// Fetches `published` from origin into `worktree`, retrying a dead transport. A failed fetch names the worktree and the
+/// branch.
+pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
+  let args = ["fetch", REMOTE_NAME, published];
+  let fetch = || git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git fetch");
+  let (ok, _, err) = crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
+  if !ok {
+    anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
+  }
+  Ok(())
+}

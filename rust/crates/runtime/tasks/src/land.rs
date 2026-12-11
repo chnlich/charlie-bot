@@ -90,6 +90,7 @@ mod review_gate;
 mod review_gate_tests;
 mod shared;
 mod squash;
+pub(crate) mod standing;
 mod status_post;
 mod write_credential;
 pub use ci_gate::CheckRow;
@@ -101,11 +102,11 @@ pub use record::{
 };
 use record::{superseded, write_queued_record};
 pub use shared::LandOptions;
-pub(crate) use shared::TaskLanding;
 use shared::{
   GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
   remote_main_tip, resolve_pr_text, workflow_files_at,
 };
+pub(crate) use shared::{TaskLanding, fetch_base};
 use write_credential::StatusRoute;
 
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
@@ -723,7 +724,7 @@ async fn land_in<R: LandRemote>(
   if let Some(record) = prev.as_ref().filter(|record| record.pushed_at.is_some())
     && (record.sha == landed_head || main_holds_head(&ctx.worktree, &base_ref, record).await?)
   {
-    return post_merge::written_verdict(remote, ctx, record, &landed_head).await;
+    return standing::read_back(remote, ctx, record.clone(), Some(&landed_head)).await;
   }
   if let Some(record) = prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING) {
     let wakes = ctx.queue_owner().pending().await?;
@@ -1183,7 +1184,9 @@ async fn settle_written<R: LandRemote>(
     ..stopped_record(lane, round, STATE_WAITING)
   };
   let record = if lane.gated {
-    write_queued_record(&ctx.session_dir, record_sha.as_str(), &written)?;
+    if !write_queued_record(&ctx.session_dir, record_sha.as_str(), &written)? {
+      tracing::info!(target: "charliebot_tasks", sha = %written.sha, "land_queue_written_superseded");
+    }
     *record_sha = written.sha.clone();
     post_merge::observe_or_error(remote, ctx, written, lane.cadence).await
   } else {
@@ -1275,16 +1278,6 @@ async fn carry_view_trailers(worktree: &Path, views: &[web_screenshots::ViewLine
   let (ok, _, err) = git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;
   if !ok {
     anyhow::bail!("writing the View trailers into the head commit failed in {}: {err}", worktree.display());
-  }
-  Ok(())
-}
-
-pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
-  let args = ["fetch", REMOTE_NAME, published];
-  let fetch = || git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git fetch");
-  let (ok, _, err) = crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
-  if !ok {
-    anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }
   Ok(())
 }

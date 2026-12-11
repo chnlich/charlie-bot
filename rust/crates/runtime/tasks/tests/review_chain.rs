@@ -23,7 +23,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
-use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_LANDED};
+use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{Stack, SyntheticRepo, script_option, synthetic_run, task_spec_markdown};
@@ -1984,6 +1984,7 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
+  let commit = git(&worktree, &["rev-parse", "HEAD"])?;
   // The commit reaches main without a landing record: a hand push that bypasses the gate.
   repo.publish_worktree(&worktree)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
@@ -1994,7 +1995,76 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
   let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
-  assert_eq!(head, "review run review-run ended without landing work run run-work on main: landed without the CI gate");
+  // Main holds the commit, so the report says it landed; it names the gate that is missing, and never says "not landed".
+  assert_eq!(
+    head,
+    format!(
+      "review run review-run ended with work run run-work landed on main at {}, and it is not delivered: landed \
+       without the CI gate: the task holds no landing record",
+      &commit[..12]
+    )
+  );
+  Ok(())
+}
+
+/// A commit that reached main, whose observation timed out, is reported as landed on main: its CI is not settled, so the
+/// work is not delivered, but the report never says the commit did not land.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  let branch = "task/review-timed-out";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic timed-out commit"])?;
+  repo.publish_worktree(&worktree)?;
+  let commit = git(&repo.repo, &["rev-parse", branch])?;
+  // The write reached main, and the observation of its CI ended at the timeout without a verdict.
+  let record = LandingRecord {
+    state: STATE_CI_TIMEOUT.to_string(),
+    repo: repo.repo.to_string_lossy().into_owned(),
+    base: "main".to_string(),
+    sha: commit.clone(),
+    pr_url: None,
+    checks: Vec::new(),
+    head_pushed_at: None,
+    ci_passed_at: None,
+    pushed_at: Some("2026-12-11T00:00:00Z".to_string()),
+    rebase_retries: 0,
+    queue_ref: None,
+    base_before: Some(git(&repo.repo, &["rev-parse", "main^"])?),
+    fix_rounds: 0,
+    prior_write: None,
+    new_failures: None,
+    screenshot_check: None,
+    error: Some("the CI of the commit is still running".to_string()),
+  };
+  fs::write(stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+
+  stack.node_pass(&worker.id).await?;
+  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("blocked report has a summary")?;
+  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.starts_with(&format!(
+      "review run review-run ended with work run run-work landed on main at {}, and it is not delivered: ",
+      &commit[..12]
+    )),
+    "{head}"
+  );
+  assert!(head.contains("the CI verdict is not settled: the landing record holds state ci-timeout"), "{head}");
+  assert!(!head.contains("ended without landing"), "{head}");
   Ok(())
 }
 
@@ -2003,6 +2073,7 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
 async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let worker =
@@ -2054,6 +2125,13 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
   Ok(())
 }
 
+/// Names the synthetic origin by a file URL, as a repository's origin is named in production: the landing check reads the
+/// owner and repository path from origin's URL, and a bare path has none.
+fn name_origin_as_url(repo: &SyntheticRepo) -> anyhow::Result<()> {
+  git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
+  Ok(())
+}
+
 /// Write the session's landing record for *sha* as landed on the repository's base, as `charliebot land` writes it.
 fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
   let record = LandingRecord {
@@ -2084,6 +2162,7 @@ fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sh
 async fn a_rebased_landing_delivers_the_landed_commit_not_the_reviewed_head() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let worker =
@@ -2127,6 +2206,7 @@ async fn a_rebased_landing_delivers_the_landed_commit_not_the_reviewed_head() ->
 async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let worker =
@@ -2171,6 +2251,7 @@ async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
 async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let worker =
@@ -2215,6 +2296,7 @@ async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() 
 async fn a_landing_review_checks_the_outputs_its_work_run_declares() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
@@ -2263,6 +2345,7 @@ async fn a_landing_review_checks_the_outputs_its_work_run_declares() -> anyhow::
 async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
+  name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
@@ -2284,14 +2367,15 @@ async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> a
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
   let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  // Main does not hold the commit, so the record is settled as a landing error that says so, and the report says not landed.
   assert!(
     head.starts_with(&format!(
-      "review run review-run ended without landing work run run-work on main: the landing record names {unpublished} \
-       as landed, but it does not verify on origin/main: "
+      "review run review-run ended without landing work run run-work on main: the landing record holds state \
+       landing-error: the record names {unpublished} as landed, but origin/main does not hold it: "
     )),
     "{head}"
   );
-  assert!(head.contains("ancestry check failed"), "{head}");
+  assert!(head.contains("is not an ancestor of origin/main"), "{head}");
   assert!(worktree.exists(), "an unproven landing keeps the worktree for recovery");
   Ok(())
 }

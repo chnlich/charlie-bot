@@ -8,6 +8,26 @@ use charliebot_store::{ChatEvent, StoreResult};
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
 use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+
+/// Stores `summon` in the session and writes the record of the round that claimed it, as a summon's round leaves it. The
+/// reply gate lists a stored input that no round has claimed as unread, so a fixture's summon is claimed the same way.
+/// Returns the stored event, with its id and timestamp.
+pub async fn store_claimed_summon(features: &FeatureContext, session_id: &str, summon: Value, run_id: &str) -> Value {
+  let stored = features.store.append_chat_event(session_id, summon).await.expect("the summon appends").to_value();
+  let input = stored["id"].as_str().expect("an appended event carries its id");
+  let run_path = features.store.run_metadata_path(session_id, run_id);
+  std::fs::create_dir_all(run_path.parent().expect("a run directory")).expect("the run directory");
+  let run = json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    "input_event_ids": [input],
+    "started_at": stored["timestamp"],
+  });
+  std::fs::write(&run_path, run.to_string()).expect("the run record");
+  stored
+}
 
 struct NoopExecutor;
 

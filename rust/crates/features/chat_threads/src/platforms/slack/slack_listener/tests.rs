@@ -148,6 +148,8 @@ async fn accepted_slack_post_timeout_is_recovered_by_its_metadata_key() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session = home.thread_session("slack-timeout", TS).await;
+  home.store_summon(&session.id, TS, TS, "U_ALLOWED").await;
+  api.set_thread_messages(vec![json!({"ts": TS, "user": "U_ALLOWED", "text": "summon"})]);
   api.set_accepted_post_failure_once();
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
@@ -177,6 +179,8 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session = home.thread_session("slack-event-write", TS).await;
+  home.store_summon(&session.id, TS, TS, "U_ALLOWED").await;
+  api.set_thread_messages(vec![json!({"ts": TS, "user": "U_ALLOWED", "text": "summon"})]);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   let fault = charliebot_store::write_faults::inject_chat_append_fault(
@@ -220,20 +224,24 @@ async fn retry_of_a_partial_slack_reply_posts_only_the_missing_segment() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session = home.thread_session("slack-partial", TS).await;
+  home.store_summon(&session.id, TS, TS, "U_ALLOWED").await;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   let segment = "x".repeat(SLACK.max_post_chars);
   let text = format!("{segment}y");
-  api.set_thread_messages(vec![json!({
-    "ts": "1700000000.000001",
-    "user": "U_BOT",
-    "bot_id": "B_BOT",
-    "text": segment,
-    "metadata": {
-      "event_type": "charliebot_post",
-      "event_payload": {"key": "partial-request#1", "session_id": session.id}
-    },
-  })]);
+  api.set_thread_messages(vec![
+    json!({"ts": TS, "user": "U_ALLOWED", "text": "summon"}),
+    json!({
+      "ts": "1700000000.000001",
+      "user": "U_BOT",
+      "bot_id": "B_BOT",
+      "text": segment,
+      "metadata": {
+        "event_type": "charliebot_post",
+        "event_payload": {"key": "partial-request#1", "session_id": session.id}
+      },
+    }),
+  ]);
 
   let reply = crate::thread_entry::post_reply_with_request_id(
     &adapter,
@@ -525,11 +533,12 @@ async fn thread_message_guard_chain_drops() {
 }
 
 #[tokio::test]
-async fn reply_gate_refuses_the_stale_thread_and_persists_nothing() {
+async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session = home.thread_session("synthetic-stale-session", TS).await;
   home.listen_thread(&session.id, TS, Some("1700000000.000050")).await;
+  home.store_summon(&session.id, TS, "1700000000.000050", "U_ALLOWED").await;
   api.set_thread_messages(vec![
     json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "the summon itself"}),
     json!({"user": "U_ALLOWED", "ts": "1700000000.000110", "text": "new follow up"}),
@@ -548,7 +557,9 @@ async fn reply_gate_refuses_the_stale_thread_and_persists_nothing() {
   assert_eq!(detail["read_point_ts"], "1700000000.000050");
   assert_eq!(detail["new_messages"][0]["ts"], "1700000000.000110");
   assert!(api.posts().is_empty());
-  assert_eq!(home.features.store.load_chat_events_sync(&session.id).unwrap(), events_before);
+  let events_after = home.features.store.load_chat_events_sync(&session.id).unwrap();
+  assert_eq!(events_after.len(), events_before.len() + 1, "the refusal is the session's one new record");
+  assert_eq!(events_after.last().unwrap()["type"], charliebot_core::event_types::ASSISTANT_ERROR);
 }
 
 /// The reported failure end to end: a person outside the roster started the thread, and the operator's `@` summoned the

@@ -102,6 +102,10 @@ fn fake_thread_origin_in_channel(key: &str, thread: &str) -> Option<Value> {
 const TEXT_ORDERED: ThreadPlatform =
   ThreadPlatform { name: "textchat", id_key: IdOrdering::Text, id_label: "ts", ..FAKECHAT };
 
+/// FAKECHAT with Slack-style text ids: the replay fixture's ids are timestamps with a dot, which sort as text. The name
+/// stays `fakechat`, so the fixture's blocks still belong to this platform.
+const FAKECHAT_TEXT_IDS: ThreadPlatform = ThreadPlatform { id_key: IdOrdering::Text, ..FAKECHAT };
+
 /// The synthetic platform with Feishu-style composite ids, which sort by their milliseconds first.
 const TIME_ORDERED: ThreadPlatform =
   ThreadPlatform { name: "timechat", id_key: IdOrdering::TimeThenId, id_label: "id", ..FAKECHAT };
@@ -114,6 +118,17 @@ fn summon_block() -> Value {
 /// The summon block as the admitted input stores it: the sent block with the summon's sender (`summon` sends `u1`).
 fn stored_summon_block() -> Value {
   json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1", "sender_user_id": "u1"})
+}
+
+/// Stores the fake thread's summon `mention_id` in the session, and records the round that claimed it, as the summon path
+/// leaves it. The reply gate reads its answered message from the summon.
+async fn store_summon(home: &Home, session_id: &str, mention_id: &str) {
+  let summon = json!({
+    "type": event_types::AGENT_MESSAGE,
+    "content": FAKECHAT.summon_line,
+    "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": mention_id},
+  });
+  crate::test_support::store_claimed_summon(&home.features, session_id, summon, "summon-run").await;
 }
 
 /// A fakechat summon injection as the log holds it.
@@ -147,7 +162,8 @@ async fn thread_event_reads_share_the_store_snapshot() {
 async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
   let home = Home::new();
   home.thread_session("retry-thread-reply", origin()).await;
-  let adapter = FakeAdapter::with_thread(&[]);
+  store_summon(&home, "retry-thread-reply", "201").await;
+  let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (first, second) = tokio::join!(
     post_reply_with_request_id(&dyn_adapter, &home.features, "retry-thread-reply", "the answer", Some("reply-run")),
@@ -169,7 +185,8 @@ async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
 async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
   let home = Home::new();
   home.thread_session("reply-session", origin()).await;
-  let adapter = FakeAdapter::with_thread(&[]);
+  store_summon(&home, "reply-session", "201").await;
+  let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let mut reply_sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
 
@@ -631,6 +648,8 @@ struct FakeAdapter {
   post_keys: Mutex<HashSet<String>>,
   yield_before_post: bool,
   refuse_posts: bool,
+  /// Set to make every thread read fail, as the platform refuses it.
+  fail_reads: Mutex<bool>,
   acks: Mutex<Vec<Value>>,
   removed: Mutex<Vec<Value>>,
   thread: Mutex<Vec<ThreadMessage>>,
@@ -649,6 +668,7 @@ impl FakeAdapter {
       post_keys: Mutex::new(HashSet::new()),
       yield_before_post: false,
       refuse_posts: true,
+      fail_reads: Mutex::new(false),
       acks: Mutex::new(Vec::new()),
       removed: Mutex::new(Vec::new()),
       thread: Mutex::new(Vec::new()),
@@ -667,6 +687,7 @@ impl FakeAdapter {
       post_keys: Mutex::new(HashSet::new()),
       yield_before_post,
       refuse_posts: false,
+      fail_reads: Mutex::new(false),
       acks: Mutex::new(Vec::new()),
       removed: Mutex::new(Vec::new()),
       thread: Mutex::new(Vec::new()),
@@ -758,7 +779,12 @@ impl ThreadAdapter for FakeAdapter {
     _origin: &'a Value,
     _config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
-    Box::pin(async move { Ok(self.thread.lock().expect("the thread lock is never poisoned").clone()) })
+    Box::pin(async move {
+      if *self.fail_reads.lock().expect("the read switch is never poisoned") {
+        anyhow::bail!("the fake platform refused the read");
+      }
+      Ok(self.thread.lock().expect("the thread lock is never poisoned").clone())
+    })
   }
 
   fn address_of(&self, origin: &Value) -> Value {
@@ -1414,13 +1440,14 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
     .append(
       "s1",
       json!({"type": event_types::AGENT_MESSAGE, "content": FAKECHAT.summon_line,
-             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"}}),
+             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "201"}}),
     )
     .await;
   let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
   let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "resumed-run", &[summon_id.as_str()], &started);
-  let adapter = FakeAdapter::with_thread(&[]);
+  // The thread read holds the summon the reply answers, as the platform's read does.
+  let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let readback = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
@@ -1431,7 +1458,7 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
   assert!(readback.get("answers").is_none(), "{readback}");
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
   let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
-  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"})]);
+  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "201"})]);
   let reply =
     home.events("s1").into_iter().find(|event| event["type"] == reply_type()).expect("the reply is persisted");
   assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1}));
@@ -1447,13 +1474,14 @@ async fn a_reply_to_a_follow_up_mention_clears_its_ack() {
     .append(
       "s1",
       json!({"type": event_types::AGENT_MESSAGE, "content": "a follow-up question",
-             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m2"}}),
+             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "202"}}),
     )
     .await;
   let follow_up_id = follow_up["id"].as_str().expect("an appended event carries its id").to_string();
   let started = follow_up["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "follow-up-run", &[follow_up_id.as_str()], &started);
-  let adapter = FakeAdapter::with_thread(&[]);
+  // The thread's read holds the follow-up the reply answers, as a real read of the thread does.
+  let adapter = FakeAdapter::with_thread(&[("202", "a follow-up question")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
@@ -1462,7 +1490,7 @@ async fn a_reply_to_a_follow_up_mention_clears_its_ack() {
 
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
   let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
-  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m2"})]);
+  assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "202"})]);
 }
 
 /// The turn that ends clears the 👀 of each summon it received, on every platform that adds one, whether or not a reply
@@ -1710,6 +1738,221 @@ async fn a_whole_channel_reply_naming_a_roster_members_message_in_an_outsiders_t
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
 }
 
+/// Whether the record is the reply gate's refusal of a reply to a fakechat summon: its request id names the summon.
+fn is_refusal(event: &Value) -> bool {
+  event[event_types::REQUEST_ID].as_str().is_some_and(|id| id.starts_with("fakechat-refusal:"))
+}
+
+/// The session's error records whose content starts with the refusal `code`.
+fn named_refusals(home: &Home, code: &str) -> Vec<Value> {
+  let prefix = format!("{code}:");
+  home
+    .events("s1")
+    .into_iter()
+    .filter(|event| {
+      event["type"] == event_types::ASSISTANT_ERROR && event["content"].as_str().is_some_and(|c| c.starts_with(&prefix))
+    })
+    .collect()
+}
+
+/// The id of the summon the cases of `summoned_thread` stored: its mention is `200`.
+fn summon_id(home: &Home) -> String {
+  let summon = home
+    .events("s1")
+    .into_iter()
+    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .expect("the summon is stored");
+  summon["id"].as_str().expect("an event carries its id").to_string()
+}
+
+/// A reply whose answered message the thread read does not hold is refused by name, with 409, and posts nothing. The
+/// session records the error and names the summon it answers.
+#[tokio::test]
+async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_name() {
+  let home = Home::new();
+  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply whose answered message the read lacks is refused");
+
+  assert_eq!(error.status, StatusCode::CONFLICT);
+  let ThreadDetail::Structured(detail) = &error.detail else { panic!("the refusal names its code: {error}") };
+  assert_eq!(detail["error"], "answered_message_missing");
+  assert!(detail["message"].as_str().is_some_and(|message| message.contains("message 200 ")), "{error}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+  let records = named_refusals(&home, "answered_message_missing");
+  assert_eq!(records.len(), 1);
+  assert_eq!(records[0][event_types::REQUEST_ID], format!("fakechat-refusal:{}", summon_id(&home)));
+}
+
+/// A reply whose gate read of the thread fails is refused by name, with 502, names the read, and posts nothing.
+#[tokio::test]
+async fn a_reply_whose_thread_read_fails_is_refused_by_name_and_posts_nothing() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![roster_message("100", "member", true), roster_message("200", "member", true)],
+  )
+  .await;
+  *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply whose thread read fails is refused");
+
+  assert_eq!(error.status, StatusCode::BAD_GATEWAY);
+  let ThreadDetail::Structured(detail) = &error.detail else { panic!("the refusal names its code: {error}") };
+  assert_eq!(detail["error"], "thread_read_failed");
+  assert!(detail["message"].as_str().is_some_and(|message| message.contains("thread read of 100 failed")), "{error}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+  assert_eq!(named_refusals(&home, "thread_read_failed").len(), 1);
+}
+
+/// A turn whose reply was refused by name ends with no thread notice: the turn-end check passes it, and the session's
+/// error record holds the named error. The same turn without the refusal gets the notice.
+#[tokio::test]
+async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
+  let home = Home::new();
+  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("the reply is refused");
+  let mut turn = home.events("s1");
+  let summon = turn
+    .iter_mut()
+    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .expect("the summon is stored");
+  let timestamp = summon["timestamp"].clone();
+  summon["received_at"] = timestamp;
+  let refusal: Vec<Value> = turn.iter().filter(|event| is_refusal(event)).cloned().collect();
+  assert_eq!(refusal.len(), 1, "the refusal is in the turn");
+  turn.push(blocked_record(THREAD_REPLY_ENTRY));
+
+  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(turn.clone(), 0)).unwrap(), CheckResult::Pass);
+  let unrefused: Vec<Value> = turn.into_iter().filter(|event| !is_refusal(event)).collect();
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &fakechat_turn(unrefused, 0)).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
+  assert!(adapter.posts.lock().unwrap().is_empty(), "the turn posts no notice into the thread");
+  assert_eq!(named_refusals(&home, "answered_message_missing").len(), 1);
+}
+
+/// A failed turn whose reply was refused by name keeps its nudge, and its second audit posts no notice into the thread.
+#[tokio::test]
+async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
+  let home = Home::new();
+  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("the reply is refused");
+  let summon = summon_id(&home);
+  let failed_summon_run = json!({
+    "type": event_types::MASTER_DONE,
+    "run_id": "summon-run",
+    "input_event_ids": [summon],
+    "exit_code": 1,
+  });
+
+  assert!(audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_summon_run).await.unwrap());
+  settle(|| home.launches().len() == 1).await;
+  let nudge = home
+    .events("s1")
+    .into_iter()
+    .find(|event| event["fakechat"]["nudge_of"] == summon.as_str())
+    .expect("the failed summon run leaves a nudge");
+  let nudge_id = nudge["id"].as_str().expect("the nudge has an id").to_string();
+  home.launch_run("s1", "failed-nudge-run", &[nudge_id.as_str()], nudge["timestamp"].as_str().expect("timestamp"));
+  let failed_nudge_run = json!({
+    "type": event_types::MASTER_DONE,
+    "run_id": "failed-nudge-run",
+    "input_event_ids": [nudge_id],
+    "exit_code": 1,
+  });
+
+  assert!(!audit_failed_turn(&dyn_adapter, &home.features, "s1", &failed_nudge_run).await.unwrap());
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no notice reaches the thread");
+}
+
+/// A session that stored no message a person sent from the thread has no answered message. The gate reads the thread
+/// first, so a failed read refuses the reply by its read, and a readable thread that holds nothing to read first refuses
+/// it by name: nothing is let through on the missing message.
+#[tokio::test]
+async fn a_session_that_stored_no_person_message_reads_the_thread_and_refuses_by_name() {
+  let home = Home::new();
+  home.thread_session("s1", thread_100()).await;
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
+  let read_failed = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply whose read fails is refused");
+  assert_eq!(read_failed.status, StatusCode::BAD_GATEWAY);
+
+  *adapter.fail_reads.lock().expect("the read switch is never poisoned") = false;
+  let refused = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply with no answered message is refused");
+  assert_eq!(refused.status, StatusCode::CONFLICT);
+  let ThreadDetail::Structured(detail) = &refused.detail else { panic!("the refusal names its code: {refused}") };
+  assert_eq!(detail["error"], "answered_message_missing");
+  assert!(detail["message"].as_str().is_some_and(|message| message.contains("stored no message")), "{refused}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+}
+
+/// The stale-thread check comes before the answered-message check: a thread with an unread message answers 412, so the
+/// session reads it first, even though the summon the reply answers is missing from the thread too.
+#[tokio::test]
+async fn an_unread_message_is_refused_before_a_missing_answered_message() {
+  let home = Home::new();
+  let adapter = summoned_thread(&home, "member", vec![roster_message("300", "member", true)]).await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply with an unread message is refused");
+
+  assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
+}
+
+/// A reply refused as off-roster (403) gets no thread notice either: the turn's second miss passes, and the session's
+/// record of the refusal is the turn's outcome.
+#[tokio::test]
+async fn a_turn_whose_reply_was_refused_as_off_roster_posts_no_notice() {
+  let home = Home::new();
+  let adapter = summoned_thread(
+    &home,
+    "outsider",
+    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
+  )
+  .await;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  let refused = post_reply_with_request_id(&dyn_adapter, &home.features, "s1", "the answer", Some("reply-run"))
+    .await
+    .expect_err("a reply to an outsider's summon is refused");
+  assert_eq!(refused.status, StatusCode::FORBIDDEN);
+  let mut turn = home.events("s1");
+  let summon = turn
+    .iter_mut()
+    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .expect("the summon is stored");
+  let timestamp = summon["timestamp"].clone();
+  summon["received_at"] = timestamp;
+  turn.push(blocked_record(THREAD_REPLY_ENTRY));
+
+  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(turn, 0)).unwrap(), CheckResult::Pass);
+  assert!(adapter.posts.lock().unwrap().is_empty(), "the turn posts no notice into the thread");
+  assert_eq!(named_refusals(&home, "refused").len(), 1, "the refusal is on the session");
+}
+
 /// Boot backfill reports an unreceived summon while leaving finished turns to the turn-end hook checkpoint.
 #[tokio::test]
 async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
@@ -1903,7 +2146,8 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
   let r4 = &fixture["r4"];
   let home = Home::new();
   let (sid, summon) = fixture_session(&home, r4).await;
-  let adapter = FakeAdapter::with_thread(&[]);
+  // The thread read holds the summon the reply answers, as the platform's read does.
+  let adapter = FakeAdapter::on_platform(&FAKECHAT_TEXT_IDS, &[("1793698825.664201", "summon")], false);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let events = r4["events"].as_array().expect("the fixture lists its events");
   let shared = home.features.store.load_chat_events_shared_sync(&sid).expect("the chat log reads");

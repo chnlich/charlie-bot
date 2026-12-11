@@ -50,6 +50,15 @@ impl IdOrdering {
     (((millis - DISCORD_EPOCH_MILLIS) as u64) << 22).to_string()
   }
 
+  /// The message id `id` names without its time prefix. An id that has none, such as a thread's root id, is returned as it
+  /// is, so a whole-channel reply's `--thread` and a stored message id compare in one form.
+  pub fn bare(self, id: &str) -> &str {
+    match self {
+      IdOrdering::Text | IdOrdering::Snowflake => id,
+      IdOrdering::TimeThenId => id.split_once('-').map_or(id, |(_, message_id)| message_id),
+    }
+  }
+
   /// The ordering key of `id`. A snowflake that is not an unsigned integer, or a composite without its
   /// `<milliseconds>-` prefix, panics.
   pub fn key(self, id: &str) -> IdKey<'_> {

@@ -755,7 +755,7 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
   // The retry delay is the code's own. The small value stands in for the production [1 s, 4 s].
   let _retry_delays = crate::test_support::keyed_post_retry_delays_for_test([Duration::ZERO; 2]);
   let home = Home::new(true).await;
-  let sid = discord_session(&home).await;
+  let sid = summoned_discord_session(&home).await;
   home.fake().accepted_post_failures_remaining = 1;
   let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
 
@@ -773,17 +773,20 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
 #[tokio::test]
 async fn test_existing_bot_content_blocks_a_post_without_nonce_deduplication() {
   let home = Home::new(true).await;
-  let sid = discord_session(&home).await;
+  let sid = summoned_discord_session(&home).await;
   let text = "the reply already present in the thread";
   home.fake().channels.insert(
     THREAD.to_string(),
-    vec![json!({
-      "id": "900000000000000101",
-      "channel_id": THREAD,
-      "content": text,
-      "author": {"id": BOT_USER, "username": "synthetic-bot", "bot": true},
-      "timestamp": "2099-01-01T00:00:00Z",
-    })],
+    vec![
+      summon_message(),
+      json!({
+        "id": "900000000000000101",
+        "channel_id": THREAD,
+        "content": text,
+        "author": {"id": BOT_USER, "username": "synthetic-bot", "bot": true},
+        "timestamp": "2099-01-01T00:00:00Z",
+      }),
+    ],
   );
   let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
 
@@ -950,10 +953,36 @@ async fn discord_session(home: &Home) -> String {
   sid
 }
 
+/// The summon `MENTION` from an allowed account, as the thread holds it.
+fn summon_message() -> Value {
+  json!({
+    "id": MENTION,
+    "channel_id": THREAD,
+    "content": "summon",
+    "author": {"id": ALLOWED_USER, "username": "synthetic-user"},
+    "timestamp": "2099-01-01T00:00:00Z",
+    "type": 0,
+  })
+}
+
+/// A session the summon `MENTION` made in the thread. The summon is stored and the thread holds it, so the reply gate
+/// reads its answered message from the session.
+async fn summoned_discord_session(home: &Home) -> String {
+  let sid = discord_session(home).await;
+  let summon = json!({
+    "type": event_types::AGENT_MESSAGE,
+    "content": DISCORD.summon_line,
+    "discord": {"guild_id": GUILD, "channel_id": THREAD, "thread_id": THREAD, "mention_id": MENTION},
+  });
+  crate::test_support::store_claimed_summon(&home.features, &sid, summon, "summon-run").await;
+  home.fake().channels.insert(THREAD.to_string(), vec![summon_message()]);
+  sid
+}
+
 #[tokio::test]
 async fn test_post_reply_posts_a_published_url_byte_identical() {
   let home = Home::new(true).await;
-  let sid = discord_session(&home).await;
+  let sid = summoned_discord_session(&home).await;
   let text = "see https://example.test/Ab3dEf6hIj8kLm1nOp2q/page.html for details";
   let bot = Bot::new(Arc::clone(&home.features), home.api.clone());
   let readback = bot.post_reply(&sid, text).await.unwrap();
@@ -964,7 +993,7 @@ async fn test_post_reply_posts_a_published_url_byte_identical() {
 #[tokio::test]
 async fn test_post_reply_names_an_application_route_link_for_the_operator() {
   let home = Home::new(true).await;
-  let sid = discord_session(&home).await;
+  let sid = summoned_discord_session(&home).await;
   let port = home.features.config.get().unwrap().server.port;
   let url = format!("http://127.0.0.1:{port}/diff");
   let bot = Bot::new(Arc::clone(&home.features), home.api.clone());

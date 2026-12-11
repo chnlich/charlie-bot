@@ -98,6 +98,17 @@ impl Home {
     meta.id
   }
 
+  /// Stores the summon `mention_id` of the topic `root` in the group `chat_id` as the session's log holds it, so the reply
+  /// gate reads its answered message from the session.
+  pub async fn store_summon(&self, session_id: &str, chat_id: &str, root: &str, mention_id: &str) {
+    let summon = json!({
+      "type": charliebot_core::event_types::AGENT_MESSAGE,
+      "content": FEISHU.summon_line,
+      (FEISHU.name): {"chat_id": chat_id, "root_id": root, "mention_id": mention_id},
+    });
+    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run").await;
+  }
+
   /// The read point of the session's topic as its listener file holds it; None when the file or the point is absent.
   pub async fn read_point(&self, session_id: &str) -> Option<String> {
     self.origin_read_point(&FEISHU, session_id).await

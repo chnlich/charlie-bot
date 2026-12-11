@@ -76,6 +76,12 @@ impl ThreadPlatform {
     format!("{}_notice", self.name)
   }
 
+  /// Request id of the reply gate's refusal record for a reply to the summon `summon_id`, which names that summon the way
+  /// the notice and nudge records do (`refused_reply`).
+  pub fn refusal_request_id(&self, summon_id: &str) -> String {
+    format!("{}-refusal:{summon_id}", self.name)
+  }
+
   /// Event payload key of the lost-summon backfill marker (`backfill_key`).
   pub fn backfill_key(&self) -> String {
     format!("{}_backfill", self.name)
@@ -149,6 +155,16 @@ pub trait ThreadAdapter: Send + Sync {
     origin: &'a Value,
     config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>>;
+
+  /// The thread a reply's gate judges: `read_thread`, plus each message the gate needs that the platform's thread
+  /// listing leaves out. The default is the listing.
+  fn read_for_reply<'a>(
+    &'a self,
+    origin: &'a Value,
+    config: &'a CharlieBotConfig,
+  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
+    self.read_thread(origin, config)
+  }
 
   /// The thread's eligible messages, in platform order.
   fn read_eligible<'a>(

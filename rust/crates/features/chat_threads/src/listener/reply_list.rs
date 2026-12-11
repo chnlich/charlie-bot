@@ -90,7 +90,7 @@ pub async fn judge(
     // A whole-channel listener's top-level post that the thread holds no bound for is checked against the channel's
     // floor: the listener passed it when it stored a later top-level post.
     if channel_listener
-      && message.id == thread_id
+      && platform.id_key.bare(&message.id) == thread_id
       && bound.as_deref().or(channel_floor.as_deref()).is_some_and(|point| !id_after(platform, &message.id, point))
     {
       continue;

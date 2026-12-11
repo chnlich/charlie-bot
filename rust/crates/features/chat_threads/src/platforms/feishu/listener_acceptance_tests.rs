@@ -142,6 +142,29 @@ async fn listen_topic(home: &Home, session_id: &str, root: &str, read_point: Opt
 }
 
 /// One topic message in the Open API's `thread_messages` shape: its id, its create time, its topic thread and its text.
+/// The group's top-level post `ROOT`, as the listener that took it stores it: a person's message in the topic, claimed by
+/// the round it started, so the reply gate reads it as read.
+async fn store_taken_root(home: &Home, session_id: &str) {
+  let root = json!({
+    "type": "agent_message",
+    "content": "summon",
+    "feishu": {"chat_id": CHAT, "root_id": ROOT, "message_id": "1700000000000-om_synthetic_root", "sender_user_id": MEMBER},
+  });
+  crate::test_support::store_claimed_summon(home.features.as_ref(), session_id, root, "root-run").await;
+}
+
+/// A top-level root message from a member, as the root read returns it before any reply creates its thread.
+fn root_item(message_id: &str) -> Value {
+  json!({
+    "message_id": message_id,
+    "create_time": "1700000000000",
+    "chat_id": CHAT,
+    "sender": {"id": MEMBER, "sender_type": "user"},
+    "msg_type": "text",
+    "body": {"content": json!({"text": "summon"}).to_string()},
+  })
+}
+
 fn thread_item(message_id: &str, create_time: &str, thread: &str, text: &str) -> Value {
   json!({
     "message_id": message_id,
@@ -187,9 +210,10 @@ async fn a_group_listener_takes_top_level_posts_bot_posts_and_topic_replies_no_l
 async fn a_group_listener_replies_in_the_named_message_thread_without_a_session_origin() {
   let home = Home::new();
   listen_group(&home, "s-group-reply", None).await;
+  store_taken_root(&home, "s-group-reply").await;
   let stub = serve(|request| match (request.method.as_str(), request.target.as_str()) {
     ("GET", "/open-apis/im/v1/messages/om_synthetic_root") => {
-      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": "om_synthetic_root"}]}}))
+      Answer::json(json!({"code": 0, "data": {"items": [root_item(ROOT)]}}))
     }
     ("GET", target) if target.starts_with("/open-apis/im/v1/chats/oc_synthetic_room/members") => Answer::json(json!({
       "code": 0,
@@ -228,6 +252,7 @@ async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
   let home = Home::new();
   let session_id = "s-group-reply-with-origin";
   listen_group(&home, session_id, None).await;
+  store_taken_root(&home, session_id).await;
   let origin = json!({"tenant_key": TENANT, "chat_id": "oc_original_room", "root_id": "om_original_root"});
   home
     .features
@@ -243,7 +268,7 @@ async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
     .expect("the session exists");
   let stub = serve(|request| match (request.method.as_str(), request.target.as_str()) {
     ("GET", "/open-apis/im/v1/messages/om_synthetic_root") => {
-      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": "om_synthetic_root"}]}}))
+      Answer::json(json!({"code": 0, "data": {"items": [root_item(ROOT)]}}))
     }
     ("GET", target) if target.starts_with("/open-apis/im/v1/chats/oc_synthetic_room/members") => Answer::json(json!({
       "code": 0,

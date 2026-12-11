@@ -544,8 +544,10 @@ pub async fn require_thread_session(
 }
 
 /// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
-/// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link, 502 when a
-/// chunk exhausted its retries (nothing is persisted then).
+/// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link, and the
+/// gate's refusals of `reply::judge_reply`: 403 an answered message from outside the roster, 412 unread messages in the
+/// thread, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is recorded on the session and
+/// posts nothing. 502 also when a chunk exhausted its retries (nothing is persisted then).
 pub async fn post_reply(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -606,6 +608,7 @@ pub async fn post_reply_to_thread(
     .map(|receipt| receipt.input_event_id)
     .collect();
   let bound = newest_thread_input(platform, &chat_events, &receipt_ids);
+  let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
   let address = adapter.address_of(&reply_target.origin);
   let bodies = chunk_text(text, platform.max_post_chars);
@@ -625,8 +628,8 @@ pub async fn post_reply_to_thread(
     }
   }
 
-  let thread_messages = adapter.read_thread(&reply_target.origin, &config).await.map_err(ThreadReplyError::failure)?;
-  reply::assert_fresh(adapter, features, session_id, &reply_target, &thread_messages).await?;
+  let thread_messages =
+    reply::judge_reply(adapter, features, session_id, &reply_target, summon.as_deref(), &config).await?;
   let post_request_id = request_id
     .map(str::to_string)
     .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
@@ -847,7 +850,8 @@ fn failed_turn_guidance(platform: &ThreadPlatform) -> String {
   format!(
     "{} thread: the round answering this mention ended without posting a reply. Decide now:\n\
      when the thread should hear something, post a reply; when there is nothing to say, end this\n\
-     round and the thread gets a one-line notice pointing to this session.",
+     round. The thread then gets a one-line notice pointing to this session, unless a reply this\n\
+     round sent was refused: that refusal's error is in this session's log, and the thread gets none.",
     platform.display_name
   )
 }
@@ -928,7 +932,7 @@ pub async fn audit_failed_turn(
     return Ok(true);
   }
 
-  if noticed(platform, &chat_events, &summon_id) {
+  if noticed(platform, &chat_events, &summon_id) || reply::refused_reply(platform, &chat_events, &summon_id) {
     return Ok(false);
   }
   let summon_event = event_by_id(&chat_events, &summon_id).context("a nudge references its original summon event")?;
@@ -998,6 +1002,10 @@ pub fn check_thread_reply(platform: &ThreadPlatform, input: &TurnInput) -> anyho
     return Ok(CheckResult::Pass);
   }
   if input.turn.iter().any(blocked_thread_check) {
+    // A turn whose reply the gate refused keeps the refusal on the session and gets no notice in the thread.
+    if reply::refused_reply(platform, &input.turn, &summon_of(&block, &receipt.input_event_id)) {
+      return Ok(CheckResult::Pass);
+    }
     return Ok(CheckResult::Notice(NO_REPLY_NOTICE.to_string()));
   }
   Ok(CheckResult::Block(failed_turn_guidance(platform)))

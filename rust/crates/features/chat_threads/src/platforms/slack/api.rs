@@ -248,6 +248,7 @@ mod tests {
   async fn stale_thread(home: &Home) -> (String, FakeApi, Arc<dyn ThreadAdapter>) {
     let session = home.thread_session("synthetic-slack-session", THREAD).await;
     home.listen_thread(&session.id, THREAD, Some("1700000000.000050")).await;
+    home.store_summon(&session.id, THREAD, "1700000000.000050", "U_ALLOWED").await;
     let api = FakeApi::start(&[]).await;
     api.set_thread_messages(vec![
       json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "summon"}),
@@ -330,10 +331,14 @@ mod tests {
     let home = Home::new();
     let session = home.thread_session("synthetic-slack-session", THREAD).await;
     home.listen_thread(&session.id, THREAD, Some("1700000000.000050")).await;
+    home.store_summon(&session.id, THREAD, "1700000000.000050", "U_ALLOWED").await;
     let api = FakeApi::start(&[]).await;
     // No operator is a member of the channel, so no colleague message is admitted.
     api.set_member_pages(&[&["U_OTHER"]]);
-    api.set_thread_messages(vec![json!({"user": "U_COLLEAGUE", "ts": FIRST, "text": "colleague question"})]);
+    api.set_thread_messages(vec![
+      json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "summon"}),
+      json!({"user": "U_COLLEAGUE", "ts": FIRST, "text": "colleague question"}),
+    ]);
     let adapter: Arc<dyn ThreadAdapter> =
       Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
     execute_reply(&home.features, &adapter, &session.id, "the answer")
@@ -345,14 +350,36 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_stale_refusal_stores_no_message_and_arms_no_wake() {
+  async fn a_stale_refusal_records_only_the_refusal_and_arms_no_wake() {
     let home = Home::new();
     let (session_id, api, adapter) = stale_thread(&home).await;
     let before = home.events(&session_id).len();
     execute_reply(&home.features, &adapter, &session_id, "the answer").await.unwrap_err();
     assert!(api.posts().is_empty());
-    assert_eq!(home.events(&session_id).len(), before);
+    let events = home.events(&session_id);
+    assert_eq!(events.len(), before + 1, "the refusal is the session's one new record");
+    assert_eq!(events[before]["type"], charliebot_core::event_types::ASSISTANT_ERROR);
     assert_eq!(home.pending_follow_wakes(&SLACK, &session_id).await, 0);
+  }
+
+  #[tokio::test]
+  async fn an_answered_message_missing_from_the_read_is_refused_by_name_and_posts_nothing() {
+    let home = Home::new();
+    let session = home.thread_session("synthetic-slack-session", THREAD).await;
+    home.store_summon(&session.id, THREAD, "1700000000.000060", "U_ALLOWED").await;
+    let api = FakeApi::start(&[]).await;
+    // The read holds only an older message: the summon the session answers is not in it.
+    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": "1700000000.000010", "text": "earlier"})]);
+    let adapter: Arc<dyn ThreadAdapter> =
+      Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+
+    let refused = execute_reply(&home.features, &adapter, &session.id, "the answer").await.unwrap_err();
+
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    let ThreadDetail::Structured(detail) = &refused.detail else { panic!("the refusal names its code: {refused}") };
+    assert_eq!(detail["error"], "answered_message_missing");
+    assert!(detail["message"].as_str().is_some_and(|message| message.contains("1700000000.000060")), "{refused}");
+    assert!(api.posts().is_empty(), "no reply reaches Slack");
   }
 
   #[tokio::test]

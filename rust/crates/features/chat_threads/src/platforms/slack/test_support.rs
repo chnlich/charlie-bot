@@ -15,6 +15,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, serve};
+use charliebot_core::event_types;
 use charliebot_registry::colleague_gate::WakeGate;
 use charliebot_registry::{FeatureContext, Registry, RegistryError};
 use charliebot_store::TaskCaller;
@@ -115,6 +116,17 @@ impl Home {
     self
       .listener(&SLACK, &format!("T_TEST-C_TEST-{thread_ts}"))
       .and_then(|file| file.read_points.get(thread_ts).cloned())
+  }
+
+  /// Stores `sender`'s summon `mention_ts` in the thread `thread_ts` as the session's log holds it, so the reply gate
+  /// reads its answered message from the session.
+  pub(crate) async fn store_summon(&self, session_id: &str, thread_ts: &str, mention_ts: &str, sender: &str) {
+    let summon = json!({
+      "type": event_types::AGENT_MESSAGE,
+      "content": SLACK.summon_line,
+      "slack": {"channel_id": "C_TEST", "thread_ts": thread_ts, "mention_ts": mention_ts, "sender_user_id": sender},
+    });
+    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run").await;
   }
 }
 

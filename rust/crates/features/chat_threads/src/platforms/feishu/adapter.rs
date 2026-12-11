@@ -161,6 +161,20 @@ impl FeishuThreadAdapter {
       }
     }
   }
+
+  /// The summon's root message, when the thread listing does not already carry it. The root holds the summon's text in a
+  /// thread the bot started from a message, and it is read with the thread's eligibility.
+  pub(crate) async fn root_message(
+    &self,
+    origin: &FeishuOrigin,
+    thread_messages: &[ThreadMessage],
+  ) -> anyhow::Result<Option<ThreadMessage>> {
+    if thread_messages.iter().any(|message| message_id_of(&message.id).ok() == Some(origin.root_id.as_str())) {
+      return Ok(None);
+    }
+    let item = self.client().await?.message(&origin.root_id).await?;
+    Ok(Some(thread_message(&item)?))
+  }
 }
 
 /// Whether a reaction in a message's reaction list is one this app added: its operator is the app itself.
@@ -318,6 +332,23 @@ impl ThreadAdapter for FeishuThreadAdapter {
     Box::pin(async move {
       let origin = origin_of(origin)?;
       self.thread_messages(&origin.root_id, origin.thread_id.as_deref()).await
+    })
+  }
+
+  /// The thread's listing with the summon's root in front when the listing lacks it. A top-level summon has no thread
+  /// until the bot's first reply, so its reply's answered message is the root, which only the root read holds.
+  fn read_for_reply<'a>(
+    &'a self,
+    origin: &'a Value,
+    _config: &'a CharlieBotConfig,
+  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
+    Box::pin(async move {
+      let origin = origin_of(origin)?;
+      let mut messages = self.thread_messages(&origin.root_id, origin.thread_id.as_deref()).await?;
+      if let Some(root) = self.root_message(&origin, &messages).await? {
+        messages.insert(0, root);
+      }
+      Ok(messages)
     })
   }
 

@@ -642,9 +642,11 @@ async fn read_under_a_held_channel_refuses_its_own_thread_and_creates_no_second_
 #[tokio::test]
 async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
   let home = Home::new(true).await;
-  thread_messages(&home, &[Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
+  thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(0)), "summon-run")
+    .await;
   let router = home.router();
 
   let (refused_status, refused) =
@@ -690,11 +692,30 @@ async fn reply_refuses_412_while_unread() {
 }
 
 #[tokio::test]
+async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
+  let home = Home::new(true).await;
+  thread_messages(&home, &[Msg::new(1, "earlier")]);
+  let session_id = make_session(&home, None).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(5)), "summon-run")
+    .await;
+  let router = home.router();
+
+  let (status, refused) =
+    send(router, "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  assert_eq!(refused["detail"]["error"], "answered_message_missing");
+  assert!(home.fake().posts.is_empty(), "no reply reaches Discord");
+}
+
+#[tokio::test]
 async fn reply_posts_after_reading_the_unread_thread() {
   let home = Home::new(true).await;
-  thread_messages(&home, &[Msg::new(1, "unread follow up")]);
+  thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "unread follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(0)), "summon-run")
+    .await;
   let router = home.router();
 
   let (read_status, read) = send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id})).await;

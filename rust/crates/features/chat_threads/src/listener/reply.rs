@@ -2,13 +2,17 @@
 //! every message that thread holds.
 //!
 //! A session answers the place it listens to: its thread, or, for a channel, the thread named by `--thread`. A session
-//! that listens to no place answers the thread its `@` summoned it from. The gate reads the thread the reply goes to,
-//! and refuses (412) while it holds a message that the session would take and has not stored, or has stored and no
-//! round has claimed.
+//! that listens to no place answers the thread its `@` summoned it from. The gate reads the thread the reply goes to
+//! and refuses the reply while it cannot judge it. Every refusal is recorded on the session and posts nothing into the
+//! thread, so the turn-end check gives the turn no notice for it (`refused_reply`). The refusals are checked in this
+//! order: 502 when the read fails, 403 for an answered message from outside the roster, 412 while the thread holds a
+//! message the session has not read, and 409 when the answered message is not in the read.
 
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
@@ -32,6 +36,12 @@ pub struct ReplyTarget {
   /// The listener file the reply is read through, when the session holds one for the place.
   pub listener: Option<Target>,
 }
+
+/// The named refusal (409) of a reply whose answered message the gate's read does not hold, or that the session never
+/// stored a person's message to name.
+pub const ANSWERED_MESSAGE_MISSING: &str = "answered_message_missing";
+/// The named refusal (502) of a reply whose gate read of the thread fails.
+pub const THREAD_READ_FAILED: &str = "thread_read_failed";
 
 /// The session and its stored origin field.
 async fn session_and_origin(
@@ -138,7 +148,7 @@ fn reject_other_thread(named: Option<&str>, answered: &str, platform: &ThreadPla
 
 /// The message a reply answers, by the rule of `prompts/thread_reply_format.md` (Summons and replies): the `--thread`
 /// message when the session listens to a whole channel, otherwise the newest message a person sent that the session
-/// took from the thread. None when the session took no such message from it.
+/// stored from the thread. None when the session stored no such message, and then the reply has no answered message.
 fn answered_message_id(
   features: &FeatureContext,
   platform: &ThreadPlatform,
@@ -152,49 +162,132 @@ fn answered_message_id(
   newest_person_stored_in_thread(features, platform, meta, thread_id)
 }
 
-/// Refuse the reply while the thread the reply goes to holds a message the session takes that it has not read, or that a
-/// round has not claimed (412 `stale_thread`); the judgment is `reply_list::judge`. A reply whose answered message a
-/// person outside the roster sent is refused (403), and the answer goes on the session page.
+/// The thread id of a reply target's origin.
+fn thread_id_of(platform: &ThreadPlatform, origin: &Value) -> Result<String, ThreadReplyError> {
+  (platform.listener.thread_of)(origin)
+    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))
+}
+
+/// Reads the thread the reply goes to, as the platform's gate read holds it (`read_for_reply`), and judges the reply on
+/// it (`assert_fresh`). A failed read is refused by name (`THREAD_READ_FAILED`). Returns the messages the read holds,
+/// which the post reads its own posts from.
+pub async fn judge_reply(
+  adapter: &Arc<dyn ThreadAdapter>,
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  reply: &ReplyTarget,
+  summon: Option<&str>,
+  config: &CharlieBotConfig,
+) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
+  let platform = adapter.platform();
+  let messages = match adapter.read_for_reply(&reply.origin, config).await {
+    Ok(messages) => messages,
+    Err(error) => {
+      let thread_id = thread_id_of(platform, &reply.origin)?;
+      let message = format!("the {} thread read of {thread_id} failed: {error:#}", platform.display_name);
+      record_refusal(features, platform, session_id, summon, &format!("{THREAD_READ_FAILED}: {message}")).await?;
+      return Err(named_refusal(THREAD_READ_FAILED, StatusCode::BAD_GATEWAY, &message));
+    }
+  };
+  assert_fresh(adapter, features, session_id, reply, summon, &messages).await?;
+  Ok(messages)
+}
+
+/// Judges a reply on the thread it goes to, and refuses it while the judgment cannot pass. A reply whose answered message
+/// a person outside the roster sent is refused (403), and the answer goes on the session page. The thread must then hold
+/// no message the session would take and has not read (412 `stale_thread`, so the session reads it first). Only then does
+/// the answered message have to be in the read (409 `answered_message_missing`). The judgment is `reply_list::judge`.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   session_id: &str,
   reply: &ReplyTarget,
+  summon: Option<&str>,
   messages: &[ThreadMessage],
 ) -> Result<(), ThreadReplyError> {
   let platform = adapter.platform();
-  let thread_id = (platform.listener.thread_of)(&reply.origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+  let thread_id = thread_id_of(platform, &reply.origin)?;
   let (meta, _) = session_and_origin(features, platform, session_id).await?;
   let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
-  if let Some(answered) = answered.as_deref()
-    && let Some(message) = messages.iter().find(|message| message.id == answered)
+  let answered_message = answered
+    .as_deref()
+    .and_then(|id| messages.iter().find(|message| platform.id_key.bare(&message.id) == platform.id_key.bare(id)));
+  if let Some(message) = answered_message
     && message.user.is_some()
     && message.bot_id.is_none()
     && !message.eligible
   {
-    return Err(ThreadReplyError::refused(
-      StatusCode::FORBIDDEN,
-      format!(
-        "refused: the {} message {} that this thread answers is from a person outside the roster; \
-         write the answer on the session page",
-        platform.display_name, message.id
-      ),
-    ));
+    let text = format!(
+      "refused: the {} message {} that this thread answers is from a person outside the roster; \
+       write the answer on the session page",
+      platform.display_name, message.id
+    );
+    record_refusal(features, platform, session_id, summon, &text).await?;
+    return Err(ThreadReplyError::refused(StatusCode::FORBIDDEN, text));
   }
   let judgment = reply_list::judge(adapter, features, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
-  if judgment.listed.is_empty() {
+  if !judgment.listed.is_empty() {
+    let count = judgment.listed.len();
+    let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();
+    let text = format!("stale_thread: the thread holds {count} message(s) this session has not read");
+    record_refusal(features, platform, session_id, summon, &text).await?;
+    let mut detail = Map::new();
+    detail.insert("error".to_string(), json!("stale_thread"));
+    detail.insert("new_messages".to_string(), Value::Array(new_messages));
+    detail.insert(platform.read_point_key(), json!(judgment.bound));
+    return Err(ThreadReplyError {
+      status: StatusCode::PRECONDITION_FAILED,
+      detail: ThreadDetail::Structured(Value::Object(detail)),
+    });
+  }
+  if answered_message.is_some() {
     return Ok(());
   }
-  let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();
-  let mut detail = Map::new();
-  detail.insert("error".to_string(), json!("stale_thread"));
-  detail.insert("new_messages".to_string(), Value::Array(new_messages));
-  detail.insert(platform.read_point_key(), json!(judgment.bound));
-  Err(ThreadReplyError {
-    status: StatusCode::PRECONDITION_FAILED,
-    detail: ThreadDetail::Structured(Value::Object(detail)),
-  })
+  let message = match answered.as_deref() {
+    Some(answered) => {
+      format!("the {} message {answered} that this thread answers is not in the thread read", platform.display_name)
+    }
+    None => format!(
+      "the session stored no message a person sent in this {} thread, so the message the reply answers is unknown",
+      platform.display_name
+    ),
+  };
+  record_refusal(features, platform, session_id, summon, &format!("{ANSWERED_MESSAGE_MISSING}: {message}")).await?;
+  Err(named_refusal(ANSWERED_MESSAGE_MISSING, StatusCode::CONFLICT, &message))
+}
+
+/// The named refusal `code`: its status, and the `{error, message}` detail the CLI prints.
+fn named_refusal(code: &str, status: StatusCode, message: &str) -> ThreadReplyError {
+  ThreadReplyError { status, detail: ThreadDetail::Structured(json!({"error": code, "message": message})) }
+}
+
+/// Records a refusal of the gate on the session, as one `assistant_error` event whose content is `text`, and logs it.
+/// A reply that answers a summon also gives the record the summon's refusal request id, which `refused_reply` reads.
+/// Nothing reaches the thread. A record that fails to persist fails the call.
+async fn record_refusal(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  session_id: &str,
+  summon: Option<&str>,
+  text: &str,
+) -> Result<(), ThreadReplyError> {
+  let mut event = json!({"type": event_types::ASSISTANT_ERROR, "content": text});
+  if let Some(summon) = summon {
+    event[event_types::REQUEST_ID] = json!(platform.refusal_request_id(summon));
+  }
+  features.store.persist_and_broadcast(session_id, event).await?;
+  let log_event = format!("{}_reply_refused", platform.name);
+  tracing::warn!(event = %log_event, session = session_id, refusal = %text);
+  Ok(())
+}
+
+/// Whether the session's log holds a refusal of the gate for a reply to the summon `summon_id`. The turn-end check reads
+/// it: a turn whose reply the gate refused gets no no-reply notice in the thread.
+pub fn refused_reply<E: ThreadEventData>(platform: &ThreadPlatform, events: &[E], summon_id: &str) -> bool {
+  let request_id = platform.refusal_request_id(summon_id);
+  events
+    .iter()
+    .any(|event| event.event_value().get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id.as_str()))
 }
 
 /// The newest message a person sent that the session stored from the thread. A bot's post the session took does not

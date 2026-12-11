@@ -82,7 +82,7 @@ impl Bot {
     for message in &thread_messages {
       require_thread_message_group(message, &origin.chat_id)?;
     }
-    let root = self.root_message(&origin, &thread_messages).await.map_err(api_failure)?;
+    let root = adapter.root_message(&origin, &thread_messages).await.map_err(api_failure)?;
     if let Some(root) = &root {
       require_thread_message_group(root, &origin.chat_id)?;
     }
@@ -316,21 +316,6 @@ fn require_chat_id(item_chat_id: Option<&str>, chat_id: &str) -> Result<(), Thre
 }
 
 impl Bot {
-  /// The summon's root message, when the thread listing does not already carry it (`root_message`). The root holds the
-  /// summon's text in a thread the bot started from a message, and it is read with the thread's eligibility.
-  async fn root_message(
-    &self,
-    origin: &FeishuOrigin,
-    thread_messages: &[ThreadMessage],
-  ) -> anyhow::Result<Option<ThreadMessage>> {
-    if thread_messages.iter().any(|message| message_id_of(&message.id).ok() == Some(origin.root_id.as_str())) {
-      return Ok(None);
-    }
-    let client = self.client()?;
-    let item = client.message(&origin.root_id).await?;
-    Ok(Some(thread_message(&item)?))
-  }
-
   /// The readback of `charliebot feishu check`: each setup check with its outcome, and `ok` when all of them pass. The
   /// checks are: a tenant token, the bot's open_id, the long-connection endpoint, and a non-empty owner list
   /// (`allowed_users`). Refusals: 409 when the app id or secret is unset.
@@ -816,6 +801,7 @@ mod tests {
   async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
     let home = Home::new();
     let session_id = home.thread_session(SESSION_ID, origin(), Some("1699999999000-om_seen")).await;
+    home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
     let unread =
       message("om_reply", "1700000000000", CHAT_ID, Some("omt_summon"), Some("om_summon"), "unread follow up");
     let stub = serve(move |request: &Recorded| {
@@ -849,6 +835,74 @@ mod tests {
 
     bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap();
     assert!(posted(&stub), "the resend posts after the read");
+  }
+
+  /// A top-level summon's first reply passes the gate. Its topic has no thread until the reply creates one, so the thread
+  /// listing is empty, and the answered message is the summon's root, which the gate reads from the root message.
+  #[tokio::test]
+  async fn a_top_level_summons_first_reply_passes_the_gate() {
+    let home = Home::new();
+    let top_level = json!({"tenant_key": "tenant", "chat_id": CHAT_ID, "root_id": "om_summon"});
+    let session_id = home.thread_session(SESSION_ID, top_level, None).await;
+    home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
+    let posted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let posted_in_stub = Arc::clone(&posted);
+    let stub = serve(move |request: &Recorded| {
+      if request.method == "POST" && request.target.ends_with("/reply") {
+        posted_in_stub.store(true, std::sync::atomic::Ordering::SeqCst);
+        Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+      } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+        // The root names its thread once the first reply has created it.
+        let mut root = message("om_summon", "1699999998000", CHAT_ID, None, None, "summon");
+        if posted_in_stub.load(std::sync::atomic::Ordering::SeqCst) {
+          root["thread_id"] = json!("omt_summon");
+        }
+        response_items(vec![root])
+      } else if request.target.contains("/members") {
+        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
+      } else {
+        list(Vec::new(), false, None)
+      }
+    })
+    .await;
+    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+
+    bot
+      .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+      .await
+      .expect("the first reply to a top-level summon passes the gate");
+
+    assert!(posted.load(std::sync::atomic::Ordering::SeqCst), "the reply posts");
+  }
+
+  /// A summon the topic's read does not hold is refused by name (409), and nothing is posted.
+  #[tokio::test]
+  async fn an_answered_summon_missing_from_the_topic_read_is_refused_by_name() {
+    let home = Home::new();
+    let session_id = home.thread_session(SESSION_ID, origin(), None).await;
+    home.store_summon(&session_id, CHAT_ID, "om_summon", "1700000000000-om_newer").await;
+    let stub = serve(|request: &Recorded| {
+      if request.method == "POST" && request.target.ends_with("/reply") {
+        Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+      } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+        response_items(vec![message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "summon")])
+      } else {
+        list(Vec::new(), false, None)
+      }
+    })
+    .await;
+    let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
+
+    let refused = bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap_err();
+
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    let thread_entry::ThreadDetail::Structured(detail) = &refused.detail else {
+      panic!("the refusal names its code: {refused}")
+    };
+    assert_eq!(detail["error"], "answered_message_missing");
+    let posted =
+      stub.requests.lock().expect("the request log is not poisoned").iter().any(|r| r.target.ends_with("/reply"));
+    assert!(!posted, "no reply reaches Feishu");
   }
 
   fn error_text(error: &ThreadReplyError) -> &str {

@@ -290,6 +290,8 @@ async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and
   listen_thread(&home, &session_id, &elsewhere, Some(&elsewhere)).await;
 
   let mention_ts = recent_ts(10);
+  // The @ is a reply in its thread, so the thread read holds it: the reply answers it.
+  api.set_thread_messages(vec![json!({"ts": mention_ts, "user": "U_ALLOWED", "text": "please answer"})]);
   let mention = json!({
     "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "thread_ts": OLD_ROOT, "ts": mention_ts,
     "text": "please answer",

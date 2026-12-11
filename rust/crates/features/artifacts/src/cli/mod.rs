@@ -2,6 +2,7 @@
 //! Deleting this package removes each subcommand with one dispatcher line.
 
 pub mod artifact;
+mod kept_read;
 pub mod plan;
 mod plan_opening;
 pub mod publish;

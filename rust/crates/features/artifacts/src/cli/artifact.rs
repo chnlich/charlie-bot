@@ -4,9 +4,10 @@
 //! `--assertions-only` was not given — runs the cold read. The cold read follows the session's profile. A manager
 //! session starts the taste-match check of the page's open decisions and delegates a cold-read child over
 //! `/api/internal/delegate`, then prints the started lines. A worker session or one with no session identity runs the
-//! probe in the foreground and prints the report body. A `waiting` page has no cold read here: `web status set` runs it
-//! with the item, so `check` skips that step and prints a note. `wrap` assembles a genre page and can pre-render its
-//! math.
+//! probe in the foreground, records the read in the page's session, and prints the report body; a record the server
+//! refuses for an ended run keeps the read for the rerun (`kept_read`). A `waiting` page has no cold read here:
+//! `web status set` runs it with the item, so `check` skips that step and prints a note. `wrap` assembles a genre page
+//! and can pre-render its math.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -26,11 +27,11 @@ use charliebot_store::metadata::{
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_reread::{self, Judgment};
 use charliebot_tasks::cold_read_shorthand;
-use charliebot_tasks::page_read;
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
+use super::kept_read;
 use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
@@ -43,6 +44,10 @@ struct ArtifactCli {
 #[derive(Subcommand)]
 enum ArtifactCommand {
   /// Run a genre's assertions and applicable read on a local file
+  ///
+  /// A check whose read is refused its record because its run has ended (a check run by a trigger job after the
+  /// worker's turn ended) prints the report, keeps the read, and exits 1. Rerun the same check in the woken turn: it
+  /// records the kept read without a cold read.
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
   Wrap(super::wrap::WrapArgs),
@@ -228,26 +233,38 @@ fn check_with_host(
     return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }));
   }
   let trigger = args.trigger.as_deref().expect("a check that runs the cold read requires --trigger");
-  let result = match read_until_readable(|| run_probe(&runtime, host, artifact, trigger)) {
+  let home = &host.cfg.charliebot_home;
+  let genre = args.genre.as_str();
+  let result = match kept_read::read_or_kept(home, artifact, genre, trigger, || {
+    read_until_readable(|| run_probe(&runtime, host, artifact, trigger))
+  }) {
     Ok(result) => result,
     Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
   };
-  record_page_read(host, artifact, &result)?;
+  let recorded = kept_read::record(home, artifact, genre, trigger, &result);
+  Ok(finish_read(stdout, artifact, &result, recorded))
+}
+
+/// The finished read's report, after the assertion lines. The report prints even when the record fails, and a failed
+/// record fails the check.
+fn finish_read(mut stdout: String, artifact: &Path, read: &ProbeResult, recorded: Result<(), CliExit>) -> CheckOutcome {
   stdout.push_str(&cold_read::format_report(
     &paths::display(artifact),
-    &result.page_sha256,
-    &result.attempts,
-    match &result.backend_id {
+    &read.page_sha256,
+    &read.attempts,
+    match &read.backend_id {
       Some(backend_id) => cold_read::ColdReadOutcome::Answered {
         backend_id,
-        answer: result.answer.as_deref().expect("an answered probe carries its answer"),
+        answer: read.answer.as_deref().expect("an answered probe carries its answer"),
       },
       None => cold_read::ColdReadOutcome::AllFailed,
     },
   ));
   stdout.push('\n');
-  let exit = if result.backend_id.is_some() { 0 } else { 1 };
-  Ok(CheckOutcome::Done(CheckOutput { stdout, exit }))
+  match recorded {
+    Ok(()) => CheckOutcome::Done(CheckOutput { stdout, exit: if read.backend_id.is_some() { 0 } else { 1 } }),
+    Err(exit) => CheckOutcome::Failed { stdout, exit },
+  }
 }
 
 /// `Path(...).resolve()`: an absolute path, with an existing path's symlinks resolved.
@@ -366,11 +383,11 @@ fn delegate_cold_read(
 }
 
 /// The probe's outcome, the page bytes' sha256 included.
-struct ProbeResult {
-  attempts: Vec<(String, String)>,
-  backend_id: Option<String>,
-  answer: Option<String>,
-  page_sha256: String,
+pub(super) struct ProbeResult {
+  pub(super) attempts: Vec<(String, String)>,
+  pub(super) backend_id: Option<String>,
+  pub(super) answer: Option<String>,
+  pub(super) page_sha256: String,
 }
 
 /// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times. A reader fault is a fault of
@@ -412,33 +429,6 @@ fn run_probe(
     .block_on(cold_read::run_probe(host, &prompt, &system_prompt))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok(ProbeResult { attempts: probe.attempts, backend_id: probe.backend_id, answer: probe.answer, page_sha256 })
-}
-
-/// Records the foreground read of `artifact` in the session that holds the page, through the cold-read route, which holds
-/// the share of a page whose one read lists a code. A probe that no backend answered has no read to record, and a page
-/// outside every session has no session to hold one.
-fn record_page_read(host: &CliHost, artifact: &Path, probe: &ProbeResult) -> Result<(), CliExit> {
-  let (Some(backend), Some(answer)) = (&probe.backend_id, &probe.answer) else {
-    return Ok(());
-  };
-  let owner = page_read::owning_session(&host.cfg.charliebot_home, artifact)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let Some(session_id) = owner else {
-    return Ok(());
-  };
-  client::post(
-    page_read::COLD_READ_CHECK_PATH,
-    json!({
-      (SESSION_ID): session_id,
-      "name": cold_read::PAGE,
-      "backend": backend,
-      "page": paths::display(artifact),
-      "answer": answer,
-    }),
-    None,
-    &[],
-  )?;
-  Ok(())
 }
 
 #[cfg(test)]
@@ -827,6 +817,34 @@ mod tests {
     assert_eq!(output.exit, 0, "{}", output.stdout);
     assert!(!output.stdout.contains("taste check"), "{}", output.stdout);
     assert!(!taste_check_started_for(&artifact));
+  }
+
+  #[test]
+  fn a_refused_record_keeps_the_report_on_stdout_and_fails_the_check() {
+    let refused = CliExit::error("record refused");
+    let page = Path::new("/synthetic/page.html");
+    let CheckOutcome::Failed { stdout, exit } =
+      finish_read("ok page-height 2600\n".to_string(), page, &canned_read("(1) a plan"), Err(refused))
+    else {
+      panic!("a refused record fails the check");
+    };
+    assert!(
+      stdout.starts_with("ok page-height 2600\ncold read of /synthetic/page.html\npage sha256 digest\n"),
+      "{stdout}"
+    );
+    assert!(stdout.contains("backend beta\n"), "{stdout}");
+    assert_eq!(exit.code, 1);
+    assert_eq!(exit.body["error"], json!("record refused"));
+  }
+
+  #[test]
+  fn a_landed_record_finishes_the_check_with_the_backend_exit() {
+    let CheckOutcome::Done(output) =
+      finish_read(String::new(), Path::new("/synthetic/page.html"), &canned_read("(1) a plan"), Ok(()))
+    else {
+      panic!("a landed record finishes the check");
+    };
+    assert_eq!(output.exit, 0);
   }
 
   #[test]

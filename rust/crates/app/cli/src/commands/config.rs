@@ -11,8 +11,8 @@
 //! Stdout carries exactly the value — a scalar as its plain text, lists, mappings and models as compact JSON — so a
 //! caller can substitute `$(charliebot config get <key>)` into a command. Diagnostics go to stderr: an unknown key
 //! exits 2, an unset (null) value exits 1. The nested keys the command reads are `server.public_url`, the local work
-//! guard's `server.enable_local_work_guard`, the runner's `remote_run.host` and `remote_run.remote_base`, and the
-//! delegate preflight's `delegate.origin_reading_entries`.
+//! guard's `server.enable_local_work_guard`, the runner's `remote_run.host`, `remote_run.hosts` and
+//! `remote_run.remote_base`, and the delegate preflight's `delegate.origin_reading_entries`.
 
 use std::ffi::OsString;
 
@@ -73,9 +73,10 @@ impl Failure {
   }
 }
 
-/// One resolved value: plain text, or a JSON value.
+/// One resolved value: plain text, a list printed one entry per line, or a JSON value.
 enum Rendered {
   Scalar(String),
+  Lines(Vec<String>),
   Json(Value),
 }
 
@@ -117,6 +118,7 @@ const DEFAULT_HOME_KEY: &str = "default_charliebot_home";
 const PUBLIC_URL_KEY: &str = "server.public_url";
 const GUARD_SWITCH_KEY: &str = "server.enable_local_work_guard";
 const RUNNER_HOST_KEY: &str = "remote_run.host";
+const RUNNER_HOSTS_KEY: &str = "remote_run.hosts";
 const RUNNER_BASE_KEY: &str = "remote_run.remote_base";
 
 /// True for a top-level field, a registered section, the default-home fact, or one of the nested keys.
@@ -125,6 +127,7 @@ fn known_key(key: &str, registry: &RuntimeHooks) -> bool {
     || key == PUBLIC_URL_KEY
     || key == GUARD_SWITCH_KEY
     || key == RUNNER_HOST_KEY
+    || key == RUNNER_HOSTS_KEY
     || key == RUNNER_BASE_KEY
     || key == ORIGIN_READING_ENTRIES_KEY
     || config::TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&key)
@@ -144,6 +147,7 @@ fn render(key: &str, value: Option<Rendered>) -> Result<String, Failure> {
   match value {
     None => Err(Failure::unset(key)),
     Some(Rendered::Scalar(text)) => Ok(format!("{text}\n")),
+    Some(Rendered::Lines(lines)) => Ok(lines.iter().map(|line| format!("{line}\n")).collect()),
     Some(Rendered::Json(value)) => Ok(json_out::render(&value, None)),
   }
 }
@@ -162,6 +166,7 @@ fn value(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<O
     GUARD_SWITCH_KEY => Rendered::Scalar(cfg.server.enable_local_work_guard.to_string()),
     config::REMOTE_RUN_KEY => Rendered::Json(serialize_section(&cfg.remote_run)?),
     RUNNER_HOST_KEY => optional_text(&cfg.remote_run.host),
+    RUNNER_HOSTS_KEY => host_lines_or_null(&cfg.remote_run.hosts),
     RUNNER_BASE_KEY => Rendered::Scalar(cfg.remote_run.remote_base.clone()),
     ORIGIN_READING_ENTRIES_KEY => {
       Rendered::Json(json!(cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries))
@@ -199,6 +204,14 @@ fn optional_text(value: &Option<String>) -> Rendered {
     Some(text) => Rendered::Scalar(text.clone()),
     None => Rendered::Json(Value::Null),
   }
+}
+
+/// The build hosts in their order, one per line; an empty list is unset (null), which the caller reads as "unset".
+fn host_lines_or_null(hosts: &[String]) -> Rendered {
+  if hosts.is_empty() {
+    return Rendered::Json(Value::Null);
+  }
+  Rendered::Lines(hosts.to_vec())
 }
 
 /// `backends`, with each option rendered from its registered schema: the shared fields, then the type's own
@@ -359,22 +372,30 @@ mod tests {
 
   #[test]
   fn the_guard_switch_prints_its_boolean_and_the_runner_keys_print_their_values() {
-    let yaml = "server:\n  enable_local_work_guard: false\nremote_run:\n  host: build-host\n";
+    let yaml =
+      "server:\n  enable_local_work_guard: false\nremote_run:\n  host: build-host\n  hosts: [build-a, build-b]\n";
     let (_home, registry, cfg) = load_yaml(yaml);
     assert_eq!(get("server.enable_local_work_guard", &cfg, &registry).expect("the switch prints"), "false\n");
     assert_eq!(get("remote_run.host", &cfg, &registry).expect("the host prints"), "build-host\n");
+    assert_eq!(get("remote_run.hosts", &cfg, &registry).expect("the hosts print"), "build-a\nbuild-b\n");
     assert_eq!(
       get("remote_run.remote_base", &cfg, &registry).expect("the default base prints"),
       "scripts/remote-run\n",
     );
     let printed: Value =
       serde_json::from_str(get("remote_run", &cfg, &registry).expect("the section prints").trim_end()).unwrap();
-    assert_eq!(printed, json!({ "host": "build-host", "remote_base": "scripts/remote-run" }));
+    assert_eq!(
+      printed,
+      json!({ "host": "build-host", "hosts": ["build-a", "build-b"], "remote_base": "scripts/remote-run" })
+    );
     let unset = "server:\n  enable_local_work_guard: false\n";
     let (_unset_home, unset_registry, unset_cfg) = load_yaml(unset);
     let failure = get("remote_run.host", &unset_cfg, &unset_registry).expect_err("an unset host is null");
     assert_eq!(failure.code, 1);
     assert_eq!(failure.message, "error: config key remote_run.host is unset");
+    let failure = get("remote_run.hosts", &unset_cfg, &unset_registry).expect_err("an empty host list is null");
+    assert_eq!(failure.code, 1);
+    assert_eq!(failure.message, "error: config key remote_run.hosts is unset");
   }
 
   #[test]

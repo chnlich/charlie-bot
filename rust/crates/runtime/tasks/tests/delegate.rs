@@ -21,6 +21,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_tasks::existing_pr_landing::EXISTING_PR_ROUTE;
 use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
@@ -455,6 +456,35 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
   let (blocked_repo, _) = post_delegate(&router, delegate_body(&child.id, &repo, "quick-edit")).await?;
   assert_eq!(blocked_repo, StatusCode::FORBIDDEN);
   assert_eq!(stack.store().child_ids(&child.id)?, vec![text(&verify, "session_id")?, leaf_id]);
+  Ok(())
+}
+
+/// An implement spec that asks its work run to land an existing pull request is refused at dispatch with the merge route
+/// named, and no child is created. The same spec as a quick-edit task passes that refusal, because a quick-edit run is
+/// the route that merges the pull request.
+#[tokio::test]
+#[ignore = "integration"]
+async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_passes() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![result_script("merged")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let goal = task_spec_markdown("## Goal\nLand PR #6338 (the reviewed perf.md change) on main.");
+
+  let mut implement = delegate_body(&manager.id, &repo, "implement");
+  implement["description"] = json!(goal);
+  let (status, response) = post_delegate(&router, implement).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  assert!(text(&response, "detail")?.contains(EXISTING_PR_ROUTE), "{response}");
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  let mut quick = delegate_body(&manager.id, &repo, "quick-edit");
+  quick["description"] = json!(goal);
+  let (status, response) = post_delegate(&router, quick).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  settle_runs(&stack, &text(&response, "session_id")?).await?;
   Ok(())
 }
 

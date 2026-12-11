@@ -78,6 +78,8 @@ Bound task (--bound-task <name>):
 Task types (--task-type):
 
   implement (default): worker commits; the review run lands it with `charliebot land` after a clean verdict (CI gates the base push).
+    A spec asking the work run to land or merge a pull request is refused: merge it with a quick-edit task through
+    `charliebot land queue pr-merge`.
   quick-edit: worker commits; no reviewer and no landing follow; for trivial repo ops (cherry-picks, branch pushes, single-line or doc-only edits).
   script-run: the worktree (repo-less: the Run directory) is a sandbox to run scripts, submit jobs, or query state; the worker must not modify tracked files or commit; no reviewer, no merge.
   verify: a repo-less read-only plan verifier; no worktree, reviewer, or merge.
@@ -528,7 +530,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 6250, "help is {char_count} characters");
+    assert!(char_count <= 6400, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

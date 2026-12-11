@@ -26,6 +26,7 @@ pub mod delivery_mode;
 pub mod dispatch;
 mod entry;
 pub mod execution;
+pub mod existing_pr_landing;
 pub mod expected_outputs;
 pub mod expected_outputs_turn;
 pub mod git;

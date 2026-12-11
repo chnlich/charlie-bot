@@ -362,7 +362,10 @@ A repository `implement` task normally ends with its review run landing the work
 never forbids that landing and never names another way to merge unless it declares branch delivery. A spec gives a
 `## Delivery` section with the one line `- branch` only when the reviewed work must leave the base branch untouched, or
 when the repository requires its own landing script; the spec names any repository landing step that the review runs.
-No landing follows a `quick-edit` task: its commit stays on the task branch.
+No landing of the task's commit follows a `quick-edit` task: its commit stays on the task branch. A pull request that
+already exists is merged by a `quick-edit` task through `charliebot land queue pr-merge`. Only the review run of an
+`implement` task lands that task's work; dispatch refuses an implement spec that asks its work run to land or merge a
+pull request, and the refusal names this route.
 
 In a shared checkout, a manager runs `git fetch` directly.
 The manager session responsible for a release runs `scripts/release.sh` and `scripts/switch-server.sh` directly; their

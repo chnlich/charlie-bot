@@ -380,6 +380,9 @@ async fn run_delegation(
   {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
+  if let Err(refusal) = crate::existing_pr_landing::refuse_existing_pr_landing(&task_spec.goal, task_spec.task_type) {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),

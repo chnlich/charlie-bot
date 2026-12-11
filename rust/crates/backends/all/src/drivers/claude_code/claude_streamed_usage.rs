@@ -1,15 +1,12 @@
 //! Converts Claude's streamed rate-limit event into the usage windows shared by the account selector.
 
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_TYPE};
-use charliebot_services::account_usage::QuotaWindowReading;
+use charliebot_services::account_usage::{ALL_MODELS, QuotaWindowReading};
 use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use super::time_stamps;
-
-/// The scope a window without its own one holds: the login's whole account.
-const ALL_MODELS: &str = "*";
 
 pub(super) fn event_windows(info: &Value) -> Vec<QuotaWindowReading> {
   let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) else { return Vec::new() };

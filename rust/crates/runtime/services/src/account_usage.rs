@@ -27,6 +27,10 @@ pub struct ProviderAccount {
   pub config_dir: Option<PathBuf>,
 }
 
+/// The scope of a login's account-wide quota: the whole login, which a window without its own model scope holds. A
+/// reading's scope and a bucket's scope must spell this value alike, or the login's quota splits.
+pub const ALL_MODELS: &str = "*";
+
 /// One quota window of a login's reading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuotaWindowReading {

@@ -25,6 +25,7 @@ use charliebot_core::model_id;
 use charliebot_core::paths;
 use charliebot_core::proc_identity;
 use charliebot_core::text_repr::is_truthy;
+pub use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::account_usage::QuotaWindowReading;
 use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, LaunchContext};
 use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
@@ -53,10 +54,6 @@ pub struct RateLimitReading {
   /// Every window the event reported, with its utilization and reset.
   pub windows: Vec<QuotaWindowReading>,
 }
-
-/// The scope of a login's account-wide quota: a whole-login window's reading, its bucket, and a rejection that holds
-/// every model of the login out. A reading and a bucket must spell this value alike, or the login's quota splits.
-pub const ALL_MODELS: &str = "*";
 
 #[derive(Clone, Debug)]
 struct PanelReading {

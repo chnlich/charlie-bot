@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_store::{ChatEvent, StoreResult};
 use charliebot_tasks::completion::TaskCompletion;
@@ -22,7 +23,7 @@ pub async fn store_claimed_summon(features: &FeatureContext, session_id: &str, s
     "id": run_id,
     "session_id": session_id,
     "kind": "manager_turn",
-    "input_event_ids": [input],
+    (event_types::INPUT_EVENT_IDS): [input],
     "started_at": stored["timestamp"],
   });
   std::fs::write(&run_path, run.to_string()).expect("the run record");

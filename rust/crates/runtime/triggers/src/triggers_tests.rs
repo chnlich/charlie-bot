@@ -653,6 +653,9 @@ fn legacy_local_watch_target_loads_without_exit_fields() {
 async fn schedule_route_accepts_mixed_watch_target_kinds() {
   let (home, features) = feature_context();
   add_session(&features, SESSION_ID);
+  // The local pid must be alive at registration, so the test owns a live sleeper for it.
+  let sleeper = spawn_sleeper();
+  let local_pid = i64::from(sleeper.id());
   // The remote pid verify answers ALIVE first, then the remote Slurm verify answers its own probe.
   let ssh = json!({ "sequence": [
     probe_behavior("ALIVE\n", "", 0),
@@ -664,7 +667,7 @@ async fn schedule_route_accepts_mixed_watch_target_kinds() {
     "delay_seconds": 30,
     "message": "mixed targets",
     "watch_targets": [
-      { "kind": "local_pid", "pid": 123 },
+      { "kind": "local_pid", "pid": local_pid },
       { "kind": "remote_pid", "host": "synthetic-host", "pid": 456 },
       { "kind": "slurm_job", "host": "synthetic-cluster", "job_id": 789 },
     ],
@@ -677,11 +680,12 @@ async fn schedule_route_accepts_mixed_watch_target_kinds() {
   assert_eq!(
     stored[0].watch_targets,
     vec![
-      WatchTarget::LocalPid { pid: 123, exit_file: None, log: None },
+      WatchTarget::LocalPid { pid: local_pid, exit_file: None, log: None },
       WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 456, exit_file: None, log: None },
       WatchTarget::SlurmJob { host: Some("synthetic-cluster".to_string()), job_id: 789 },
     ]
   );
+  end_sleeper(sleeper);
 }
 
 #[tokio::test]
@@ -722,6 +726,203 @@ async fn remote_pid_that_fails_verification_is_refused() {
     "verify-on-create failed for remote watch target(s): synthetic-host:41 -> DEAD ('DEAD')"
   );
   assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+}
+
+/// The registration of one local pid as a `--watch` target, with no end file.
+async fn watch_local_pid(manager: &Arc<TriggerManager>, pid: u32) -> Result<PendingTrigger, TriggerCreateError> {
+  let target = WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None };
+  manager.create_trigger(SESSION_ID, 3600, "local wake", Some(vec![target]), None, None, true).await
+}
+
+/// Waits until the child has exited without being reaped, which is the zombie state.
+fn wait_for_zombie(pid: u32) {
+  let deadline = std::time::Instant::now() + Duration::from_secs(5);
+  while charliebot_core::proc_identity::try_read_pid_stat(pid).expect("the child has a stat").state != "Z" {
+    assert!(std::time::Instant::now() < deadline, "pid {pid} did not become a zombie");
+    std::thread::sleep(Duration::from_millis(5));
+  }
+}
+
+/// Waits until the process's short command name reads `name`.
+fn wait_for_command_name(pid: u32, name: &str) {
+  let deadline = std::time::Instant::now() + Duration::from_secs(5);
+  while charliebot_core::proc_identity::read_command_name(pid).expect("the child has a name").trim_end() != name {
+    assert!(std::time::Instant::now() < deadline, "pid {pid} did not show the command name {name}");
+    std::thread::sleep(Duration::from_millis(5));
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn local_pid_that_has_ended_and_been_reaped_is_refused_before_it_is_saved() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  let mut child = std::process::Command::new("true").spawn().expect("true starts");
+  let pid = child.id();
+  child.wait().expect("reap the child");
+  let error = watch_local_pid(&manager, pid).await.expect_err("a reaped pid is refused");
+  assert!(matches!(error, TriggerCreateError::Verify(_)), "{error}");
+  assert!(error.to_string().starts_with("verify-on-create failed for local watch target"), "{error}");
+  assert!(error.to_string().contains("gone"), "{error}");
+  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn local_pid_that_is_an_unreaped_zombie_is_refused_before_it_is_saved() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  let mut child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
+  let pid = child.id();
+  wait_for_zombie(pid);
+  let error = watch_local_pid(&manager, pid).await.expect_err("a zombie pid is refused");
+  assert!(error.to_string().contains("zombie"), "{error}");
+  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+  child.wait().expect("reap the zombie");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn local_pid_that_is_a_launcher_wrapper_is_refused_before_it_is_saved() {
+  use std::os::unix::process::CommandExt;
+
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  // Made a process-group leader, `setsid` forks its job and waits for it, so the pid keeps the `setsid` command name.
+  let mut child = std::process::Command::new("setsid")
+    .args(["-w", "sh", "-c", "read -r release"])
+    .process_group(0)
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .expect("setsid starts");
+  let pid = child.id();
+  wait_for_command_name(pid, "setsid");
+  let error = watch_local_pid(&manager, pid).await.expect_err("a launcher pid is refused");
+  assert!(error.to_string().contains("launcher"), "{error}");
+  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
+  drop(child.stdin.take());
+  child.wait().expect("reap the launcher and its released child");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn live_local_pids_of_each_launch_shape_are_accepted() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  // `nohup` execs its job after the spawn returns, so the pid is watched once it reads the job's command name.
+  let mut launches = Vec::new();
+  for (program, args, settled_name) in [
+    ("sleep", vec!["600"], "sleep"),
+    ("nohup", vec!["sleep", "600"], "sleep"),
+    ("bash", vec!["-c", "read -r release"], "bash"),
+  ] {
+    let stdin = if program == "bash" { std::process::Stdio::piped() } else { std::process::Stdio::null() };
+    let child = std::process::Command::new(program)
+      .args(args)
+      .stdin(stdin)
+      .stdout(std::process::Stdio::null())
+      .stderr(std::process::Stdio::null())
+      .spawn()
+      .expect("the launch starts");
+    launches.push((child, settled_name));
+  }
+  for (child, settled_name) in launches {
+    let pid = child.id();
+    wait_for_command_name(pid, settled_name);
+    let trigger = watch_local_pid(&manager, pid).await.expect("a live local pid is accepted");
+    assert_eq!(trigger.watch_targets, [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None }]);
+    assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the trigger"));
+    end_sleeper(child);
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn live_sh_held_wrapper_pid_is_accepted() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  let mut child = std::process::Command::new("sh")
+    .args(["-c", "read -r release"])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .expect("the held shell starts");
+  let pid = child.id();
+  wait_for_command_name(pid, "sh");
+  let trigger = watch_local_pid(&manager, pid).await.expect("a live held shell pid is accepted");
+  assert_eq!(trigger.watch_targets, [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None }]);
+  assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the trigger"));
+  child.kill().expect("kill the held shell");
+  child.wait().expect("reap the held shell");
+}
+
+/// Runs one probe command through the local shell, as the remote shell would, and returns its stdout.
+fn run_probe_shell(command: &str) -> String {
+  let output = std::process::Command::new("sh").arg("-c").arg(command).output().expect("sh runs the probe");
+  String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn last_probe_line(stdout: &str) -> &str {
+  stdout.lines().last().expect("the probe prints a verdict")
+}
+
+#[test]
+#[ignore = "integration"]
+fn remote_probe_and_readback_answer_alive_dead_and_zombie_dead() {
+  let target = |pid: u32| RemotePid {
+    kind: REMOTE_PID_KIND.to_string(),
+    host: "synthetic-host".to_string(),
+    pid: i64::from(pid),
+    exit_file: None,
+    log: None,
+  };
+
+  let sleeper = spawn_sleeper();
+  let alive = sleeper.id();
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_probe_command(&target(alive), None, None))), PROBE_ALIVE_WORD);
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_readback_command(i64::from(alive), None))), PROBE_ALIVE_WORD);
+  end_sleeper(sleeper);
+
+  let mut reaped = std::process::Command::new("true").spawn().expect("true starts");
+  let gone = reaped.id();
+  reaped.wait().expect("reap the child");
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_probe_command(&target(gone), None, None))), PROBE_DEAD_WORD);
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_readback_command(i64::from(gone), None))), PROBE_DEAD_WORD);
+
+  // `kill -0` succeeds for a zombie, so only the state check tells it from a live process.
+  let mut zombie = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
+  let unreaped = zombie.id();
+  wait_for_zombie(unreaped);
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_probe_command(&target(unreaped), None, None))), PROBE_DEAD_WORD);
+  assert_eq!(last_probe_line(&run_probe_shell(&pid_readback_command(i64::from(unreaped), None))), PROBE_DEAD_WORD);
+  zombie.wait().expect("reap the zombie");
+}
+
+#[test]
+#[ignore = "integration"]
+fn remote_probe_and_readback_fail_closed_when_process_state_is_unavailable() {
+  let sleeper = spawn_sleeper();
+  let pid = i64::from(sleeper.id());
+  let target = RemotePid {
+    kind: REMOTE_PID_KIND.to_string(),
+    host: "synthetic-host".to_string(),
+    pid,
+    exit_file: None,
+    log: None,
+  };
+  for command in [pid_probe_command(&target, None, None), pid_readback_command(pid, None)] {
+    let output = std::process::Command::new("/bin/sh")
+      .arg("-c")
+      .arg(command)
+      .env("PATH", "")
+      .output()
+      .expect("sh runs the probe without ps on PATH");
+    assert_eq!(last_probe_line(&String::from_utf8_lossy(&output.stdout)), PROBE_DEAD_WORD);
+  }
+  end_sleeper(sleeper);
 }
 
 #[tokio::test]
@@ -2022,21 +2223,22 @@ async fn schedule_route_drops_an_undeclared_member_key_from_the_trigger_file() {
   let (_home, features) = feature_context();
   add_session(&features, SESSION_ID);
   let manager = manager_over(&features);
-  let response = send(
-    &routes(&manager),
-    Method::POST,
-    "/api/internal/schedule-trigger",
-    r#"{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{"kind":"local_pid","pid":7,"synthetic_extra":1}]}"#,
-  )
-  .await;
+  // The local pid must be alive at registration, so the test owns a live sleeper for it.
+  let sleeper = spawn_sleeper();
+  let pid = sleeper.id();
+  let body = format!(
+    r#"{{"session_id":"synthetic-trigger-session","delay_seconds":60,"message":"wake","watch_targets":[{{"kind":"local_pid","pid":{pid},"synthetic_extra":1}}]}}"#
+  );
+  let response = send(&routes(&manager), Method::POST, "/api/internal/schedule-trigger", &body).await;
   assert_eq!(response.status(), StatusCode::OK, "{}", response_json(response).await);
   let trigger_id = response_json(response).await[TRIGGER_ID_FIELD].as_str().expect("trigger id").to_string();
   let file = features.store.session_dir(SESSION_ID).join("triggers").join(format!("{trigger_id}.json"));
   let record: Value = serde_json::from_slice(&std::fs::read(&file).expect("trigger file")).expect("JSON trigger file");
   assert_eq!(
     record["watch_targets"],
-    json!([{ "kind": "local_pid", "pid": 7, "exit_file": Value::Null, "log": Value::Null }])
+    json!([{ "kind": "local_pid", "pid": pid, "exit_file": Value::Null, "log": Value::Null }])
   );
+  end_sleeper(sleeper);
 }
 
 #[tokio::test]

@@ -24,6 +24,12 @@ use crate::end_record::{self};
 static PROGRAM_AVAILABILITY: OnceLock<StdMutex<HashMap<String, bool>>> = OnceLock::new();
 use crate::held_session::SshArgv;
 
+/// The shell test that a pid has not ended. `kill -0` succeeds for a zombie on Linux, so the state column of `ps`
+/// decides too: a zombie's state starts with `Z`. A missing or unreadable state fails the check.
+pub(super) fn not_zombie_test(pid: i64) -> String {
+  format!("state=$(ps -o stat= -p {pid} 2>/dev/null) && [ -n \"$state\" ] && [ \"${{state#Z}}\" = \"$state\" ]")
+}
+
 /// The remote command one pid probe runs. The end-recorder start and the end-file readback ride this command, so
 /// the probe verdict stays the last stdout line the parser reads and no wake gains an ssh process.
 pub(super) fn pid_probe_command(
@@ -31,7 +37,11 @@ pub(super) fn pid_probe_command(
   recorder: Option<&RecorderStart<'_>>,
   end_read: Option<&str>,
 ) -> String {
-  let verdict = format!("kill -0 {} 2>&1 && echo {PROBE_ALIVE_WORD} || echo {PROBE_DEAD_WORD}", target.pid);
+  let verdict = format!(
+    "kill -0 {pid} 2>&1 && {alive} && echo {PROBE_ALIVE_WORD} || echo {PROBE_DEAD_WORD}",
+    pid = target.pid,
+    alive = not_zombie_test(target.pid),
+  );
   let mut segments = Vec::new();
   if let Some(recorder) = recorder {
     segments.push(end_record::recorder_command(target.pid, recorder.trigger_id, recorder.max_wait_seconds));
@@ -56,10 +66,11 @@ pub(super) fn pid_readback_command(pid: i64, end_file: Option<&str>) -> String {
     )
   });
   format!(
-    "echo \"{start_tag} $(date +%s.%N)\"; if kill -0 {pid} >/dev/null 2>&1; then echo {PROBE_ALIVE_WORD}; \
+    "echo \"{start_tag} $(date +%s.%N)\"; if kill -0 {pid} >/dev/null 2>&1 && {alive}; then echo {PROBE_ALIVE_WORD}; \
      else {read}echo \"{end_tag} $(date +%s.%N)\"; echo {PROBE_DEAD_WORD}; fi",
     start_tag = end_record::READBACK_START_TAG,
     end_tag = end_record::READBACK_END_TAG,
+    alive = not_zombie_test(pid),
   )
 }
 

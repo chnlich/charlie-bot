@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS usage (
   ts TEXT NOT NULL,
   in_fresh INTEGER NOT NULL,
   cache_write INTEGER NOT NULL,
-  cache_write_1h INTEGER NOT NULL DEFAULT 0,
   cache_read INTEGER NOT NULL,
   in_unsplit INTEGER NOT NULL DEFAULT 0,
   output INTEGER NOT NULL,
@@ -168,8 +167,8 @@ pub const AGG_SUM_TRIGGER_NAMES: [&str; 5] = [
 
 pub const UPSERT_USAGE_SQL: &str = r#"
 INSERT INTO usage (record_id, kind, source, model, account, host, ts,
-                   in_fresh, cache_write, cache_write_1h, cache_read, in_unsplit, output, origin, captured_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   in_fresh, cache_write, cache_read, in_unsplit, output, origin, captured_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(record_id) DO UPDATE SET
   kind = excluded.kind,
   source = excluded.source,
@@ -179,7 +178,6 @@ ON CONFLICT(record_id) DO UPDATE SET
   ts = CASE WHEN usage.ts <> '' AND (excluded.ts = '' OR excluded.ts > usage.ts) THEN usage.ts ELSE excluded.ts END,
   in_fresh = excluded.in_fresh,
   cache_write = excluded.cache_write,
-  cache_write_1h = excluded.cache_write_1h,
   cache_read = excluded.cache_read,
   in_unsplit = excluded.in_unsplit,
   output = excluded.output,
@@ -190,7 +188,7 @@ ON CONFLICT(record_id) DO UPDATE SET
 /// The read side of the exclusion: a usage row counts unless it is a fallback whose session a native record holds. Every
 /// read of counted rows (the all-time table, the week reads and the boundary slices) uses this text. The aggregate
 /// triggers keep their own form of the same rule, because changing a trigger's text rebuilds it on the live ledger.
-pub(crate) const COUNTED_ROW: &str = "NOT EXISTS (SELECT 1 FROM fallback_sessions fs JOIN native_sessions ns ON ns.session = fs.session WHERE u.kind = 'fallback' AND fs.record_id = u.record_id)";
+const COUNTED_ROW: &str = "NOT EXISTS (SELECT 1 FROM fallback_sessions fs JOIN native_sessions ns ON ns.session = fs.session WHERE u.kind = 'fallback' AND fs.record_id = u.record_id)";
 
 /// A stamp that starts with a date. Only these bound a group's window: a stamp with no date (an empty `ts`, or a malformed
 /// one) still counts its row, but gives the row no window date.
@@ -203,15 +201,6 @@ pub fn model_rows_sql() -> String {
      SUM(cache_read) AS cache_read, SUM(in_unsplit) AS in_unsplit, SUM(output) AS output, \
      MIN(CASE WHEN ts GLOB {DATED_TS} THEN ts END) AS first, MAX(CASE WHEN ts GLOB {DATED_TS} THEN ts END) AS last \
      FROM usage u WHERE {COUNTED_ROW} GROUP BY source, model, account, kind"
-  )
-}
-
-/// Every counted row, one per request, for the list-price figures of the page. A request is priced on its own, so
-/// the rows are read unsummed.
-pub fn priced_rows_sql() -> String {
-  format!(
-    "SELECT u.source, u.model, u.account, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, \
-     u.in_unsplit, u.output FROM usage u WHERE {COUNTED_ROW}"
   )
 }
 

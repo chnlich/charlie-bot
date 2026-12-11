@@ -2,16 +2,12 @@
 //! Codex backend name. This module owns every per-token rate in the repository.
 //!
 //! A row holds the provider's published standard list rate. Promotions and free-period rates are excluded, even when
-//! in effect on the `read_on` day, as are off-peak discounts and batch or flex tiers.
+//! in effect on the `read_on` day, as are off-peak discounts and batch or flex tiers. Where a provider prices a long
+//! prompt higher, the row takes the base tier, because the ledger keeps no prompt length.
 //!
-//! A provider that prices a long prompt higher gives its row a `long_prompt` tier. The tier applies to each request on
-//! its own, by the request's prompt: the uncached input, the cache reads and the cache writes together. A request whose
-//! prompt is over the tier's `above_tokens` pays the tier's rates; any other request pays the base rates.
-//!
-//! The ledger keeps four token categories and splits cache writes by duration. `cache_write` counts every cache write,
-//! and `cache_write_1h` counts the part written with a one-hour duration; the rest were written for five minutes.
-
-use std::fmt;
+//! The ledger keeps four token categories: uncached input, cache read (the provider's cached input), cache write and
+//! output. A row's comment states the rule for a category the ledger merges with another the provider prices
+//! differently.
 
 /// One model's standard rates, USD per million tokens.
 pub struct ListPrice {
@@ -21,134 +17,42 @@ pub struct ListPrice {
   pub input: f64,
   /// Cache read: the provider's cached-input rate.
   pub cache_read: f64,
-  /// The five-minute cache write, or `None` when the provider publishes no cache-write rate.
+  /// Cache write, or `None` when the provider publishes no cache-write rate.
   pub cache_write: Option<f64>,
-  /// The one-hour cache write, or `None` when the provider publishes no one-hour rate.
-  pub cache_write_1h: Option<f64>,
   /// Output, reasoning tokens included where the provider bills them as output.
   pub output: f64,
-  /// The rates of a request whose prompt is over a threshold, or `None` when the provider prices every prompt alike.
-  pub long_prompt: Option<LongPrompt>,
   /// The page the rates were read from.
   pub source_url: &'static str,
   /// The day the page was read, as `YYYY-MM-DD`.
   pub read_on: &'static str,
 }
 
-/// The rates of a request whose prompt is over `above_tokens` tokens. Every field has the meaning of the same field of
-/// [`ListPrice`].
-pub struct LongPrompt {
-  pub above_tokens: f64,
-  pub input: f64,
-  pub cache_read: f64,
-  pub cache_write: Option<f64>,
-  pub cache_write_1h: Option<f64>,
-  pub output: f64,
-}
-
-/// The token counts of one request, in tokens.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The token counts of one model, in tokens.
 pub struct TokenCounts {
   /// Uncached input.
   pub input: f64,
   /// Cache read.
   pub cache_read: f64,
-  /// Every cache write, of either duration.
+  /// Cache write.
   pub cache_write: f64,
-  /// The cache writes whose duration is one hour. The rest of `cache_write` was written for five minutes.
-  pub cache_write_1h: f64,
   /// Output.
   pub output: f64,
 }
 
-/// Why a request has no USD figure. Its message names the model.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PriceError {
-  /// The table has no row for the model.
-  NoRow { model: String },
-  /// The model's row has no rate for a category the request uses.
-  NoRate { model: String, category: &'static str },
-}
-
-impl fmt::Display for PriceError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      PriceError::NoRow { model } => write!(f, "model {model} has no list price in the price table"),
-      PriceError::NoRate { model, category } => {
-        write!(f, "model {model} has no {category} rate in the price table")
-      }
-    }
-  }
-}
-
-impl std::error::Error for PriceError {}
-
-/// One set of rates, the base rates or a long-prompt tier's.
-#[derive(Clone, Copy)]
-struct Rates {
-  input: f64,
-  cache_read: f64,
-  cache_write: Option<f64>,
-  cache_write_1h: Option<f64>,
-  output: f64,
-}
-
-impl Rates {
-  /// The USD of `tokens` at these rates. A category the request uses with no rate is an error naming `model`.
-  fn usd(self, model: &str, tokens: &TokenCounts) -> Result<f64, PriceError> {
-    let write_5m = tokens.cache_write - tokens.cache_write_1h;
+impl ListPrice {
+  /// The USD of `tokens` at this row's rates, or `None` when cache writes are counted and the row has no cache-write
+  /// rate.
+  pub fn usd(&self, tokens: TokenCounts) -> Option<f64> {
+    let cache_write_rate = match self.cache_write {
+      Some(rate) => rate,
+      None if tokens.cache_write == 0.0 => 0.0,
+      None => return None,
+    };
     let dollars = tokens.input * self.input
       + tokens.cache_read * self.cache_read
-      + tokens.output * self.output
-      + charge(model, "cache write", write_5m, self.cache_write)?
-      + charge(model, "one-hour cache write", tokens.cache_write_1h, self.cache_write_1h)?;
-    Ok(dollars / 1_000_000.0)
-  }
-}
-
-/// The dollars of `tokens` at `rate`. Zero tokens need no rate; any other count needs one.
-fn charge(model: &str, category: &'static str, tokens: f64, rate: Option<f64>) -> Result<f64, PriceError> {
-  match (tokens > 0.0, rate) {
-    (false, _) => Ok(0.0),
-    (true, Some(rate)) => Ok(tokens * rate),
-    (true, None) => Err(PriceError::NoRate { model: model.to_string(), category }),
-  }
-}
-
-impl ListPrice {
-  fn base(&self) -> Rates {
-    Rates {
-      input: self.input,
-      cache_read: self.cache_read,
-      cache_write: self.cache_write,
-      cache_write_1h: self.cache_write_1h,
-      output: self.output,
-    }
-  }
-
-  /// The USD of one request's `tokens` at this row's rates. The request's prompt picks the long-prompt tier when the row
-  /// has one and the prompt is over its threshold. A category the request uses with no rate is an error.
-  pub fn usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
-    let prompt = tokens.input + tokens.cache_read + tokens.cache_write;
-    let rates = match &self.long_prompt {
-      Some(tier) if prompt > tier.above_tokens => Rates {
-        input: tier.input,
-        cache_read: tier.cache_read,
-        cache_write: tier.cache_write,
-        cache_write_1h: tier.cache_write_1h,
-        output: tier.output,
-      },
-      _ => self.base(),
-    };
-    rates.usd(self.model, &tokens)
-  }
-}
-
-/// The USD of one request of `model`. A model with no row is an error naming the model, never a zero.
-pub fn usd_of(model: &str, tokens: TokenCounts) -> Result<f64, PriceError> {
-  match lookup(model) {
-    Some(price) => price.usd(tokens),
-    None => Err(PriceError::NoRow { model: model.to_string() }),
+      + tokens.cache_write * cache_write_rate
+      + tokens.output * self.output;
+    Some(dollars / 1_000_000.0)
   }
 }
 
@@ -183,28 +87,22 @@ const ZHIPU: &str = "https://docs.z.ai/guides/overview/pricing";
 const OPENAI: &str = "https://developers.openai.com/api/docs/pricing";
 const KIMI: &str = "https://platform.kimi.ai/docs/pricing/chat";
 const DEVIN: &str = "https://docs.devin.ai/desktop/models";
-/// The day the rows that cite the Anthropic, Google, DeepSeek, Z.ai and OpenAI pages were read.
-const READ_ON: &str = "2026-12-10";
-/// The day the Kimi and Devin rows were last read. Their pages were not read again on 2026-12-10.
-const LAST_READ_ON: &str = "2026-11-19";
+const READ_ON: &str = "2026-11-19";
 
-/// Every priced model. A ledger model the table cannot price (no row, or no rate for a category it uses) fails the
-/// usage page with an error that names it, when the model has tokens in the last or the previous week. `lookup` is the
-/// table's only reader outside this module.
+/// Every priced model. A ledger model with no row reads N/A on the usage page. `lookup` is the table's only reader
+/// outside this module.
 ///
-/// Anthropic: a cache write is priced by its duration. A five-minute write is 1.25 times the base input rate and a
-/// one-hour write is 2 times it, and the two rates are in each row. Claude Haiku 5.5 prices a request whose prompt is
-/// over 100,000 tokens at its long-prompt tier. Cache reads on Claude Fable 5.x are 0.025 times the input rate, on Opus
-/// 5.5 and Sonnet 5.5 0.05 times, and on the other models 0.1 times.
+/// Anthropic: the ledger adds 5-minute and 1-hour cache writes into one count, so every cache write is priced at the
+/// 5-minute rate. A 1-hour write costs 1.6 times that rate on these rows, so the 1-hour share is understated.
+/// Claude Haiku 5.5 prices a prompt over 100,000 tokens higher. The ledger keeps no prompt length, so every Haiku 5.5
+/// token is priced at the up-to-100,000 rate, which understates the longer prompts.
 static LIST_PRICES: &[ListPrice] = &[
   ListPrice {
     model: "claude-fable-5-2",
     input: 8.00,
     cache_read: 0.20,
     cache_write: Some(10.00),
-    cache_write_1h: Some(16.00),
     output: 40.00,
-    long_prompt: None,
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
@@ -213,20 +111,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 10.00,
     cache_read: 0.25,
     cache_write: Some(12.50),
-    cache_write_1h: Some(20.00),
     output: 50.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  ListPrice {
-    model: "claude-fable-5",
-    input: 10.00,
-    cache_read: 1.00,
-    cache_write: Some(12.50),
-    cache_write_1h: Some(20.00),
-    output: 50.00,
-    long_prompt: None,
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
@@ -235,9 +120,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 4.00,
     cache_read: 0.20,
     cache_write: Some(5.00),
-    cache_write_1h: Some(8.00),
     output: 20.00,
-    long_prompt: None,
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
@@ -247,125 +130,45 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 5.00,
     cache_read: 0.50,
     cache_write: Some(6.25),
-    cache_write_1h: Some(10.00),
     output: 25.00,
-    long_prompt: None,
     source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  ListPrice {
-    model: "claude-opus-4-8",
-    input: 5.00,
-    cache_read: 0.50,
-    cache_write: Some(6.25),
-    cache_write_1h: Some(10.00),
-    output: 25.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  ListPrice {
-    model: "claude-opus-4-6",
-    input: 5.00,
-    cache_read: 0.50,
-    cache_write: Some(6.25),
-    cache_write_1h: Some(10.00),
-    output: 25.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
+    read_on: "2026-11-23",
   },
   ListPrice {
     model: "claude-sonnet-5-5",
     input: 2.00,
     cache_read: 0.10,
     cache_write: Some(2.50),
-    cache_write_1h: Some(4.00),
     output: 10.00,
-    long_prompt: None,
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
-  // Claude Sonnet 5 is a separate model from Sonnet 5.5. Its cache hits are 0.1 times the input rate, not 0.05.
-  ListPrice {
-    model: "claude-sonnet-5",
-    input: 2.00,
-    cache_read: 0.20,
-    cache_write: Some(2.50),
-    cache_write_1h: Some(4.00),
-    output: 10.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  ListPrice {
-    model: "claude-sonnet-4-6",
-    input: 3.00,
-    cache_read: 0.30,
-    cache_write: Some(3.75),
-    cache_write_1h: Some(6.00),
-    output: 15.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  // Claude Haiku 5.5 for prompts over 100,000 tokens. Each request is priced on its own: a request whose prompt (its
-  // uncached input, cache reads and cache writes) is over the threshold pays these rates, even when part of it is a
-  // cache hit.
   ListPrice {
     model: "claude-haiku-5-5",
     input: 0.10,
     cache_read: 0.01,
     cache_write: Some(0.125),
-    cache_write_1h: Some(0.20),
     output: 0.50,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 100_000.0,
-      input: 0.50,
-      cache_read: 0.05,
-      cache_write: Some(0.625),
-      cache_write_1h: Some(1.00),
-      output: 2.50,
-    }),
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
-  // The dated API id of Claude Haiku 4.5, as the ledger spells it. Its rates are the vendor's Claude Haiku 4.5 row.
-  ListPrice {
-    model: "claude-haiku-4-5-20251001",
-    input: 1.00,
-    cache_read: 0.10,
-    cache_write: Some(1.25),
-    cache_write_1h: Some(2.00),
-    output: 5.00,
-    long_prompt: None,
-    source_url: ANTHROPIC,
-    read_on: READ_ON,
-  },
-  // Google's standard paid tier has one input rate. Google publishes no cache-write rate for these models; context-cache
-  // storage is excluded. Gemini 3.8 Flash's page lists 0.75 / 0.075 / 3.75 through 2026-12-31 and 1.50 / 0.15 / 7.50
-  // from 2027-01-01, with no promotion wording. The row keeps the 2027-01-01 rate, so its priced days before 2027-01-01
-  // are charged at twice the page's rate.
+  // Google's standard paid tier has one input rate. Flash's introductory price ends 2026-12-31; Argon and
+  // Carbon's ends 2026-11-30. Context-cache storage is excluded, and no cache-write rate is published.
   ListPrice {
     model: "gemini-3.8-flash",
     input: 1.50,
     cache_read: 0.15,
     cache_write: None,
-    cache_write_1h: None,
     output: 7.50,
-    long_prompt: None,
     source_url: GOOGLE,
     read_on: READ_ON,
   },
-  // Gemini 4 Argon is deprecated; from 2026-12-15 its requests route to Gemini 4 Carbon at Carbon's rates.
   ListPrice {
     model: "gemini-4-argon",
     input: 4.00,
     cache_read: 0.20,
     cache_write: None,
-    cache_write_1h: None,
     output: 20.00,
-    long_prompt: None,
     source_url: GOOGLE,
     read_on: READ_ON,
   },
@@ -374,9 +177,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 4.00,
     cache_read: 0.20,
     cache_write: None,
-    cache_write_1h: None,
     output: 20.00,
-    long_prompt: None,
     source_url: GOOGLE,
     read_on: READ_ON,
   },
@@ -385,44 +186,39 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 1.50,
     cache_read: 0.075,
     cache_write: None,
-    cache_write_1h: None,
     output: 7.50,
-    long_prompt: None,
     source_url: GOOGLE,
     read_on: READ_ON,
   },
-  // Neon's Standard paid tier. Caching is implicit only, so cache reads are priced at the cached-input rate.
+  // Neon's Standard paid tier, the one input rate the page gives it. Caching is implicit only, so cache reads are priced
+  // at the cached-input rate, and no cache-write rate is published.
   ListPrice {
     model: "gemini-4-neon",
     input: 3.00,
     cache_read: 0.15,
     cache_write: None,
-    cache_write_1h: None,
     output: 15.00,
-    long_prompt: None,
     source_url: GOOGLE,
-    read_on: READ_ON,
+    read_on: "2026-11-23",
   },
-  // DeepSeek's peak-hour rates, the higher of the page's two. Off-peak rates are half these and are not used.
+  // DeepSeek's peak-hour rates, which the page gives as its standard rates. Off-peak rates are half these and are not
+  // used.
   ListPrice {
     model: "deepseek-flash",
     input: 0.30,
     cache_read: 0.006,
     cache_write: None,
-    cache_write_1h: None,
     output: 1.20,
-    long_prompt: None,
     source_url: DEEPSEEK,
     read_on: READ_ON,
   },
+  // The page gives no date. Its rates are the table's.
   ListPrice {
     model: "glm-5.3",
     input: 1.40,
     cache_read: 0.26,
     cache_write: None,
-    cache_write_1h: None,
     output: 4.40,
-    long_prompt: None,
     source_url: ZHIPU,
     read_on: READ_ON,
   },
@@ -431,43 +227,28 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 0.15,
     cache_read: 0.03,
     cache_write: None,
-    cache_write_1h: None,
     output: 0.50,
-    long_prompt: None,
     source_url: ZHIPU,
     read_on: READ_ON,
   },
-  // Not re-read on 2026-12-10: the vendor's rate tables did not render. The page says K3 cache writes are priced by
-  // their TTL tier, which this row does not model; its one-hour rate is unset, so a one-hour write is an error.
   ListPrice {
     model: "kimi-k3.1-pro",
     input: 2.00,
     cache_read: 0.20,
     cache_write: Some(2.00),
-    cache_write_1h: None,
     output: 10.00,
-    long_prompt: None,
     source_url: KIMI,
-    read_on: LAST_READ_ON,
+    read_on: READ_ON,
   },
-  // OpenAI's Standard rates. The ledger merges OpenAI's 30-minute and 12-hour cache writes, so each row carries the
-  // 30-minute rate. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's page
-  // does not say whether the threshold applies per request or per session; these rows apply it per request.
+  // OpenAI's Standard rates, for prompts up to 272,000 input tokens; the Batch, Fast and Ultrafast rates are not used.
+  // The ledger keeps no prompt length, so a longer prompt is priced at these rates too. OpenAI publishes 30-minute and
+  // 12-hour cache writes; the ledger merges them, so use the 30-minute rate.
   ListPrice {
     model: "gpt-6.2-astra",
     input: 8.00,
     cache_read: 0.40,
     cache_write: Some(10.00),
-    cache_write_1h: None,
     output: 40.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 16.00,
-      cache_read: 0.80,
-      cache_write: Some(20.00),
-      cache_write_1h: None,
-      output: 60.00,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -476,34 +257,18 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 2.00,
     cache_read: 0.10,
     cache_write: Some(2.50),
-    cache_write_1h: None,
     output: 10.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 4.00,
-      cache_read: 0.20,
-      cache_write: Some(5.00),
-      cache_write_1h: None,
-      output: 15.00,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
+  // OpenAI's short-context rates, for prompts up to 272,000 input tokens. The ledger keeps no prompt length, so a
+  // longer prompt is priced at these rates too.
   ListPrice {
     model: "gpt-6-astra",
     input: 10.00,
     cache_read: 1.00,
-    cache_write: Some(12.50),
-    cache_write_1h: None,
+    cache_write: None,
     output: 50.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 20.00,
-      cache_read: 2.00,
-      cache_write: Some(25.00),
-      cache_write_1h: None,
-      output: 75.00,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -511,17 +276,8 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-6-luna",
     input: 0.10,
     cache_read: 0.01,
-    cache_write: Some(0.125),
-    cache_write_1h: None,
+    cache_write: None,
     output: 0.50,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 0.20,
-      cache_read: 0.02,
-      cache_write: Some(0.25),
-      cache_write_1h: None,
-      output: 0.75,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -529,35 +285,18 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gpt-6.1-sol",
     input: 2.00,
     cache_read: 0.10,
-    cache_write: Some(2.50),
-    cache_write_1h: None,
+    cache_write: None,
     output: 10.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 4.00,
-      cache_read: 0.20,
-      cache_write: Some(5.00),
-      cache_write_1h: None,
-      output: 15.00,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
+  // OpenAI publishes 30-minute and 12-hour writes separately; the ledger merges them, so use the 30-minute rate.
   ListPrice {
     model: "gpt-6.1-terra",
     input: 1.00,
     cache_read: 0.05,
     cache_write: Some(1.25),
-    cache_write_1h: None,
     output: 5.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 2.00,
-      cache_read: 0.10,
-      cache_write: Some(2.50),
-      cache_write_1h: None,
-      output: 7.50,
-    }),
     source_url: "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
     read_on: READ_ON,
   },
@@ -566,16 +305,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 5.00,
     cache_read: 0.50,
     cache_write: None,
-    cache_write_1h: None,
     output: 30.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 10.00,
-      cache_read: 1.00,
-      cache_write: None,
-      cache_write_1h: None,
-      output: 45.00,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -584,16 +314,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 2.50,
     cache_read: 0.25,
     cache_write: None,
-    cache_write_1h: None,
     output: 15.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 5.00,
-      cache_read: 0.50,
-      cache_write: None,
-      cache_write_1h: None,
-      output: 22.50,
-    }),
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -602,9 +323,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 0.75,
     cache_read: 0.075,
     cache_write: None,
-    cache_write_1h: None,
     output: 4.50,
-    long_prompt: None,
     source_url: OPENAI,
     read_on: READ_ON,
   },
@@ -613,86 +332,39 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 1.75,
     cache_read: 0.175,
     cache_write: None,
-    cache_write_1h: None,
     output: 14.00,
-    long_prompt: None,
     source_url: OPENAI,
     read_on: READ_ON,
   },
-  // The Codex reviewer's model slug. The vendor publishes no model id for it, so these rates are gpt-6-luna's, the
-  // assumed reviewer model; the ledger records no model behind it.
-  ListPrice {
-    model: "codex-auto-review",
-    input: 0.10,
-    cache_read: 0.01,
-    cache_write: Some(0.125),
-    cache_write_1h: None,
-    output: 0.50,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 0.20,
-      cache_read: 0.02,
-      cache_write: Some(0.25),
-      cache_write_1h: None,
-      output: 0.75,
-    }),
-    source_url: OPENAI,
-    read_on: READ_ON,
-  },
-  // The gpt-5.6 rows, re-read on 2026-12-10. gpt-5.6-sol's promotion is no longer listed.
+  // Carried over unchanged from the Codex module's rate card of 2026-06-01 and not read again. The page read on
+  // 2026-11-19 lists other rates for these names: gpt-5.6-sol $4.00 / $0.40 / $20.00 as a promotion until 2026-11-30,
+  // gpt-5.6-terra $2.00 / $0.20 / $12.00, and gpt-5.6-luna $0.20 / $0.02 / $1.20.
   ListPrice {
     model: "gpt-5.6-sol",
     input: 5.00,
     cache_read: 0.50,
-    cache_write: Some(6.25),
-    cache_write_1h: None,
+    cache_write: None,
     output: 30.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 10.00,
-      cache_read: 1.00,
-      cache_write: Some(12.50),
-      cache_write_1h: None,
-      output: 45.00,
-    }),
     source_url: OPENAI,
-    read_on: READ_ON,
+    read_on: "2026-06-01",
   },
   ListPrice {
     model: "gpt-5.6-terra",
-    input: 2.00,
-    cache_read: 0.20,
-    cache_write: Some(2.50),
-    cache_write_1h: None,
-    output: 12.00,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 4.00,
-      cache_read: 0.40,
-      cache_write: Some(5.00),
-      cache_write_1h: None,
-      output: 18.00,
-    }),
+    input: 2.50,
+    cache_read: 0.25,
+    cache_write: None,
+    output: 15.00,
     source_url: OPENAI,
-    read_on: READ_ON,
+    read_on: "2026-06-01",
   },
   ListPrice {
     model: "gpt-5.6-luna",
-    input: 0.20,
-    cache_read: 0.02,
-    cache_write: Some(0.25),
-    cache_write_1h: None,
-    output: 1.20,
-    long_prompt: Some(LongPrompt {
-      above_tokens: 272_000.0,
-      input: 0.40,
-      cache_read: 0.04,
-      cache_write: Some(0.50),
-      cache_write_1h: None,
-      output: 1.80,
-    }),
+    input: 1.00,
+    cache_read: 0.10,
+    cache_write: None,
+    output: 6.00,
     source_url: OPENAI,
-    read_on: READ_ON,
+    read_on: "2026-06-01",
   },
   // SWE-2.1's list rate after its promotional periods. Devin publishes no cache-write rate for SWE-2.1.
   ListPrice {
@@ -700,9 +372,7 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 2.00,
     cache_read: 0.20,
     cache_write: None,
-    cache_write_1h: None,
     output: 10.00,
-    long_prompt: None,
     source_url: DEVIN,
     read_on: "2026-12-02",
   },
@@ -712,38 +382,26 @@ static LIST_PRICES: &[ListPrice] = &[
     input: 3.00,
     cache_read: 0.30,
     cache_write: None,
-    cache_write_1h: None,
     output: 15.00,
-    long_prompt: None,
     source_url: DEVIN,
-    read_on: LAST_READ_ON,
+    read_on: READ_ON,
   },
-  // Devin's SWE-2 Flash list rates. Pro, Max and Teams have it free with no set end (page read 2026-12-10); the
-  // Enterprise 25% discount ended 2026-11-18 18:00 UTC. The three SWE-2 Flash variants share these rates.
+  // Devin's rates after the SWE-2 Flash free period, which ends 2026-12-04 18:00 UTC. The three SWE-2 Flash variants
+  // share them.
   ListPrice {
     model: "swe-2-flash-medium",
     input: 0.10,
     cache_read: 0.01,
     cache_write: Some(0.125),
-    cache_write_1h: None,
     output: 0.50,
-    long_prompt: None,
     source_url: DEVIN,
-    read_on: LAST_READ_ON,
+    read_on: READ_ON,
   },
 ];
 
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn tokens(input: f64, cache_read: f64, cache_write: f64, cache_write_1h: f64, output: f64) -> TokenCounts {
-    TokenCounts { input, cache_read, cache_write, cache_write_1h, output }
-  }
-
-  fn close(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
-  }
 
   #[test]
   fn each_model_has_one_row() {
@@ -763,103 +421,6 @@ mod tests {
   }
 
   #[test]
-  fn a_one_hour_cache_write_costs_its_one_hour_rate() {
-    // Opus 5.5: 1,000,000 one-hour writes at $8 per million.
-    let price = lookup("claude-opus-5-5").unwrap();
-    close(price.usd(tokens(0.0, 0.0, 1_000_000.0, 1_000_000.0, 0.0)).unwrap(), 8.0);
-  }
-
-  #[test]
-  fn a_five_minute_cache_write_costs_its_five_minute_rate() {
-    // Opus 5.5: 1,000,000 five-minute writes at $5 per million.
-    let price = lookup("claude-opus-5-5").unwrap();
-    close(price.usd(tokens(0.0, 0.0, 1_000_000.0, 0.0, 0.0)).unwrap(), 5.0);
-  }
-
-  #[test]
-  fn a_mixed_cache_write_splits_by_its_duration() {
-    // Opus 5.5: 400,000 five-minute writes at $5 and 600,000 one-hour writes at $8.
-    let price = lookup("claude-opus-5-5").unwrap();
-    close(price.usd(tokens(0.0, 0.0, 1_000_000.0, 600_000.0, 0.0)).unwrap(), 2.0 + 4.8);
-  }
-
-  #[test]
-  fn haiku_prices_a_prompt_just_under_100000_tokens_at_the_base_rate() {
-    let price = lookup("claude-haiku-5-5").unwrap();
-    // 99,999 uncached input and 1 cache read make a 100,000-token prompt: not over the threshold.
-    let usd = price.usd(tokens(99_999.0, 1.0, 0.0, 0.0, 0.0)).unwrap();
-    close(usd, (99_999.0 * 0.10 + 0.01) / 1_000_000.0);
-  }
-
-  #[test]
-  fn haiku_prices_a_prompt_just_over_100000_tokens_at_the_long_tier() {
-    let price = lookup("claude-haiku-5-5").unwrap();
-    // 100,001 uncached input tokens: over the threshold, so every rate is the long-prompt rate.
-    let usd = price.usd(tokens(100_001.0, 0.0, 0.0, 0.0, 1.0)).unwrap();
-    close(usd, (100_001.0 * 0.50 + 2.50) / 1_000_000.0);
-  }
-
-  #[test]
-  fn a_haiku_prompt_counts_its_cache_reads_and_writes_toward_the_threshold() {
-    let price = lookup("claude-haiku-5-5").unwrap();
-    // 1 uncached input, 60,000 cache reads and 40,000 five-minute writes: a 100,001-token prompt, so the long tier
-    // applies even though most of the prompt is a cache hit.
-    let usd = price.usd(tokens(1.0, 60_000.0, 40_000.0, 0.0, 0.0)).unwrap();
-    close(usd, (0.50 + 60_000.0 * 0.05 + 40_000.0 * 0.625) / 1_000_000.0);
-  }
-
-  #[test]
-  fn claude_sonnet_5_cache_reads_cost_the_vendor_rate_not_the_sonnet_5_5_rate() {
-    let sonnet_5 = lookup("claude-sonnet-5").unwrap();
-    close(sonnet_5.usd(tokens(0.0, 1_000_000.0, 0.0, 0.0, 0.0)).unwrap(), 0.20);
-    let sonnet_5_5 = lookup("claude-sonnet-5-5").unwrap();
-    close(sonnet_5_5.usd(tokens(0.0, 1_000_000.0, 0.0, 0.0, 0.0)).unwrap(), 0.10);
-  }
-
-  #[test]
-  fn an_openai_request_over_272000_input_tokens_pays_the_long_tier() {
-    let price = lookup("gpt-6.2-sol").unwrap();
-    // 272,001 input tokens: over the threshold, so input is $4 per million and output $15.
-    let over = price.usd(tokens(272_001.0, 0.0, 0.0, 0.0, 1_000_000.0)).unwrap();
-    close(over, (272_001.0 * 4.00 + 1_000_000.0 * 15.00) / 1_000_000.0);
-  }
-
-  #[test]
-  fn an_openai_request_at_272000_input_tokens_pays_the_base_rate() {
-    let price = lookup("gpt-6.2-sol").unwrap();
-    let at = price.usd(tokens(272_000.0, 0.0, 0.0, 0.0, 1_000_000.0)).unwrap();
-    close(at, (272_000.0 * 2.00 + 1_000_000.0 * 10.00) / 1_000_000.0);
-  }
-
-  #[test]
-  fn codex_auto_review_has_a_row_and_is_priced_as_its_stated_basis() {
-    let review = lookup("codex-auto-review").expect("codex-auto-review has a row");
-    let luna = lookup("gpt-6-luna").unwrap();
-    let counts = tokens(1_000_000.0, 500_000.0, 0.0, 0.0, 100_000.0);
-    assert_eq!(review.usd(counts).unwrap(), luna.usd(counts).unwrap());
-  }
-
-  #[test]
-  fn a_model_with_no_row_is_an_error_naming_the_model() {
-    let error = usd_of("gpt-unknown-model", tokens(1.0, 0.0, 0.0, 0.0, 0.0)).unwrap_err();
-    assert_eq!(error, PriceError::NoRow { model: "gpt-unknown-model".to_string() });
-    assert!(error.to_string().contains("gpt-unknown-model"), "{error}");
-  }
-
-  #[test]
-  fn a_cache_write_with_no_rate_is_an_error_naming_the_model() {
-    let error = usd_of("gemini-4-neon", tokens(0.0, 0.0, 1.0, 0.0, 0.0)).unwrap_err();
-    assert_eq!(error, PriceError::NoRate { model: "gemini-4-neon".to_string(), category: "cache write" });
-    assert!(error.to_string().contains("gemini-4-neon"), "{error}");
-  }
-
-  #[test]
-  fn a_one_hour_write_with_no_one_hour_rate_is_an_error() {
-    let error = usd_of("kimi-k3.1-pro", tokens(0.0, 0.0, 1.0, 1.0, 0.0)).unwrap_err();
-    assert_eq!(error, PriceError::NoRate { model: "kimi-k3.1-pro".to_string(), category: "one-hour cache write" });
-  }
-
-  #[test]
   fn new_list_prices_use_published_rates() {
     for (name, input, read, write, output) in [
       ("gpt-6.1-terra", 1.0, 0.05, Some(1.25), 5.0),
@@ -872,8 +433,6 @@ mod tests {
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),
       ("claude-opus-5", 5.0, 0.50, Some(6.25), 25.0),
       ("gemini-4-neon", 3.0, 0.15, None, 15.0),
-      ("gpt-5.6-terra", 2.0, 0.20, Some(2.5), 12.0),
-      ("gpt-5.6-luna", 0.2, 0.02, Some(0.25), 1.2),
     ] {
       let price = lookup(name).unwrap();
       assert_eq!((price.input, price.cache_read, price.cache_write, price.output), (input, read, write, output));

@@ -1,25 +1,30 @@
 //! Codex token cost in USD, priced from the shared API list-price table in `charliebot_core::list_price`.
 
-use charliebot_core::list_price::{self, PriceError, TokenCounts};
+use charliebot_core::list_price::{self, ListPrice, TokenCounts};
 use serde_json::{Map, Value};
 
 use super::usage_fields;
 
-/// The cost of one usage object of `model`. A model the table cannot price is an error that names the model.
-pub fn calculate_codex_usage_cost_usd(model: &str, usage: &Map<String, Value>) -> anyhow::Result<f64> {
+/// The cost of one usage object, or `None` when the model is unpriced or unnamed. Usage is read only for a priced
+/// model.
+pub fn calculate_codex_usage_cost_usd(model: &str, usage: &Map<String, Value>) -> anyhow::Result<Option<f64>> {
+  let Some(price) = list_price::lookup(model) else {
+    return Ok(None);
+  };
   let input = number(usage, usage_fields::INPUT_TOKENS)?;
   let cached = number(usage, usage_fields::CACHED_INPUT_TOKENS)?;
   let output = number(usage, usage_fields::OUTPUT_TOKENS)?;
-  Ok(cost_usd(model, input, cached, output)?)
+  Ok(priced(price, input, cached, output))
 }
 
-/// The cost of one request's token counts. `input` includes the cached tokens, so the uncached part is `input - cached`.
-/// Codex has no cache-write tokens.
-pub fn cost_usd(model: &str, input: f64, cached: f64, output: f64) -> Result<f64, PriceError> {
-  list_price::usd_of(
-    model,
-    TokenCounts { input: input - cached, cache_read: cached, cache_write: 0.0, cache_write_1h: 0.0, output },
-  )
+/// The cost of token counts, or `None` when the model is unpriced or unnamed.
+pub fn cost_usd(model: &str, input: f64, cached: f64, output: f64) -> Option<f64> {
+  list_price::lookup(model).and_then(|price| priced(price, input, cached, output))
+}
+
+/// `input` includes the cached tokens, so the uncached part is `input - cached`. Codex has no cache-write tokens.
+fn priced(price: &ListPrice, input: f64, cached: f64, output: f64) -> Option<f64> {
+  price.usd(TokenCounts { input: input - cached, cache_read: cached, cache_write: 0.0, output })
 }
 
 fn number(usage: &Map<String, Value>, key: &str) -> anyhow::Result<f64> {
@@ -41,34 +46,22 @@ mod tests {
   fn cached_input_is_billed_at_the_cached_rate() {
     let usage = json!({"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 20});
     let cost = calculate_codex_usage_cost_usd("gpt-5.5", usage.as_object().unwrap()).unwrap();
-    assert!((cost - 0.0038).abs() < 1e-12);
+    assert!((cost.unwrap() - 0.0038).abs() < 1e-12);
   }
 
   #[test]
-  fn a_request_over_272000_input_tokens_pays_the_long_tier() {
-    // gpt-6.2-astra: 400,000 cached and 600,000 uncached input tokens at the long tier's $16 and $0.80, and 1,000,000
-    // output tokens at its $60.
+  fn gpt_6_2_ledger_ids_are_billed_at_their_list_rates() {
     let usage = json!({"input_tokens": 1000000, "cached_input_tokens": 400000, "output_tokens": 1000000});
     let astra = calculate_codex_usage_cost_usd("gpt-6.2-astra", usage.as_object().unwrap()).unwrap();
-    assert!((astra - (600000.0 * 16.0 + 400000.0 * 0.80 + 1000000.0 * 60.0) / 1e6).abs() < 1e-9);
-  }
-
-  #[test]
-  fn a_request_at_or_under_272000_input_tokens_pays_the_base_rate() {
-    let usage = json!({"input_tokens": 272000, "cached_input_tokens": 0, "output_tokens": 1000000});
+    assert!((astra.unwrap() - 44.96).abs() < 1e-9);
     let sol = calculate_codex_usage_cost_usd("gpt-6.2-sol", usage.as_object().unwrap()).unwrap();
-    assert!((sol - (272000.0 * 2.00 + 1000000.0 * 10.00) / 1e6).abs() < 1e-9);
+    assert!((sol.unwrap() - 11.24).abs() < 1e-9);
   }
 
   #[test]
-  fn codex_auto_review_is_priced() {
-    assert!(cost_usd("codex-auto-review", 1000.0, 0.0, 10.0).is_ok());
-  }
-
-  #[test]
-  fn an_unpriced_model_is_an_error_naming_the_model() {
-    let error = cost_usd("gpt-unknown", 1.0, 0.0, 0.0).unwrap_err();
-    assert_eq!(error, PriceError::NoRow { model: "gpt-unknown".to_string() });
-    assert!(cost_usd("GPT-5.5", 1.0, 0.0, 0.0).is_ok());
+  fn unpriced_and_unnamed_models_have_no_cost() {
+    assert_eq!(cost_usd("gpt-unknown", 1.0, 0.0, 0.0), None);
+    assert_eq!(cost_usd("", 1.0, 0.0, 0.0), None);
+    assert!(cost_usd("GPT-5.5", 1.0, 0.0, 0.0).is_some());
   }
 }

@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::event_types::{USAGE_CACHE_CREATION, USAGE_EPHEMERAL_1H_INPUT_TOKENS};
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_core::timefmt;
 use charliebot_store::metadata::UtcDateTime;
@@ -280,8 +279,7 @@ pub enum RecordKind {
 
 /// One API call's usage as extracted from a captured file. `ts` is ISO 8601 UTC. `sessions` names the CLI sessions
 /// the call's log belongs to; a fallback record must carry at least one, because exclusion is keyed on them.
-/// `in_unsplit` is input whose cache hit and miss split was never logged. `cache_write` counts every cache write, and
-/// `cache_write_1h` the part of it written with a one-hour duration.
+/// `in_unsplit` is input whose cache hit and miss split was never logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageRecord {
   pub record_id: String,
@@ -292,25 +290,10 @@ pub struct UsageRecord {
   pub ts: String,
   pub in_fresh: i64,
   pub cache_write: i64,
-  pub cache_write_1h: i64,
   pub cache_read: i64,
   pub output: i64,
   pub in_unsplit: i64,
   pub sessions: Vec<String>,
-}
-
-/// The cache writes of one usage object that were written with a one-hour duration. An object with no duration split
-/// has none.
-pub fn cache_write_1h_of(usage: &Map<String, Value>) -> anyhow::Result<i64> {
-  let Some(split) = usage.get(USAGE_CACHE_CREATION).and_then(Value::as_object) else {
-    return Ok(0);
-  };
-  match split.get(USAGE_EPHEMERAL_1H_INPUT_TOKENS) {
-    None => Ok(0),
-    Some(value) => value.as_i64().with_context(|| {
-      format!("usage {USAGE_CACHE_CREATION}.{USAGE_EPHEMERAL_1H_INPUT_TOKENS} is not an integer: {value}")
-    }),
-  }
 }
 
 impl UsageRecord {

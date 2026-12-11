@@ -662,15 +662,7 @@ fn check_cost(cases: &[Value], python: &Value, failures: &mut Vec<String>) {
   let case_pairs = cases.iter().zip(expected);
   for (case, python_case) in case_pairs {
     let usage = case["usage"].as_object().unwrap();
-    let model = text(&case["model"]);
-    // A model the table cannot price is an error that names it; the golden records that case as null.
-    let cost = match pricing::calculate_codex_usage_cost_usd(model, usage) {
-      Ok(cost) => json!(cost),
-      Err(error) => {
-        assert!(error.to_string().contains(model), "{error}");
-        Value::Null
-      }
-    };
+    let cost = pricing::calculate_codex_usage_cost_usd(text(&case["model"]), usage).unwrap();
     let rust = json!({"model": case["model"], "usage": case["usage"], "cost": cost});
     expect_eq(failures, &format!("cost {} {}", text(&case["model"]), case["usage"]), &rust, python_case);
   }

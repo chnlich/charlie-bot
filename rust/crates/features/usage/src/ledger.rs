@@ -11,7 +11,6 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::count::Count;
-use crate::list_usd::{self, WindowUsd};
 use crate::pacific::{self, Week};
 use crate::sql;
 
@@ -40,7 +39,6 @@ pub struct PageSnapshot {
   pub to_date: Week,
   pub to_date_rows: Vec<LedgerRow>,
   pub last_capture: Option<OffsetDateTime>,
-  pub(crate) usd: WindowUsd,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,7 +71,6 @@ pub struct StoredRecord {
   pub ts: Value,
   pub in_fresh: Count,
   pub cache_write: Count,
-  pub cache_write_1h: Count,
   pub cache_read: Count,
   pub output: Count,
   pub in_unsplit: Count,
@@ -91,7 +88,6 @@ impl From<&UsageRecord> for StoredRecord {
       ts: Value::Text(record.ts.clone()),
       in_fresh: Count::Int(record.in_fresh),
       cache_write: Count::Int(record.cache_write),
-      cache_write_1h: Count::Int(record.cache_write_1h),
       cache_read: Count::Int(record.cache_read),
       output: Count::Int(record.output),
       in_unsplit: Count::Int(record.in_unsplit),
@@ -248,7 +244,6 @@ impl UsageLedger {
     // The lock wait the ledger gives its writers, set on the connection.
     conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
     conn.execute_batch(sql::SCHEMA).with_context(|| format!("creating ledger schema at {}", path.display()))?;
-    add_cache_write_1h_column(&conn).with_context(|| format!("migrating ledger at {}", path.display()))?;
     let mut ledger = Self { path, conn };
     ledger.refresh_agg_triggers()?;
     Ok(ledger)
@@ -295,11 +290,10 @@ impl UsageLedger {
   pub(crate) fn rewrite_split(&mut self, record: &StoredRecord) -> anyhow::Result<()> {
     let captured_at = charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc());
     let changed = self.conn.execute(
-      "UPDATE usage SET in_fresh = ?, cache_write = ?, cache_write_1h = ?, cache_read = ?, in_unsplit = ?, output = ?, captured_at = ? WHERE record_id = ?",
+      "UPDATE usage SET in_fresh = ?, cache_write = ?, cache_read = ?, in_unsplit = ?, output = ?, captured_at = ? WHERE record_id = ?",
       params![
         record.in_fresh,
         record.cache_write,
-        record.cache_write_1h,
         record.cache_read,
         record.in_unsplit,
         record.output,
@@ -373,7 +367,6 @@ impl UsageLedger {
             record.ts,
             record.in_fresh,
             record.cache_write,
-            record.cache_write_1h,
             record.cache_read,
             record.in_unsplit,
             record.output,
@@ -464,7 +457,6 @@ impl UsageLedger {
     let last_capture = self.last_captured_row_at(host)?;
     let as_of = last_capture.map(pacific::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
-    let usd = list_usd::price_page(&self.conn, &week, &previous, &to_date)?;
     Ok(PageSnapshot {
       rows,
       native_starts,
@@ -474,7 +466,6 @@ impl UsageLedger {
       to_date,
       to_date_rows: rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0,
       last_capture,
-      usd,
     })
   }
 
@@ -645,24 +636,6 @@ impl UsageLedger {
 
 fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
   OffsetDateTime::parse(value, &Rfc3339).map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
-}
-
-/// Adds the one-hour cache-write column to a ledger that predates it. Existing rows read 0 until a capture reads the
-/// file that holds them again, so the migration clears every captured signature: the next capture reads each file
-/// that still exists, and its upsert sets the split. A record whose file is gone keeps 0.
-fn add_cache_write_1h_column(conn: &Connection) -> anyhow::Result<()> {
-  let columns = conn
-    .prepare("PRAGMA table_info(usage)")?
-    .query_map([], |row| row.get::<_, String>(1))?
-    .collect::<rusqlite::Result<Vec<String>>>()?;
-  if columns.iter().any(|column| column == "cache_write_1h") {
-    return Ok(());
-  }
-  conn.execute_batch(
-    "BEGIN;\nALTER TABLE usage ADD COLUMN cache_write_1h INTEGER NOT NULL DEFAULT 0;\nDELETE FROM captured_files;\nCOMMIT;",
-  )?;
-  tracing::info!("usage_ledger_cache_write_1h_added");
-  Ok(())
 }
 
 fn kind_value(kind: RecordKind) -> &'static str {

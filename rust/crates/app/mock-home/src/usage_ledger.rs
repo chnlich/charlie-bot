@@ -172,7 +172,6 @@ pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> R
           ts: shifted(call.ts, shift)?,
           in_fresh: call.in_fresh,
           cache_write: call.cache_write,
-          cache_write_1h: 0,
           cache_read: call.cache_read,
           output: call.output,
           in_unsplit: 0,
@@ -308,7 +307,6 @@ mod tests {
         input: call.in_fresh as f64,
         cache_read: call.cache_read as f64,
         cache_write: call.cache_write as f64,
-        cache_write_1h: 0.0,
         output: call.output as f64,
       });
       amounts.push(usd.expect("the priced categories cover the call"));

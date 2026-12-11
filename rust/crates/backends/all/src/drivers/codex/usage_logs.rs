@@ -167,7 +167,6 @@ fn read_rollout(codex_home: &Path, path: &Path, account: &str) -> anyhow::Result
       ts: timestamp_of(line),
       in_fresh: fresh,
       cache_write: 0,
-      cache_write_1h: 0,
       cache_read: cached,
       output,
       in_unsplit: 0,

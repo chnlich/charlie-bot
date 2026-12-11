@@ -26,7 +26,6 @@ use time::OffsetDateTime;
 use crate::capture::{CHARLIE_BOT_SOURCE, host_name};
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
-use crate::list_usd::WindowUsd;
 use crate::pacific::{self, Week};
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
@@ -108,7 +107,6 @@ pub(crate) struct LedgerRead {
   pub previous_week_rows: Vec<LedgerRow>,
   pub to_date: Week,
   pub to_date_rows: Vec<LedgerRow>,
-  pub usd: WindowUsd,
   pub native_starts: BTreeMap<String, String>,
   pub last_capture: Option<OffsetDateTime>,
   pub elapsed: Duration,
@@ -151,7 +149,6 @@ fn read_in_ledger(
     previous_week_rows: snapshot.previous_week_rows,
     to_date: snapshot.to_date,
     to_date_rows: snapshot.to_date_rows,
-    usd: snapshot.usd,
     native_starts: snapshot.native_starts,
     last_capture: snapshot.last_capture,
     elapsed: started.elapsed(),
@@ -204,10 +201,10 @@ pub(crate) fn token_usage_context(read: &LedgerRead, registry: &Registry) -> any
   let tot = Totals::of(&read.rows)?;
   let week_tot = Totals::of(&read.week_rows)?;
   let previous = Totals::of(&read.previous_week_rows)?;
-  let merged = page_rows::merge(&read.rows, &read.usd.all, &read.config, registry, &cards)?;
-  let week_merged = page_rows::merge(&read.week_rows, &read.usd.week, &read.config, registry, &cards)?;
-  let previous_merged = page_rows::merge(&read.previous_week_rows, &read.usd.previous, &read.config, registry, &cards)?;
-  let to_date_merged = page_rows::merge(&read.to_date_rows, &read.usd.to_date, &read.config, registry, &cards)?;
+  let merged = page_rows::merge(&read.rows, &read.config, registry, &cards)?;
+  let week_merged = page_rows::merge(&read.week_rows, &read.config, registry, &cards)?;
+  let previous_merged = page_rows::merge(&read.previous_week_rows, &read.config, registry, &cards)?;
+  let to_date_merged = page_rows::merge(&read.to_date_rows, &read.config, registry, &cards)?;
   let usd_weeks = UsdWeeks::of(&week_merged, &previous_merged)?;
   let rows = Value::Array(merged.iter().map(PageRow::to_json).collect());
   let week_rows = Value::Array(week_merged.iter().map(week_row_json).collect());

@@ -29,7 +29,6 @@ fn record(record_id: &str, kind: RecordKind, sessions: &[&str]) -> UsageRecord {
     ts: TS_A.to_string(),
     in_fresh: 10,
     cache_write: 2,
-    cache_write_1h: 0,
     cache_read: 3,
     in_unsplit: 0,
     output: 5,
@@ -52,49 +51,6 @@ fn record_ids_are_deduplicated_across_hosts_and_capture_signatures_replace() {
   assert_eq!((rows[0].calls, rows[0].output.int(), rows[0].total.int()), (1, 5, 20));
   ledger.record_file("host-a", "/logs/a.jsonl", "sig-new", &[]).unwrap();
   assert_eq!(ledger.captured_sigs("host-a").unwrap(), BTreeMap::from([("/logs/a.jsonl".into(), "sig-new".into())]));
-}
-
-#[test]
-fn cache_write_1h_is_stored_on_insert_and_replaced_by_a_recapture() {
-  let dir = tempfile::tempdir().unwrap();
-  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  let mut rec = record("rec-1", RecordKind::Native, &["sess-a"]);
-  rec.cache_write_1h = 1;
-  ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap();
-  let split = |ledger: &UsageLedger| -> (i64, i64) {
-    ledger
-      .connection()
-      .query_row("SELECT cache_write, cache_write_1h FROM usage WHERE record_id = 'rec-1'", [], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-      })
-      .unwrap()
-  };
-  assert_eq!(split(&ledger), (2, 1));
-  rec.cache_write_1h = 2;
-  ledger.record_file("host-a", "/logs/a.jsonl", "sig-new", std::slice::from_ref(&rec)).unwrap();
-  assert_eq!(split(&ledger), (2, 2));
-}
-
-#[test]
-fn cache_write_1h_migration_adds_the_column_and_clears_captured_signatures() {
-  let conn = Connection::open_in_memory().unwrap();
-  conn
-    .execute_batch(
-      "CREATE TABLE usage (record_id TEXT PRIMARY KEY, cache_write INTEGER NOT NULL DEFAULT 0);
-       INSERT INTO usage VALUES ('rec-1', 7);
-       CREATE TABLE captured_files (
-         host TEXT NOT NULL, path TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY (host, path)
-       );
-       INSERT INTO captured_files VALUES ('host-a', '/logs/a.jsonl', 'sig-a');",
-    )
-    .unwrap();
-  super::add_cache_write_1h_column(&conn).unwrap();
-  let split: (i64, i64) =
-    conn.query_row("SELECT cache_write, cache_write_1h FROM usage", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-  assert_eq!(split, (7, 0));
-  let captured: i64 = conn.query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0)).unwrap();
-  assert_eq!(captured, 0);
-  super::add_cache_write_1h_column(&conn).unwrap();
 }
 
 #[test]

@@ -71,7 +71,8 @@
 #messages .max-w-\[75\%\] { max-width: min(75%, 37rem); }
 #messages .max-w-\[90\%\] { max-width: min(90%, 37rem); }
 /* Keep the floating scroll control relative to the message list, which ends above the trigger tray and composer. */
-#messages { anchor-name: --chat-messages; }
+/* Keep opposing bubbles in a centered reading column on wide windows. */
+#messages { width: 100%; max-width: 80rem; margin-inline: auto; anchor-name: --chat-messages; }
 #scroll-to-bottom { bottom: calc(anchor(--chat-messages bottom) + 1.25rem); }
 /* Keep chat bubbles clear of the scroll-to-bottom control at the lower right. */
 #messages .max-w-\[75\%\] { margin-right: 3.25rem; }

@@ -61,7 +61,9 @@ const PACKAGES: &[(&str, SubsetRegister)] = &[
   ("runtime.session_api", |hooks, late| charliebot_session_api::register(hooks, &late.handles)),
   ("runtime.tasks", |hooks, late| charliebot_tasks::register(hooks, &late.tasks)),
   ("features.host_auth", |hooks, late| charliebot_host_auth::register(hooks, &late.tasks)),
-  (charliebot_backends::drivers::codex::PACKAGE, |hooks, _late| charliebot_backends::drivers::codex::register(hooks)),
+  (charliebot_backends::drivers::codex::PACKAGE, |hooks, _late| {
+    charliebot_backends::drivers::codex::register(hooks)
+  }),
 ];
 
 /// The repository root, where the page's templates live.
@@ -70,7 +72,11 @@ fn repo_root() -> &'static Path {
 }
 
 fn router(features: &Arc<FeatureContext>) -> Router {
-  features.hooks.routers().iter().fold(Router::new(), |router, route| router.merge((route.build)(features)))
+  features
+    .hooks
+    .routers()
+    .iter()
+    .fold(Router::new(), |router, route| router.merge((route.build)(features)))
 }
 
 async fn call(app: &Router, method: Method, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -83,7 +89,8 @@ async fn call(app: &Router, method: Method, uri: &str, body: Value) -> (StatusCo
   let response = app.clone().oneshot(request).await.expect("the router answers");
   let status = response.status();
   let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
-  let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}));
+  let value = serde_json::from_slice(&bytes)
+    .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}));
   (status, value)
 }
 
@@ -91,8 +98,11 @@ async fn call(app: &Router, method: Method, uri: &str, body: Value) -> (StatusCo
 async fn a_debug_click_creates_a_root_manager_session_and_sends_the_row_message() {
   let home = tempfile::tempdir().expect("a temporary home is available");
   fs::write(home.path().join(CONFIG_FILENAME), CONFIG).expect("the config writes");
-  fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
-    .expect("the credentials write");
+  fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    "charliebot:\n  access_key: synthetic-access-key\n",
+  )
+  .expect("the credentials write");
   fs::write(home.path().join("host_auth.json"), STATE).expect("the host-auth state writes");
   // SAFETY: this test binary holds this one test, so no other thread reads or writes the variable while it is set.
   unsafe { std::env::set_var(CHARLIEBOT_HOME_ENV, home.path()) };
@@ -112,18 +122,27 @@ async fn a_debug_click_creates_a_root_manager_session_and_sends_the_row_message(
     "the dropdown lists the other configured backend"
   );
 
-  let (status, row) = call(&app, Method::GET, "/api/host-auth/rows/login:feishu", Value::Null).await;
+  let (status, row) =
+    call(&app, Method::GET, "/api/host-auth/rows/login:feishu", Value::Null).await;
   assert_eq!(status, StatusCode::OK);
-  let message = row["debug_message"].as_str().expect("the row carries its debug message").to_string();
+  let message =
+    row["debug_message"].as_str().expect("the row carries its debug message").to_string();
 
-  let (status, first) = call(&app, Method::POST, "/api/sessions/", json!({"backend": "codex-b"})).await;
+  let (status, first) =
+    call(&app, Method::POST, "/api/sessions/", json!({"backend": "codex-b"})).await;
   assert_eq!(status, StatusCode::OK, "the first click creates a session: {first}");
   assert_eq!(first["profile"], json!("manager"));
   assert!(first["task_parent_id"].is_null(), "a debug session is a root: {first}");
   assert!(first["group"].is_null(), "a debug session has no group: {first}");
-  assert!(first["name"].as_str().is_some_and(|name| name.starts_with("Session ")), "a default name: {first}");
+  assert!(
+    first["name"].as_str().is_some_and(|name| name.starts_with("Session ")),
+    "a default name: {first}"
+  );
   let first_name = first["name"].as_str().expect("the session has a name");
-  assert!(autonamer::is_default_session_name(first_name), "the autonamer names this session after its first round");
+  assert!(
+    autonamer::is_default_session_name(first_name),
+    "the autonamer names this session after its first round"
+  );
   assert_eq!(first["backend"], json!("codex-b"), "the session uses the backend the dropdown named");
   let first_id = first["id"].as_str().expect("the session has an id").to_string();
 
@@ -135,12 +154,17 @@ async fn a_debug_click_creates_a_root_manager_session_and_sends_the_row_message(
   )
   .await;
   assert_eq!(status, StatusCode::ACCEPTED, "the row message is admitted to the session: {sent}");
-  assert_eq!(first_user_message(&features, &first_id), message, "the session's first message is the row message");
+  assert_eq!(
+    first_user_message(&features, &first_id),
+    message,
+    "the session's first message is the row message"
+  );
   for pointer in ["host_auth.browser_logins.feishu", "logins.feishu", "login=feishu"] {
     assert!(message.contains(pointer), "the message points at {pointer}:\n{message}");
   }
 
-  let (status, second) = call(&app, Method::POST, "/api/sessions/", json!({"backend": "codex-a"})).await;
+  let (status, second) =
+    call(&app, Method::POST, "/api/sessions/", json!({"backend": "codex-a"})).await;
   assert_eq!(status, StatusCode::OK, "the second click creates a session: {second}");
   assert_ne!(second["id"], first["id"], "each click makes a new session");
   assert!(second["group"].is_null(), "the second debug session has no group either: {second}");
@@ -148,7 +172,8 @@ async fn a_debug_click_creates_a_root_manager_session_and_sends_the_row_message(
 
 /// The content of the session's first user message, read from its chat events.
 fn first_user_message(features: &FeatureContext, session_id: &str) -> String {
-  let events = features.store.load_chat_events_shared_sync(session_id).expect("the chat events read");
+  let events =
+    features.store.load_chat_events_shared_sync(session_id).expect("the chat events read");
   events
     .iter()
     .find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::USER))

@@ -29,13 +29,23 @@ pub fn register_all() -> Result<Wired, HookError> {
   let mut hooks = RuntimeHooks::new();
   let hooks_ref = &mut hooks;
   package(hooks_ref, "runtime.agents", charliebot_agents::register)?;
-  package(hooks_ref, "runtime.session_api", |hooks| charliebot_session_api::register(hooks, &late.handles))?;
+  package(hooks_ref, "runtime.session_api", |hooks| {
+    charliebot_session_api::register(hooks, &late.handles)
+  })?;
   package(hooks_ref, "runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late.tasks))?;
-  package(hooks_ref, "runtime.triggers", |hooks| charliebot_triggers::register(hooks, &late.triggers))?;
+  package(hooks_ref, "runtime.triggers", |hooks| {
+    charliebot_triggers::register(hooks, &late.triggers)
+  })?;
   package(hooks_ref, "features.user_text_checks", charliebot_user_text_checks::register)?;
   package(hooks_ref, charliebot_artifacts::PACKAGE, charliebot_artifacts::register)?;
-  package(hooks_ref, charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)?;
-  package(hooks_ref, "features.chat_threads", |hooks| charliebot_chat_threads::register(hooks, &late.handles))?;
+  package(
+    hooks_ref,
+    charliebot_agents::backend_pool::PACKAGE,
+    charliebot_agents::backend_pool::register,
+  )?;
+  package(hooks_ref, "features.chat_threads", |hooks| {
+    charliebot_chat_threads::register(hooks, &late.handles)
+  })?;
   package(hooks_ref, "features.code_server", charliebot_code_server::register)?;
   package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.diag", charliebot_diag::register)?;
@@ -52,7 +62,9 @@ pub fn register_all() -> Result<Wired, HookError> {
   })?;
   package(hooks_ref, "features.disk_sweep", charliebot_disk_sweep::register)?;
   package(hooks_ref, "features.web_reply", charliebot_web_reply::register)?;
-  package(hooks_ref, "features.host_auth", |hooks| charliebot_host_auth::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.host_auth", |hooks| {
+    charliebot_host_auth::register(hooks, &late.tasks)
+  })?;
   package(hooks_ref, "features.diff_view", charliebot_diff_view::register)?;
   package(hooks_ref, "features.explain", |hooks| charliebot_explain::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.failure_triage", charliebot_failure_triage::register)?;
@@ -82,9 +94,21 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, charliebot_backends::drivers::claude_code::PACKAGE, |hooks| {
     ui_text_config::register_claude_code(hooks, &late.claude)
   })?;
-  package(hooks_ref, charliebot_backends::drivers::codex::PACKAGE, charliebot_backends::drivers::codex::register)?;
-  package(hooks_ref, charliebot_backends::drivers::devin::PACKAGE, charliebot_backends::drivers::devin::register)?;
-  package(hooks_ref, charliebot_backends::drivers::gemini::PACKAGE, charliebot_backends::drivers::gemini::register)?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::codex::PACKAGE,
+    charliebot_backends::drivers::codex::register,
+  )?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::devin::PACKAGE,
+    charliebot_backends::drivers::devin::register,
+  )?;
+  package(
+    hooks_ref,
+    charliebot_backends::drivers::gemini::PACKAGE,
+    charliebot_backends::drivers::gemini::register,
+  )?;
   package(
     hooks_ref,
     charliebot_backends::drivers::anthropic_compatible::PACKAGE,
@@ -112,7 +136,10 @@ fn package(
 /// The boot-time seeding the package list owns: the cron package writes the repo's default cron tasks into
 /// `config.d/cron.d/` on every server start, before the store opens. The server's startup calls this after
 /// `init_charliebot_home`; a package that must seed before the store opens adds its call here.
-pub fn seed_default_cron_tasks(cfg: &CharlieBotConfig, repo_root: &Path) -> Result<Vec<SeedReport>, String> {
+pub fn seed_default_cron_tasks(
+  cfg: &CharlieBotConfig,
+  repo_root: &Path,
+) -> Result<Vec<SeedReport>, String> {
   charliebot_cron::seed::seed_default_cron_tasks(cfg, repo_root, false)
 }
 
@@ -137,6 +164,9 @@ mod tests {
     seed_memory_store(home.path()).unwrap();
     let hook = fs::read_to_string(home.path().join("memory/.git/hooks/pre-commit")).unwrap();
     let charliebot = std::env::current_exe().unwrap().parent().unwrap().join("charliebot");
-    assert!(hook.contains(&format!("exec '{}' backend check --staged", charliebot.display())), "{hook}");
+    assert!(
+      hook.contains(&format!("exec '{}' backend check --staged", charliebot.display())),
+      "{hook}"
+    );
   }
 }

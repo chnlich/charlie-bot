@@ -14,9 +14,15 @@ pub type SubsetRegister = fn(&mut RuntimeHooks, &LateObjects) -> Result<(), Hook
 
 /// Installs each package in the given order, each over the late cells.
 #[allow(dead_code)] // Each test binary that includes this module uses a subset of these items.
-pub fn install(registry: &mut RuntimeHooks, late: &LateObjects, packages: &[(&'static str, SubsetRegister)]) {
+pub fn install(
+  registry: &mut RuntimeHooks,
+  late: &LateObjects,
+  packages: &[(&'static str, SubsetRegister)],
+) {
   for &(package, register) in packages {
-    registry.install_package(package, |hooks| register(hooks, late)).expect("the package registers");
+    registry
+      .install_package(package, |hooks| register(hooks, late))
+      .expect("the package registers");
   }
 }
 
@@ -24,7 +30,8 @@ pub fn install(registry: &mut RuntimeHooks, late: &LateObjects, packages: &[(&'s
 /// no subset registers the claude driver.
 pub fn fill_late(features: &Arc<FeatureContext>, late: &LateObjects) {
   let home = features.config.get().expect("the synthetic config loads").charliebot_home.clone();
-  let handles = build_handles(Arc::clone(features), build_pool(&home, Arc::clone(&features.hooks), false));
+  let handles =
+    build_handles(Arc::clone(features), build_pool(&home, Arc::clone(&features.hooks), false));
   late.tasks.set(Arc::clone(&handles.tasks));
   late.triggers.set(Arc::clone(&handles.triggers));
   late.handles.set(handles);

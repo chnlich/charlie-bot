@@ -26,7 +26,7 @@ use crate::vocabulary::Vocabulary;
 pub fn scan(vocab: &Vocabulary, source: &str) -> syn::Result<Vec<Found>> {
   let file = syn::parse_file(source)?;
   let mut scanner = Scanner { vocab, found: Vec::new() };
-  syn::visit::Visit::visit_file(&mut scanner, &file);
+  Visit::visit_file(&mut scanner, &file);
   Ok(scanner.found)
 }
 

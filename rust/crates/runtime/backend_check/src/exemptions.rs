@@ -137,7 +137,8 @@ impl Exemption {
   /// Whether this row exempts a site of `class` with `value` in `path`: the row's path holds the file, and its values
   /// cover the site.
   fn covers(&self, path: &str, class: Class, value: &str) -> bool {
-    let within = if self.path.ends_with('/') { path.starts_with(self.path) } else { path == self.path };
+    let within =
+      if self.path.ends_with('/') { path.starts_with(self.path) } else { path == self.path };
     within && self.values.covers(path, class, value)
   }
 }
@@ -191,7 +192,10 @@ mod tests {
   fn assert_row(root: RootKind, path: &str, class: Class, value: &str, refused: &[(Class, &str)]) {
     assert!(find(root, path, class, value).is_some(), "{path} should exempt {value}");
     for (refused_class, refused_value) in refused {
-      assert!(find(root, path, *refused_class, refused_value).is_none(), "{path} must still refuse {refused_value}");
+      assert!(
+        find(root, path, *refused_class, refused_value).is_none(),
+        "{path} must still refuse {refused_value}"
+      );
     }
   }
 
@@ -243,16 +247,32 @@ mod tests {
   #[test]
   fn rows_exempt_only_the_files_of_their_root_kind() {
     let readback = "scripts/host-auth/claude_host2_readback.py";
-    assert!(find(RootKind::Repo, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_some());
-    assert!(find(RootKind::Home, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_none());
+    assert!(
+      find(RootKind::Repo, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_some()
+    );
+    assert!(
+      find(RootKind::Home, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_none()
+    );
     assert!(find(RootKind::Repo, readback, Class::FixedCommand, "claude -p").is_none());
   }
 
   #[test]
   fn backend_type_names_row_exempts_each_type_name() {
     let path = "rust/crates/infra/core/src/backend_types.rs";
-    assert_row(RootKind::Repo, path, Class::FixedCommand, "charlie-code", &[(Class::FixedCommand, "claude")]);
-    assert_row(RootKind::Repo, path, Class::FixedCommand, "codex", &[(Class::FixedCommand, "claude")]);
+    assert_row(
+      RootKind::Repo,
+      path,
+      Class::FixedCommand,
+      "charlie-code",
+      &[(Class::FixedCommand, "claude")],
+    );
+    assert_row(
+      RootKind::Repo,
+      path,
+      Class::FixedCommand,
+      "codex",
+      &[(Class::FixedCommand, "claude")],
+    );
   }
 
   #[test]
@@ -273,7 +293,13 @@ mod tests {
       "rust/crates/runtime/services/src/usage.rs",
       "rust/crates/runtime/agents/src/usage.rs",
     ] {
-      assert_row(RootKind::Repo, path, Class::FixedCommand, "claude", &[(Class::FixedCommand, "claude -p")]);
+      assert_row(
+        RootKind::Repo,
+        path,
+        Class::FixedCommand,
+        "claude",
+        &[(Class::FixedCommand, "claude -p")],
+      );
     }
   }
 
@@ -282,11 +308,28 @@ mod tests {
   #[test]
   fn price_table_row_exempts_its_model_spellings_only() {
     let path = "rust/crates/infra/core/src/list_price.rs";
-    assert_row(RootKind::Repo, path, Class::ModelId, "gemini-4-argon-high", &[(Class::FixedCommand, "claude")]);
-    assert_row(RootKind::Repo, path, Class::OptionId, "claude-fable-5-2", &[(Class::FixedCommand, "claude")]);
+    assert_row(
+      RootKind::Repo,
+      path,
+      Class::ModelId,
+      "gemini-4-argon-high",
+      &[(Class::FixedCommand, "claude")],
+    );
+    assert_row(
+      RootKind::Repo,
+      path,
+      Class::OptionId,
+      "claude-fable-5-2",
+      &[(Class::FixedCommand, "claude")],
+    );
     assert!(
-      find(RootKind::Repo, "rust/crates/infra/core/src/list_price_extra.rs", Class::OptionId, "claude-fable-5-2")
-        .is_none()
+      find(
+        RootKind::Repo,
+        "rust/crates/infra/core/src/list_price_extra.rs",
+        Class::OptionId,
+        "claude-fable-5-2"
+      )
+      .is_none()
     );
   }
 
@@ -303,7 +346,13 @@ mod tests {
       &[(Class::FixedCommand, "claude -p"), (Class::ModelId, "codex-x")],
     );
     let claude = "rust/crates/backends/all/src/drivers/claude_code/usage_quota.rs";
-    assert_row(RootKind::Repo, claude, Class::FixedCommand, "claude", &[(Class::FixedCommand, "codex -p")]);
+    assert_row(
+      RootKind::Repo,
+      claude,
+      Class::FixedCommand,
+      "claude",
+      &[(Class::FixedCommand, "codex -p")],
+    );
     assert_row(
       RootKind::Repo,
       "rust/crates/backends/all/src/drivers/charlie_code/charlie_code_cli.rs",
@@ -312,7 +361,13 @@ mod tests {
       &[(Class::FixedCommand, "claude")],
     );
     assert!(
-      find(RootKind::Repo, "rust/crates/app/cli/src/commands/backend.rs", Class::FixedCommand, "codex -p").is_none()
+      find(
+        RootKind::Repo,
+        "rust/crates/app/cli/src/commands/backend.rs",
+        Class::FixedCommand,
+        "codex -p"
+      )
+      .is_none()
     );
   }
 
@@ -334,16 +389,25 @@ mod tests {
       "charlie-code",
       &[(Class::FixedCommand, "codex")],
     );
-    assert!(find(RootKind::Repo, "rust/crates/backends/codex/src/foo.rs", Class::FixedCommand, "codex").is_none());
+    assert!(
+      find(RootKind::Repo, "rust/crates/backends/codex/src/foo.rs", Class::FixedCommand, "codex")
+        .is_none()
+    );
   }
 
   /// The merged crate's shared directory names no driver, and `all` names the merged crate itself, so a backend name
   /// under either stays a hit.
   #[test]
   fn merged_crate_shared_code_and_all_name_own_no_harness_name() {
-    for path in ["rust/crates/backends/all/src/shared/accounts.rs", "rust/crates/backends/all/src/drivers/all/mod.rs"] {
+    for path in [
+      "rust/crates/backends/all/src/shared/accounts.rs",
+      "rust/crates/backends/all/src/drivers/all/mod.rs",
+    ] {
       for value in ["claude", "codex"] {
-        assert!(find(RootKind::Repo, path, Class::FixedCommand, value).is_none(), "{path} must refuse {value}");
+        assert!(
+          find(RootKind::Repo, path, Class::FixedCommand, value).is_none(),
+          "{path} must refuse {value}"
+        );
       }
     }
   }
@@ -357,9 +421,15 @@ mod tests {
         path,
         Class::ModelId,
         value,
-        &[(Class::ModelId, "muse-voice-transcribe-1.0"), (Class::OptionId, value), (Class::DefaultValue, value)],
+        &[
+          (Class::ModelId, "muse-voice-transcribe-1.0"),
+          (Class::OptionId, value),
+          (Class::DefaultValue, value),
+        ],
       );
-      assert!(find(RootKind::Repo, "k8s/environ/xinjiang/helmfile.yaml", Class::ModelId, value).is_none());
+      assert!(
+        find(RootKind::Repo, "k8s/environ/xinjiang/helmfile.yaml", Class::ModelId, value).is_none()
+      );
     }
   }
 

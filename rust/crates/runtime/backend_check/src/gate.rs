@@ -18,7 +18,10 @@ use crate::{Hit, Roots, Vocabulary, scan};
 /// paths a scan returns lie under them. A profile home that does not exist holds no file, and stays as given.
 pub fn roots(repo: Option<&Path>, home: &Path) -> anyhow::Result<Roots> {
   let repo = repo
-    .map(|repo| fs::canonicalize(repo).with_context(|| format!("cannot read the repository {}", repo.display())))
+    .map(|repo| {
+      fs::canonicalize(repo)
+        .with_context(|| format!("cannot read the repository {}", repo.display()))
+    })
     .transpose()?;
   let home = if home.is_dir() {
     fs::canonicalize(home).with_context(|| format!("cannot read {}", home.display()))?
@@ -35,8 +38,8 @@ pub fn work_tree(dir: &Path) -> anyhow::Result<Option<PathBuf>> {
   if !output.status.success() {
     return Ok(None);
   }
-  let top =
-    String::from_utf8(output.stdout).with_context(|| format!("the work tree of {} is not UTF-8", dir.display()))?;
+  let top = String::from_utf8(output.stdout)
+    .with_context(|| format!("the work tree of {} is not UTF-8", dir.display()))?;
   Ok(Some(PathBuf::from(top.trim_end())))
 }
 
@@ -85,8 +88,14 @@ pub fn memory_entry_hits(vocab: &Vocabulary, roots: &Roots) -> anyhow::Result<Ve
 
 /// The open sites that a commit adds to the files under `entries_dir` of the repository `repo`: the lines the index
 /// holds beyond HEAD, scanned as the index holds them, so an edit that is not staged does not change the verdict.
-pub fn staged_hits(vocab: &Vocabulary, roots: &Roots, repo: &Path, entries_dir: &str) -> anyhow::Result<Vec<Hit>> {
-  let repo = fs::canonicalize(repo).with_context(|| format!("cannot read the repository {}", repo.display()))?;
+pub fn staged_hits(
+  vocab: &Vocabulary,
+  roots: &Roots,
+  repo: &Path,
+  entries_dir: &str,
+) -> anyhow::Result<Vec<Hit>> {
+  let repo = fs::canonicalize(repo)
+    .with_context(|| format!("cannot read the repository {}", repo.display()))?;
   let added = added_lines::staged_added_lines(&repo)?;
   let mut hits = Vec::new();
   for relative in added.keys().filter(|path| path.starts_with(entries_dir)) {
@@ -187,7 +196,8 @@ mod tests {
     fs::create_dir_all(&fpt_dir).unwrap();
     fs::create_dir_all(&other_dir).unwrap();
 
-    let three_names = "# muse-launcher\n- name: muse-bundle-eval\nvalues:\n- ./muse-bundle-eval.values.yaml\n";
+    let three_names =
+      "# muse-launcher\n- name: muse-bundle-eval\nvalues:\n- ./muse-bundle-eval.values.yaml\n";
     let helmfile = fpt_dir.join("helmfile.yaml");
     let other_file = other_dir.join("helmfile.yaml");
     fs::write(&helmfile, three_names).unwrap();
@@ -201,16 +211,23 @@ mod tests {
 
     let other_hits = open_hits(&vocab, &scan_roots, &[other_file]).unwrap();
     let other_values: Vec<&str> = other_hits.iter().map(|hit| hit.value.as_str()).collect();
-    assert_eq!(other_values, vec!["muse-launcher", "muse-bundle-eval", "muse-bundle-eval.values.yaml"]);
+    assert_eq!(
+      other_values,
+      vec!["muse-launcher", "muse-bundle-eval", "muse-bundle-eval.values.yaml"]
+    );
 
     fs::write(&helmfile, format!("{three_names}model: muse-voice-transcribe-1.0\n")).unwrap();
     let model_hits = open_hits(&vocab, &scan_roots, &[helmfile]).unwrap();
     assert_eq!(model_hits.len(), 1, "{model_hits:?}");
-    assert_eq!((model_hits[0].class, model_hits[0].value.as_str()), (Class::ModelId, "muse-voice-transcribe-1.0"));
+    assert_eq!(
+      (model_hits[0].class, model_hits[0].value.as_str()),
+      (Class::ModelId, "muse-voice-transcribe-1.0")
+    );
   }
 
   fn git_init(dir: &Path) {
-    let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(dir).status().unwrap();
+    let status =
+      std::process::Command::new("git").args(["init", "-q"]).current_dir(dir).status().unwrap();
     assert!(status.success(), "git init in {}", dir.display());
   }
 
@@ -235,7 +252,10 @@ mod tests {
 
     let file = repo.join("scripts/run.sh");
     assert_eq!(named_repo(std::slice::from_ref(&file), &home).unwrap(), Some(repo.clone()));
-    assert_eq!(named_repo(&[repo.clone(), home.join("improve")], &home).unwrap(), Some(repo.clone()));
+    assert_eq!(
+      named_repo(&[repo.clone(), home.join("improve")], &home).unwrap(),
+      Some(repo.clone())
+    );
     assert_eq!(named_repo(&[home.join("improve")], &home).unwrap(), None);
     let error = named_repo(&[repo.clone(), other], &home).unwrap_err();
     assert!(format!("{error:#}").contains("two repositories"), "{error:#}");

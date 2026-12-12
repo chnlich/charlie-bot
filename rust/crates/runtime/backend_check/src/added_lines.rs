@@ -34,16 +34,16 @@ pub const DIFF_ARGS: [&str; 11] = [
 pub fn staged_added_lines(dir: &Path) -> anyhow::Result<AddedLines> {
   let mut args = DIFF_ARGS.to_vec();
   args.push("--cached");
-  let output =
-    git::output(dir, &args, &[]).with_context(|| format!("cannot run git diff --cached in {}", dir.display()))?;
+  let output = git::output(dir, &args, &[])
+    .with_context(|| format!("cannot run git diff --cached in {}", dir.display()))?;
   anyhow::ensure!(
     output.status.success(),
     "git diff --cached failed in {}: {}",
     dir.display(),
     String::from_utf8_lossy(&output.stderr).trim_end()
   );
-  let diff =
-    String::from_utf8(output.stdout).with_context(|| format!("the staged diff in {} is not UTF-8", dir.display()))?;
+  let diff = String::from_utf8(output.stdout)
+    .with_context(|| format!("the staged diff in {} is not UTF-8", dir.display()))?;
   parse_added_lines(&diff).with_context(|| format!("reading the staged diff in {}", dir.display()))
 }
 
@@ -72,7 +72,8 @@ pub fn parse_added_lines(diff: &str) -> anyhow::Result<AddedLines> {
       if count == 0 {
         continue;
       }
-      let path = file.as_ref().ok_or_else(|| anyhow::anyhow!("the hunk {line} has no file header"))?;
+      let path =
+        file.as_ref().ok_or_else(|| anyhow::anyhow!("the hunk {line} has no file header"))?;
       added.entry(path.clone()).or_default().extend(start..start + count);
     }
   }
@@ -91,15 +92,21 @@ fn header_path(path: &str) -> anyhow::Result<Option<PathBuf>> {
     !plain.starts_with('"'),
     "git quoted the diff path {plain}; the backend-literal check reads plain paths"
   );
-  let relative = plain.strip_prefix("b/").ok_or_else(|| anyhow::anyhow!("the file header {path} has no b/ path"))?;
+  let relative = plain
+    .strip_prefix("b/")
+    .ok_or_else(|| anyhow::anyhow!("the file header {path} has no b/ path"))?;
   Ok(Some(PathBuf::from(relative)))
 }
 
 /// The hits that sit on a line the diff adds. The scan canonicalizes the paths it reads, so each hit is matched under
 /// the canonical worktree; a hit outside the worktree is no added line of it.
-pub fn keep_added_sites(hits: Vec<Hit>, worktree: &Path, added: &AddedLines) -> anyhow::Result<Vec<Hit>> {
-  let root =
-    std::fs::canonicalize(worktree).with_context(|| format!("cannot read the worktree {}", worktree.display()))?;
+pub fn keep_added_sites(
+  hits: Vec<Hit>,
+  worktree: &Path,
+  added: &AddedLines,
+) -> anyhow::Result<Vec<Hit>> {
+  let root = std::fs::canonicalize(worktree)
+    .with_context(|| format!("cannot read the worktree {}", worktree.display()))?;
   let is_added = |hit: &Hit| {
     let lines = hit.path.strip_prefix(&root).ok().and_then(|relative| added.get(relative));
     lines.is_some_and(|lines| lines.contains(&hit.line))
@@ -133,7 +140,10 @@ diff --git a/entries/b.md b/entries/b.md
 -was here too
 ";
     let added = parse_added_lines(diff).unwrap();
-    assert_eq!(added, AddedLines::from([(PathBuf::from("entries/a.md"), BTreeSet::from([10, 11]))]));
+    assert_eq!(
+      added,
+      AddedLines::from([(PathBuf::from("entries/a.md"), BTreeSet::from([10, 11]))])
+    );
   }
 
   /// git quotes a path with unusual characters. The check reads plain paths only, so a quoted one is an error.

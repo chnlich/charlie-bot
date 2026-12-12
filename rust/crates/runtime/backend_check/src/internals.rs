@@ -18,7 +18,8 @@ use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
 
 /// The directories the walk never enters: version control, build output and environments.
-const SKIPPED_DIRS: [&str; 5] = [GIT_DIR_NAME, "target", "node_modules", VENV_DIR_NAME, "__pycache__"];
+const SKIPPED_DIRS: [&str; 5] =
+  [GIT_DIR_NAME, "target", "node_modules", VENV_DIR_NAME, "__pycache__"];
 
 /// The text files under `dir`, in walk order. Hidden files count. Ignored files and the skipped directories do not.
 pub(crate) fn walk(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -26,7 +27,9 @@ pub(crate) fn walk(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     .hidden(false)
     .require_git(false)
     .filter_entry(|entry| {
-      entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) || !is_skipped_dir(entry.path())
+      entry.depth() == 0
+        || !entry.file_type().is_some_and(|kind| kind.is_dir())
+        || !is_skipped_dir(entry.path())
     })
     .build();
   let mut files = Vec::new();
@@ -63,7 +66,8 @@ fn is_skipped_file(path: &Path) -> bool {
 /// Whether a path is a skipped file or sits under a directory the tree walk skips. Explicit file and directory
 /// arguments keep the same test and fixture boundary as a repository-root scan.
 pub(crate) fn is_skipped_path(path: &Path) -> bool {
-  is_skipped_file(path) || path.parent().is_some_and(|parent| parent.ancestors().any(is_skipped_dir))
+  is_skipped_file(path)
+    || path.parent().is_some_and(|parent| parent.ancestors().any(is_skipped_dir))
 }
 
 /// Whether a file lies in the repository's `configs/` directory: the example and default configuration that a host copies
@@ -91,7 +95,12 @@ fn read_text(path: &Path) -> anyhow::Result<Option<String>> {
 }
 
 /// Scan one file and add its hits.
-pub(crate) fn scan_file(vocab: &Vocabulary, roots: &Roots, path: &Path, hits: &mut Vec<Hit>) -> anyhow::Result<()> {
+pub(crate) fn scan_file(
+  vocab: &Vocabulary,
+  roots: &Roots,
+  path: &Path,
+  hits: &mut Vec<Hit>,
+) -> anyhow::Result<()> {
   let Some(text) = read_text(path)? else { return Ok(()) };
   scan_text(vocab, roots, path, &text, hits)
 }
@@ -105,14 +114,21 @@ pub(crate) fn scan_text(
   hits: &mut Vec<Hit>,
 ) -> anyhow::Result<()> {
   let found = if is_rust(path) {
-    rust_scan::scan(vocab, text).with_context(|| format!("{}: not parseable as Rust", path.display()))?
+    rust_scan::scan(vocab, text)
+      .with_context(|| format!("{}: not parseable as Rust", path.display()))?
   } else {
     text_scan::scan_file(vocab, text, path)
   };
   let key = key_path(roots, path);
   for site in found {
     let exempt = key.and_then(|(kind, key)| exemptions::find(kind, key, site.class, &site.value));
-    hits.push(Hit { path: path.to_path_buf(), line: site.line, class: site.class, value: site.value, exempt });
+    hits.push(Hit {
+      path: path.to_path_buf(),
+      line: site.line,
+      class: site.class,
+      value: site.value,
+      exempt,
+    });
   }
   Ok(())
 }
@@ -129,7 +145,8 @@ pub(crate) fn test_only_files(files: &[PathBuf]) -> anyhow::Result<HashSet<PathB
   let mut gated_roots = Vec::new();
   for file in &rust {
     let Some(text) = read_text(file)? else { continue };
-    let parsed = syn::parse_file(&text).with_context(|| format!("{}: not parseable as Rust", file.display()))?;
+    let parsed = syn::parse_file(&text)
+      .with_context(|| format!("{}: not parseable as Rust", file.display()))?;
     let mut children = Vec::new();
     let dir = file.parent().unwrap_or(file);
     declared_modules(&parsed.items, &module_dir(file), dir, false, &rust, &mut children);
@@ -193,7 +210,9 @@ fn declared_modules(
 fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
   let attr = attrs.iter().find(|attr| attr.path().is_ident("path"))?;
   let syn::Meta::NameValue(pair) = &attr.meta else { return None };
-  let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) = &pair.value else { return None };
+  let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) = &pair.value else {
+    return None;
+  };
   Some(text.value())
 }
 
@@ -211,6 +230,7 @@ fn module_dir(file: &Path) -> PathBuf {
 fn key_path<'a>(roots: &Roots, path: &'a Path) -> Option<(exemptions::RootKind, &'a str)> {
   let repo = roots.repo.iter().map(|repo| (exemptions::RootKind::Repo, repo));
   let home = std::iter::once((exemptions::RootKind::Home, &roots.home));
-  let (kind, relative) = repo.chain(home).find_map(|(kind, root)| Some((kind, path.strip_prefix(root).ok()?)))?;
+  let (kind, relative) =
+    repo.chain(home).find_map(|(kind, root)| Some((kind, path.strip_prefix(root).ok()?)))?;
   Some((kind, relative.to_str()?))
 }

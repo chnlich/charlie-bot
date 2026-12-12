@@ -52,7 +52,8 @@ pub struct Found {
 }
 
 /// The backend CLI names: the programs a backend type runs.
-pub const FIXED_COMMANDS: [&str; 6] = ["charlie-code", "claude", "codex", "opencode", "devin", "gemini"];
+pub const FIXED_COMMANDS: [&str; 6] =
+  ["charlie-code", "claude", "codex", "opencode", "devin", "gemini"];
 
 /// The words that make a backend CLI run a model call: a print or prompt flag, or a subcommand that runs one.
 pub const CALL_MARKERS: [&str; 6] = ["-p", "--print", "exec", "run", "--model", "--json"];
@@ -61,7 +62,8 @@ pub const CALL_MARKERS: [&str; 6] = ["-p", "--print", "exec", "run", "--model", 
 const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// The model family prefixes: a word that starts with one and then has a name is a model id.
-const MODEL_FAMILY_PREFIXES: [&str; 7] = ["gemini-", "gpt-", "kimi-", "deepseek-", "glm-", "muse-", "jev-"];
+const MODEL_FAMILY_PREFIXES: [&str; 7] =
+  ["gemini-", "gpt-", "kimi-", "deepseek-", "glm-", "muse-", "jev-"];
 
 /// The family names that mark a segment of an option id made from a registered prefix: the prefix, then a family name.
 const FAMILY_SEGMENTS: [&str; 11] =
@@ -97,13 +99,15 @@ pub fn fixed_command(word: &str) -> Option<&'static str> {
 pub fn is_model_family(word: &str) -> bool {
   let name = word.rsplit_once('/').map_or(word, |(_, name)| name);
   if let Some(rest) = name.strip_prefix("claude-") {
-    return CLAUDE_FAMILIES
-      .iter()
-      .any(|family| rest.strip_prefix(family).is_some_and(|tail| tail.is_empty() || tail.starts_with(['-', '.'])));
+    return CLAUDE_FAMILIES.iter().any(|family| {
+      rest.strip_prefix(family).is_some_and(|tail| tail.is_empty() || tail.starts_with(['-', '.']))
+    });
   }
-  MODEL_FAMILY_PREFIXES
-    .iter()
-    .any(|prefix| name.strip_prefix(prefix).is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_alphanumeric())))
+  MODEL_FAMILY_PREFIXES.iter().any(|prefix| {
+    name
+      .strip_prefix(prefix)
+      .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_alphanumeric()))
+  })
 }
 
 /// Whether a word is an option id made from a registered id prefix and a family segment after it, with a version
@@ -133,7 +137,13 @@ mod tests {
   /// A model family word names a model id bare or behind a provider prefix, and a bare family prefix names none.
   #[test]
   fn model_family_patterns_name_model_ids() {
-    for word in ["claude-opus", "claude-haiku-5-5", "gemini-4-hydrogen", "openai/glm-5.3-flash", "models/gemini-3.5"] {
+    for word in [
+      "claude-opus",
+      "claude-haiku-5-5",
+      "gemini-4-hydrogen",
+      "openai/glm-5.3-flash",
+      "models/gemini-3.5",
+    ] {
       assert!(is_model_family(word), "{word} should name a model");
     }
     for word in ["gemini-", "chatgpt-4", "claude-code", "claude-opusx"] {
@@ -149,6 +159,10 @@ mod tests {
     assert_eq!(value_class(&vocab, "claude-fable-5-1"), Some(Class::OptionId));
     assert_eq!(value_class(&vocab, "claude-opus-5-5"), Some(Class::ModelId));
     assert_eq!(value_class(&vocab, "claude-code-search"), None);
-    assert_eq!(value_class(&vocab, "cheap"), None, "a pool id names a backend only in a selecting position");
+    assert_eq!(
+      value_class(&vocab, "cheap"),
+      None,
+      "a pool id names a backend only in a selecting position"
+    );
   }
 }

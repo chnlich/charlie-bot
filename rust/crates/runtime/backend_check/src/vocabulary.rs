@@ -70,7 +70,11 @@ impl Vocabulary {
       if !option.model.is_empty() {
         self.models.insert(option.model.clone());
       }
-      if let Some(host) = option.type_fields.get(API_BASE_KEY).and_then(|value| value.as_str()).and_then(endpoint_host)
+      if let Some(host) = option
+        .type_fields
+        .get(API_BASE_KEY)
+        .and_then(|value| value.as_str())
+        .and_then(endpoint_host)
       {
         self.hosts.insert(host);
       }

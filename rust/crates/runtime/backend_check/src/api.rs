@@ -45,7 +45,12 @@ pub fn scan(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Res
 
 /// Scan the bytes of one file as the index holds them, under `path`: the text a commit would add, which may differ from
 /// the working tree's copy. A binary file has no text and no site. The hits come in the order of [`scan`].
-pub fn scan_blob(vocab: &Vocabulary, roots: &Roots, path: &Path, bytes: &[u8]) -> anyhow::Result<Vec<Hit>> {
+pub fn scan_blob(
+  vocab: &Vocabulary,
+  roots: &Roots,
+  path: &Path,
+  bytes: &[u8],
+) -> anyhow::Result<Vec<Hit>> {
   let mut hits = Vec::new();
   if let Some(text) = internals::decode_text(bytes) {
     internals::scan_text(vocab, roots, path, &text, &mut hits)?;
@@ -64,7 +69,9 @@ fn ordered(mut hits: Vec<Hit>) -> Vec<Hit> {
       right.class,
     ))
   });
-  hits.dedup_by(|later, kept| later.path == kept.path && later.line == kept.line && later.value == kept.value);
+  hits.dedup_by(|later, kept| {
+    later.path == kept.path && later.line == kept.line && later.value == kept.value
+  });
   hits
 }
 
@@ -105,12 +112,15 @@ mod tests {
     .unwrap();
     fs::write(src.join("prod.rs"), "fn f() { let _ = \"claude-opus\"; }\n").unwrap();
     fs::write(src.join("gated_tests.rs"), "fn g() { let _ = \"claude-opus\"; }\n").unwrap();
-    fs::write(src.join("inline").join("nested.rs"), "fn h() { let _ = \"claude-opus\"; }\n").unwrap();
-    fs::write(src.join("elsewhere").join("by_path.rs"), "fn k() { let _ = \"claude-opus\"; }\n").unwrap();
+    fs::write(src.join("inline").join("nested.rs"), "fn h() { let _ = \"claude-opus\"; }\n")
+      .unwrap();
+    fs::write(src.join("elsewhere").join("by_path.rs"), "fn k() { let _ = \"claude-opus\"; }\n")
+      .unwrap();
     fs::write(src.join("prod_fixture.txt"), "model claude-opus\n").unwrap();
 
     let hits = scan(&vocab(), &roots(home.path()), &[src]).unwrap();
-    let files: Vec<&str> = hits.iter().map(|hit| hit.path.file_name().unwrap().to_str().unwrap()).collect();
+    let files: Vec<&str> =
+      hits.iter().map(|hit| hit.path.file_name().unwrap().to_str().unwrap()).collect();
     assert_eq!(files, vec!["prod.rs"], "{hits:?}");
   }
 
@@ -160,7 +170,8 @@ mod tests {
     }
     let roots = Roots { repo: Some(repo_root.clone()), home: repo_root.join("home") };
     let hits = scan(&vocab(), &roots, std::slice::from_ref(&repo_root)).unwrap();
-    let files: Vec<PathBuf> = hits.iter().map(|hit| hit.path.strip_prefix(&repo_root).unwrap().to_path_buf()).collect();
+    let files: Vec<PathBuf> =
+      hits.iter().map(|hit| hit.path.strip_prefix(&repo_root).unwrap().to_path_buf()).collect();
     assert_eq!(files, vec![PathBuf::from("scripts/cron.default.yaml")], "{hits:?}");
   }
 
@@ -182,12 +193,16 @@ mod tests {
     }
     let roots = Roots { repo: Some(repo_root.clone()), home: repo_root.join("home") };
     let hits = scan(&vocab(), &roots, std::slice::from_ref(&repo_root)).unwrap();
-    let files: Vec<PathBuf> = hits.iter().map(|hit| hit.path.strip_prefix(&repo_root).unwrap().to_path_buf()).collect();
+    let files: Vec<PathBuf> =
+      hits.iter().map(|hit| hit.path.strip_prefix(&repo_root).unwrap().to_path_buf()).collect();
     assert_eq!(files, vec![PathBuf::from("app/cli/src/lib.rs")], "{hits:?}");
 
-    let explicit =
-      scan(&vocab(), &roots, &[repo_root.join("app/mock-home/src/lib.rs"), repo_root.join("app/cli/tests/cli.rs")])
-        .unwrap();
+    let explicit = scan(
+      &vocab(),
+      &roots,
+      &[repo_root.join("app/mock-home/src/lib.rs"), repo_root.join("app/cli/tests/cli.rs")],
+    )
+    .unwrap();
     assert!(explicit.is_empty(), "{explicit:?}");
   }
 }

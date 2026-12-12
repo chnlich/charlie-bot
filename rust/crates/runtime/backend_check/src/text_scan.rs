@@ -205,7 +205,10 @@ fn strip_comments(line: &str, syntax: Syntax, state: &mut LexState) -> String {
     code.push(ch);
   }
   if state.quote.is_some_and(|quote| {
-    !quote.triple && !syntax.multiline_quotes && !(quote.character == '`' && syntax.backticks_quote) && !state.escaped
+    !quote.triple
+      && !syntax.multiline_quotes
+      && !(quote.character == '`' && syntax.backticks_quote)
+      && !state.escaped
   }) {
     state.quote = None;
     state.escaped = false;
@@ -263,7 +266,10 @@ fn scan_line(vocab: &Vocabulary, line: &str, number: usize, mode: Mode, found: &
   for url in gateway_urls(vocab, line) {
     found.push(site(number, Class::Gateway, url));
   }
-  if mode == Mode::Code && line.contains(config::CONFIG_FILENAME) && words.iter().any(|word| word.text == "backends") {
+  if mode == Mode::Code
+    && line.contains(config::CONFIG_FILENAME)
+    && words.iter().any(|word| word.text == "backends")
+  {
     found.push(site(number, Class::ConfigBypass, "backends"));
   }
 }
@@ -302,8 +308,13 @@ fn assigned_command_constant(line: &str, word: &Word<'_>) -> Option<&'static str
   if !after.starts_with(quote) {
     return None;
   }
-  let before = before.strip_suffix(quote).expect("quote is the last char of before, read just above").trim_end();
-  if !before.ends_with('=') || ["==", "!=", "<=", ">=", "=>"].iter().any(|operator| before.ends_with(operator)) {
+  let before = before
+    .strip_suffix(quote)
+    .expect("quote is the last char of before, read just above")
+    .trim_end();
+  if !before.ends_with('=')
+    || ["==", "!=", "<=", ">=", "=>"].iter().any(|operator| before.ends_with(operator))
+  {
     return None;
   }
   let raw = &line[word.start..word.end];
@@ -318,7 +329,8 @@ fn is_word_char(ch: char) -> bool {
 /// Whether `word` and `gap` place the next word in a pool-id position. Matches a `--backend` flag or a `backend` key
 /// whose separator includes `:` or `=`.
 fn follows_pool_position(word: &str, gap: &str) -> bool {
-  (word == "--backend" && only(gap, FLAG_GAP)) || (word == "backend" && only(gap, KEY_GAP) && gap.contains([':', '=']))
+  (word == "--backend" && only(gap, FLAG_GAP))
+    || (word == "backend" && only(gap, KEY_GAP) && gap.contains([':', '=']))
 }
 
 /// Whether every character of `gap` is one of `allowed`.
@@ -371,10 +383,14 @@ fn gateway_urls<'a>(vocab: &Vocabulary, line: &'a str) -> Vec<&'a str> {
   for scheme in ["https://", "http://"] {
     for (at, _) in line.match_indices(scheme) {
       let rest = &line[at + scheme.len()..];
-      let host: String = rest.chars().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-')).collect();
+      let host: String = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+        .collect();
       if vocab.hosts.contains(&host.to_ascii_lowercase()) {
-        let end =
-          line[at..].find(|ch: char| ch.is_whitespace() || "\"'`)>],".contains(ch)).map_or(line.len(), |n| at + n);
+        let end = line[at..]
+          .find(|ch: char| ch.is_whitespace() || "\"'`)>],".contains(ch))
+          .map_or(line.len(), |n| at + n);
         urls.push(&line[at..end]);
       }
     }
@@ -404,13 +420,19 @@ mod tests {
   }
 
   fn classes(text: &str, path: &str) -> Vec<(usize, Class, String)> {
-    scan_file(&vocab(), text, &PathBuf::from(path)).into_iter().map(|f| (f.line, f.class, f.value)).collect()
+    scan_file(&vocab(), text, &PathBuf::from(path))
+      .into_iter()
+      .map(|f| (f.line, f.class, f.value))
+      .collect()
   }
 
   /// Prose names a harness and its call, in a backtick or not, and the name is no site. A model id in the same prose is.
   #[test]
   fn prose_names_a_harness_without_a_site() {
-    let found = classes("run `claude -p --resume x` now\nclaude -p in prose\nuse `claude --version`\n", "guide.md");
+    let found = classes(
+      "run `claude -p --resume x` now\nclaude -p in prose\nuse `claude --version`\n",
+      "guide.md",
+    );
     assert!(found.is_empty(), "{found:?}");
     let model = classes("run `claude -p --model claude-opus-5-5` now\n", "guide.md");
     assert_eq!(model, vec![(1, Class::ModelId, "claude-opus-5-5".to_string())]);
@@ -442,7 +464,10 @@ mod tests {
     }
 
     let shell_word = classes("x=claude-opus#suffix\n", "run.sh");
-    assert!(shell_word.contains(&(1, Class::OptionId, "claude-opus".to_string())), "{shell_word:?}");
+    assert!(
+      shell_word.contains(&(1, Class::OptionId, "claude-opus".to_string())),
+      "{shell_word:?}"
+    );
   }
 
   /// Escaped quotes and JavaScript template strings keep comment markers inside the string. Code after them is
@@ -455,7 +480,10 @@ mod tests {
 
     let template = "const url = `https://aigw.example.team/v1`; const model = \"claude-opus-5-5\";";
     let found = classes(template, "run.js");
-    assert!(found.contains(&(1, Class::Gateway, "https://aigw.example.team/v1".to_string())), "{found:?}");
+    assert!(
+      found.contains(&(1, Class::Gateway, "https://aigw.example.team/v1".to_string())),
+      "{found:?}"
+    );
     assert!(found.contains(&(1, Class::ModelId, "claude-opus-5-5".to_string())), "{found:?}");
 
     for (path, text) in [
@@ -464,14 +492,18 @@ mod tests {
       ("run.sh", "DOC='start\n# model claude-opus-5-5\n'\n"),
     ] {
       let found = classes(text, path);
-      assert!(found.contains(&(2, Class::ModelId, "claude-opus-5-5".to_string())), "{path}: {found:?}");
+      assert!(
+        found.contains(&(2, Class::ModelId, "claude-opus-5-5".to_string())),
+        "{path}: {found:?}"
+      );
     }
   }
 
   /// A block comment in a JavaScript file is no site, across its lines, and the code after its close is read.
   #[test]
   fn a_block_comment_is_no_site_and_the_code_after_it_is_read() {
-    let found = classes("/* default\n   claude-opus-5-5 */ const x = \"claude-opus\";\n", "run.mjs");
+    let found =
+      classes("/* default\n   claude-opus-5-5 */ const x = \"claude-opus\";\n", "run.mjs");
     assert_eq!(found, vec![(2, Class::OptionId, "claude-opus".to_string())]);
   }
 
@@ -489,10 +521,16 @@ mod tests {
   /// In a code file a backend CLI with a call marker is a fixed command wherever it stands, as in an argv list.
   #[test]
   fn code_runs_a_command_wherever_a_call_marker_follows() {
-    let found = classes("run.sh: claude -p --resume x\nargv = [\"claude\", \"-p\"]\nclaude --version\n", "run.sh");
+    let found = classes(
+      "run.sh: claude -p --resume x\nargv = [\"claude\", \"-p\"]\nclaude --version\n",
+      "run.sh",
+    );
     assert_eq!(
       found,
-      vec![(1, Class::FixedCommand, "claude -p".to_string()), (2, Class::FixedCommand, "claude -p".to_string())]
+      vec![
+        (1, Class::FixedCommand, "claude -p".to_string()),
+        (2, Class::FixedCommand, "claude -p".to_string())
+      ]
     );
   }
 
@@ -511,8 +549,12 @@ mod tests {
   /// A pool id names a backend only after a `--backend` flag or a `backend` key. The same word in prose names none.
   #[test]
   fn a_pool_id_names_a_backend_only_in_a_selecting_position() {
-    let found = classes("charlie --backend cheap\n\"backend\": \"cheap\"\nthe cheap pool\n", "x.sh");
-    assert_eq!(found, vec![(1, Class::PoolId, "cheap".to_string()), (2, Class::PoolId, "cheap".to_string())]);
+    let found =
+      classes("charlie --backend cheap\n\"backend\": \"cheap\"\nthe cheap pool\n", "x.sh");
+    assert_eq!(
+      found,
+      vec![(1, Class::PoolId, "cheap".to_string()), (2, Class::PoolId, "cheap".to_string())]
+    );
   }
 
   /// A default operand that names a backend is a default-value site, in the shell, Python and `??` forms.
@@ -533,7 +575,8 @@ mod tests {
   /// A gateway URL is a site when its host is a vocabulary host.
   #[test]
   fn a_gateway_url_is_a_site_when_its_host_is_known() {
-    let found = classes("api https://aigw.example.team/v1 and https://elsewhere.example/v1\n", "doc.md");
+    let found =
+      classes("api https://aigw.example.team/v1 and https://elsewhere.example/v1\n", "doc.md");
     assert_eq!(found, vec![(1, Class::Gateway, "https://aigw.example.team/v1".to_string())]);
   }
 
@@ -541,7 +584,10 @@ mod tests {
   #[test]
   fn an_operator_dash_stays_off_the_reported_value() {
     let found = classes("MODEL=${RELEASE_LAB_MODEL:-openai/glm-5.3-flash}\n", "run.sh");
-    assert!(found.contains(&(1, Class::DefaultValue, "openai/glm-5.3-flash".to_string())), "{found:?}");
+    assert!(
+      found.contains(&(1, Class::DefaultValue, "openai/glm-5.3-flash".to_string())),
+      "{found:?}"
+    );
     assert!(found.iter().all(|(_, _, value)| !value.starts_with('-')), "{found:?}");
     let flags = classes("charlie --backend cheap\n", "run.sh");
     assert_eq!(flags, vec![(1, Class::PoolId, "cheap".to_string())]);

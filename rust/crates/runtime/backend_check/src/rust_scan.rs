@@ -13,8 +13,9 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-  Attribute, Expr, ExprArray, ExprCall, ExprClosure, ExprLit, ExprMethodCall, FieldValue, ImplItem, ImplItemConst,
-  Item, ItemConst, ItemStatic, Lit, LitStr, Local, Macro, Member, Meta, Stmt, StmtMacro, Token, TraitItem,
+  Attribute, Expr, ExprArray, ExprCall, ExprClosure, ExprLit, ExprMethodCall, FieldValue, ImplItem,
+  ImplItemConst, Item, ItemConst, ItemStatic, Lit, LitStr, Local, Macro, Member, Meta, Stmt,
+  StmtMacro, Token, TraitItem,
 };
 
 use crate::rules::{self, CALL_MARKERS, Class, FIXED_COMMANDS, Found, fixed_command};
@@ -128,7 +129,8 @@ impl Scanner<'_> {
       // A key or a flag is a word, whether a macro writes it as an identifier or as a string literal.
       let Some(word) = piece.word() else { continue };
       if word == "--backend" {
-        let value = pieces[index + 1..].iter().find(|next| !matches!(next, Piece::Punct(',' | '=' | ':')));
+        let value =
+          pieces[index + 1..].iter().find(|next| !matches!(next, Piece::Punct(',' | '=' | ':')));
         if let Some(Piece::Str(value_line, id)) = value
           && self.vocab.pools.contains(id)
         {
@@ -294,11 +296,14 @@ fn literal_text(expr: &Expr) -> Option<(usize, String)> {
   match expr {
     Expr::Lit(ExprLit { lit: Lit::Str(text), .. }) => Some((line_of(text.span()), text.value())),
     Expr::MethodCall(call)
-      if call.args.is_empty() && matches!(call.method.to_string().as_str(), "to_string" | "to_owned" | "into") =>
+      if call.args.is_empty()
+        && matches!(call.method.to_string().as_str(), "to_string" | "to_owned" | "into") =>
     {
       literal_text(&call.receiver)
     }
-    Expr::Call(call) if is_path(&call.func, &["String", "from"]) => call.args.first().and_then(literal_text),
+    Expr::Call(call) if is_path(&call.func, &["String", "from"]) => {
+      call.args.first().and_then(literal_text)
+    }
     Expr::Paren(paren) => literal_text(&paren.expr),
     Expr::Group(group) => literal_text(&group.expr),
     _ => None,
@@ -329,8 +334,10 @@ fn program_name(call: &ExprCall) -> Option<&'static str> {
 /// Whether a path expression ends in `segments`: `Command::new` matches `tokio::process::Command::new`.
 fn is_path(func: &Expr, segments: &[&str]) -> bool {
   let Expr::Path(path) = func else { return false };
-  let names: Vec<String> = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-  names.len() >= segments.len() && names.iter().rev().zip(segments.iter().rev()).all(|(name, want)| name == want)
+  let names: Vec<String> =
+    path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+  names.len() >= segments.len()
+    && names.iter().rev().zip(segments.iter().rev()).all(|(name, want)| name == want)
 }
 
 /// Whether attributes mark an item as test code: `#[test]`, or `#[cfg(test)]` exactly. A `cfg(not(test))` is production.
@@ -405,8 +412,11 @@ mod tests {
   }
 
   fn found(source: &str) -> Vec<(usize, Class, String)> {
-    let mut sites: Vec<(usize, Class, String)> =
-      scan(&vocab(), source).expect("the fixture parses").into_iter().map(|f| (f.line, f.class, f.value)).collect();
+    let mut sites: Vec<(usize, Class, String)> = scan(&vocab(), source)
+      .expect("the fixture parses")
+      .into_iter()
+      .map(|f| (f.line, f.class, f.value))
+      .collect();
     sites.sort();
     sites
   }
@@ -462,7 +472,8 @@ mod tests {
   /// A default operand that names a backend is a default-value site, the form pages.rs:645 has.
   #[test]
   fn a_default_operand_naming_a_backend_is_a_default_value() {
-    let source = "fn f(x: Option<String>) -> String { x.unwrap_or_else(|| \"claude\".to_string()) }";
+    let source =
+      "fn f(x: Option<String>) -> String { x.unwrap_or_else(|| \"claude\".to_string()) }";
     assert!(has(source, Class::DefaultValue, "claude"));
     let plain = "fn f(x: Option<String>) -> String { x.unwrap_or(\"hello\".to_string()) }";
     assert!(found(plain).is_empty(), "{:?}", found(plain));
@@ -472,7 +483,11 @@ mod tests {
   #[test]
   fn a_pool_id_is_a_site_only_in_a_selecting_position() {
     assert!(has("fn f() { g(&[\"--backend\", \"cheap\"]); }", Class::PoolId, "cheap"));
-    assert!(has("struct S { backend: &'static str } fn f() -> S { S { backend: \"cheap\" } }", Class::PoolId, "cheap"));
+    assert!(has(
+      "struct S { backend: &'static str } fn f() -> S { S { backend: \"cheap\" } }",
+      Class::PoolId,
+      "cheap"
+    ));
     assert!(!has("fn f() { let _ = \"cheap\"; }", Class::PoolId, "cheap"));
   }
 
@@ -480,7 +495,11 @@ mod tests {
   #[test]
   fn a_macro_body_that_is_not_a_list_is_read_as_tokens() {
     assert!(has("fn f() { json!({ \"backend\": \"cheap\" }); }", Class::PoolId, "cheap"));
-    assert!(has("fn f() { json!({ \"argv\": [\"claude\", \"-p\"] }); }", Class::FixedCommand, "claude -p"));
+    assert!(has(
+      "fn f() { json!({ \"argv\": [\"claude\", \"-p\"] }); }",
+      Class::FixedCommand,
+      "claude -p"
+    ));
   }
 
   /// A comment chooses nothing that runs, so a line, doc or inner doc comment and a block comment name no site, whatever
@@ -500,7 +519,10 @@ mod tests {
                   \x20 let _ = r#\"/* claude-opus */\"#;\n}\n";
     assert_eq!(
       found(source),
-      vec![(4, Class::OptionId, "claude-opus".to_string()), (5, Class::OptionId, "claude-opus".to_string())]
+      vec![
+        (4, Class::OptionId, "claude-opus".to_string()),
+        (5, Class::OptionId, "claude-opus".to_string())
+      ]
     );
   }
 }

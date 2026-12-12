@@ -225,6 +225,11 @@ jobs:
       - name: Run dev/improve clone-check suite
         run: bash dev/improve/clone-check.test.sh
 
+      # The usage stub's switch: the default off setting, and the on setting that serves the fixed reading through the
+      # stub with its test CA. It runs the stub and curl for real, so no selection gates it.
+      - name: Run dev/improve usage-stub switch suite
+        run: bash dev/improve/usage-stub-env.test.sh
+
       # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.
       - name: Install the pinned Chrome

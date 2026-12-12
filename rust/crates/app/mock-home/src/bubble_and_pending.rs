@@ -1,8 +1,9 @@
 //! The version 18 fixture of the serve home: one synthetic serve session whose chat holds one artifact-comment bubble,
 //! and one open sudo request for that session, which the home card's badge counts.
 //!
-//! The session's id is a UUID v5 derived from the home's data version, a fixed namespace and a fixed role
-//! (`fixture_session_id`). Two builds of the same commit give identical trees, with no id replacement needed.
+//! The session's id is a UUID v5 derived from the version that added the fixture (`FIXTURE_SINCE`), a fixed namespace
+//! and a fixed role (`fixture_session_id`). Every later version keeps that id, so a version 19 home holds the same
+//! session as a version 18 home. Two builds of the same commit give identical trees, with no id replacement needed.
 //!
 //! The bubble is the message that a comment tray posts: a `[Artifact comments · <path>] (<n>)` header, then one
 //! numbered entry per comment (`buildClickMessage` in `web/static/js/comment_post.js`). It is the session's only chat
@@ -17,8 +18,9 @@
 //!
 //! The session is written after the planned sessions and listed last in the manifest. The manifest's `session_count`
 //! counts it, as it counts every session directory; `Manifest::planned_count` takes it back out, so `reset` and
-//! `append_growth` replan the same sessions. Only a version 18 serve home gets the fixture; every other version and
-//! shape is written as before.
+//! `append_growth` replan the same sessions. Only a version 18 or later serve home gets the fixture; every other
+//! version and shape is written as before. A version 19 home also writes the artifact page that the bubble names, into
+//! the session's `artifacts/` directory (`write_artifact_page`), so the bubble's link opens a page.
 
 use std::fs;
 use std::path::Path;
@@ -33,13 +35,18 @@ use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::artifact_cards::ARTIFACTS_DIR;
+use crate::artifact_pages;
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
-use crate::{DataVersion, Shape};
+use crate::{DataVersion, Language, Shape};
 
 /// The namespace of the fixture session's id: a fixed UUID, the same in every build.
 const FIXTURE_NAMESPACE: Uuid = Uuid::from_u128(0x14fac4e3_c31f_441e_beb6_76b81d573d99);
-/// The role of the fixture session, which its id derives from together with the data version.
+/// The role of the fixture session, which its id derives from together with `FIXTURE_SINCE`.
 const FIXTURE_ROLE: &str = "bubble-and-pending-session";
+/// The version that added the fixture. Its id derives from this version in every later version too, so a later home
+/// holds the session of this one under the same id.
+const FIXTURE_SINCE: DataVersion = DataVersion::V18;
 /// The id of the open request: `sr_` and twelve lowercase hex digits, the form `sudo_request::is_valid_id` accepts.
 const REQUEST_ID: &str = "sr_6c1e2a9f0b37";
 /// The expiry of the open request: past the live window, so the request stays open for every trial.
@@ -68,11 +75,27 @@ pub(crate) struct FixtureSession {
   pub event_log_bytes: u64,
 }
 
-/// The fixture session's id for a home of `data_version`: a UUID v5 of the data version and `FIXTURE_ROLE`, in
-/// `FIXTURE_NAMESPACE`.
-fn fixture_session_id(data_version: DataVersion) -> Uuid {
-  let name = format!("{}/{FIXTURE_ROLE}", data_version.as_str());
+/// The fixture session's id: a UUID v5 of `FIXTURE_SINCE` and `FIXTURE_ROLE`, in `FIXTURE_NAMESPACE`.
+fn fixture_session_id() -> Uuid {
+  let name = format!("{}/{FIXTURE_ROLE}", FIXTURE_SINCE.as_str());
   Uuid::new_v5(&FIXTURE_NAMESPACE, name.as_bytes())
+}
+
+/// The path of the artifact page that the fixture session `session_id` holds, relative to the home root. The bubble
+/// names the same file, so its link opens the page.
+pub(crate) fn artifact_path(session_id: &str) -> String {
+  format!("{session_id}/{ARTIFACTS_DIR}/{BUBBLE_ARTIFACT}")
+}
+
+/// Writes the artifact page that the bubble names into the fixture session's `artifacts/` directory: a debug page of
+/// the artifact-page template under the bubble's file name. The page's prose is seeded by the session id and the file
+/// name, so two builds write the same bytes.
+fn write_artifact_page(session_dir: &Path, session_id: &str) -> Result<()> {
+  let dir = session_dir.join(ARTIFACTS_DIR);
+  fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+  let path = dir.join(BUBBLE_ARTIFACT);
+  let html = artifact_pages::page("debug", BUBBLE_ARTIFACT, session_id, Language::Mixed)?;
+  fs::write(&path, html).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// The fixture session's moment: the time its metadata records and its file times carry. The boot marker's time lies
@@ -82,12 +105,13 @@ pub(crate) fn fixture_moment() -> NaiveDateTime {
 }
 
 /// Writes the fixture session and its open request into the staged home, and returns the session. Returns `None` when
-/// `data_version` writes no fixture. The id, derived from the data version, is printed so the build output names it.
+/// `data_version` writes no fixture. The id is printed so the build output names it. A version 19 home also writes the
+/// artifact page that the bubble names.
 pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result<Option<FixtureSession>> {
   if !data_version.seeds_bubble_and_pending() {
     return Ok(None);
   }
-  let id = fixture_session_id(data_version).to_string();
+  let id = fixture_session_id().to_string();
   println!("version {} fixture session {id}", data_version.as_str());
   let moment = fixture_moment();
   let stamp = session::stamp(moment);
@@ -100,6 +124,9 @@ pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result
   fs::write(&log, row.as_bytes()).with_context(|| format!("cannot write {}", log.display()))?;
   session::write_json(&layout::metadata_path(&session_dir), &metadata(&id, &stamp), b"  ")?;
   session::set_session_times(&session_dir, moment)?;
+  if data_version.seeds_fixture_artifact_page() {
+    write_artifact_page(&session_dir, &id)?;
+  }
   write_open_request(staging, &id, &stamp)?;
   Ok(Some(FixtureSession { id, event_log_bytes: row.len() as u64 }))
 }
@@ -256,5 +283,26 @@ mod tests {
     assert!(check_home(DataVersion::V17, Shape::Default).is_ok());
     assert!(check_home(DataVersion::V18, Shape::ServeTaskTree).is_ok());
     assert!(check_home(DataVersion::V18, Shape::Default).is_err());
+  }
+
+  /// A version 19 fixture keeps the version 18 session's id, and writes the artifact page that the bubble's link names.
+  /// A version 18 fixture writes no artifact page.
+  #[test]
+  #[ignore = "integration"]
+  fn version_19_keeps_the_version_18_session_and_adds_the_page_its_bubble_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let v18 = dir.path().join("v18");
+    let v19 = dir.path().join("v19");
+    fs::create_dir_all(&v18).unwrap();
+    fs::create_dir_all(&v19).unwrap();
+
+    let before = write_session(DataVersion::V18, &v18).unwrap().expect("version 18 writes the fixture");
+    let after = write_session(DataVersion::V19, &v19).unwrap().expect("version 19 writes the fixture");
+
+    assert_eq!(after.id, before.id, "version 19 keeps the version 18 session id");
+    assert!(!v18.join(&before.id).join(ARTIFACTS_DIR).exists(), "version 18 writes no artifact page");
+    assert!(bubble_text(&after.id).contains(&artifact_path(&after.id)), "the bubble names the page's path");
+    let html = fs::read_to_string(v19.join(artifact_path(&after.id))).unwrap();
+    assert!(html.contains("<title>CharlieBot Debug Template</title>"), "the page is a debug page");
   }
 }

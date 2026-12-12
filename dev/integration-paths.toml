@@ -73,9 +73,12 @@ rust = "binary_id(charliebot-server::bin/charliebot-server)"
 paths = ["rust/crates/app/script-tests/tests/switch_server/**"]
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
+# The mock home's `#[ignore = "integration"]` tests live in the crate's library binary: the generate and check tests,
+# and the three privacy tests that generate a whole home, each over the 0.1 s unit gate. The entry names that binary,
+# so the integration run executes those tests.
 [[entry]]
 paths = ["rust/crates/app/mock-home/**"]
-rust = "binary_id(charliebot-script-tests::improve) + binary_id(charliebot-script-tests::release)"
+rust = "binary_id(charliebot-script-tests::improve) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-mock-home)"
 
 # The server-lifecycle scripts call one another, so each selects the four binaries that run them for real.
 [[entry]]

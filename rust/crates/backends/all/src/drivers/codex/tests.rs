@@ -60,6 +60,7 @@ fn registration_matches_the_backend_and_usage_source() {
       manual_compact: false,
       compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
       resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::ViewImage,
     }
   );
   let fields = serde_yaml::from_str("model_auto_compact_token_limit: 150000").unwrap();

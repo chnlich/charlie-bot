@@ -320,23 +320,6 @@ merge_facts() {
   }
 }
 
-# review_backend_read: set review_backend, the id of the review backend that wrote --review-record, from the review's
-# launch record in facts_dir (review/option.json: the launch directory inside a round, the copy in the evidence
-# directory outside one, kept by remote-runner.sh's keep_round_facts). The screenshot check reads that record in the
-# backend's own format (charliebot screenshots check --review-backend). A launch record that names no id stops the
-# merge.
-review_backend_read() {
-  local option="$facts_dir/review/option.json"
-  [[ -r $option ]] || {
-    printf 'Refused pr-merge: the review launch record %s is missing; nothing was merged.\n' "$option" >&2
-    exit 2
-  }
-  review_backend=$(jq -er '.option.id' "$option") || {
-    printf 'Refused pr-merge: %s names no review backend id; nothing was merged.\n' "$option" >&2
-    exit 2
-  }
-}
-
 [[ $# -ge 1 ]] || { usage; exit 2; }
 subcommand=$1
 shift
@@ -760,7 +743,7 @@ case "$subcommand" in
     # it and needs the review's own record.
     if [[ -n "$review_record" ]]; then
       web_evidence_refuse_pre_review "$review_record" || exit 2
-      review_backend_read
+      review_backend=$(web_evidence_review_backend "$facts_dir") || exit 2
     fi
     # `charliebot` is the round's own build (dev/improve/remote-runner.sh builds it), so it carries
     # the window sizes this check reads.
@@ -770,7 +753,7 @@ case "$subcommand" in
     [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record" --review-backend "$review_backend")
     (( confirm_logging_only == 0 )) || check_args+=(--confirm-logging-only-web-change)
     set +e
-    check_output=$(printf '%s\n' "$changed" | charliebot "${check_args[@]}")
+    check_output=$(web_evidence_run_check "$evidence_dir" "$changed" "${check_args[@]}")
     check_status=$?
     web_change=$(web_evidence_merge_read "$check_output" "$check_status")
     check_status=$?

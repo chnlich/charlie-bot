@@ -99,6 +99,14 @@ case $FAKE_MODE in
     printf '%s\n' "$!" >"$FAKE_GRANDCHILD"
     wait
     ;;
+  codex)
+    printf '{"type":"thread.started","thread_id":"%s"}\n' "$FAKE_THREAD_ID" >events.ndjson
+    printf 'Code review: no issues found.\n'
+    ;;
+  codex_missing)
+    printf '{"type":"thread.started","thread_id":"%s"}\n' "$FAKE_THREAD_ID" >events.ndjson
+    printf 'Code review: no issues found.\n'
+    ;;
 esac
 STUB
 chmod +x -- "$TMP/bin/charliebot"
@@ -415,5 +423,36 @@ CHARLIEBOT_SESSION_CGROUP=$TMP/not-a-cgroup "$LAUNCHER" start "$scratch" 7 "$evi
 (( status == 1 )) || die "start exited $status, want 1"
 grep -q 'memory.events' "$case_dir/no-events.err" || die 'the refusal does not name memory.events'
 [[ ! -e $scratch/review.pid ]] || die 'a review started without its cgroup'
+
+case_name='a Codex review keeps its rollout under evidence/review-codex and clears it on the next review'
+new_case codex-rollout codex
+export FAKE_THREAD_ID='01a26861-85cc-7290-bee1-b3237d236dac'
+review_codex_home=$case_dir/review-codex-home
+mkdir -p -- "$review_codex_home/sessions/2026/12/11"
+rollout_name="rollout-2026-12-11T19-52-31-${FAKE_THREAD_ID}.jsonl"
+printf '{"type":"event_msg"}\n' >"$review_codex_home/sessions/2026/12/11/$rollout_name"
+printf 'CODEX_HOME=%s\n' "$review_codex_home" >"$IMPROVE_LAUNCH_DIR/review/login"
+start_review
+wait_review 0
+cmp -s "$review_codex_home/sessions/2026/12/11/$rollout_name" "$evidence/review-1-rollout.jsonl" \
+  || die 'the kept numbered rollout does not match'
+cmp -s "$review_codex_home/sessions/2026/12/11/$rollout_name" "$evidence/review-codex/sessions/$rollout_name" \
+  || die 'evidence/review-codex lacks the kept rollout'
+rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
+scratch=$case_dir/scratch-2
+mkdir -p -- "$scratch"
+export FAKE_MODE=verdict
+start_review
+wait_review 0
+[[ ! -e $evidence/review-codex ]] || die 'a second review did not clear the prior review-codex directory'
+
+case_name='a Codex review with a missing rollout records an error status'
+new_case codex-missing codex_missing
+export FAKE_THREAD_ID='01a26861-85cc-7290-bee1-000000000000'
+printf 'CODEX_HOME=%s\n' "$case_dir/empty-codex-home" >"$IMPROVE_LAUNCH_DIR/review/login"
+start_review
+wait_review 1
+rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
+grep -q 'no rollout was found' "$case_dir/wait.err" || die "wait.err lacks missing rollout cause: $(<"$case_dir/wait.err")"
 
 printf 'review-run tests: all cases pass\n'

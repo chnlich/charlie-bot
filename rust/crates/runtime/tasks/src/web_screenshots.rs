@@ -73,7 +73,7 @@ mod views;
 
 pub use change_gate::{WebPagePath, range_web_pages, web_page_paths};
 pub use landing_check::{ScreenshotCheck, judge_landing, judge_round, logging_only_exempt};
-pub use review_reads::declared_reads;
+pub use review_reads::declared_reads_for_round;
 pub use views::{ViewLine, check_view_in_record, check_view_resolves, view_lines_of_message};
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands

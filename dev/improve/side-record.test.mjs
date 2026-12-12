@@ -111,7 +111,7 @@ fs.writeFileSync(
   [
     '#!/usr/bin/env bash',
     'if [[ "$*" == "screenshots check "* ]]; then',
-    '  printf \'%s\\n\' "$*" >>"$CHECK_LOG"',
+    '  printf \'CODEX_HOME=%s %s\\n\' "${CODEX_HOME-unset}" "$*" >>"$CHECK_LOG"',
     '  changed=$(cat)',
     '  if [[ -n "$changed" ]]; then',
     "    printf 'stub charliebot: refuses changed paths: %s\\n' \"$changed\" >&2",
@@ -827,11 +827,25 @@ test('pr-merge without --evidence-dir refuses a body that cites a side record, a
 // A review record that pr-merge names. It is not a pre-review record, so the merge reads it as the review's record.
 const REVIEW_RECORD = writeFile('review-record-round.ndjson', '{"type":"assistant"}\n');
 
-test('pr-merge checks its review record with the review backend that the round launch names', () => {
+test('pr-merge checks its review record with the review backend type that the round launch names', () => {
   const result = post(['pr-merge', '--review-record', REVIEW_RECORD, '7'], '## Evidence\n\nNo screenshot named.\n');
   assert.equal(result.checks.length, 1, result.stderr);
   assert.ok(
-    result.checks[0].includes(`--review-record ${REVIEW_RECORD} --review-backend round-review-backend`),
+    result.checks[0].includes(`--review-record ${REVIEW_RECORD} --review-backend codex`),
+    result.checks[0],
+  );
+});
+
+test('pr-merge points CODEX_HOME at the kept review-codex directory when one is in the evidence directory', () => {
+  const evidence = newRound('evidence-codex');
+  fs.mkdirSync(path.join(evidence, 'review-codex', 'sessions'), { recursive: true });
+  const result = post(
+    ['pr-merge', '--evidence-dir', evidence, '--review-record', REVIEW_RECORD, '7'],
+    '## Evidence\n\nNo screenshot named.\n',
+  );
+  assert.equal(result.checks.length, 1, result.stderr);
+  assert.ok(
+    result.checks[0].startsWith(`CODEX_HOME=${path.join(evidence, 'review-codex')} `),
     result.checks[0],
   );
 });

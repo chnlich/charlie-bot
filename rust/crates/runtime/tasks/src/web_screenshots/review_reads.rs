@@ -48,6 +48,21 @@ pub fn declared_reads(
   Ok(registration.traits.review_image_reads)
 }
 
+/// The image-read format that `backend` declares: a registered backend type's own `review_image_reads` (which the
+/// improve host passes from `review/option.json` without a local `config.yaml`), or an option's type's
+/// `review_image_reads` when `config.yaml` under `home` configures `backend` as a `backends.options` id.
+pub fn declared_reads_for_round(
+  registry: &RuntimeHooks,
+  home: &Path,
+  backend: &str,
+) -> anyhow::Result<ReviewImageReads> {
+  if let Some(registration) = registry.backend_type_of(backend) {
+    return Ok(registration.traits.review_image_reads);
+  }
+  let cfg = registry.load_config(home)?;
+  declared_reads(registry, &cfg, backend)
+}
+
 /// The thread id that a Codex record names in its `thread.started` event.
 pub fn record_thread_id(record: &Path) -> anyhow::Result<String> {
   let text =
@@ -310,5 +325,50 @@ mod tests {
 
     let refusal = read_paths(ReviewImageReads::None, &record, None).expect_err("no format reads an image").to_string();
     assert!(refusal.contains("cannot read images"), "{refusal}");
+  }
+
+  #[test]
+  fn round_reads_resolve_a_registered_backend_type_without_config_yaml() {
+    use charliebot_core::config::BackendOption;
+    use charliebot_services::backend::{
+      AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+    };
+    use std::sync::Arc;
+
+    struct NoFactory;
+    impl BackendFactory for NoFactory {
+      fn build(
+        &self,
+        _option: Option<&BackendOption>,
+        _cfg: &CharlieBotConfig,
+        _launch: LaunchArgs,
+      ) -> anyhow::Result<Box<dyn AgentBackend>> {
+        anyhow::bail!("unused")
+      }
+    }
+
+    let mut hooks = RuntimeHooks::new();
+    hooks
+      .backend_type(BackendTypeRegistration {
+        type_name: "codex",
+        traits: BackendTraits {
+          resume: ResumeStyle::NativeId,
+          restart_reattach: true,
+          preassigned_session_id: false,
+          family_prefix: None,
+          manual_compact: false,
+          compact_hint: None,
+          resume_reloads_instructions: true,
+          review_image_reads: ReviewImageReads::ViewImage,
+        },
+        option_model: |_| Ok(()),
+        factory: Arc::new(NoFactory),
+        lifecycle: None,
+        translate_fallback: false,
+      })
+      .unwrap();
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    let format = declared_reads_for_round(&hooks, home.path(), "codex").expect("type resolves without config.yaml");
+    assert_eq!(format, ReviewImageReads::ViewImage);
   }
 }

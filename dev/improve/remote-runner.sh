@@ -1202,7 +1202,7 @@ keep_round_facts() {
   for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt; do
     cp -- "$LAUNCH_DIR/$fact" "$(round_evidence_dir)/$fact" || return 1
   done
-  mkdir -- "$(round_evidence_dir)/review" || return 1
+  mkdir -p -- "$(round_evidence_dir)/review" || return 1
   cp -- "$LAUNCH_DIR/review/option.json" "$(round_evidence_dir)/review/option.json" || return 1
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
     cp -- "$LAUNCH_DIR/live-sessions.tsv" "$(round_evidence_dir)/live-sessions.tsv" || return 1

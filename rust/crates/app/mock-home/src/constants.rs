@@ -5,10 +5,11 @@ use crate::DataVersion;
 
 /// The data version of the default `generate`. It names the mock home's directory,
 /// `~/improve/mock-home/<version>/`, and changes with any change to the bytes that `generate` writes. Version 19 is
-/// selectable and is not the default: it copies version 18 and changes only the files it declares (`declared_files`):
-/// the usage ledger without the calls of the model with no list price, a synthetic Claude credential at the root, and
-/// the artifact page that the fixture session's bubble names, and names `UNHOSTED_HOME_ROOT` as its final home in its
-/// links and run records. Version 18 is selectable and is not the default: it adds
+/// selectable and is not the default: it copies version 18 and changes the files it declares (`declared_files`): the
+/// usage ledger without the calls of the model with no list price, a synthetic Claude credential at the root, and the
+/// artifact page that the fixture session's bubble names. It also names `UNHOSTED_HOME_ROOT` as its final home in its
+/// artifact links and run records, so the session files that held the output path (`metadata.json` and
+/// `chat_events.jsonl`) differ from version 18's. Version 18 is selectable and is not the default: it adds
 /// one synthetic serve session (`bubble_and_pending`), whose id is a UUID v5 derived from the version that added it,
 /// with one artifact-comment bubble and one open sudo request. Apart from that session's files, the request file, and
 /// the manifest's `data_version`, session list and byte counts, a version 18 home's files equal those of version 17

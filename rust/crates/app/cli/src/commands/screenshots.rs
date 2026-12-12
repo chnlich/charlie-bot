@@ -64,8 +64,9 @@ enum ScreenshotsCommand {
     /// The review run's `agent.raw.ndjson`: the raw event stream that the review run wrote in its run directory.
     #[arg(long, value_name = "FILE", conflicts_with = "landing")]
     review_record: Option<PathBuf>,
-    /// The review run's backend: the option id that ran the review. Its type declares how the review reads images, which
-    /// names the record format the reads are read from, so a Codex review's reads come from its rollout.
+    /// The review run's backend: a registered backend type name (such as `codex` or `cc-anthropic-compatible`), or an
+    /// option id configured in `config.yaml`. Its type declares how the review reads images, which names the record
+    /// format the reads are read from, so a Codex review's reads come from its rollout.
     #[arg(long, value_name = "ID", requires = "review_record", conflicts_with = "landing")]
     review_backend: Option<String>,
     /// Judges the pre-review record that pr-create writes from the round's evidence: the kit's own record of Read calls,
@@ -283,8 +284,7 @@ fn check_round(
       })?;
       let home = charliebot_home_or_exit()?;
       let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-      let cfg = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-      web_screenshots::declared_reads(&registry, &cfg, review_backend)
+      web_screenshots::declared_reads_for_round(&registry, &home, review_backend)
         .map_err(|error| CliExit::error(format!("{error:#}")))?
     };
     web_screenshots::judge_round(dir, &body, review_record, options.live_sessions.as_deref(), format)

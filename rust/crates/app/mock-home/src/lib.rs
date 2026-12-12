@@ -34,6 +34,8 @@ mod manifest;
 mod options;
 mod page_fill;
 mod plan_material;
+#[cfg(test)]
+mod privacy;
 pub mod recovery_check;
 mod replies;
 mod rng;

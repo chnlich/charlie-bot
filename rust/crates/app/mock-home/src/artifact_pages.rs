@@ -64,7 +64,6 @@ mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
 
-  use anyhow::Result;
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_core::config;
@@ -79,6 +78,7 @@ mod tests {
   use crate::claude_credential;
   use crate::declared_files;
   use crate::plan_material;
+  use crate::privacy::{generating_host_values, leaked};
   use crate::session::first_session_time;
   use crate::usage_ledger;
   use crate::voice_recordings::{self, Host};
@@ -175,40 +175,6 @@ mod tests {
       let second = page(genre, &name, "session-repeat", Language::Mixed).unwrap();
       assert_eq!(first, second, "{genre}");
     }
-  }
-
-  /// The values of the generating host that a page must not carry, each with its kind: the login name, the home path,
-  /// the host name, and the session id in the environment. A value the host does not hold is left out.
-  fn generating_host_values() -> Result<Vec<(&'static str, String)>> {
-    let login = nix::unistd::User::from_uid(nix::unistd::getuid())?
-      .ok_or_else(|| anyhow::anyhow!("the generating host has no login name for this user"))?;
-    let host = charliebot_core::hostname::os_name()?.to_string_lossy().into_owned();
-    let home = std::env::var("HOME")?;
-    let mut values = vec![("user name", login.name), ("home path", home), ("host name", host)];
-    if let Ok(session) = std::env::var("CHARLIEBOT_SESSION_ID") {
-      values.push(("session id", session));
-    }
-    Ok(values)
-  }
-
-  /// The kind of the first of `values` that `page` carries, or `None` when it carries none.
-  fn leaked(page: &str, values: &[(&'static str, String)]) -> Option<&'static str> {
-    values.iter().find(|(_, value)| page.contains(value.as_str())).map(|(kind, _)| *kind)
-  }
-
-  #[test]
-  fn the_host_check_names_each_generating_host_value_a_page_carries() {
-    let values = vec![
-      ("user name", "pilot".to_string()),
-      ("home path", "/srv/depot-home".to_string()),
-      ("host name", "bench-07".to_string()),
-      ("session id", "0f3a9c21-4d2e".to_string()),
-    ];
-    assert_eq!(leaked("<p>a plain page</p>", &values), None);
-    assert_eq!(leaked("<p>run by pilot</p>", &values), Some("user name"));
-    assert_eq!(leaked("<p>under /srv/depot-home</p>", &values), Some("home path"));
-    assert_eq!(leaked("<p>on bench-07</p>", &values), Some("host name"));
-    assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
   }
 
   /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape, the

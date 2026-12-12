@@ -135,6 +135,24 @@ pub const REMOTE_SCRATCH_SECTION: &str = "remote_scratch";
 /// The section that points a writer at the model-text rules (`TEXT_MODEL_READS_SECTION`).
 pub const TEXT_MODEL_READS_SECTION: &str = "text_model_reads";
 
+/// The section that states the schema rule every design follows, read by managers and workers
+/// (`MINIMAL_SCHEMA_SECTION`).
+pub const MINIMAL_SCHEMA_SECTION: &str = "minimal_schema";
+
+/// The section that states the screenshot procedure of a web page change, read by workers
+/// (`WEB_UI_SCREENSHOTS_SECTION`).
+pub const WEB_UI_SCREENSHOTS_SECTION: &str = "web_ui_screenshots";
+
+/// The section that states a manager's runtime guards: its waits and its bounded lookups
+/// (`MANAGER_RUNTIME_GUARDS_SECTION`).
+pub const MANAGER_RUNTIME_GUARDS_SECTION: &str = "manager_runtime_guards";
+
+/// The section that states a manager's skills rule (`MANAGER_SKILLS_DISCOVERY_SECTION`).
+pub const MANAGER_SKILLS_DISCOVERY_SECTION: &str = "manager_skills_discovery";
+
+/// The section that states where a manager's local outputs go (`MANAGER_LOCAL_SCRATCH_SECTION`).
+pub const MANAGER_LOCAL_SCRATCH_SECTION: &str = "manager_local_scratch";
+
 /// The section that names the session (`SESSION_INFO_SECTION`).
 pub const SESSION_INFO_SECTION: &str = "session_info";
 
@@ -237,6 +255,8 @@ fn required_worker_sections() -> Vec<&'static str> {
   let sections = [
     SESSION_INFO_SECTION,
     CODING_PRINCIPLES_SECTION,
+    MINIMAL_SCHEMA_SECTION,
+    WEB_UI_SCREENSHOTS_SECTION,
     SKILLS_DISCOVERY_SECTION,
     REMOTE_SCRATCH_SECTION,
     ROLE_SECTION,

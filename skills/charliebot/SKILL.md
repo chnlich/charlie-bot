@@ -1,10 +1,10 @@
 ---
 name: charliebot
-description: CharlieBot repo structure, architecture, and development conventions. Use when modifying charlie-bot code. Also use when operating CharlieBot, for delegation and running-worker amendments, run records and usage audits, the Claude account pool, and CLC (charlie-code) runs.
+description: CharlieBot repo structure, architecture, and development conventions. Use when modifying charlie-bot code. Also use when operating CharlieBot, for delegation and running-worker amendments, run records and usage audits, the Claude account pool, and CLC (charlie-code) runs. Also use for cron tasks and scheduled prompts (cron task files, the cron HTTP API, fire, skip and run-now rules, a bound session's backend and group).
 version: 1.0.0
 ---
 
-> For CharlieBot capabilities (delegation, /improve, triggers, etc.), see prompts/master.md — that content is auto-loaded into every master agent session.
+> The manager rules live in prompts/master.md, which every master agent session loads. This skill holds the operating details that the master prompt names.
 
 # CharlieBot
 
@@ -65,14 +65,14 @@ missing, follow the usual stranded-commit recovery: cherry-pick it from the loca
 
 `charliebot delegate --help` states the seven sections of a delegation spec and the Source Files and Expected Outputs contracts. Every spec includes `## Expected Outputs`; a verify spec declares `- (none)`, because a verify run is read-only and its report is its conclusion.
 
-Spec precision follows the task kind. A judgment task is one whose deliverable comes from material the worker reads, pages and reports included. Its spec fills these sections: `## Goal`, `## Requester Words` (optional), `## Acceptance Tests`, `## Required Behavior`, `## Expected Outputs`, and `## Out of Scope`. An enumerated change list caps the result at what the master already found. A fixed mechanical contract keeps its executable contract and acceptance assertions; there the precision is the deliverable.
+Spec precision follows the task kind. A judgment task is one whose deliverable comes from material the worker reads, pages and reports included. An enumerated change list caps the result at what the master already found. A fixed mechanical contract keeps its executable contract and acceptance assertions; there the precision is the deliverable.
 
 A spec for a kind of work listed under Requester Words in `charliebot delegate --help` carries that section.
 
 ### Task-spec amendments
 
 - `charliebot delegate` stores each task spec as JSON in `<child-session>/data/runs/<run>/task_spec.md`. The `goal` field holds the Markdown task text that the worker receives in its launch prompt.
-- Edit a running worker's run copy with a JSON parser, because the worker reads only that file. The edit changes that run only. Delegate again to amend a worker that resumes after a trigger.
+- `<run>/task_spec.md` is the pinned copy of the spec that the run started with. Do not edit it: the expected-outputs gate reads this file, while later work and review runs read the spec from the task record in `metadata.json`, so an edit makes them disagree. Send a clarification with `charliebot session send`, or delegate again when the scope or `Expected Outputs` changes.
 - A finished run stores its log as `agent.raw.ndjson.zst`; its decompressed content is unchanged.
 - Later work and review runs read the spec from the worker session's task record in `metadata.json`.
 - A worker that pauses on its own trigger sends its parent no notice. `charliebot session pending-triggers --session <id>` lists its pending triggers. The session detail and listing rows carry `pending_trigger_count` and `next_trigger_at`.
@@ -200,6 +200,7 @@ One Claude login carries a five-hour and a weekly window, so a long master turn 
 - Each release is one commit on main. `scripts/release.sh` installs the server and CLI binaries that CI built for that commit when their sha256 checks pass. It refuses a commit unless every required check in `dev/required-checks.txt` has a successful run on it and no run of it failed, and it waits for a required check that is still running. It keeps the newest installs and the live release. It runs no trial or rehearsal: the checks live on the switch.
 - The manager session responsible for a release runs `scripts/release.sh` and `scripts/switch-server.sh`.
 - A change is live when the live release's commit contains it, for server code and for files in the runtime checkout. Use `scripts/switch-server.sh rust <commit>` to switch the live Rust release; the script owns its preflight and checks.
+- After the release switch, compare each live screenshot that `scripts/switch-server.sh` prints for a commit with the demo before you report the change delivered. When the switch exits 7 with `not-visible` on a commit whose change only opens through interaction or only for a session the live server does not know, confirm that change from the screenshots its landing named, and name those screenshots and the check's reason in the delivery report; a `broken` verdict or failed check requires a fix instead.
 
 ---
 
@@ -277,7 +278,13 @@ Keep `--message` a short label (capped at `MAX_TRIGGER_MESSAGE_CHARS`). The wake
 - Before every fire and every manual run, the server runs the backend-literal check (`charliebot backend check`) over the profile's `improve`, `prompts`, `scripts` and `skills` directories, over the memory store's `memory/entries` directory when it exists, and over the task's own prompt files. Each site it finds records the fire `failed` and posts one `file:line` line per site to the bound session. A check that cannot run does the same with its error. At server start the same sites go to the bound session of each enabled task, and the server starts anyway.
 - `steps` tasks run their steps in order, and each step starts after the previous one exits 0. The bound session receives one report when the steps finish or stop. A `handler` task runs its handler and posts the result to the bound session.
 - `charliebot delegate --bound-task <name>` starts a round of a `prompt_file` task without `mode: master`. The route answers 409 while a round of the same task is in flight or the host awaits login approval, and a 409 starts no worker. A non-bound `charliebot delegate` whose request id starts with `cron:` is refused with 400.
-- The fire, skip and run-now rules are in `prompts/master.md` (Your Capabilities).
+- **Cron HTTP API**: agents manage a task through `POST /api/cron/tasks` (create), `PUT /api/cron/tasks/{name}` (edit; an enable or disable edits `enabled`), and `DELETE /api/cron/tasks/{name}` (delete). Create accepts `name`, `cron`, `prompt_file`, `repo`, `timezone`, `enabled`, `allow_failure`, `session_id`, and `mode`. Edit accepts `cron`, `prompt_file`, `repo`, `timezone`, `enabled`, `allow_failure`, and `session_id`. The `handler`, `steps`, and `improve_host` fields are task-file fields that the API does not accept; edit them in the file. Both write routes run the scheduler's validator before they write the file, and they answer HTTP 400 for a `cron` expression that fails to parse, an unknown `timezone` (or `"local"` that does not resolve), or a schedule with no occurrence within the eight-year horizon.
+- **Bound session routes**: `POST /api/sessions/{id}/backend` sets the session's backend, and `POST /api/sessions/{id}/group` sets its group. The session page header edits the bound session's name and backend like any session. A bound task's settings and prompt text appear read-only in that session's Task & context dialog. A bound row's Settings menu edits `cron`, `timezone` and `enabled`, or deletes the task while keeping the session. An unbound manager row's Settings menu opens `Add schedule…` to create a `prompt_file` task bound to that session.
+- **Calls from an agent**: call `/api/cron` with your run token (`CHARLIEBOT_RUN_TOKEN`), the credential of this agent run. The access key is the user's credential.
+- **Fire**: on each due fire of a `prompt_file` or `steps` task, the server checks the bound session's backend first. When that backend names no current option or pool id, the fire records `failed`, posts the error to the bound session, and queues no input. A `handler` task uses no backend. A `prompt_file` fire that the server neither fails nor skips reaches its bound session as a `[Scheduled trigger]` input. A `mode: master` task's input is its own prompt. Any other `prompt_file` task's input names the task on its first line and carries a category template. The session decides whether, when, and with what note to run that task, through `charliebot delegate --bound-task <name>`, or later through `charliebot session trigger`.
+- **Skip**: the server skips a fire while an input, or a worker that an earlier fire or a `--bound-task` delegation started, is queued or running; while the task's host awaits login approval; or while the bound session is archived. A skipped fire records its reason and wakes no session. When the server cannot read the task's template, it also posts an error to the bound session.
+- **Run now**: `POST /api/cron/tasks/{name}/run` runs a scheduled task once now. The server refuses a run of a `steps` task whose round is still in flight (409) and a run whose bound session is archived, before it checks the backend. A run of a `prompt_file` or `steps` task then checks the backend as a fire does: a backend that names no current option or pool id records `failed` and returns the session id with no thread id. Otherwise, a run of a `prompt_file` task queues its input behind the current turn and has no busy check, and a run of a `steps` task writes no chat event. A `handler` task starts whatever the bound session's backend names.
+- **Stop a worker child**: `charliebot session cancel <worker id> --reason <text>` stops the worker's runs and ends the delegation, cancels every pending trigger that the worker registered, and stops every process left in the worker's session cgroup on this host. It does not stop processes on a remote host.
 
 ## Improve Loop Control
 

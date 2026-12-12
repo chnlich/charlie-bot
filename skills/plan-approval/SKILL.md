@@ -101,9 +101,9 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - The plan registry, the plan verify round, and plan approval start with the plan
   that follows the page.
 - External system writes follow the master prompt's External System Writes rule.
-- Before sharing, the understanding page passes its mechanical assertions, completes the Source Check of the file-server
-  skill, and completes the Taste Check of the file-server skill when it holds an open decision. Its cold read runs after
-  sharing, with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
+- Before sharing, the understanding page passes its mechanical assertions and the page-sharing checks that
+  `skills/file-server/SKILL.md` owns: the Source Check, the Taste Check when it holds an open decision, and the Cold-Read
+  Gate with the originating request as the trigger. That skill sets their timing.
 - The plan carries the understanding page's file path as a header meta chip;
   section 1 states the goal in its own words, and each term in it is explained where it first appears. Terms the user
   wrote pass.

@@ -71,6 +71,39 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
   same-origin; plan artifact content is trusted master-authored output.
 - Visually polished, and denser than markdown. Several artifacts per response are supported.
 
+### Explain Follow-Ups
+
+A request for more explanation of a page writes a new explain page named by its own topic slug, which links to the page
+it expands. The expanded page stays unchanged, except that a factual error or a superseded claim on it is corrected in
+place. Version numbers are reserved for legs compared side by side.
+
+### Page Opening, Height and Folding
+
+- Answer at the length of the question. A request to understand something gets its explain page
+  (Artifact Genres in `prompts/manager_workflows.md`), and the chat reply stays short, with the depth on the page. The
+  session status stays outside the answer's length.
+- On a debug, explain, or understanding page, open `main` with the requester's words: one `blockquote.asked` that holds
+  their words verbatim, a `data-kind` that names the kind of event holding them (`user`, `agent`, `scheduled`, or
+  `thread`), and a link to that session. Follow it with one plain restatement of the request. Keep this opening outside
+  every fold, with no other block before it. `charliebot artifact check` fails a page whose quote is not the first
+  content of `main`, sits inside a fold, or whose words do not appear verbatim (whitespace aside) in the named session's
+  events of that kind.
+- For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
+  the 1280 px probe width. The 2000 px height is a soft target: a page over it passes the check with `ok`, and no height
+  blocks page sharing, plan registration, or `web status set`. Keep the requester's opening words and their restatement
+  (on a debug, explain, or understanding page), the conclusion, one figure, one worked example the reader can check by
+  hand, and every choice with its options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR
+  comment of `prompts/explain_template.html` sets the figures and examples instead.
+- Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
+  fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
+  candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`
+  reports the measured height, the overage, and those blocks.
+- Return a revision together with the intent of each change. On a debug, explain, or understanding page, put that intent
+  in one folded block after the last section, and keep the page body to the current state. A plan keeps its revision
+  intent in `charliebot plan amend --note`.
+- When the user reports that a page is unreadable, disorganized, or structurally wrong, rebuild the page from scratch on
+  a clean structure.
+
 ### Cold-Read Gate
 
 Pages of every genre pass the cold-read gate: `plan`, `understanding`, `sitrep`, `debug`, `explain`, and `waiting` (a waiting
@@ -87,13 +120,14 @@ of the final page. The PII scan keeps paths in workspace form and names people b
 - The cold read is one model pass without context. It reads only the page and answers the eight questions in
   `prompts/cold_read.md`. Its trigger is the chat message that started the page. For a plan, use the understanding page's
   goal sentence verbatim; without an understanding page, use the originating request.
-- Run the cold read after the Improve round, in the same turn as verify, for a plan version. For other genres, run it
-  before or in the same turn as sharing. A later `charliebot plan amend` that changes a plan version's bytes starts that
-  version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
+- Run a plan version's cold read after the Improve round, in the same turn as verify. For every other genre, including
+  understanding, start the cold read before sharing, in the same turn as its Source Check when that check applies, and
+  fold the findings of both into one revision. A later `charliebot plan amend` that changes a plan version's bytes starts
+  that version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
 - A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
   A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
   bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
-- Page height follows `prompts/master.md` under "Explaining to the user" → "Length".
+- Page height follows Page Opening, Height and Folding above.
 - Revise the page in place when a cold-read signal appears:
   - answers 1, 2, or 3 differ from intent; answer 2 also signals when its epistemic state conflicts with the page labels;
   - answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger;
@@ -131,8 +165,8 @@ the facts.
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
   separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or label it
   Open. When a premise fails, drop or rewrite the option or criterion, and check the rewritten premises before sharing.
-- Any other page is shared at once. The same worker starts its check in the turn that shares it, and the author corrects
-  the page in place.
+- Any other page starts its check in the same turn as its cold read, before sharing. The author corrects the page in
+  place with the findings of both.
 - `source_check_spec.md` in this skill's directory is the task spec for the fact-check worker.
 
 ### Taste Check

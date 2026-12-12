@@ -394,6 +394,28 @@ async fn worker_kinds_get_their_applicable_contracts() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn the_base_contract_splits_by_run_role() {
+  let harness = Harness::new();
+  let tree = harness.tree().await;
+  // A manager edits no repository, so its base carries no coding principles and no screenshot procedure. A worker
+  // and a reviewer carry both, and every role carries the schema rule.
+  let manager = harness.snapshot_for(&tree.root, "manager_turn").await.instructions_text();
+  assert!(!has_heading(&manager, "Coding Principles") && !has_heading(&manager, "Web UI Screenshots"));
+  assert!(has_heading(&manager, "Runtime Guards") && has_heading(&manager, "Minimal Schema"));
+  for kind in ["work", "review"] {
+    let worker = harness.snapshot_for(&tree.worker1, kind).await.instructions_text();
+    assert!(has_heading(&worker, "Coding Principles") && has_heading(&worker, "Web UI Screenshots"), "{kind}");
+    assert!(has_heading(&worker, "Minimal Schema") && !has_heading(&worker, "Runtime Guards"), "{kind}");
+  }
+}
+
+/// Whether the text has a line that is the level-2 heading `title`.
+fn has_heading(text: &str, title: &str) -> bool {
+  text.lines().any(|line| line == format!("## {title}"))
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn verify_task_gets_the_verify_contract() {
   let harness = Harness::new();
   let tree = harness.tree().await;

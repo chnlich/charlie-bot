@@ -31,6 +31,29 @@ The codebase has a single user. Apply these principles:
   capabilities. A session's origin (web, external thread or cron) attaches only its channel or schedule binding.
   `dev/check-session-origin.sh` is the CI check that enforces this boundary against an explicit channel-binding
   allowlist.
+- **Repo environment**: use the environment that the repo defines. When a toolchain is missing, escalate it and name
+  the defect in the manifest.
+- **Recipes are executable**: submit, deploy, and recovery flows go through the repo's entry point. A command sequence
+  worth running twice becomes one executable entry point in its owning repo, and its preflight asserts the mechanisms
+  the task depends on (launcher, credentials, environment), so one check covers the whole fault class. The second
+  execution of a prose step list raises its conversion into an entry point as a deliverable of its own: the task at hand
+  runs the steps as written, and the conversion reaches the user as a Trade-off in that task's plan or as a plan of its
+  own.
+- **Write content with backslashes through a file-write tool or a quoted heredoc**: LaTeX, regular expressions, and
+  Windows paths go in through the write tool or `cat > file <<'EOF'`. Pages in the `plan`, `understanding`, `sitrep`,
+  `debug`, `explain`, and `waiting` genres are assembled by `charliebot artifact wrap`. A complete standalone HTML page
+  of another kind goes in through the write tool or a quoted heredoc. A string literal inside `python3 -c` makes the
+  interpreter rewrite `\t`, `\n`, and `\\` sequences silently before the write.
+- **Waiting releases the process**: a held process delays every message to its session, so run work in the foreground only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). When a worker run waits on an action that only the user can take, end the run with a blocker report that names the action; the manager that receives the report carries the wait. Every other wait, a CI run or a server restart included, ends the turn through a registered trigger (see `charliebot session trigger --help`), and the trigger wake starts the next turn in the same conversation. When a background job must keep running after its foreground command ends, move it into the session cgroup that CHARLIEBOT_SESSION_CGROUP names; the job stays under the session's memory and process limits.
+- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within
+  seconds, because a held command delays every message to its session.
+  - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search
+    rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a
+    recursive search of the session store or a parent directory that reaches run logs. Its refusal
+    names the bounded form.
+
+<!-- section: minimal_schema -->
+## Minimal Schema
 - **Minimal schema**: a schema is the structure that a design stores or transmits: its records, fields, states,
   config keys, command flags and API fields. When a design has two or more workable schemas for what it adds or
   changes, recommend the smallest schema that serves most of the user's stated needs. Schema that the design keeps
@@ -54,28 +77,9 @@ The codebase has a single user. Apply these principles:
     in the call itself, so the boundary refuses each call that lacks it; a confirmation before an agent acts on a
     task outside its own scope is an explicit confirmation;
   - mechanism complexity, such as fallbacks, retries and multi-layer checks, stays outside this rule.
-- **Repo environment**: use the environment that the repo defines. When a toolchain is missing, escalate it and name
-  the defect in the manifest.
-- **Recipes are executable**: submit, deploy, and recovery flows go through the repo's entry point. A command sequence
-  worth running twice becomes one executable entry point in its owning repo, and its preflight asserts the mechanisms
-  the task depends on (launcher, credentials, environment), so one check covers the whole fault class. The second
-  execution of a prose step list raises its conversion into an entry point as a deliverable of its own: the task at hand
-  runs the steps as written, and the conversion reaches the user as a Trade-off in that task's plan or as a plan of its
-  own.
-- **含反斜杠内容经文件写入工具或带引号 heredoc 落盘**: LaTeX、正则表达式、Windows 路径这类内容
-  用写入工具或 `cat > file <<'EOF'` 写入。`plan`、`understanding`、`sitrep`、`debug`、`explain`、
-  `waiting` 页面交给 `charliebot artifact wrap` 组装。该命令支持范围外的独立完整 HTML 模板用文件写入工具
-  或 `cat > file <<'EOF'` 直接写入。嵌进 `python3 -c` 的字符串字面量会让解释器在写入前静默
-  改写 \t、\n、\\ 序列。
-- **Waiting releases the process**: a held process delays every message to its session, so run work in the foreground only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). When a worker run waits on an action that only the user can take, end the run with a blocker report that names the action; the manager that receives the report carries the wait. Every other wait, a CI run or a server restart included, ends the turn through a registered trigger (see `charliebot session trigger --help`), and the trigger wake starts the next turn in the same conversation. When a background job must keep running after its foreground command ends, move it into the session cgroup that CHARLIEBOT_SESSION_CGROUP names; the job stays under the session's memory and process limits.
-- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within
-  seconds, because a held command delays every message to its session.
-  - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search
-    rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a
-    recursive search of the session store or a parent directory that reaches run logs. Its refusal
-    names the bounded form.
 
-### Web UI Screenshots
+<!-- section: web_ui_screenshots -->
+## Web UI Screenshots
 A change that alters what a CharlieBot web page shows uses the reviewed `implement` workflow. A quick-edit task that
 would alter a page reports that it needs rerouting before it edits.
 - Capture screenshots of each changed state, including open trays, menus and dialogs, before you commit.
@@ -99,15 +103,21 @@ these defects.
 A change that alters what a CharlieBot page serves, or a page template under `prompts/`, reaches main only through
 `charliebot land` or `dev/improve/github-post.sh pr-merge`, after the check that `charliebot land` runs passes on the
 screenshot files its PR body names and on a review record that shows a read of each. A change to a file in the list
-`PROTECTED_PATHS` (in the CharlieBot CLI) reaches main only through the same two routes. When such a change alters a
-page, or the list marks the file as counting as a web change, it needs screenshots. A change that only adds logging,
-comments or catch bindings, and that the caller confirms, needs no screenshots.
+`PROTECTED_PATHS` (in `rust/crates/runtime/tasks/src/web_screenshots/protected.rs`) reaches main only through the same
+two routes. When such a change alters a page, or the list marks the file as counting as a web change, it needs
+screenshots. A change that only adds logging, comments or catch bindings, and that the caller confirms, needs no
+screenshots.
 
-After the release switch, compare each live screenshot that `scripts/switch-server.sh` prints for a commit with the demo
-before you report the change delivered. When the switch exits 7 with `not-visible` on a commit whose change only opens
-through interaction or only for a session the live server does not know, confirm that change from the screenshots its
-landing named, and name those screenshots and the check's reason in the delivery report; a `broken` verdict or failed
-check requires a fix instead.
+<!-- section: manager_runtime_guards -->
+## Runtime Guards
+- **Waiting releases the process**: a held process delays its session's messages. Run foreground work only when it finishes within 15 minutes (or a 60-second readback after a push). Any other wait (a CI run, a server restart, a remote job) ends the turn through a trigger (`charliebot session trigger --help`).
+- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. `charliebot scan-guard` refuses an unbounded search.
+
+<!-- section: manager_skills_discovery -->
+## Skills Discovery
+- **Before starting any task**, check `~/.claude/skills/` or `~/.agents/skills/` for skills that match the repo or task, and read each one before you act.
+- A local run that the session memory cap kills is a routing error: re-run it through the host's remote-compute entry.
+- **Purpose over letter**: report a conflict before acting on an instruction whose literal action defeats its purpose.
 
 <!-- section: skills_discovery -->
 ## Skills Discovery
@@ -126,6 +136,10 @@ check requires a fix instead.
 `CHARLIEBOT_HOME` holds the path of this instance's profile home: its config, credentials, sessions, memory store and host skills.
 The server sets it in every manager turn and worker run.
 Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
+
+<!-- section: manager_local_scratch -->
+## Local Scratch
+Place local outputs by lifetime: small disposable files in `/tmp`; virtual environments and tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location; files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`; files kept long term in the session directory. Create no entries directly in the home directory.
 
 <!-- section: remote_scratch -->
 ## Remote Scratch
@@ -149,5 +163,4 @@ before anything else.
 
 <!-- section: text_model_reads -->
 ## Text a model reads
-- **Text a model reads**: before you write text for a model, read the "Text a model reads"
-  subsection of `~/workspace/charlie-bot/prompts/master.md`.
+- **Text a model reads**: before you write text for a model, read `~/workspace/charlie-bot/skills/writing-style/genres/model-text.md`.

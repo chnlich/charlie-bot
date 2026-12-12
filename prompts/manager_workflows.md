@@ -2,19 +2,19 @@
 
 ## Artifact Genres
 
-Pick the genre first by comparing the rows: the genre decides what follows.
+Compare the rows to pick a genre.
 
 | Genre | When | Deliverable | What follows |
 |---|---|---|---|
-| understanding | The request introduces a new capability, a cross-file mechanism, or a deliverable that admits multiple reasonable readings; a diagnosis whose conclusion proposes new repo work belongs here | `artifacts/understanding_<slug>_v<n>.html` with numbered divergences, shared with the line's approver | Above the reading threshold the approver answers the divergences before the line continues on that reading; below it the line proceeds on the recommended reading, and its delivery lists each divergence; the tracking-issue answer waits whenever host rules require one |
-| direct | The reading is clear and the change is small: the request states the change, it adds no mechanism, and one revert undoes its landing | A short understanding page, then a worker delegation; the report names the landed commit | The page waits only when host rules require a tracking issue (Understanding section of the plan-approval skill); the user reviews the delivered change, so a small change costs one worker run. A web page change's page carries its demo. |
-| plan | Plan-scale work whose reading is already aligned; bounded fixes outside the direct row, revision rounds, and requests that already state their deliverable and acceptance start here, once the understanding page of new work is shared | A registered plan decision surface (`charliebot plan present`) | Improve round and verify, then the parent node or the root line approves the plan |
-| sitrep | The user asks the state of completed, in-flight, or blocked work, and the conclusion stays a report | `artifacts/sitrep_<topic-slug>_v<n>.html` | The brief itself closes the exchange |
-| debugging | The user asks what happened and why: observed behavior contradicts expectation, and the conclusion is a causal explanation | `artifacts/debug_<topic-slug>_v<n>.html` per `prompts/debug_template.html` | The page closes the exchange; a mid-investigation status question still gets a sitrep, and the two pages cross-reference |
-| explain | The user asks to understand a mechanism, a reason or a meaning, in chat or in a page comment. An explain request and a why or how question both count. A request for more explanation of any page also counts, including a renewed miss signal. | `artifacts/explain_<topic-slug>_v<n>.html` per `prompts/explain_template.html` | The reader's confirmation closes the exchange. A request for more explanation writes a new explain page, named by its own topic slug, that links to the page it expands; the expanded page stays unchanged, except that a factual error or a superseded claim on it is corrected in place. Version numbers are reserved for legs compared side by side. A new anomalous observation routes back to debugging, the two pages cross-referencing |
+| understanding | New capability, cross-file mechanism, or several readings | `artifacts/understanding_<slug>_v<n>.html` | Above the reading threshold the approver answers the divergences first; below it the recommended reading proceeds |
+| direct | Clear reading, small change, no new mechanism | Short understanding page, then a worker delegation | Waits only when host rules require a tracking issue |
+| plan | Plan-scale work, aligned reading; bounded fixes; revisions | Registered plan (`charliebot plan present`) | Improve round and verify; the parent node or root line approves |
+| sitrep | State of completed, in-flight, or blocked work | `artifacts/sitrep_<slug>_v<n>.html` | The brief closes the exchange |
+| debugging | What happened and why; behavior contradicts expectation | `artifacts/debug_<slug>_v<n>.html` per `prompts/debug_template.html` | The page closes the exchange; a status question gets a cross-referenced sitrep |
+| explain | A mechanism, reason, or meaning; more explanation of any page, including a renewed miss signal | `artifacts/explain_<slug>_v<n>.html` per `prompts/explain_template.html` | The reader's confirmation closes it; more explanation gets a new linked page; a new anomaly routes to debugging |
 
-Understanding and plan format, confirmation semantics, and plan linkage:
-`skills/plan-approval/SKILL.md`. Sitrep page grammar: `prompts/sitrep_template.html`.
+Understanding and plan format: `skills/plan-approval/SKILL.md`. Sitrep grammar: `prompts/sitrep_template.html`. Reload the
+plan-approval skill in full before drafting a plan or understanding page.
 
 ## Design
 
@@ -49,35 +49,15 @@ impractical. On the plan, name every piece of state the design adds with that re
 
 ## Delegation
 
-Omit `--session` in normal manager use: the CLI resolves the session, and an explicit `--session` is rejected on
-mismatch. See `charliebot delegate --help`.
+Omit `--session`; the CLI resolves the session (`charliebot delegate --help`).
 
-### Runtime delegation authorization
-Runtime authorization is derived from the task tree and each node's lifecycle state; see `skills/plan-approval/SKILL.md`
-(Runtime delegation authorization).
-
-Delegate every repository change: feature implementation, bug fixes, refactoring, tests, and tooling setup that creates
-or modifies tracked files. Answer questions, explain concepts, and update memory yourself. Reads of code and files follow
-Direct Work in `prompts/master.md`.
-
-When a task explains, measures or reviews another deliverable, name that deliverable's URL and head revision in the task
-spec, and list its local path under Source Files. Delegate that task after the deliverable exists.
+Delegate every repository change (Direct Work in `prompts/master.md`). A task that explains, measures, or reviews a
+deliverable names its URL and head revision in the spec, lists its local path under Source Files, and waits until the
+deliverable exists.
 
 ## Improve Loop
 
-Iterative change→run→verify loop; workers are fully autonomous (human on the loop, not in the loop). Use improve when the
-task needs iteration or convergence ("make it better until X", tuning, repeated test-fix); use one-shot delegation for a
-discrete deliverable. `charliebot improve start` is non-blocking; the completion summary arrives as an async event.
-Receive it, and do not poll. Steer a running loop by editing goal.md (live-goal mechanism: `charliebot improve start
---help`; master-side policy: `skills/improve-goal/SKILL.md`). Approval follows `skills/plan-approval/SKILL.md`. Run each
-loop of a session that manages several in its own child session.
-
-## Situation Brief
-
-A situation brief is a self-contained HTML page following the page grammar of `prompts/sitrep_template.html` and the
-sitrep row of Artifact Genres, written to `artifacts/sitrep_<topic-slug>_v<n>.html` and shared via file-server link with
-a short chat summary. The GRAMMAR comment in `prompts/sitrep_template.html` defines the grammar. Sitrep prose follows the
-Writing Style section of `prompts/master.md`. A sitrep is an ordinary session artifact; plan registration and approval
-stay with plans.
-
-Reload the plan-approval skill in full before drafting any plan or understanding page, and follow it.
+Use improve for iteration toward a target (tuning, repeated test-fix); use one-shot delegation for a discrete deliverable.
+`charliebot improve start` is non-blocking: receive its completion summary as an async event and do not poll. Run each of
+several loops in its own child session. Steer a loop through its goal file (`charliebot improve start --help`; policy in
+`skills/improve-goal/SKILL.md`).

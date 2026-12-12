@@ -20,18 +20,23 @@ use super::{
 use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
 
-/// The base sections every managed contract starts from (`prompts/task_base.md`).
-const COMMON_SECTIONS: [&str; 4] = [
-  spawner_prompt::CODING_PRINCIPLES_SECTION,
-  spawner_prompt::SKILLS_DISCOVERY_SECTION,
+/// The base sections of a manager contract (`prompts/task_base.md`). A manager edits no repository and has no worktree,
+/// so it carries the runtime guards, the skills rule, the profile home, the local scratch rule and the schema rule, and
+/// no coding principles or screenshot procedure.
+const MANAGER_BASE_SECTIONS: [&str; 5] = [
+  spawner_prompt::MANAGER_RUNTIME_GUARDS_SECTION,
+  spawner_prompt::MANAGER_SKILLS_DISCOVERY_SECTION,
   spawner_prompt::PROFILE_HOME_SECTION,
-  spawner_prompt::REMOTE_SCRATCH_SECTION,
+  spawner_prompt::MANAGER_LOCAL_SCRATCH_SECTION,
+  spawner_prompt::MINIMAL_SCHEMA_SECTION,
 ];
 
-/// The base sections of a worker and a review contract. Workers carry the text-writing rule here; managers carry it as
-/// a subsection of `prompts/master.md` instead.
-const WORKER_BASE_SECTIONS: [&str; 5] = [
+/// The base sections of a worker and a review contract: the coding principles, the schema rule, the screenshot
+/// procedure, the skills rule, the profile home, the remote scratch rule and the text-writing pointer.
+const WORKER_BASE_SECTIONS: [&str; 7] = [
   spawner_prompt::CODING_PRINCIPLES_SECTION,
+  spawner_prompt::MINIMAL_SCHEMA_SECTION,
+  spawner_prompt::WEB_UI_SCREENSHOTS_SECTION,
   spawner_prompt::SKILLS_DISCOVERY_SECTION,
   spawner_prompt::PROFILE_HOME_SECTION,
   spawner_prompt::REMOTE_SCRATCH_SECTION,
@@ -213,7 +218,7 @@ fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::R
 /// template, and the host supplement.
 fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
   let repo = env.checkout.path();
-  let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &COMMON_SECTIONS)?;
+  let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &MANAGER_BASE_SECTIONS)?;
   let shared = read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MASTER_PROMPT_FILE), "shared manager rules")?
     .replace("{{session_id}}", &meta.id);
   let workflows =

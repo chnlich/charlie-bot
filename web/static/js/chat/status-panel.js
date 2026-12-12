@@ -12,13 +12,15 @@
 //
 // The session's own status, item ids and answered marks come from GET /api/internal/web/status. The descendant and
 // child rows use the same read, fetched at open and after status notifications.
+//
+// The shortcut buttons (Explain and Rewrite on each own item, Consolidate on the list, Update on the Now line) and the
+// Status click's undo window and post live in chat/status-shortcuts.js. This file draws them through short calls and
+// hands that module its redraw and its status read through StatusShortcuts.wire.
 (function() {
   const Chat = globalThis.Chat;
 
   const VIEW_ID = 'status-panel';
   const BADGE_ID = 'status-waiting-count';
-  // The header of every Status click: each done checkbox sends one click message under it.
-  const CLICK_HEADER = '[Status · Waiting on you]';
   const DONE_LABEL = 'Marked done';
   const DONE_TITLE = 'Mark done';
   const DONE_ANSWER = 'Done';
@@ -210,6 +212,8 @@
     const updated = textSpan(updatedClass, 'updated ' + relativeTime(status.updated_at));
     updated.dataset.statusUpdated = status.updated_at;
     value.appendChild(updated);
+    value.appendChild(StatusShortcuts.nowControls(panelSessionId));
+    for (const node of StatusShortcuts.targetStrips('status', panelSessionId)) value.appendChild(node);
     row.appendChild(value);
     return row;
   }
@@ -231,53 +235,6 @@
     const span = textSpan('shrink-0 whitespace-nowrap text-slate-400', age);
     span.dataset.waitingAge = 'true';
     return span;
-  }
-
-  // The one delayed send of a done click: the message waits DONE_UNDO_MS for Undo, then post runs once. Leaving the
-  // page or tearing down the session view flushes the open window at once instead of cancelling it, so a reader who
-  // leaves does not lose the send. post receives `{keepalive}`, true only on a leave flush; each fetch passes it on
-  // so the request outlives the document. Undo works only while the page stays. The handle's sent promise settles
-  // with post's result, or with null when cancel() wins the window; cancel() returns false once post has begun.
-  const DONE_UNDO_MS = 5000;
-
-  function startUndoableSend(post) {
-    let state = 'undo';
-    let resolveSent = null;
-    let rejectSent = null;
-    const sent = new Promise((resolve, reject) => {
-      resolveSent = resolve;
-      rejectSent = reject;
-    });
-    function flushOnLeave() {
-      if (state !== 'undo') return;
-      clearTimeout(timer);
-      run(true);
-    }
-    function removeLeaveListeners() {
-      window.removeEventListener('pagehide', flushOnLeave);
-      document.removeEventListener('charliebot:session-view-teardown', flushOnLeave);
-    }
-    function run(keepalive) {
-      state = 'sending';
-      removeLeaveListeners();
-      (async () => post({keepalive}))().then(resolveSent, rejectSent);
-    }
-    function cancel() {
-      if (state !== 'undo') return false;
-      state = 'cancelled';
-      clearTimeout(timer);
-      removeLeaveListeners();
-      resolveSent(null);
-      return true;
-    }
-    window.addEventListener('pagehide', flushOnLeave);
-    document.addEventListener('charliebot:session-view-teardown', flushOnLeave);
-    const timer = setTimeout(() => run(false), DONE_UNDO_MS);
-    return {
-      sent,
-      cancel,
-      get sending() { return state === 'sending'; },
-    };
   }
 
   function cancelDone(key) {
@@ -317,27 +274,11 @@
     return box;
   }
 
-  // The Undo control of a done click still inside its window. It cancels the click the same way unchecking the box
-  // does, and it is gone once the post has begun.
-  function undoButton(key) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'shrink-0 whitespace-nowrap text-blue-400 hover:text-blue-300';
-    button.textContent = 'Undo';
-    button.dataset.undoClick = 'true';
-    button.onclick = () => cancelDone(key);
-    return button;
-  }
-
-  // The strip under the Waiting on you items that holds each done click still inside its window, as Panel 1 of the
-  // approved demo draws it. It names the item being sent and carries the Undo control.
+  // The strip under the Waiting on you item of each done click still inside its window. It names the item being sent
+  // and carries the Undo control, which cancels the click.
   function undoStrip(entry) {
-    const strip = document.createElement('div');
-    strip.className = 'flex flex-wrap items-center gap-2 rounded border border-amber-700 px-2 py-1 text-xs';
-    strip.dataset.undoStrip = 'true';
-    strip.appendChild(textSpan('min-w-0 break-words text-amber-200', 'Sending: ' + entry.text));
-    strip.appendChild(undoButton(doneKey(entry.sessionId, entry.itemId)));
-    return strip;
+    const key = doneKey(entry.sessionId, entry.itemId);
+    return StatusShortcuts.undoStrip('Sending: ' + entry.text, () => cancelDone(key));
   }
 
   // The one click path of the Status view: a checked done checkbox. The click waits its undo window, then posts one
@@ -349,7 +290,7 @@
     if (pendingDone.has(key)) return;
     itemNotices.delete(key);
     const entry = {...click, clickMs: Date.now(), undo: null};
-    entry.undo = startUndoableSend((options) => postClick(entry, options));
+    entry.undo = StatusShortcuts.startUndoableSend((options) => postClick(entry, options));
     pendingDone.set(key, entry);
     entry.undo.sent.then(
       (posted) => {
@@ -391,20 +332,9 @@
   async function postClick(entry, {keepalive}) {
     if (!itemStillListed(entry)) throw new Error('the item changed before the send');
     renderPanel();
-    const content = buildClickMessage(CLICK_HEADER, [{
-      reference: 'Waiting on you · session ' + entry.sessionId + ' · item ' + entry.itemId +
-        ' · since ' + entry.since,
-      answer: entry.answers,
-    }]);
     const requestId = 'status-done-' + entry.sessionId + '-' + entry.clickMs;
-    const response = await fetch('/api/chat/' + encodeURIComponent(entry.sessionId) + '/message', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      credentials: 'same-origin',
-      keepalive,
-      body: JSON.stringify({content, uploaded_files: [], request_id: requestId}),
-    });
-    if (response.status !== 202) throw new Error('HTTP ' + response.status);
+    const item = {item_id: entry.itemId, since: entry.since};
+    await StatusShortcuts.postClick(entry.sessionId, 'item', item, entry.answers, requestId, keepalive);
   }
 
   // The stored item a click named, in its owner's status: the item whose id the click carries. Null once the item
@@ -451,23 +381,33 @@
     return noticeSpan;
   }
 
-  // The line of a Waiting on you item or a merged login row: the done checkbox when a click owns it, the text, the age
-  // and the Open link. `timing` carries the item's shown_since and since_exact.
-  function itemLine(text, timing, link, click, answered) {
+  // A box for an item's actions when no shortcut buttons make one: its Open link alone.
+  function newActionsBox() {
+    const box = document.createElement('div');
+    box.className = 'status-item-actions';
+    return box;
+  }
+
+  // The line of a Waiting on you item or a merged login row: the done checkbox when a click owns it, the text, the age,
+  // then the actions box, which holds the shortcut buttons (an own item's) and the Open link. styles.css places the
+  // actions beside the text or under it. `timing` carries the item's shown_since and since_exact.
+  function itemLine(text, timing, link, click, answered, shortcuts) {
     const line = document.createElement('div');
-    line.className = 'flex items-start gap-2';
+    line.className = click ? 'status-item-line status-item-checked' : 'status-item-line';
     if (click) line.appendChild(doneCheckbox(click, answered));
-    line.appendChild(textSpan('min-w-0', text));
+    line.appendChild(textSpan('min-w-0 status-item-text', text));
     const age = waitedAgeSpan(timing);
     if (age) line.appendChild(age);
+    const actions = shortcuts || newActionsBox();
     const href = safeLink(link);
-    if (href) line.appendChild(openLink(href));
+    if (href) actions.appendChild(openLink(href));
+    if (actions.childElementCount) line.appendChild(actions);
     return line;
   }
 
-  // A Waiting on you item: its line holds the done checkbox (own stored items only), the text, the age and the
-  // Open link. Its notice, when a click left one, sits under the line; its Context fold follows. A derived item has no
-  // checkbox.
+  // A Waiting on you item: its line holds the done checkbox (own stored items only), the text, the age, the shortcut
+  // buttons and the Open link. Its shortcut strips and its notice sit under the line; its Context fold follows. A
+  // derived item has no checkbox and no buttons.
   function waitingItem(item, sessionId, own) {
     const el = document.createElement('div');
     el.className = 'break-words text-amber-200';
@@ -475,7 +415,9 @@
     const click = own
       ? {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text}
       : null;
-    el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true));
+    const shortcuts = own ? StatusShortcuts.itemButtons(sessionId, item) : null;
+    el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true, shortcuts));
+    if (own) for (const node of StatusShortcuts.itemAfterLine(sessionId, item)) el.appendChild(node);
     const notice = own ? itemNotice(sessionId, item.item_id) : null;
     if (notice) el.appendChild(notice);
     if (item.context) el.appendChild(contextFold(item.context, true));
@@ -503,7 +445,9 @@
     const click = own
       ? {sessionId: panelSessionId, itemId: own.item_id, since: own.since, answers: [DONE_ANSWER], text: own.text}
       : null;
-    el.appendChild(itemLine(row.text, row, row.link, click, Boolean(own) && own.answered === true));
+    const shortcuts = own ? StatusShortcuts.itemButtons(panelSessionId, own) : null;
+    el.appendChild(itemLine(row.text, row, row.link, click, Boolean(own) && own.answered === true, shortcuts));
+    if (own) for (const node of StatusShortcuts.itemAfterLine(panelSessionId, own)) el.appendChild(node);
     const notice = own ? itemNotice(panelSessionId, own.item_id) : null;
     if (notice) el.appendChild(notice);
     if (row.sources.length > 1) el.appendChild(sourcesLine(row.sources));
@@ -605,8 +549,13 @@
     const heading = document.createElement('div');
     // At desktop width the heading is a child of the flex row, which would stretch it to the row's height and centre
     // the label on the middle item. self-start keeps it at its own height, so the label sits level with the first item.
-    heading.className = platform.isMobile ? 'flex items-center gap-2' : 'flex items-center gap-2 self-start';
+    // Its column stacks the Consolidate control under the label; a phone draws that control on the label's line.
+    heading.className = platform.isMobile ? 'flex items-center gap-2' : 'flex flex-col items-start self-start';
     heading.appendChild(labelSpan('Waiting on you'));
+    const hasItems = storedItems.length > 0 || derivedItems.length > 0 || loginRows.length > 0
+      || panelDescendants.some((child) => child.waiting.length > 0);
+    const consolidate = StatusShortcuts.listControls(panelSessionId, hasItems);
+    if (consolidate) heading.appendChild(consolidate);
     const controls = document.createElement('div');
     controls.className = 'flex items-center gap-2 text-xs';
     controls.dataset.waitingHeaderControls = 'true';
@@ -621,7 +570,8 @@
     heading.appendChild(controls);
     waiting.appendChild(heading);
     const column = document.createElement('div');
-    column.className = 'min-w-0 flex-1 space-y-1';
+    column.className = 'min-w-0 flex-1 space-y-1 status-waiting-column';
+    for (const node of StatusShortcuts.targetStrips('list', panelSessionId)) column.appendChild(node);
     const plain = plainItems(storedItems);
     if (!plain.length && !derivedItems.length && !loginRows.length) {
       const nothing = textSpan('text-slate-400', 'Nothing');
@@ -657,6 +607,7 @@
   }
 
   function statusPanelBody(el) {
+    StatusShortcuts.observe(panelSessionId, panelStatus, panelDescendants);
     if (!panelStatus) {
       el.appendChild(noStatusRow());
       const held = derivedFor(panelSessionId);
@@ -773,9 +724,10 @@
     if (messages.some((msg) => msg.role === 'web_status')) fetchStatus(panelSessionId);
   }
 
-  // Either session's status change refreshes all status data for this tree.
+  // Either session's status change refreshes all status data for this tree. The read it starts is returned, so a
+  // click that waits for the status to show its sent mark can wait for the read.
   function refreshSessionStatusPanel() {
-    if (panelSessionId) fetchStatus(panelSessionId);
+    return panelSessionId ? fetchStatus(panelSessionId) : null;
   }
 
   // A fold-out or rotation changes the platform layout, so redraw the panel.
@@ -787,6 +739,8 @@
     renderPanel();
     refreshSessionStatusPanel();
   });
+
+  StatusShortcuts.wire({render: renderPanel, refresh: refreshSessionStatusPanel});
 
   Chat.wire({
     openSessionStatusPanel,

@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // The done checkbox of a Waiting on you item, clicked in its owner's Status view in a headless Chrome. The page loads
-// the real sidebar/namespace.js, chat/status-panel.js, comment_post.js, view-requests.js and icons.js with a stubbed
-// Chat namespace and fetch, the way the chat page loads them, and answers GET /api/internal/web/status with a parent
+// the real sidebar/namespace.js, chat/status-panel.js, chat/status-shortcuts.js, reply_shortcuts.js, comment_post.js,
+// view-requests.js and icons.js with a stubbed Chat namespace and fetch, the way the chat page loads them, and answers
+// GET /api/internal/web/status with a parent
 // whose own stored item has no answer and whose one open child holds an item.
 //
 // Checks:
@@ -48,7 +49,9 @@ const STATUS = {
     goal: null,
     now: null,
     remaining: [],
-    waiting: [{text: 'Own decision', context: 'Own context', link: null, since: SINCE, item_id: OWN_ID, answered: false}],
+    waiting: [{
+      text: 'Own decision', context: 'Own context '.repeat(12), link: null, since: SINCE, item_id: OWN_ID, answered: false,
+    }],
     updated_at: '2026-11-19T08:05:00Z',
   },
   descendants: [{
@@ -65,9 +68,17 @@ const STATUS = {
 // The page's platform stub: mobile is the platform.isMobile the status panel reads for its layout.
 function pageHtml(mobile) {
   return `<!doctype html>
-<html><head><meta charset="utf-8"><title>Status done</title>
-<link rel="stylesheet" href="/static/css/tailwind.css"></head><body>
-<div id="status-panel"></div>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Status done</title>
+<link rel="stylesheet" href="/static/css/tailwind.css">
+<link rel="stylesheet" href="/static/css/styles.css"></head><body>
+<div class="flex" style="height:100vh">
+  <aside id="sidebar" class="flex-shrink-0" style="width:320px"></aside>
+  <div id="resize-handle" class="resize-handle"></div>
+  <main class="flex min-w-0 flex-1 flex-col">
+    <div id="status-panel" class="flex-1 min-h-0 min-w-0 overflow-y-auto bg-slate-900 p-4 text-xs space-y-1"></div>
+  </main>
+</div>
 <script>${iconTableScript()}</script>
 <script src="/static/js/icons.js"></script>
 <script src="/static/js/comment_post.js"></script>
@@ -97,6 +108,8 @@ function pageHtml(mobile) {
 </script>
 <script src="/static/js/sidebar/namespace.js"></script>
 <script src="/static/js/chat/shared.js"></script>
+<script src="/static/js/reply_shortcuts.js"></script>
+<script src="/static/js/chat/status-shortcuts.js"></script>
 <script src="/static/js/chat/status-panel.js"></script>
 </body></html>`;
 }
@@ -109,8 +122,11 @@ function serve(mobile) {
     '/static/js/view-requests.js': path.join(WEB_DIR, 'static', 'js', 'view-requests.js'),
     '/static/js/sidebar/namespace.js': path.join(WEB_DIR, 'static', 'js', 'sidebar', 'namespace.js'),
     '/static/js/chat/shared.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'shared.js'),
+    '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
+    '/static/js/chat/status-shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'status-shortcuts.js'),
     '/static/js/chat/status-panel.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'status-panel.js'),
     '/static/css/tailwind.css': path.join(WEB_DIR, 'static', 'css', 'tailwind.css'),
+    '/static/css/styles.css': path.join(WEB_DIR, 'static', 'css', 'styles.css'),
   };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -221,7 +237,8 @@ test('at desktop width the Waiting on you label sits in the Now label column, le
     await page.send('Emulation.setDeviceMetricsOverride',
       {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
     // The heading is the row's first child and its label the heading's first child. The own item's open Context keeps
-    // the row taller than one line, so a stretched heading would show here.
+    // the row taller than the heading, which holds the label and the Consolidate control, so a stretched heading would
+    // be as tall as the row.
     const layout = await page.evaluate(`(() => {
       const row = document.querySelector('[data-status-row="waiting"]');
       const heading = row.firstElementChild;
@@ -257,8 +274,9 @@ test('at desktop width the Waiting on you label sits in the Now label column, le
     assert.ok(layout.precedesFirst, 'the label precedes the first item in the document');
     assert.ok(Math.abs(layout.labelTop - layout.firstTop) <= 4,
       `the label's top ${layout.labelTop}px is level with the first item's top ${layout.firstTop}px`);
+    // The heading keeps its own height: a stretched heading would be as tall as the row, and it is shorter.
     assert.ok(layout.headingHeight < layout.rowHeight,
-      `the heading is ${layout.headingHeight}px tall, not stretched to the row's ${layout.rowHeight}px`);
+      `the heading is ${layout.headingHeight}px tall, shorter than its row's ${layout.rowHeight}px`);
   });
 });
 

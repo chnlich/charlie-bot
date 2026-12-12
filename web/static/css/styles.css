@@ -688,3 +688,46 @@ body { overscroll-behavior: none; }
 /* The Status view's text column stops at 1562 px and centers in a wide window. 1562 px is the column at 1920 px, which is
    1920 less the 326 px sidebar and the panel's 32 px padding, so a window of 1920 px or narrower keeps its width. */
 #status-panel > * { max-width: 1562px; margin-left: auto; margin-right: auto; }
+
+/* A Waiting on you item's line: the checkbox, the text, the age, then the actions (the item's Explain and Rewrite
+   buttons or their sent marks, and its Open link). Each button and sent mark is as wide as its own label, so a click
+   changes the width of the one label it replaces and no other. The column the items sit in is a size container, so the
+   placement follows the column's width and never the item's state.
+   The boundary is 671 px of column, from the widest state the page draws: the 16 px checkbox, three 8 px gaps, the
+   280 px text floor, the widest age "at least 999d" (79.3 px), and the actions "Explain sent · 999d ago" (155.8 px),
+   "Rewrite" (59.4 px) and Open (47.9 px) with two 4 px gaps (271.1 px). That sums to 670.4 px, rounded up. At 671 px and
+   wider the actions sit at the line's end after the age and the text keeps 280 px in that state. Narrower, the text
+   keeps the line and the age, and the actions take a row under it, lined up with the text (the checkbox's 16 px and its
+   8 px gap are the indent). The 20 px buttons hang 2 px past the 16 px text line at the end, so the row keeps the height
+   it has without them. */
+.status-waiting-column { container: status-waiting / inline-size; }
+.status-item-line { display: flex; align-items: flex-start; column-gap: 0.5rem; }
+.status-item-line > .status-item-text { flex: 0 1 auto; min-width: 0; }
+.status-item-actions { display: flex; align-items: center; gap: 0.25rem; flex: none; margin-block: -0.125rem; }
+@container status-waiting (max-width: 670.99px) {
+  .status-item-line { flex-wrap: wrap; row-gap: 0.25rem; }
+  .status-item-line > .status-item-text { flex: 1 1 0%; }
+  .status-item-line > .status-item-actions { flex-basis: 100%; margin-block: 0; }
+  .status-item-line.status-item-checked > .status-item-actions { padding-left: 1.5rem; }
+}
+/* Touch input (hover: none), the condition the touch rules of this sheet share. Each Status shortcut control is 28 px
+   tall with 13 px text and 11 px of padding each side, the size the approved touch demo draws: an item's Explain and
+   Rewrite and their sent marks, the list's Consolidate and the status's Update, each in its plain, greyed and sent
+   forms. The actions group keeps 8 px between neighbours and wraps inside the item when it is wider than the item.
+   The placement boundary is 714 px of column, from the widest state the touch page draws: the 16 px checkbox, three
+   8 px gaps, the 280 px text floor, the widest age "at least 999d" (79.3 px), and the actions with two 8 px gaps. The
+   wider actions are "Rewrite sent · 999d ago" (179.1 px) beside Explain (71.6 px) and Open (47.9 px), or "Explain
+   sent · 999d ago" (177.6 px) beside Rewrite (73.1 px) and Open: both sum to 314.6 px. The total is 713.9 px. */
+@media (hover: none) {
+  [data-shortcut-target] [data-shortcut-label],
+  [data-shortcut-target] [data-sent-mark] {
+    height: 28px; font-size: 0.8125rem; padding-left: 0.6875rem; padding-right: 0.6875rem;
+  }
+  .status-item-actions { flex-wrap: wrap; gap: 0.5rem; }
+  @container status-waiting (max-width: 713.99px) {
+    .status-item-line { flex-wrap: wrap; row-gap: 0.25rem; }
+    .status-item-line > .status-item-text { flex: 1 1 0%; }
+    .status-item-line > .status-item-actions { flex-basis: 100%; margin-block: 0; }
+    .status-item-line.status-item-checked > .status-item-actions { padding-left: 1.5rem; }
+  }
+}

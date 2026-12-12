@@ -92,6 +92,13 @@ function scriptParts(name) {
   return SPLIT_SCRIPTS[name] || [name];
 }
 
+// The scripts the page's loader downloads ahead of a module it loads on demand (templates/js/chat/status-panel.js),
+// in the loader's order. A harness that runs the module runs these first, as the loader does, since the module
+// reads them when it loads. They are not in the page's include list, so the derived module list does not name them.
+const LOADER_PREREQUISITES = {
+  'chat/status-panel.js': ['reply_shortcuts.js', 'chat/status-shortcuts.js'],
+};
+
 // The later parts of each split script. The page lists every part, and a list that named a part also runs the part
 // its head expands to, so the derived list names each split script once, by its head.
 const LATER_PARTS = new Set(Object.values(SPLIT_SCRIPTS).flatMap((parts) => parts.slice(1)));
@@ -100,7 +107,8 @@ const LATER_PARTS = new Set(Object.values(SPLIT_SCRIPTS).flatMap((parts) => part
 // A name is relative to web/static/js, as readStatic takes it.
 function loadScripts(context, names) {
   for (const name of names) {
-    for (const part of scriptParts(name)) vm.runInContext(readStatic(part), context, {filename: part});
+    const parts = [...(LOADER_PREREQUISITES[name] || []), ...scriptParts(name)];
+    for (const part of parts) vm.runInContext(readStatic(part), context, {filename: part});
   }
   return context;
 }

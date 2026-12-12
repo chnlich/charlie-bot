@@ -16,14 +16,17 @@
 // and the module replays them when it runs.
 //
 // The panel's Done action writes its click message with buildClickMessage from
-// web/static/js/comment_post.js, so that shared helper downloads first in the
-// same group. It travels with the panel rather than with the page: a reader
-// whose sessions show no waiting badge and who never opens the Status view
-// downloads neither file.
+// web/static/js/comment_post.js, and its shortcut buttons read the shortcut table
+// web/static/js/reply_shortcuts.js and draw through chat/status-shortcuts.js. Those
+// helpers download first in the same group, in that order. They travel with the
+// panel rather than with the page: a reader whose sessions show no waiting badge
+// and who never opens the Status view downloads none of these files.
 (function() {
   const Chat = globalThis.Chat;
   const SOURCE = '/static/js/chat/status-panel.js';
   const COMMENT_POST = '/static/js/comment_post.js';
+  const REPLY_SHORTCUTS = '/static/js/reply_shortcuts.js';
+  const STATUS_SHORTCUTS = '/static/js/chat/status-shortcuts.js';
 
   let loading = null;
   // The session open the page asked for while the module travelled. A null open
@@ -39,7 +42,7 @@
   // its message view, and the panel stays empty.
   function load() {
     if (loading === null) {
-      loading = loadPageScripts('chat-status-panel', [COMMENT_POST, SOURCE]);
+      loading = loadPageScripts('chat-status-panel', [COMMENT_POST, REPLY_SHORTCUTS, STATUS_SHORTCUTS, SOURCE]);
       loading.then(() => {
         const open = opened;
         if (open) {

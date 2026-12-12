@@ -11,26 +11,32 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::future::Future;
-use std::io::{self, Read, Seek};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{ExitStatus, Output};
-use std::thread;
+use std::task::Poll;
+use std::thread::Builder;
+use std::time::Duration;
 
 use charliebot_core::cgroup::{PROCS_FILE_NAME, SELF_OOM_SCORE_ADJ_PATH, SESSION_CGROUP_OOM_SCORE_ADJ};
 use charliebot_core::paths::DEFAULT_PATH;
+use nix::errno::Errno;
 use nix::sys::signal::Signal;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use serde_json::Value;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, Interest, ReadBuf};
+use tokio::sync::watch::{Receiver, Sender};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use super::cgroup::{self, SessionCgroup, SessionCgroupConfig};
 use super::identity::{self, ProcessIdentity};
@@ -41,10 +47,10 @@ pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// Read the trimmed final 64 KiB of a process's stderr file.
 pub fn read_stderr_tail(path: &Path) -> anyhow::Result<String> {
   use anyhow::Context;
-  let mut file = fs::File::open(path).with_context(|| format!("opening stderr log {}", path.display()))?;
+  let mut file = File::open(path).with_context(|| format!("opening stderr log {}", path.display()))?;
   let length = file.metadata()?.len();
   let start = length.saturating_sub(STDERR_TAIL_BYTES as u64);
-  file.seek(io::SeekFrom::Start(start))?;
+  file.seek(SeekFrom::Start(start))?;
   let mut bytes = Vec::with_capacity((length - start) as usize);
   file.read_to_end(&mut bytes)?;
   Ok(String::from_utf8_lossy(&bytes).trim().to_string())
@@ -253,10 +259,10 @@ pub async fn spawn_detached_files(
 
 async fn spawn_prepared(
   prepared: PreparedSpawn,
-) -> io::Result<(VforkOutcome, Option<watch::Receiver<Option<Result<libc::c_int, libc::c_int>>>>)> {
+) -> io::Result<(VforkOutcome, Option<Receiver<Option<Result<libc::c_int, libc::c_int>>>>)> {
   if prepared.pdeath_signal.is_some() {
     let (response, result) = oneshot::channel();
-    thread::Builder::new().name("charliebot-parent-death-spawn".to_string()).spawn(move || {
+    Builder::new().name("charliebot-parent-death-spawn".to_string()).spawn(move || {
       match clone_vfork_exec(prepared) {
         Ok(outcome) => {
           let pid = outcome.pid;
@@ -418,7 +424,7 @@ struct ChildSetupArgs {
 /// A child handle backed by a CLONE_VM | CLONE_VFORK exec handshake. The persistent reaper keeps waitpid off Tokio.
 pub struct AgentChild {
   pid: u32,
-  status: watch::Receiver<Option<Result<libc::c_int, libc::c_int>>>,
+  status: Receiver<Option<Result<libc::c_int, libc::c_int>>>,
   status_observed: bool,
   pub stdin: Option<AgentPipeWriter>,
   pub stdout: Option<AgentPipeReader>,
@@ -433,16 +439,14 @@ impl AgentChild {
   fn new(
     outcome: VforkOutcome,
     io: ParentIo,
-    status: Option<watch::Receiver<Option<Result<libc::c_int, libc::c_int>>>>,
+    status: Option<Receiver<Option<Result<libc::c_int, libc::c_int>>>>,
   ) -> io::Result<Self> {
     let pid = outcome.pid;
     let status = match status {
       Some(status) => status,
       None => {
         let (sender, status) = watch::channel(None);
-        if let Err(error) =
-          thread::Builder::new().name(format!("agent-reap-{pid}")).spawn(move || reap_process(pid, sender))
-        {
+        if let Err(error) = Builder::new().name(format!("agent-reap-{pid}")).spawn(move || reap_process(pid, sender)) {
           super::kill::kill_process_group(pid, Signal::SIGKILL);
           reap_pid(pid);
           return Err(error);
@@ -576,7 +580,7 @@ async fn wait_child(child: &mut AgentChild) -> std::io::Result<()> {
 }
 
 fn is_already_reaped(error: &std::io::Error) -> bool {
-  error.raw_os_error() == Some(nix::errno::Errno::ECHILD as i32)
+  error.raw_os_error() == Some(Errno::ECHILD as i32)
 }
 
 /// A nonblocking pipe reader registered with Tokio's IO driver.
@@ -593,13 +597,13 @@ impl AgentPipeReader {
 
 impl AsyncRead for AgentPipeReader {
   fn poll_read(
-    self: std::pin::Pin<&mut Self>,
+    self: Pin<&mut Self>,
     context: &mut std::task::Context<'_>,
     buffer: &mut ReadBuf<'_>,
-  ) -> std::task::Poll<io::Result<()>> {
+  ) -> Poll<io::Result<()>> {
     let this = self.get_mut();
     if buffer.remaining() == 0 {
-      return std::task::Poll::Ready(Ok(()));
+      return Poll::Ready(Ok(()));
     }
     loop {
       let mut ready = std::task::ready!(this.fd.poll_read_ready(context))?;
@@ -611,10 +615,10 @@ impl AsyncRead for AgentPipeReader {
       }) {
         Ok(Ok(count)) => {
           buffer.advance(count);
-          return std::task::Poll::Ready(Ok(()));
+          return Poll::Ready(Ok(()));
         }
-        Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
-        Ok(Err(error)) => return std::task::Poll::Ready(Err(error)),
+        Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => continue,
+        Ok(Err(error)) => return Poll::Ready(Err(error)),
         Err(_) => continue,
       }
     }
@@ -634,18 +638,14 @@ impl AgentPipeWriter {
 }
 
 impl AsyncWrite for AgentPipeWriter {
-  fn poll_write(
-    self: std::pin::Pin<&mut Self>,
-    context: &mut std::task::Context<'_>,
-    buffer: &[u8],
-  ) -> std::task::Poll<io::Result<usize>> {
+  fn poll_write(self: Pin<&mut Self>, context: &mut std::task::Context<'_>, buffer: &[u8]) -> Poll<io::Result<usize>> {
     let this = self.get_mut();
     if buffer.is_empty() {
-      return std::task::Poll::Ready(Ok(0));
+      return Poll::Ready(Ok(0));
     }
     loop {
       let Some(fd) = this.fd.as_ref() else {
-        return std::task::Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin is closed")));
+        return Poll::Ready(Err(io::Error::new(ErrorKind::BrokenPipe, "agent stdin is closed")));
       };
       let mut ready = std::task::ready!(fd.poll_write_ready(context))?;
       match ready.try_io(|fd| {
@@ -653,27 +653,21 @@ impl AsyncWrite for AgentPipeWriter {
         let count = unsafe { libc::write(fd.get_ref().as_raw_fd(), buffer.as_ptr().cast(), buffer.len()) };
         if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
       }) {
-        Ok(Ok(count)) => return std::task::Poll::Ready(Ok(count)),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
-        Ok(Err(error)) => return std::task::Poll::Ready(Err(error)),
+        Ok(Ok(count)) => return Poll::Ready(Ok(count)),
+        Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => continue,
+        Ok(Err(error)) => return Poll::Ready(Err(error)),
         Err(_) => continue,
       }
     }
   }
 
-  fn poll_flush(
-    self: std::pin::Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> std::task::Poll<io::Result<()>> {
-    std::task::Poll::Ready(Ok(()))
+  fn poll_flush(self: Pin<&mut Self>, _context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+    Poll::Ready(Ok(()))
   }
 
-  fn poll_shutdown(
-    self: std::pin::Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> std::task::Poll<io::Result<()>> {
+  fn poll_shutdown(self: Pin<&mut Self>, _context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
     self.get_mut().fd.take();
-    std::task::Poll::Ready(Ok(()))
+    Poll::Ready(Ok(()))
   }
 }
 
@@ -704,11 +698,11 @@ fn captured_io(stdin: ChildStdin) -> io::Result<(ChildFds, ParentIo)> {
 /// own read-write end keeps the pipe from ever reporting end-of-file, so the child outlives the server's write end.
 fn fifo_stdin(path: &Path) -> io::Result<(OwnedFd, Option<AgentPipeWriter>)> {
   let c_path = CString::new(path.as_os_str().as_bytes())
-    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the input pipe path holds a NUL byte"))?;
+    .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "the input pipe path holds a NUL byte"))?;
   // SAFETY: `c_path` is a valid NUL-terminated path for the call's duration.
   if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } != 0 {
     let error = io::Error::last_os_error();
-    if error.kind() != io::ErrorKind::AlreadyExists {
+    if error.kind() != ErrorKind::AlreadyExists {
       return Err(error);
     }
   }
@@ -771,7 +765,7 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
 }
 
 fn c_string(bytes: &[u8]) -> io::Result<CString> {
-  CString::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+  CString::new(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
 fn ensure_fd_above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
@@ -907,12 +901,12 @@ fn read_spawn_error(fd: RawFd) -> io::Result<Option<libc::c_int>> {
       return if read == 0 {
         Ok(None)
       } else {
-        Err(io::Error::new(io::ErrorKind::UnexpectedEof, "agent spawn error pipe ended mid-errno"))
+        Err(io::Error::new(ErrorKind::UnexpectedEof, "agent spawn error pipe ended mid-errno"))
       };
     }
     if count == -1 {
       let error = io::Error::last_os_error();
-      if error.kind() == io::ErrorKind::Interrupted {
+      if error.kind() == ErrorKind::Interrupted {
         continue;
       }
       return Err(error);
@@ -1056,7 +1050,7 @@ unsafe fn current_errno() -> libc::c_int {
   unsafe { *libc::__errno_location() }
 }
 
-fn reap_process(pid: u32, sender: watch::Sender<Option<Result<libc::c_int, libc::c_int>>>) {
+fn reap_process(pid: u32, sender: Sender<Option<Result<libc::c_int, libc::c_int>>>) {
   let mut status = 0;
   loop {
     // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
@@ -1066,7 +1060,7 @@ fn reap_process(pid: u32, sender: watch::Sender<Option<Result<libc::c_int, libc:
       return;
     }
     let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::Interrupted {
+    if error.kind() == ErrorKind::Interrupted {
       continue;
     }
     let errno = error.raw_os_error().expect("waitpid errors have an OS errno");
@@ -1085,7 +1079,7 @@ fn reap_pid(pid: u32) {
       return;
     }
     let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::Interrupted {
+    if error.kind() == ErrorKind::Interrupted {
       continue;
     }
     tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "agent_child_reap_failed");
@@ -1128,19 +1122,19 @@ where
 pub(crate) async fn wait_until_stopped(child: &mut AgentChild) -> io::Result<()> {
   let pid = child.id().expect("spawned child has a process id");
   let process = Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t"));
-  let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+  let deadline = Instant::now() + Duration::from_secs(30);
   loop {
     match waitpid(process, Some(WaitPidFlag::WUNTRACED | WaitPidFlag::WNOHANG)) {
       Ok(WaitStatus::Stopped(_, _)) => return Ok(()),
       Ok(WaitStatus::StillAlive | WaitStatus::Continued(_)) => {}
       Ok(status) => return Err(io::Error::other(format!("spawn gate child ended before stopping: {status:?}"))),
-      Err(nix::errno::Errno::EINTR) => continue,
+      Err(Errno::EINTR) => continue,
       Err(error) => return Err(io::Error::from_raw_os_error(error as i32)),
     }
-    if tokio::time::Instant::now() >= deadline {
-      return Err(io::Error::new(io::ErrorKind::TimedOut, "spawn gate child did not stop within 30 s"));
+    if Instant::now() >= deadline {
+      return Err(io::Error::new(ErrorKind::TimedOut, "spawn gate child did not stop within 30 s"));
     }
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
   }
 }
 

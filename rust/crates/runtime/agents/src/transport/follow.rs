@@ -2,8 +2,11 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
+use std::fmt::{Display, Formatter};
+use std::fs::Metadata;
 use std::future::Future;
 use std::io;
+use std::io::SeekFrom;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::Path;
@@ -36,8 +39,8 @@ thread_local! {
 #[derive(Debug)]
 pub struct EventEndedRun;
 
-impl std::fmt::Display for EventEndedRun {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for EventEndedRun {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str("the event ended the run")
   }
 }
@@ -89,7 +92,7 @@ where
 
   let mut file = tokio::fs::File::open(raw_path).await?;
   let clamp_timestamps = !super::final_stdout::is_capture(raw_path.parent().expect("raw log has a parent"));
-  file.seek(std::io::SeekFrom::Start(start_offset)).await?;
+  file.seek(SeekFrom::Start(start_offset)).await?;
   let mut read_to = start_offset;
   let mut offset = start_offset;
   let mut line_length = 0u64;
@@ -276,13 +279,13 @@ where
   }
 }
 
-async fn file_metadata(file: &tokio::fs::File) -> io::Result<std::fs::Metadata> {
+async fn file_metadata(file: &tokio::fs::File) -> io::Result<Metadata> {
   #[cfg(test)]
   FOLLOW_METADATA_CALLS.with(|count| count.set(count.get() + 1));
   file.metadata().await
 }
 
-fn event_file_metadata(file: &tokio::fs::File) -> io::Result<std::fs::Metadata> {
+fn event_file_metadata(file: &tokio::fs::File) -> io::Result<Metadata> {
   #[cfg(test)]
   FOLLOW_EVENT_METADATA_CALLS.with(|count| count.set(count.get() + 1));
   // Each valid event is fstat'ed. Keep that timestamp point without Tokio's blocking-pool metadata hop.

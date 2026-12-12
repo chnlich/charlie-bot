@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use anyhow::{Context, bail};
 use charliebot_core::backend_types as type_names;
@@ -14,12 +15,14 @@ use charliebot_core::event_types;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{CLAUDE_CONFIG_DIR_FIELD, CLAUDE_SESSION_ID_FIELD, Env, LaunchArgs};
 use charliebot_store::run_records::RAW_LOG_NAME;
+use serde_json::{Map, Value};
 
 use crate::backend_types::{self, BuiltBackend};
 use crate::cli_host::CliHost;
 use crate::launch_loop::ChildEnvPolicy;
 use crate::one_shot::FinalResult;
 use crate::runner::{AgentRunner, RunRequest};
+use crate::transport::cgroup::SessionCgroupConfig;
 use charliebot_services::child_env::AgentBaseEnvironment;
 
 /// The file that `charliebot backend run` leaves in its working directory: the run's raw event stream. A review record
@@ -85,7 +88,7 @@ fn launch_for_option(
         log_dir: None,
         cgroup_session_id: Some(session_id.to_string()),
         remote_launch: None,
-        backend_kwargs: serde_json::Map::new(),
+        backend_kwargs: Map::new(),
         manager_turn: false,
       };
       if let RunStart::New(_) = start {
@@ -155,7 +158,7 @@ pub async fn run_built(
   let log_dir = charliebot_core::tempdir::mkdtemp("charliebot-backend-run-")?;
   built.launch.log_dir = Some(log_dir.path().to_path_buf());
   let final_result = FinalResult::default();
-  let attached_session = Arc::new(std::sync::Mutex::new(None::<String>));
+  let attached_session = Arc::new(Mutex::new(None::<String>));
   let attached_slot = Arc::clone(&attached_session);
   let result_event = final_result.on_event();
   let runner = AgentRunner::new(&built.backend_type, built.backend, built.launch.clone());
@@ -163,14 +166,14 @@ pub async fn run_built(
     prompt,
     cwd,
     AgentBaseEnvironment { values: base_env.clone() },
-    crate::transport::cgroup::SessionCgroupConfig::disabled(),
+    SessionCgroupConfig::disabled(),
     built.registry,
   );
   request.child_env_policy = ChildEnvPolicy::Inherited;
   request.environment_overlay = login;
   request.on_event = Arc::new(move |event| {
-    if event.get("type").and_then(serde_json::Value::as_str) == Some(charliebot_core::event_types::SESSION_ATTACHED)
-      && let Some(id) = event.get("session_id").and_then(serde_json::Value::as_str).filter(|id| !id.is_empty())
+    if event.get("type").and_then(Value::as_str) == Some(charliebot_core::event_types::SESSION_ATTACHED)
+      && let Some(id) = event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty())
     {
       *attached_slot.lock().expect("attached session lock is not poisoned") = Some(id.to_string());
     }
@@ -209,11 +212,7 @@ pub async fn one_shot_once(
 }
 
 /// Refuses a backend type without a native tool-less one-shot before its factory runs.
-fn require_tool_less_one_shot(
-  registry: &charliebot_services::RuntimeHooks,
-  option_id: &str,
-  backend_type: &str,
-) -> anyhow::Result<()> {
+fn require_tool_less_one_shot(registry: &RuntimeHooks, option_id: &str, backend_type: &str) -> anyhow::Result<()> {
   if !registry.backend_type_has_tool_less_one_shot(backend_type) {
     bail!(
       "option {option_id} ({backend_type}) has no one-shot without tools, so backend run --one-shot refuses it: it \

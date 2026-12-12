@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -10,7 +11,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::runner::active::ActiveProcess;
-use crate::transport::silence::SilenceWatch;
+use crate::transport::silence::{SilenceWatch, SilentTurnError};
 use crate::transport::{follow, silence};
 use charliebot_services::backend::{AgentBackend, ServeTransport, TransportKind};
 use charliebot_store::run_records::RAW_LOG_NAME;
@@ -37,14 +38,14 @@ where
   .await
 }
 
-pub(super) fn check_serve_silence<T, E: std::fmt::Display>(
+pub(super) fn check_serve_silence<T, E: Display>(
   run_result: &std::result::Result<T, E>,
   silence_message: Option<String>,
-) -> std::result::Result<(), silence::SilentTurnError> {
+) -> std::result::Result<(), SilentTurnError> {
   let Some(message) = silence_message else { return Ok(()) };
   match run_result {
-    Err(error) => Err(silence::SilentTurnError(format!("{message}; Serve turn cleanup failed: {error:#}"))),
-    Ok(_) => Err(silence::SilentTurnError(message)),
+    Err(error) => Err(SilentTurnError(format!("{message}; Serve turn cleanup failed: {error:#}"))),
+    Ok(_) => Err(SilentTurnError(message)),
   }
 }
 
@@ -95,7 +96,7 @@ where
     .await?;
     if ended {
       clear();
-      anyhow::bail!(silence::SilentTurnError(message));
+      anyhow::bail!(SilentTurnError(message));
     }
   }
   followed?;
@@ -159,7 +160,7 @@ pub(super) async fn wait_final_stdout(
   };
   if let Some(message) = silence_message {
     clear();
-    anyhow::bail!(silence::SilentTurnError(message));
+    anyhow::bail!(SilentTurnError(message));
   }
   Ok(())
 }

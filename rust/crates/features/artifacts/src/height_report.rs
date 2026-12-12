@@ -42,7 +42,7 @@ const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
   }
   function tallestOpenBlocks(doc) {
     const heads = [...doc.querySelectorAll('h2')];
-    const candidates = [...doc.querySelectorAll('main > *, section.plan-section > *, .card, table, div.fork')]
+    const candidates = [...doc.querySelectorAll('main > *, section > *, .card, table, div.fork')]
       .filter((block) => !['MAIN', 'SECTION', 'H2'].includes(block.tagName));
     const outermost = candidates.filter(
       (block) => !candidates.some((other) => other !== block && other.contains(block))
@@ -185,8 +185,9 @@ mod tests {
     assert!(detail(Ok("tall".to_owned())).starts_with("not measured: the page-height marker is not a pixel count"));
   }
 
-  /// Open content of 2,200 px whose tallest block is the fork in section 5, and a closed details of 3,000 px. The
-  /// closed body is not laid out, so the probe must skip it and report the open blocks alone.
+  /// Open content of 3,300 px whose tallest block is the fork in section 5, and a closed details of 3,000 px. The
+  /// second section is a bare `section`, as a sitrep's sections are, and its 1,100 px chart ranks second. The closed
+  /// body is not laid out, so the probe must skip it and report the open blocks alone.
   const PROBE_PAGE: &str = concat!(
     r#"<html><body><main>"#,
     r#"<section class="plan-section"><h2><span class="n">1</span> Goal</h2>"#,
@@ -194,7 +195,10 @@ mod tests {
     r#"<section class="plan-section"><h2><span class="n">5</span> Trade-offs</h2>"#,
     r#"<div class="fork"><div style="height:1200px"></div></div>"#,
     r#"<details class="details-layer"><summary>Closed</summary><div style="height:3000px"></div></details>"#,
-    r#"</section></main></body></html>"#,
+    r#"</section>"#,
+    r#"<section><h2><span class="n">2</span> Changes</h2>"#,
+    r#"<figure class="chart"><div style="height:1100px"></div></figure></section>"#,
+    r#"</main></body></html>"#,
   );
 
   #[test]
@@ -210,6 +214,7 @@ mod tests {
     assert!(report["height"].as_i64().unwrap() > i64::from(PAGE_HEIGHT_TARGET), "{raw}");
     let blocks = report["top"].as_array().unwrap();
     assert_eq!(blocks[0]["label"], "5 · div.fork", "{raw}");
+    assert_eq!(blocks[1]["label"], "2 · figure.chart", "{raw}");
     assert!(blocks.iter().all(|block| !block["label"].as_str().unwrap().contains("details")), "{raw}");
     assert!(blocks[0]["px"].as_i64().unwrap() >= 1200, "{raw}");
   }

@@ -1,7 +1,10 @@
 //! The HTML page scan: the text blocks, text runs, code runs and links that the checks read.
 
+use std::collections::HashSet;
+
 use anyhow::anyhow;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
+use serde_json::Value;
 
 const PAGE_BLOCK_TAGS: &[&str] = &[
   "p",
@@ -24,6 +27,8 @@ pub(crate) struct PageScan {
   pub(crate) text: Vec<PageText>,
   pub(crate) code: Vec<PageCode>,
   pub(crate) links: Vec<PageLink>,
+  /// Every element `id` on the page, so a same-page `#id` link can name a target that exists.
+  pub(crate) ids: HashSet<String>,
 }
 
 pub(crate) struct PageText {
@@ -55,9 +60,22 @@ struct ElementState {
   hidden: bool,
 }
 
+/// The value of the attribute `name`, or `None` when the element lacks it or it is a bare attribute.
+fn attribute_value(attributes: &[Value], name: &str) -> Option<String> {
+  attributes.iter().find_map(|attribute| {
+    let pair = attribute.as_array().expect("an attribute has a pair");
+    (pair[0].as_str() == Some(name)).then(|| pair[1].as_str().map(str::to_string)).flatten()
+  })
+}
+
 pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
-  let mut page =
-    PageScan { blocks: Vec::new(), text: Vec::new(), code: Vec::new(), links: Vec::new() };
+  let mut page = PageScan {
+    blocks: Vec::new(),
+    text: Vec::new(),
+    code: Vec::new(),
+    links: Vec::new(),
+    ids: HashSet::new(),
+  };
   let mut stack = vec![ElementState {
     tag: "#root".to_string(),
     block: None,
@@ -79,10 +97,10 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
         parent.block
       };
       let attributes = arguments[1].as_array().expect("a start-tag event has attributes");
-      let href = attributes.iter().find_map(|attribute| {
-        let pair = attribute.as_array().expect("an attribute has a pair");
-        (pair[0].as_str() == Some("href")).then(|| pair[1].as_str().map(str::to_string)).flatten()
-      });
+      if let Some(id) = attribute_value(attributes, "id") {
+        page.ids.insert(id);
+      }
+      let href = attribute_value(attributes, "href");
       let anchor = if tag == "a" {
         if let Some(href) = href {
           let index = page.links.len();

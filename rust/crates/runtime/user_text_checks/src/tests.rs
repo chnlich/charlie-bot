@@ -257,6 +257,20 @@ fn link_single_renderability_owner() {
 }
 
 #[test]
+fn page_fragment_links_pass_only_when_the_page_holds_their_target() {
+  let (_, checks) = loaded_checks("");
+  let linked = r##"<nav><a href="#s1">1</a></nav><section id="s1"><p>x</p></section>"##;
+  assert_eq!(count_named(&checks.check_page(linked).unwrap(), LINK_RENDERABLE), 0);
+  for dangling in [r##"<a href="#missing">x</a>"##, r##"<p id="">x</p><a href="#">x</a>"##] {
+    assert_eq!(
+      count_named(&checks.check_page(dangling).unwrap(), LINK_RENDERABLE),
+      1,
+      "{dangling}"
+    );
+  }
+}
+
+#[test]
 fn code_examples_do_not_make_reply_urls_into_links() {
   let (home, checks) = loaded_checks("");
   let directory = tempfile::tempdir().expect("the linked page directory exists");

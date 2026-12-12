@@ -192,6 +192,14 @@ impl UserTextChecks {
   pub(crate) fn page_link_violations(&self, page: &PageScan) -> anyhow::Result<Vec<TextViolation>> {
     let mut violations = Vec::new();
     for link in &page.links {
+      // A same-page link names a target id that the page holds; a dangling or bare `#` link still fails.
+      if link
+        .href
+        .strip_prefix('#')
+        .is_some_and(|target| !target.is_empty() && page.ids.contains(target))
+      {
+        continue;
+      }
       if check_page_link(Some(&link.href)).is_err() {
         violations.push(TextViolation::new(
           LINK_RENDERABLE,

@@ -14,8 +14,10 @@ use crate::text;
 const KEPT_ELEMENTS: [&str; 7] = ["svg", "code", "pre", "h2", "th", "script", "style"];
 /// The classes whose text keeps its bytes: the numbers, labels and anchors that the checks read, and the requester's
 /// words that the requester check matches against their session.
-const KEPT_CLASSES: [&str; 14] =
-  ["f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "req", "src", "b", "ar", "asked"];
+const KEPT_CLASSES: [&str; 19] = [
+  "f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "src", "b", "ar", "asked", "inf", "check", "dl",
+  "dl-local", "kicker", "kv",
+];
 /// The elements that have no closing tag.
 const VOID_ELEMENTS: [&str; 14] =
   ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];

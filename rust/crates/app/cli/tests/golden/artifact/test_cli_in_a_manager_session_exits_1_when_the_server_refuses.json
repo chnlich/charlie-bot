@@ -34,7 +34,7 @@
     }
   ],
   "expect": {
-    "stdout": "ok byte-integrity\nok style-verbatim\nok head-text\nok sections-numbered\nok fork-counts 0 open, 0 resolved\nok fork-open-shape\nok fork-options\nok fork-demos\nok fork-explainer\nok fact-anchored\nok req-chips 6 requirement chips carry a gloss\nok page-height not measured: headless_chrome_bin is not configured\nok ordinal-named 0 external labels named in reach\nok tracker-id-nearby no violations\nok session-linked no violations\nok link-renderable no violations\nok fork-resolved-shape\nok shorthand-glossed every taste id is glossed\n",
+    "stdout": "ok byte-integrity\nok style-verbatim\nok head-text\nok sections-numbered\nok fork-counts 0 open, 0 resolved\nok fork-open-shape\nok fork-options\nok fork-demos\nok fork-explainer\nok sitrep-no-fact-badge no fact badge on the page\nok sitrep-no-raw-url no raw URL in visible text\nok sitrep-source-anchored main links a source\nok sitrep-inf-grounded every inference names its check or source\nok page-height not measured: headless_chrome_bin is not configured\nok ordinal-named 0 external labels named in reach\nok tracker-id-nearby no violations\nok session-linked no violations\nok link-renderable no violations\nok fork-resolved-shape\nok shorthand-glossed every taste id is glossed\n",
     "stderr": "{\"error\": \"delegation blocked\", \"code\": \"server_error\", \"effect\": \"none\"}\n",
     "exit": 1,
     "requests": [
@@ -56,7 +56,7 @@
             "genre": "sitrep",
             "trigger": "where are we?"
           },
-          "request_id": "cold-read:sess-manager-2:d5698ba97361:{timestamp}"
+          "request_id": "cold-read:sess-manager-2:a78507ff21ee:{timestamp}"
         }
       },
       {

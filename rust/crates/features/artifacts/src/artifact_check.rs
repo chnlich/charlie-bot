@@ -16,12 +16,14 @@ use fancy_regex::Regex;
 #[cfg(test)]
 use serde::Serialize;
 
+use crate::assertion_outcome::outcome;
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::fork_question;
 use crate::fork_resolved;
 use crate::height_report;
 use crate::page_dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
 use crate::requester_opening::{self, REQUESTER_OPENING};
+use crate::sitrep_check;
 use crate::tracking_issue::{self, TRACKING_ISSUE};
 
 const STYLE_VERBATIM: &str = "style-verbatim";
@@ -41,7 +43,6 @@ const FORK_DEMOS: &str = "fork-demos";
 const FORK_EXPLAINER: &str = "fork-explainer";
 const FORK_COUNTS: &str = "fork-counts";
 const FACT_ANCHORED: &str = "fact-anchored";
-const REQ_CHIPS: &str = "req-chips";
 const RENDER_PATH: &str = "render-path";
 const GOAL_SECTION: &str = "goal-section";
 const PAGE_HEIGHT: &str = "page-height";
@@ -112,13 +113,6 @@ const EXPLAINER_BODY_TAGS: &[&str] = &["li", "p", "table", "pre"];
 
 /// A fact label's block, which must also carry a `span.src`.
 const FACT_ANCESTOR_TAGS: &[&str] = &["p", "li", "td", "blockquote", "h3"];
-/// The blocks that can hold a requirement chip's gloss.
-const REQ_BLOCK_TAGS: &[&str] = &["p", "li", "td", "th", "dt", "dd", "blockquote", "h1", "h2", "h3", "h4"];
-/// The sentinels that fence a requirement chip inside its block's text.
-const REQ_START: char = '\u{0003}';
-const REQ_END: char = '\u{0004}';
-/// The terminators that end the sentence holding a requirement chip.
-const SENTENCE_END: [char; 5] = ['.', '。', '!', '?', '！'];
 /// The math render path's resource names.
 const KATEX_CSS_HINT: &str = "katex.min.css";
 const KATEX_JS_HINT: &str = "katex.min.js";
@@ -145,7 +139,8 @@ fn section_count_rule(genre: Genre) -> SectionRule {
   match genre {
     Genre::Plan => SectionRule::Run(5..=6),
     Genre::Understanding => SectionRule::Run(5..=usize::MAX),
-    Genre::Sitrep | Genre::Debug => SectionRule::Run(5..=5),
+    Genre::Sitrep => SectionRule::Subset(4),
+    Genre::Debug => SectionRule::Run(5..=5),
     Genre::Explain => SectionRule::Subset(5),
     Genre::Waiting => unreachable!("the waiting set omits sections-numbered, so it has no section-count rule"),
   }
@@ -222,8 +217,10 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
-      FACT_ANCHORED,
-      REQ_CHIPS,
+      sitrep_check::NO_FACT_BADGE,
+      sitrep_check::NO_RAW_URL,
+      sitrep_check::SOURCE_ANCHORED,
+      sitrep_check::INF_GROUNDED,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
       TRACKER_ID_NEARBY,
@@ -429,7 +426,10 @@ pub(crate) fn run_assertions_sync_with_user_text(
       FORK_EXPLAINER => check_fork_explainer,
       FORK_COUNTS => check_fork_counts,
       FACT_ANCHORED => check_fact_anchored,
-      REQ_CHIPS => check_req_chips,
+      sitrep_check::NO_FACT_BADGE => |context| Ok(sitrep_check::check_no_fact_badge(&context.nodes)),
+      sitrep_check::NO_RAW_URL => |context| Ok(sitrep_check::check_no_raw_url(&context.nodes)),
+      sitrep_check::SOURCE_ANCHORED => |context| Ok(sitrep_check::check_source_anchored(&context.nodes)),
+      sitrep_check::INF_GROUNDED => |context| Ok(sitrep_check::check_inf_grounded(&context.nodes)),
       RENDER_PATH => check_render_path,
       GOAL_SECTION => check_goal_section,
       PAGE_HEIGHT => check_page_height,
@@ -465,10 +465,6 @@ fn named_section(nodes: &[Element], section: usize) -> String {
 /// text leads with its span.n number, so the match runs on the title's tail.
 fn numbered_section(nodes: &[Element], title: &str) -> Option<usize> {
   find(nodes, 0, "section", &[]).into_iter().find(|&section| named_section(nodes, section).ends_with(title))
-}
-
-fn outcome(name: &str, passed: bool, detail: impl Into<String>) -> AssertionOutcome {
-  AssertionOutcome { name: name.to_owned(), passed, detail: detail.into() }
 }
 
 fn check_byte_integrity(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
@@ -1638,80 +1634,6 @@ fn check_fact_anchored(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOut
     }
   }
   if failures.is_empty() { Ok(vec![outcome(FACT_ANCHORED, true, "")]) } else { Ok(failures) }
-}
-
-/// The text carries a Unicode letter or digit. Punctuation alone is not a gloss.
-fn has_readable_text(text: &str) -> bool {
-  text.chars().any(str_methods::is_alphanumeric)
-}
-
-/// The block's text with the target element fenced by the requirement sentinels, so the text
-/// after the chip is unambiguous.
-fn marked_element_text(nodes: &[Element], element: usize, target: usize) -> String {
-  fn walk(nodes: &[Element], element: usize, target: usize, output: &mut String) {
-    for child in &nodes[element].children {
-      match child {
-        Child::Element(child) if *child == target => {
-          output.push(REQ_START);
-          output.push_str(&element_text(nodes, *child));
-          output.push(REQ_END);
-        }
-        Child::Element(child) => walk(nodes, *child, target, output),
-        Child::Text(text) => output.push_str(text),
-      }
-    }
-  }
-  let mut output = String::new();
-  walk(nodes, element, target, &mut output);
-  output
-}
-
-/// Each `span.req` chip carries a gloss, readable text after the chip in the sentence that holds
-/// it, before that sentence's terminator. A page with no chip passes.
-fn check_req_chips(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let chips = find(&context.nodes, 0, "span", &["req"]);
-  if chips.is_empty() {
-    return Ok(vec![outcome(REQ_CHIPS, true, "no span.req requirement chips on the page")]);
-  }
-  let mut failures = Vec::new();
-  let indexed_chips = chips.iter().enumerate();
-  for (index, chip) in indexed_chips {
-    let index = index + 1;
-    let mut block = context.nodes[*chip].parent;
-    while let Some(current) = block {
-      if REQ_BLOCK_TAGS.contains(&context.nodes[current].tag.as_str()) {
-        break;
-      }
-      block = context.nodes[current].parent;
-    }
-    let heading = text_repr::str_repr(&section_heading(&context.nodes, *chip));
-    let chip_text = text_repr::str_repr(&str_methods::collapse_whitespace(&element_text(&context.nodes, *chip)));
-    let Some(block) = block else {
-      failures.push(outcome(
-        REQ_CHIPS,
-        false,
-        format!(
-          "requirement chip #{index} {chip_text} (section {heading}) has no p/li/td/blockquote ancestor to hold a gloss"
-        ),
-      ));
-      continue;
-    };
-    let marked = marked_element_text(&context.nodes, block, *chip);
-    let after = marked.split_once(REQ_END).map(|(_, after)| after).unwrap_or("");
-    let tail = after.split(SENTENCE_END).next().unwrap_or("");
-    if !has_readable_text(tail) {
-      failures.push(outcome(
-        REQ_CHIPS,
-        false,
-        format!("requirement chip #{index} {chip_text} (section {heading}) carries no gloss after it in its sentence"),
-      ));
-    }
-  }
-  if failures.is_empty() {
-    Ok(vec![outcome(REQ_CHIPS, true, format!("{} requirement chips carry a gloss", chips.len()))])
-  } else {
-    Ok(failures)
-  }
 }
 
 /// Pre-rendered `class="katex"` markup, or the full KaTeX script injection.
@@ -2965,81 +2887,47 @@ mod tests {
     format!("<html><head>{}</head><body>{body}</body></html>", &template[start..end])
   }
 
-  /// A sitrep page that passes every sitrep assertion.
+  /// A sitrep page that passes every sitrep assertion: four numbered sections, a body with a source link, and an
+  /// inference item that names its deciding check.
   fn sitrep_ok_doc() -> String {
     genre_doc(
       Genre::Sitrep,
       concat!(
-        r#"<section><h2><span class="n">1</span> What waits on you?</h2><p>Nothing.</p></section>"#,
-        r#"<section><h2><span class="n">2</span> What is this and why?</h2>"#,
-        r#"<p>Why. <span class="req">r1</span> states the first requirement.</p></section>"#,
+        r#"<main><section><h2><span class="n">1</span> What waits on you?</h2><p>Nothing.</p></section>"#,
+        r#"<section><h2><span class="n">2</span> What is this and why?</h2><p>Why.</p></section>"#,
         r#"<section><h2><span class="n">3</span> What was verified?</h2>"#,
-        r#"<p>Done. <span class="src">s</span></p></section>"#,
-        r#"<section><h2><span class="n">4</span> Risks</h2>"#,
-        r#"<p><span class="tag fact">Fact</span> The reading holds. <span class="src">s</span></p></section>"#,
-        r#"<section><h2><span class="n">5</span> What happens next?</h2><p>Next.</p></section>"#,
+        r#"<p>Done. <a class="dl" href="https://example.com/run">Run record</a></p>"#,
+        r#"<ul><li><span class="inf">Inference</span> The reading holds. "#,
+        r#"<span class="check">Deciding check: the run log.</span></li></ul></section>"#,
+        r#"<section><h2><span class="n">4</span> What happens next?</h2><p>Next.</p></section></main>"#,
       ),
     )
-  }
-
-  /// The outcomes of `req-chips` on a sitrep page, run alone so no Chrome render runs.
-  fn run_sitrep(source: &str) -> Vec<AssertionOutcome> {
-    run_only(Genre::Sitrep, source, &[REQ_CHIPS])
   }
 
   #[test]
   fn test_sitrep_with_a_decimal_table_and_no_changed_factor_block_passes_every_sitrep_assertion() {
     let table = "<table><tr><td>10</td><td>0.002378</td></tr></table>";
-    let doc = sitrep_ok_doc().replace(
-      r#"<p>Done. <span class="src">s</span></p>"#,
-      &format!("{table}<p>Done. <span class=\"src\">s</span></p>"),
-    );
+    let doc = sitrep_ok_doc().replace("<p>Done.", &format!("{table}<p>Done."));
     let outcomes = run_only(Genre::Sitrep, &doc, assertion_set(Genre::Sitrep));
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
   #[test]
-  fn test_req_chips_passes_when_the_chip_is_glossed_in_its_sentence() {
-    let outcomes = run_sitrep(&sitrep_ok_doc());
-    let chips = by_name(&outcomes, REQ_CHIPS);
-    assert_eq!(chips.len(), 1, "{outcomes:#?}");
-    assert!(chips[0].passed, "{:?}", chips[0].detail);
+  fn test_sitrep_sections_numbered_accepts_any_ascending_subset_of_one_to_four() {
+    for numbers in [vec![], vec![2], vec![1, 3], vec![1, 2, 3, 4]] {
+      let doc = genre_doc(Genre::Sitrep, &numbered_sections(&numbers));
+      let outcomes = run_only(Genre::Sitrep, &doc, &[SECTIONS_NUMBERED]);
+      assert!(outcomes[0].passed, "{numbers:?}: {outcomes:#?}");
+    }
   }
 
   #[test]
-  fn test_req_chips_fails_when_the_sentence_ends_after_the_chip() {
-    let doc = sitrep_ok_doc().replace(
-      r#"<span class="req">r1</span> states the first requirement."#,
-      r#"<span class="req">r1</span>. A later sentence names the requirement."#,
-    );
-    let outcomes = run_sitrep(&doc);
-    let chips = by_name(&outcomes, REQ_CHIPS);
-    assert_eq!(chips.len(), 1, "{outcomes:#?}");
-    assert!(!chips[0].passed);
-    assert!(chips[0].detail.contains("'r1'"), "{}", chips[0].detail);
-    assert!(chips[0].detail.contains("no gloss"), "{}", chips[0].detail);
-  }
-
-  #[test]
-  fn test_req_chips_passes_a_sitrep_without_chips() {
-    let doc = sitrep_ok_doc()
-      .replace(r#"<span class="req">r1</span> states the first requirement."#, "States the first requirement.");
-    let outcomes = run_sitrep(&doc);
-    let chips = by_name(&outcomes, REQ_CHIPS);
-    assert_eq!(chips.len(), 1, "{outcomes:#?}");
-    assert!(chips[0].passed, "{:?}", chips[0].detail);
-  }
-
-  #[test]
-  fn test_req_chips_accepts_a_gloss_in_another_unicode_script() {
-    let doc = sitrep_ok_doc().replace(
-      r#"<span class="req">r1</span> states the first requirement."#,
-      r#"<span class="req">r1</span> 要件の説明です。"#,
-    );
-    let outcomes = run_sitrep(&doc);
-    let chips = by_name(&outcomes, REQ_CHIPS);
-    assert_eq!(chips.len(), 1, "{outcomes:#?}");
-    assert!(chips[0].passed, "{:?}", chips[0].detail);
+  fn test_sitrep_sections_numbered_rejects_an_unordered_repeated_or_out_of_range_number() {
+    for numbers in [vec![3, 1], vec![1, 1], vec![1, 5]] {
+      let doc = genre_doc(Genre::Sitrep, &numbered_sections(&numbers));
+      let outcomes = run_only(Genre::Sitrep, &doc, &[SECTIONS_NUMBERED]);
+      assert!(!outcomes[0].passed, "{numbers:?}: {outcomes:#?}");
+    }
   }
 
   /// Sections numbered `numbers` in order, each with a heading and one paragraph.

@@ -10,3 +10,8 @@ pub struct AssertionOutcome {
   pub passed: bool,
   pub detail: String,
 }
+
+/// The outcome of the assertion `name`, with the detail a failure prints.
+pub(crate) fn outcome(name: &str, passed: bool, detail: impl Into<String>) -> AssertionOutcome {
+  AssertionOutcome { name: name.to_owned(), passed, detail: detail.into() }
+}

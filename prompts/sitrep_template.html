@@ -5,174 +5,277 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CharlieBot Sitrep Template</title>
 <style>
-  :root{
-    --bg:#f3f5f7; --panel:#ffffff; --panel2:#eef1f5; --bd:#d9dfe6;
-    --tx:#1b2430; --mut:#5b6774; --acc:#1163c0; --grn:#187f37;
-    --amb:#9a6700; --red:#cf222e; --vio:#6a3fc0;
-    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:24px;overflow-wrap:break-word}
-  .wrap{max-width:1000px;margin:0 auto}
-  h1{font-size:21px;margin:0 0 4px;letter-spacing:-.2px}
-  .sub{color:var(--mut);margin:0 0 18px;font-size:13px}
-  .status{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.6px;background:var(--grn);color:#ffffff;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:8px}
-  h2{font-size:15px;margin:26px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--bd)}
-  h2 .n{display:inline-flex;width:22px;height:22px;border-radius:6px;background:var(--acc);color:#ffffff;font-size:12px;font-weight:700;align-items:center;justify-content:center;margin-right:8px;vertical-align:-4px}
-  h2 .nb{background:var(--vio)}
-  h3{font-size:13.5px;margin:16px 0 8px;color:var(--tx)}
-  h3 .sn{display:inline-block;font-family:var(--mono);font-size:11.5px;font-weight:700;color:#ffffff;background:var(--vio);border-radius:5px;padding:1px 7px;margin-right:7px;vertical-align:baseline}
-  h3 .sn.read{background:var(--grn)}
-  h3 .layer{font-size:11px;font-weight:600;color:var(--mut);margin-left:7px}
-  p{margin:7px 0}
-  .meta{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
-  .mtag{font-size:11.5px;font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:3px 9px;color:var(--tx)}
-  .plan-section{margin:0 0 18px}
-  ul,ol{margin:6px 0 0;padding-left:18px}
-  li{margin:3px 0}
-  li .m,.muted{color:var(--mut)}
-  .src{font-size:11px;color:#66707b}
-  code{font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12.5px;color:#7a4b00}
-  pre{background:#f6f8fa;border:1px solid var(--bd);border-radius:8px;padding:11px 13px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.5;color:#24292f;margin:9px 0 0}
-  table{border-collapse:collapse;width:100%;margin:6px 0 0;font-size:12.5px}
-  th,td{border:1px solid var(--bd);padding:7px 10px;text-align:left;vertical-align:top}
-  th{background:var(--panel2);color:var(--acc);font-weight:600}
-  td .f,.f{font-family:var(--mono);color:#7a4b00}
-  .new{color:var(--grn);font-weight:600}
-  .edit{color:var(--amb);font-weight:600}
-  .callout{background:rgba(88,166,255,.08);border:1px solid #b6d3f2;border-left:3px solid var(--acc);border-radius:8px;padding:11px 14px;margin:14px 0;font-size:12.5px;color:#1c3f66}
-  .callout p{margin:0}
-  .callout.warn{background:rgba(210,153,34,.08);border-color:#e6d09b;border-left-color:var(--amb);color:#6b4e00}
-  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px;margin:6px 0 0;font-size:12.5px}
-  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:normal;overflow-wrap:anywhere}
-  .flow .b.n{border-color:var(--grn);color:#187f37}
-  .flow .ar{color:var(--mut)}
-  .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
-  .fork .q{font-weight:600;margin:0 0 4px}
-  .fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:var(--amb);color:#ffffff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}
-  .fork .rec{margin:4px 0 0;font-size:12.5px}
-  .fork .rec b{color:var(--grn)}
-  .fork .trade{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
-  .fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:600;color:#187f37}
-  .fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:var(--grn)}
-  .fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
-  .fork.resolved .fn, .fork:has(> p.resolved) .fn{background:var(--grn)}
-  details.details-layer{background:var(--panel);border:1px solid var(--bd);border-radius:9px;margin:6px 0 0}
-  details.details-layer summary{cursor:pointer;padding:11px 15px;font-size:13px;font-weight:600;color:var(--mut)}
-  details.details-layer summary:hover{color:var(--tx)}
-  details.details-layer[open] summary{color:var(--tx);border-bottom:1px solid var(--bd)}
-  details.details-layer > :not(summary):not(ul){margin:10px 15px 13px}
-  details.details-layer > table{width:calc(100% - 30px)}
-  details.details-layer ul{margin:0;padding:10px 16px 13px 34px}
-  .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
-  .foot p{margin:0}
-  .revbadge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.4px;background:rgba(210,153,34,.18);color:#7a5a00;border:1px solid #e0c97f;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
-  .revnote{background:rgba(210,153,34,.07);border-left:3px solid var(--amb);border-radius:0 6px 6px 0;padding:6px 11px;margin:8px 0;font-size:12px;color:#7a5a00}
-  .req{display:inline-block;background:rgba(17,99,192,.08);border:1px solid #b6d3f2;border-radius:5px;padding:1px 7px;font-weight:600;font-size:12px;color:var(--acc);white-space:nowrap}
-  .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:5px;padding:1px 7px;margin-right:6px;vertical-align:baseline}
-  .tag.fact{background:rgba(24,127,55,.10);color:var(--grn);border:1px solid #b7dcc2}
-  .tag.hyp{background:rgba(154,103,0,.10);color:var(--amb);border:1px solid #e6d09b}
-  @media(max-width:760px){body{padding:18px}}
-  .demo{margin:5px 0 2px;padding:6px 10px;border:1px dashed var(--bd);border-radius:6px;background:#fafbfc;font-size:12px;color:var(--tx)}
-  .demo .who{font-weight:600}
-  .demo .st{display:inline-block;font-size:10.5px;font-weight:700;border-radius:4px;padding:0 6px;margin:0 4px;color:#fff;background:var(--mut)}
-  .demo .st.grn{background:var(--grn)}
-  .demo .st.amb{background:var(--amb)}
-  .demo .st.red{background:var(--red)}
+*{box-sizing:border-box}
+html{background:#f4f6f9}
+body{margin:0;padding:28px 18px 48px;color:#1b2430;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+main,header.hero{max-width:1040px;margin:0 auto}
+main{background:#fff;border:1px solid #d9dfe6;border-radius:12px;padding:6px 30px 28px}
+header.hero{background:#fff;border:1px solid #d9dfe6;border-radius:12px;padding:26px 30px 18px;margin-bottom:18px}
+.kicker{margin:0 0 4px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:#1163c0;font-weight:700}
+h1{font-size:28px;line-height:1.25;margin:0 0 10px;letter-spacing:-.3px}
+.sub{margin:0 0 8px;color:#3d4753;font-size:15px}
+.meta{margin:0 0 14px;color:#5b6774;font-size:13px}
+nav.toc{display:flex;flex-wrap:wrap;gap:8px}
+nav.toc a{font-size:13px;color:#1163c0;text-decoration:none;background:#eef4fb;border:1px solid #c9ddf3;border-radius:999px;padding:3px 11px}
+section{padding-top:8px;scroll-margin-top:12px}
+section h2{font-size:22px;margin:30px 0 12px;padding-bottom:8px;border-bottom:1px solid #d9dfe6;display:flex;align-items:center;gap:10px}
+section h2 .n{display:inline-flex;width:28px;height:28px;border-radius:8px;background:#1163c0;color:#fff;font-size:14px;font-weight:700;align-items:center;justify-content:center;flex:none}
+h3{font-size:17px;margin:22px 0 8px;color:#1b2430}
+p{margin:8px 0}
+ul,ol{margin:6px 0 10px;padding-left:22px}
+li{margin:4px 0}
+b{font-weight:650}
+a{color:#1163c0}
+.answers{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}
+.answer{border:1px solid #d9dfe6;border-left:4px solid #1163c0;border-radius:8px;padding:14px 16px;background:#fbfcfe}
+.answer .q{margin:0 0 6px;font-weight:650;color:#1b2430}
+.answer .a{margin:0;font-size:14.5px}
+.answer ol{margin:0;padding-left:20px;font-size:14.5px}
+.answer ol li{margin:4px 0}
+.bottom{margin:14px 0 4px;background:#eef8f1;border:1px solid #b7dcc2;border-radius:8px;padding:12px 16px;font-size:14.5px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:18px 0 6px}
+.kpi{background:#fff;border:1px solid #d9dfe6;border-top:4px solid #8c96a3;border-radius:10px;padding:12px 14px}
+.kpi.bad{border-top-color:#cf222e}
+.kpi.warn{border-top-color:#9a6700}
+.kpi.good{border-top-color:#187f37}
+.kpi.ok{border-top-color:#1163c0}
+.kpi .kl{font-size:12.5px;color:#5b6774;font-weight:600;margin-bottom:4px}
+.kpi .kv{font-size:22px;font-weight:700;letter-spacing:-.3px;font-variant-numeric:tabular-nums;margin-bottom:4px}
+.kpi .ks{font-size:13px;color:#3d4753;line-height:1.45}
+figure.chart{margin:22px 0 6px;border:1px solid #d9dfe6;border-radius:10px;padding:14px 14px 10px;background:#fff}
+figcaption{font-size:13px;color:#3d4753;margin-top:8px;line-height:1.5}
+.track{display:grid;grid-template-columns:150px minmax(0,.7fr) 28px minmax(0,1.8fr);gap:10px;align-items:center;padding:8px 0;border-top:1px solid #eef1f5}
+.track:first-child{border-top:0}
+.track .nm{font-weight:650;font-size:15px;line-height:1.4;word-break:keep-all}
+.track .arr{text-align:center;color:#8c96a3;font-size:18px}
+.chip{display:block;font-size:14px;line-height:1.45;border:1px solid #d9dfe6;border-radius:8px;padding:6px 10px;background:#fbfcfe;color:#1b2430}
+.chip small{display:inline;font-size:13px;color:#5b6774;font-weight:650;margin-right:6px}
+figure.chart .inf{font-size:13px}
+figure.chart a.dl,figure.chart span.dl-local{font-size:13px}
+.track .src{display:flex;flex-wrap:wrap;align-items:center;margin-top:6px}
+.chip.same{background:#f4f6f9;color:#3d4753}
+.chip.run{border-color:#c9ddf3;background:#eef4fb;color:#0f4d91}
+.chip.ok{border-color:#b7dcc2;background:#eef8f1;color:#17602d}
+.chip.stop{border-color:#f0c4c8;background:#fdf1f2;color:#9b1c25}
+.chip.warn{border-color:#ead9a6;background:#fbf8ef;color:#7a5600}
+.inf{display:inline-block;font-size:11.5px;font-weight:700;letter-spacing:.3px;color:#6a3fc0;background:#f1ecfb;border:1px solid #d7c9f2;border-radius:4px;padding:0 5px;margin:0 2px;vertical-align:1px}
+.check{display:block;margin:3px 0 0;font-size:14px;color:#3d4753}
+.note{background:#fbf8ef;border-left:4px solid #e08a2e;padding:10px 14px;margin:14px 0;font-size:14px;border-radius:0 8px 8px 0}
+.note ul{margin:6px 0 0;padding-left:20px}
+.note li{margin:4px 0}
+.tw{overflow-x:auto}
+table.t{width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:14px}
+table.t th,table.t td{border:1px solid #d9dfe6;padding:7px 10px;vertical-align:top;text-align:left;word-break:break-word}
+table.t th{background:#f1f4f8;color:#1b2430;font-weight:650}
+table.t td{font-variant-numeric:tabular-nums}
+table.t tr:nth-child(even) td{background:#fbfcfd}
+table.t td p{margin:0 0 4px}
+table.t td p:last-child{margin-bottom:0}
+a.dl{display:inline-block;max-width:100%;font-size:12.5px;background:#eef4fb;border:1px solid #c9ddf3;border-radius:6px;padding:2px 8px;text-decoration:none;font-weight:600;color:#1163c0;margin:2px 6px 2px 0;white-space:nowrap}
+span.dl-local{display:inline-block;max-width:100%;font-size:12.5px;background:#f4f6f9;border:1px solid #d9dfe6;border-radius:6px;padding:2px 8px;font-weight:600;color:#3d4753;margin:2px 6px 2px 0;overflow-wrap:anywhere}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f1f4f8;border:1px solid #e1e6ee;border-radius:4px;padding:0 4px;word-break:break-all}
+.src{font-size:13.5px;color:#3d4753;margin:12px 0 0}
+details{margin:12px 0 0;border:1px solid #d9dfe6;border-radius:10px;background:#fbfcfe;padding:0 16px}
+details summary{cursor:pointer;font-weight:650;padding:12px 0;color:#1b2430}
+details[open] summary{border-bottom:1px solid #d9dfe6;margin-bottom:6px}
+details li{margin:8px 0}
+details h3{margin:18px 0 6px;font-size:16px}
+details .it{font-size:14.5px}
+.st{color:#3d4753}
+footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
+.fork{background:#fff;border:1px solid #d9dfe6;border-left:3px solid #9a6700;border-radius:8px;padding:12px 15px;margin:12px 0}
+.fork .q{font-weight:600;margin:0 0 4px}
+.fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:#9a6700;color:#ffffff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}
+.fork .rec{margin:4px 0 0;font-size:12.5px}
+.fork .rec b{color:#187f37}
+.fork .trade{margin:3px 0 0;font-size:12.5px;color:#5b6774}
+.fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed #d9dfe6;font-size:12.5px;font-weight:600;color:#187f37}
+.fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:#187f37}
+.fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
+.fork.resolved .fn, .fork:has(> p.resolved) .fn{background:#187f37}
+.demo{margin:5px 0 2px;padding:6px 10px;border:1px dashed #d9dfe6;border-radius:6px;background:#fafbfc;font-size:12px;color:#1b2430}
+.demo .who{font-weight:600}
+.demo .st{display:inline-block;font-size:10.5px;font-weight:700;border-radius:4px;padding:0 6px;margin:0 4px;color:#fff;background:#5b6774}
+.demo .st.grn{background:#187f37}
+.demo .st.amb{background:#9a6700}
+.demo .st.red{background:#cf222e}
+@media (max-width:760px){.answers{grid-template-columns:1fr}main,header.hero{padding:18px}}
+@media (max-width:1024px){
+  table.t thead{display:none}
+  table.t,table.t tbody,table.t tr,table.t td{display:block;width:100%;box-sizing:border-box}
+  table.t{font-size:14px;border:0}
+  table.t tr{border:1px solid #d9dfe6;border-radius:8px;margin:0 0 10px;padding:2px 0;background:#fff}
+  table.t td{border:0;border-bottom:1px solid #eef0f3;padding:6px 10px}
+  table.t td:last-child{border-bottom:0}
+  table.t td::before{content:attr(data-h);display:block;font-size:12px;font-weight:600;color:#55606b;margin-bottom:2px}
+}
+@media (max-width:600px){
+  .track{grid-template-columns:1fr;gap:6px;padding:12px 0}
+  .track .arr{display:none}
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>Optimize a data-loading hot path</h1>
-    <p class="sub">The batched loader is merged and complete: a full day now builds in 2 seconds instead of 61, with no accuracy change. The only exposure is whether the speedup holds on the slower second host.</p>
-    <div class="meta">
-      <span class="mtag">repo · charlie-bot</span>
-      <span class="mtag">scope · data loading</span>
-      <span class="mtag">status · completed</span>
-    </div>
-  </header>
-
-  <main>
 <!--
-      USAGE — build each brief as artifacts/sitrep_<topic-slug>_v<n>.html in the session dir.
-      Reuse this file's <head> and <style> verbatim; replace the <main> content following the
-      grammar below.
+USAGE - reuse this file's head and style verbatim; the body is an example of a sitrep page to adapt.
 
-      Page length follows the canonical contract in prompts/master.md under "Explaining to the user" → "Length".
+GRAMMAR — sitrep page contract:
+- Open with a plain-language conclusion and waiting actions so the reader grasps overall status within seconds.
+- Summarize key changes per track and list open risks or blind spots in the body, keeping raw logs and full reconciliation tables out of the main reading path.
+- State verified facts in plain prose anchored to inline links or local-source markers, and pair each inference item with a deciding check or evidence anchor.
+- Omit empty sections; treat the 2000 px height report as a signal to prune unneeded content while preserving template typography and spacing.
+-->
+<header class="hero">
+  <p class="kicker">Sitrep - example</p>
+  <h1>Batched data loader: status since the last report</h1>
+  <p class="sub">The batched loader is merged on the main branch. A full training day now loads in 2 seconds, down from 61. One decision is open: whether to repeat the measurement on the slower second host.</p>
+  <p class="meta">Window 2026-12-01 to 2026-12-08, UTC; read-only: repository, cluster logs and the team channel; no messages sent</p>
+  <nav class="toc">
+    <a href="#s1">1 What waits on you</a>
+    <a href="#s2">2 Changes since the last report</a>
+    <a href="#s3">3 Risks, inferences and blind spots</a>
+    <a href="#s4">4 Appendix (folded by default)</a>
+  </nav>
+</header>
 
-      GRAMMAR — canonical sitrep page grammar and the only definition of its section semantics.
-      The header's p.sub carries the bottom line: where things stand plus the immediate risk, in
-      one or two sentences, so the reader can stop after the header. Then come five sections in a
-      fixed order and numbering; any section may shrink to one sentence. The page tells its own
-      reader what every one of its labels marks.
+<main>
 
-      1. "What waits on you?" — the decisions or actions pending on the reader, each rendered
-         as a div.fork block whose folded explainer carries the material needed to judge it
-         (fork grammar: plan_template.html's block kit, section 5). "Nothing waits on you."
-         is a valid one-line body.
-      2. "What is this and why?" — the problem from scratch for a cold reader. When the page answers named
-         requirements, end with a short list of them rendered as span.req chips; give each chip one sentence of
-         its meaning for the reader, in the reader's own words.
-      3. "What was verified?" — deliverables and acceptance evidence; when the page reports a comparison run,
-         state what that run changed and what it held fixed; every claim carries a span.src anchor.
-      4. "Risks & open questions" — a fact label (span.tag.fact) requires a source anchor; an
-         open-hypothesis label (span.tag.hyp) carries a confidence level (high / moderate / low)
-         and the observation that would decide it.
-      5. "What happens next?" — the schedule, in-flight work, and the recommended order.
+<section id="s1">
+  <h2><span class="n">1</span> Conclusion and what waits on you</h2>
 
-      Five readability rules, one line each:
-      - facts-answer-requirements: when section 2 names requirements, open every fact block by naming the one it
-        discharges.
-      - one-topic-one-place: each topic is told fully in one place; anywhere else, at most one
-        referencing sentence.
-      - walked-causality: a causal claim walks every step of its chain, or carries a worked
-        example small enough to check by hand.
-      - reader-vocabulary: terms follow the Vocabulary rule (prompts/master.md, Writing Style section:
-        reader model, gloss placement, re-hint); every count is glossed at first occurrence; ordinal
-        labels stay confined to adjacent-row ordering, so everything else goes by its content name
-        (prompts/master.md, Naming section).
-      - density: one fact per sentence; table cells hold short enumerable facts, with explanation
-        in the surrounding prose.
-    -->
+  <div class="answers">
+    <div class="answer">
+      <p class="q">Overall status</p>
+      <p class="a"><b>The loader change is merged; the open question is the second host.</b> The batched loader reads a full day as one contiguous read. The main host passes its three runs, and the accuracy metric is unchanged. The second host has a slower disk and has no run yet.</p>
+    </div>
+    <div class="answer">
+      <p class="q">Top decisions for you</p>
+      <ol>
+        <li><b>Widen the measurement to the second host.</b> Optional: the change already runs on the main host.</li>
+        <li><b>Approve a cleanup of the scratch area.</b> One run stopped when scratch filled.</li>
+      </ol>
+    </div>
+  </div>
 
-    <section class="plan-section">
-      <h2><span class="n">1</span> What waits on you?</h2>
-      <p>Nothing waits on you; the loader change is merged and complete. One decision is open when you want to widen scope to the slower second host.</p>
-    </section>
+  <div class="bottom">
+    <b>No action needed now:</b> the main-host result is stable across three runs, and the accuracy metric is unchanged.
+  </div>
 
-    <section class="plan-section">
-      <h2><span class="n">2</span> What is this and why?</h2>
-      <p>The training job must have a full day of input records available before each step. The original loader pulled each record from network storage one row at a time, so every step waited on its slowest row. The work replaced that path with a batched loader that reads a full day as one contiguous disk read.
-      Requirements this page references: <span class="req">batched-load</span> load a full day as one read; <span class="req">disk-locality</span> keep reads on local disk; <span class="req">no-accuracy-change</span> keep the held-out accuracy metric level.</p>
-    </section>
+  <div class="kpis">
+    <div class="kpi good">
+      <div class="kl">Full-day build time</div>
+      <div class="kv">2 s</div>
+      <div class="ks">Down from 61 s before the merge.</div>
+    </div>
+    <div class="kpi ok">
+      <div class="kl">Open decisions</div>
+      <div class="kv">2</div>
+      <div class="ks">Both are listed in the table below.</div>
+    </div>
+    <div class="kpi warn">
+      <div class="kl">Hosts not yet measured</div>
+      <div class="kv">1</div>
+      <div class="ks">The second host has no run with the new loader.</div>
+    </div>
+    <div class="kpi bad">
+      <div class="kl">Failed runs</div>
+      <div class="kv">1 of 9</div>
+      <div class="ks">One run was killed when its scratch disk filled.</div>
+    </div>
+  </div>
 
-    <section class="plan-section">
-      <h2><span class="n">3</span> What was verified?</h2>
-      <p><span class="req">batched-load</span> is met: a full day now builds in 2 seconds, down from 61 seconds. <span class="req">disk-locality</span> holds: reads stay on the local disk. <span class="req">no-accuracy-change</span> holds: the held-out accuracy metric is 0.5 before and after the switch. All three readings come from the run below. <span class="src">Sources: run 12345 stdout, artifacts/run_12345.log.</span></p>
-      <details class="details-layer">
-        <summary>Verification depth</summary>
-        <ul>
-          <li>Baseline, one record at a time: 61 seconds per fully loaded day.</li>
-          <li>Batched: 2 seconds per fully loaded day.</li>
-          <li>Accuracy metric: stable within a tenth of a percent.</li>
-        </ul>
-      </details>
-    </section>
+  <div class="tw">
+  <table class="t">
+    <thead><tr><th>Item and impact</th><th>What you need to do</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr>
+        <td data-h="Item and impact"><p><b>Second-host measurement.</b> The main-host speedup is not yet shown on the slower disk.</p></td>
+        <td data-h="What you need to do">Decide whether to schedule the run this week.</td>
+        <td data-h="Source"><a class="dl" href="https://example.com/tickets/1204">Ticket 1204</a></td>
+      </tr>
+      <tr>
+        <td data-h="Item and impact"><p><b>Scratch disk full on one run.</b> Run 4471 stopped at step 3120 when scratch filled.</p></td>
+        <td data-h="What you need to do">Approve a cleanup of the scratch area.</td>
+        <td data-h="Source"><a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</section>
 
-    <section class="plan-section">
-      <h2><span class="n">4</span> Risks &amp; open questions</h2>
-      <h3>Why the batched read is fast</h3>
-      <p><span class="tag hyp">Hypothesis</span> The batched read is faster because it issues one contiguous disk read per day instead of 40,000 single-row reads. Confidence: high. The run that would decide it reads the same day one row at a time and should return near the old 61 seconds.</p>
-      <h3>Slower disk on the second host</h3>
-      <p>Whether the loader is equally fast on the second host's slower disk stays open. <span class="tag fact">Fact</span> On the local disk it builds a day in 2 seconds. <span class="src">run 12345 stdout.</span> A run on the second host with the batched loader settles it.</p>
-    </section>
+<section id="s2">
+  <h2><span class="n">2</span> Changes since the last report</h2>
 
-    <section class="plan-section">
-      <h2><span class="n">5</span> What happens next?</h2>
-      <p>An improve-loop pass is steering the loader's chunk size. Recommended order: land the chunk-size result, then, only if you want cross-host scope, run the batched loader on the second host.</p>
-    </section>
-  </main>
-</div>
+  <figure class="chart" aria-label="Three work tracks: the last report's baseline against the current state">
+    <div class="track">
+      <div class="nm">Data loader</div>
+      <div class="chip"><small>Last report</small>one row per read, 61 s per day</div>
+      <div class="arr">-></div>
+      <div class="cur">
+        <div class="chip ok"><small>Now</small>batched read merged; a full day loads in 2 s on the main host</div>
+        <div class="src"><a class="dl" href="https://example.com/pull/88">Pull request 88</a><span class="dl-local">run summaries, read-only</span></div>
+      </div>
+    </div>
+    <div class="track">
+      <div class="nm">Chunk-size experiment</div>
+      <div class="chip"><small>Last report</small>not started</div>
+      <div class="arr">-></div>
+      <div class="cur">
+        <div class="chip run"><small>Now</small>running on the main host; two of its five trials are done</div>
+        <div class="src"><a class="dl" href="https://example.com/experiments/chunk">Experiment record</a></div>
+      </div>
+    </div>
+    <div class="track">
+      <div class="nm">Second host</div>
+      <div class="chip same"><small>Last report</small>no measurement</div>
+      <div class="arr">-></div>
+      <div class="cur">
+        <div class="chip warn"><small>Now</small>still no measurement; its disk speed is not verified</div>
+        <div class="src"><span class="dl-local">host inventory, read-only</span></div>
+      </div>
+    </div>
+    <figcaption>Each row compares the last report's baseline with the current state. Green is merged or done, blue is running, red is stopped, amber is not yet verified, grey is unchanged.</figcaption>
+  </figure>
+</section>
+
+<section id="s3">
+  <h2><span class="n">3</span> Risks, inferences and blind spots</h2>
+  <p>Open judgments are listed below. Each one names the check that would settle it.</p>
+  <ul>
+    <li><span class="inf">Inference</span> The speedup comes from fewer disk seeks. Confidence: moderate.
+      <span class="check">Deciding check: rerun one day with the old loader; it should return near 61 seconds.</span></li>
+    <li><span class="inf">Inference</span> The slower second host shows the same gain. Confidence: low.
+      <span class="check">Deciding check: one batched run on the second host.</span></li>
+    <li><span class="inf">Inference</span> Run 4471 failed from scratch use alone. Confidence: high.
+      <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
+    <li><span class="inf">Inference</span> The chunk-size experiment competes with the nightly job for the same machines. Confidence: moderate.
+      <span class="check">Deciding check: the scheduler queue for the two nights after the experiment starts.</span></li>
+    <li><b>Risk:</b> the batched loader has run on one host only, so its speed on other hardware is unknown.</li>
+  </ul>
+
+  <div class="note">
+    <b>Blind spots (2)</b>
+    <ul>
+      <li>The second host's scheduler log is not readable from this account.</li>
+      <li>The team channel was read for the window only; direct messages were not read.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="s4">
+  <h2><span class="n">4</span> Appendix (folded by default)</h2>
+  <p>The raw record of every run in the window, in time order. Read it when a row above needs its evidence.</p>
+  <details>
+    <summary>Raw run record, nine runs in the window</summary>
+    <ol>
+      <li class="it"><b>Run 4466</b> Old loader, one row per read. 61 s per day. <span class="st">Status: complete.</span> <span class="dl-local">run 4466 log, read-only</span></li>
+      <li class="it"><b>Run 4468</b> Batched loader, main host, first trial. 2 s per day. <span class="st">Status: complete.</span> <span class="dl-local">run 4468 log, read-only</span></li>
+      <li class="it"><b>Run 4471</b> Batched loader, main host, scratch disk full at step 3120. <span class="st">Status: failed.</span> <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
+    </ol>
+  </details>
+</section>
+
+</main>
+<footer>Sitrep example - read-only summary, no messages sent.</footer>
 </body>
 </html>

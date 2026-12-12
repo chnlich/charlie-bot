@@ -223,6 +223,38 @@ Use read-only procfs access and the same method on both sides. Name the method, 
 pull request evidence. The sampled peak can miss spikes shorter than 1 ms.
 CPU reports user and system CPU time spent serving those 200 requests. Keep the workload identical between sides.
 
+## Measurement caveats
+
+- Post-document gap on the chat page's cold loads. Date: 2026-12-12.
+  - Gap: in all 10 cold loads of round 20261212T1005Z (before side), the marked script's request starts before the
+    chat document ends. From the document's last body byte (`URL_REQUEST_JOB_BYTES_READ`) to the script's first body
+    byte (`URL_REQUEST_JOB_BYTES_READ`), the gap is 1322 to 1406 ms (1401 to 1406 ms in 9 loads, 1322 ms in 1). From
+    the document's NetLog request end (`REQUEST_ALIVE`) to the script's response headers, the gap is 1319 to 1323 ms.
+    The script waits about 8.9 s (8850 to 8906 ms) from request start to first body byte (8849 to 8904 ms to response
+    headers).
+  - Bytes: no body bytes (`URL_REQUEST_JOB_BYTES_READ`) arrive on any connection during that gap. Before the script's
+    response headers decrypt, the socket still reads 15 or 16 raw chunks (1024 bytes each, about 15 KB) in that
+    window.
+  - Live check: unshaped, four cold loads per path, in the probe rows `live_front_probe_serve.tsv` and
+    `live_front_probe_local.tsv` in the perf manager session's records. Over Tailscale Serve (HTTP/2, concurrent), the
+    script's first byte arrives 1.6 to 14.0 ms after its request, before the document finishes (document totals 67 to
+    426 ms). Over local HTTP/1.1, the script reuses an open connection in every load, and its first byte arrives 0.9 to
+    1.0 ms after its request; the rows record no request start times, so they do not show when the script's request
+    starts relative to the document end.
+  - Status: post-document gap, cause under analysis. The gap is not explained by queueing behind document body bytes,
+    because no body bytes arrive during it while the socket continues reading raw bytes. Kit item k94 (the poor-network
+    bench front, filed with the parent session) tracks it.
+  - Bench hold: until k94 lands, every cold-load row with a second stream (such as the chat page) includes about 1.3 to
+    1.4 s of bench hold. The after side shows the same gap in all 10 cold loads of the round (1322 to 1406 ms body-byte
+    gap; 1318 to 1323 ms from NetLog request end to response headers), so before/after pairs stay comparable, because
+    both sides carry the hold.
+  - Consequence: a saving that depends on this gap (the deferred marked-script change) is not a measured candidate
+    until k94 lands.
+  - Data: before-side netlogs in `evidence/20261212T1005Z/side-output-20261212T103611Z-Bg1u33/`, files
+    `netlog-before-chat-cold-0.json` to `netlog-before-chat-cold-9.json`; after-side netlogs in
+    `evidence/20261212T1005Z/side-output-20261212T105715Z-XQJzfR/`, files `netlog-after-chat-cold-0.json` to
+    `netlog-after-chat-cold-9.json`, and the probe rows named above.
+
 ## Evidence
 
 The pull request evidence names each metric's before and after values, sample count and change, with enough retained

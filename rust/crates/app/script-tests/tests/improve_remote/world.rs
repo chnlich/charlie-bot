@@ -253,6 +253,23 @@ if [[ -n ${FAKE_CLAUDE_LEFT_TRIAL:-} ]]; then
   done
 fi
 printf '%s\n' "$@" >"$FAKE_CLAUDE_ARGV"
+# The round's final report: a round ends with it, so the stub writes it on each turn of a round. FAKE_CLAUDE_REPORT says
+# otherwise: `resume` writes it on a resumed turn only, and `never` writes none. FAKE_CLAUDE_SESSION names the session that
+# the stream's first line reports, as a real claude stream does.
+round_evidence="evidence/${IMPROVE_ROUND_START-}"
+if [[ -n ${IMPROVE_ROUND_START-} && -d $round_evidence ]]; then
+  resumed=0
+  for argument in "$@"; do
+    [[ $argument == --resume ]] && resumed=1
+  done
+  case ${FAKE_CLAUDE_REPORT:-all}:$resumed in
+    never:* | resume:0) ;;
+    *) printf 'the final report\n' >"$round_evidence/report.md" ;;
+  esac
+fi
+if [[ -n ${FAKE_CLAUDE_SESSION:-} ]]; then
+  printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$FAKE_CLAUDE_SESSION"
+fi
 # The record keeps every key out of the evidence: a real claude holds its environment in memory only, so the record
 # carries each key's digest in its place, and `unset` for a key that the environment does not hold.
 env | grep -v -e '^ANTHROPIC_AUTH_TOKEN=' -e '^CLAUDE_CODE_OAUTH_TOKEN=' >"$FAKE_CLAUDE_ENV"
@@ -349,6 +366,10 @@ printf '%s\n' "$0" >>"$FAKE_CLI_RUNS"
 printf 'CODEX_HOME=%s\n' "${CODEX_HOME-unset}" >"$FAKE_CODEX_ENV"
 env | grep -v -e '^CODEX_HOME=' >>"$FAKE_CODEX_ENV"
 printf '%s\n' "$@" >"$FAKE_CODEX_ARGV"
+# The round's final report, written on each turn: a round ends with it (round-agent.sh).
+if [[ -n ${IMPROVE_ROUND_START-} && -d evidence/$IMPROVE_ROUND_START ]]; then
+  printf 'the final report\n' >"evidence/$IMPROVE_ROUND_START/report.md"
+fi
 if [[ -n ${CODEX_HOME-} && -f $CODEX_HOME/auth.json ]]; then
   cp -- "$CODEX_HOME/auth.json" "$FAKE_CODEX_AUTH"
   stat -c %a -- "$CODEX_HOME/auth.json" >"$FAKE_CODEX_AUTH_MODE"
@@ -962,6 +983,7 @@ impl World {
       "target-cache.sh",
       "round-cgroup.sh",
       "round-memory.sh",
+      "round-agent.sh",
       "trial-serve-units.sh",
       "round-tmpdir.sh",
       "round-merge.sh",
@@ -1762,6 +1784,10 @@ impl World {
     harness::copy_file(
       &self.repo.join("dev/improve/round-memory.sh"),
       &launch.join("round-memory.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-agent.sh"),
+      &launch.join("round-agent.sh"),
     );
     harness::copy_file(
       &self.repo.join("dev/improve/round-merge.sh"),

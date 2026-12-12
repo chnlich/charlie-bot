@@ -855,6 +855,8 @@ When the main run passed, start at step 1 of the outside-diff steps above.
 ## Step 9: report once at the end
 
 Before the round ends, write the round's final report to `report.md` in its evidence directory.
+The round ends when that file exists. A turn that ends without it is resumed: the runner continues your session
+with a continuation prompt, up to three times.
 The report carries the same content as the final message, so it survives a lost final message.
 The evidence directory stays after the round: it holds the round's screenshots, measurement logs and review record.
 

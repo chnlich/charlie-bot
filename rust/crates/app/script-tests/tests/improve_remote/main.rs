@@ -226,6 +226,72 @@ fn the_prompt_on_the_launchers_standard_input_reaches_the_remote_claude() {
   assert_eq!(text, PROMPT, "the remote claude did not receive the prompt:\n{}", run.describe());
 }
 
+/// The record that the launch copied back for the newest round: `round-continuations.txt`, when the round's evidence
+/// holds one.
+fn local_round_record(world: &World) -> Option<String> {
+  let newest = fs::read_dir(world.local_evidence())
+    .expect("the local evidence root")
+    .map(|entry| entry.expect("an evidence entry").path())
+    .filter(|path| {
+      path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('2'))
+    })
+    .max()
+    .expect("the round left an evidence directory");
+  fs::read_to_string(newest.join("round-continuations.txt")).ok()
+}
+
+/// A claude round whose turns end before the final report: the first turn names its session and writes no report.
+fn round_with_reportless_claude(world: &World, report: &str) -> harness::Run {
+  let prompt = world.sandbox.root().join("prompt.txt");
+  fs::write(&prompt, PROMPT).expect("the prompt");
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_STDIN".to_string(), world.claude_stdin.display().to_string());
+  env.insert("FAKE_CLAUDE_REPORT".to_string(), report.to_string());
+  env.insert("FAKE_CLAUDE_SESSION".to_string(), "synthetic-claude-session".to_string());
+  let mut arguments = world.agent_arguments();
+  arguments.extend(["--session-id".to_string(), "synthetic-claude-session".to_string()]);
+  let stdin = fs::File::open(&prompt).expect("open the prompt");
+  harness::run_with_stdin(&mut world.launcher_command_for(&env, &arguments), Stdio::from(stdin))
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_turn_that_ends_before_the_report_resumes_the_claude_session_until_the_report_exists() {
+  let world = World::new();
+  let run = round_with_reportless_claude(&world, "resume");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let argv = fs::read_to_string(&world.claude_argv).expect("the resumed turn's argv");
+  assert!(
+    argv.starts_with("--resume\nsynthetic-claude-session\n"),
+    "the last turn did not resume the session:\n{argv}"
+  );
+  assert!(!argv.contains("--session-id"), "the resumed turn kept --session-id:\n{argv}");
+  let stdin = fs::read_to_string(&world.claude_stdin).expect("the resumed turn's standard input");
+  assert!(stdin.contains("The round has not ended"), "no continuation prompt:\n{stdin}");
+  let record = local_round_record(&world).expect("the continuation record of the round");
+  assert!(record.contains("continuation 1 of 3"), "{record}");
+  assert!(record.contains("report.md written after 1 continuation(s)"), "{record}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_round_whose_turns_never_write_the_report_ends_with_a_named_error_after_three_continuations() {
+  let world = World::new();
+  let run = round_with_reportless_claude(&world, "never");
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stderr.contains("report.md is missing or empty after 3 continuations"),
+    "the error does not name the missing report:\n{}",
+    run.describe()
+  );
+  let record = local_round_record(&world).expect("the continuation record of the round");
+  assert!(record.contains("continuation 3 of 3"), "{record}");
+  assert!(
+    record.contains("round ends with exit 1: report.md is missing after 3 continuations"),
+    "{record}"
+  );
+}
+
 /// A round prompt whose dispatch note holds the settled items section: the goal holds the note under `## Session note`,
 /// and the worker prompt's next section follows it.
 const PROMPT_WITH_SETTLED_ITEMS: &str = concat!(
@@ -1292,6 +1358,11 @@ fi
 # The agent's stream, when a test names one: the runner tees it into the round's event log.
 if [[ -n ${FAKE_SCOPE_STREAM:-} ]]; then
   cat -- "$FAKE_SCOPE_STREAM"
+fi
+# This stub stands for the agent, which ends a round with its final report (round-agent.sh): it writes the report into the
+# round's evidence directory, as an agent does.
+if [[ -d $HOME/improve/$1/evidence/$IMPROVE_ROUND_START ]]; then
+  printf 'the final report\n' >"$HOME/improve/$1/evidence/$IMPROVE_ROUND_START/report.md"
 fi
 exit 0
 "#;

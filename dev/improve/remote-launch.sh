@@ -636,6 +636,9 @@ cp -- "$SCRIPT_DIR/target-cache.sh" "$payload/target-cache.sh"
 cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
 # The runner sources the memory facts and the failure record of the round's scope from this copy.
 cp -- "$SCRIPT_DIR/round-memory.sh" "$payload/round-memory.sh"
+# The runner sources the round's agent turns from this copy: a round ends with its final report, and the turns
+# continue the agent session until that report exists (round-agent.sh).
+cp -- "$SCRIPT_DIR/round-agent.sh" "$payload/round-agent.sh"
 # The runner sources the serve unit stop and the session TMPDIR removal from these copies: the round's cgroup removal
 # stops the serve units of its trials, and the round's start and end empty the session TMPDIR.
 cp -- "$SCRIPT_DIR/trial-serve-units.sh" "$payload/trial-serve-units.sh"

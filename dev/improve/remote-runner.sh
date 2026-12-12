@@ -52,6 +52,11 @@
 # vendor install or the installed `--version` check fails, and stderr names the local version and the version the host
 # runs. Nothing starts on 4, 5 and 7.
 #
+# The round ends with its final report, not with its agent's turn: a turn that ends while report.md is missing from the
+# round's evidence directory resumes the same agent session, up to three times (round-agent.sh). A round that still
+# has no report exits 1, and stderr names the missing report. The round's record, round-continuations.txt, is in that
+# directory.
+#
 # The round's scratch directories are /tmp/improve-<direction> and /tmp/improve-<direction>-tmp. IMPROVE_SCRATCH_ROOT
 # names the directory that holds them in place of /tmp. The launcher passes it to the main run only when its own
 # environment sets it, which a test world does; the write boundary allows only /tmp, so no production round sets it.
@@ -1045,10 +1050,10 @@ run_in_scope() {
   export_round_credentials
   write_review_login
   local status=0 review
-  # The agent's stream goes to the event log as well as to the runner's stdout: pr-merge reads the round's tool calls
-  # from it. The log exists even when the agent writes nothing.
-  "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
-    -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
+  # The round ends with its final report, not with the agent's turn: round_agent_run resumes the agent until the report
+  # exists (round-agent.sh). The event log holds every turn's stream: pr-merge reads the round's tool calls from it, and
+  # it exists even when the agent writes nothing.
+  round_agent_run "$(round_evidence_dir)" "$kind" "${REWRITTEN[@]}" || status=$?
   # A review that outlives its agent never reaches the pull request, so the round fails by name. round-job.sh moves a
   # review into the round cgroup, so the check reads that cgroup too. Other leftovers keep the handling of a stale scope
   # at the start (above).
@@ -1160,6 +1165,7 @@ if [[ $mode == in_scope ]]; then
   source "$LAUNCH_DIR/round-tmpdir.sh"
   source "$LAUNCH_DIR/round-cgroup.sh"
   source "$LAUNCH_DIR/round-memory.sh"
+  source "$LAUNCH_DIR/round-agent.sh"
   run_in_scope
 fi
 

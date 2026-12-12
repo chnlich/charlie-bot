@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 /// The two `/tmp` directories that belong to one direction: the round's scratch and its TMPDIR.
 pub fn tmp_directories(direction: &str) -> [PathBuf; 2] {
-  [PathBuf::from(format!("/tmp/improve-{direction}")), PathBuf::from(format!("/tmp/improve-{direction}-tmp"))]
+  [
+    PathBuf::from(format!("/tmp/improve-{direction}")),
+    PathBuf::from(format!("/tmp/improve-{direction}-tmp")),
+  ]
 }
 
 /// The fixed test scratch directories, each with the test that writes under it. Every direction shares them.

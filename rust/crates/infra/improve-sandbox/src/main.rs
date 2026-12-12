@@ -54,7 +54,8 @@ const WRITE_ACCESS: u64 = 0x7FF2;
 /// The rights that a rule on a regular file can carry. A directory-only right has no meaning there.
 const FILE_ACCESS: u64 = ACCESS_FS_WRITE_FILE | ACCESS_FS_TRUNCATE;
 
-const USAGE: &str = "usage: improve-sandbox <direction> --round-cgroup <directory> -- <command> [args...]";
+const USAGE: &str =
+  "usage: improve-sandbox <direction> --round-cgroup <directory> -- <command> [args...]";
 
 /// The device paths that tools write to. A missing one stops the program: a rule on a path that does not exist
 /// would turn every later write to it into a denial.
@@ -97,7 +98,8 @@ fn check(ret: i64, what: &str) -> Result<i64> {
 /// A direction name is a lowercase word with digits and underscores, so it names one directory per round.
 fn is_direction(name: &str) -> bool {
   let mut chars = name.chars();
-  matches!(chars.next(), Some('a'..='z')) && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+  matches!(chars.next(), Some('a'..='z'))
+    && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The direction, the round cgroup and the command after `--`. The command must name a program. Every call names its round
@@ -175,10 +177,16 @@ fn restrict(write_allowed: &BTreeSet<PathBuf>) -> Result<i64> {
        is required"
     );
   }
-  let attr = RulesetAttr { handled_access_fs: WRITE_ACCESS, handled_access_net: 0, scoped: SCOPE_SIGNAL };
+  let attr =
+    RulesetAttr { handled_access_fs: WRITE_ACCESS, handled_access_net: 0, scoped: SCOPE_SIGNAL };
   // SAFETY: attr is a live struct of the size passed, and the kernel only reads it.
   let ruleset_fd = unsafe {
-    libc::syscall(SYS_LANDLOCK_CREATE_RULESET, &attr as *const RulesetAttr, mem::size_of::<RulesetAttr>(), 0u32)
+    libc::syscall(
+      SYS_LANDLOCK_CREATE_RULESET,
+      &attr as *const RulesetAttr,
+      mem::size_of::<RulesetAttr>(),
+      0u32,
+    )
   };
   check(ruleset_fd as i64, "landlock_create_ruleset")?;
   // SAFETY: a non-negative create result is a new descriptor that nothing else owns.
@@ -220,10 +228,15 @@ fn main() -> Result<()> {
   create_writable_directories(&paths.owned)?;
 
   let mut write_allowed = BTreeSet::new();
-  let writable = iter::once(&paths.clone).chain(&paths.owned).chain(iter::once(&round_cgroup)).map(PathBuf::as_path);
+  let writable = iter::once(&paths.clone)
+    .chain(&paths.owned)
+    .chain(iter::once(&round_cgroup))
+    .map(PathBuf::as_path);
   let allowed_paths = writable.chain(DEVICE_PATHS.iter().map(Path::new));
   for path in allowed_paths {
-    write_allowed.insert(fs::canonicalize(path).with_context(|| format!("cannot resolve {}", path.display()))?);
+    write_allowed.insert(
+      fs::canonicalize(path).with_context(|| format!("cannot resolve {}", path.display()))?,
+    );
   }
   let abi = restrict(&write_allowed)?;
   eprintln!(

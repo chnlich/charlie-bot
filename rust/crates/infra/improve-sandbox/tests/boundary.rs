@@ -29,7 +29,8 @@ fn remove_tmp_directories(direction: &str) {
 /// scratch HOME holds one too: the program refuses a direction without its clone.
 fn scratch_home_with_clone(direction: &str) -> tempfile::TempDir {
   let home = tempfile::tempdir_in("/tmp").expect("the scratch HOME");
-  fs::create_dir_all(home.path().join("improve").join(direction).join("charlie-bot")).expect("the direction clone");
+  fs::create_dir_all(home.path().join("improve").join(direction).join("charlie-bot"))
+    .expect("the direction clone");
   home
 }
 
@@ -87,13 +88,20 @@ fn a_write_inside_the_allow_list_succeeds_and_one_outside_fails_with_a_permissio
     !home.path().join("canary-outside/outside.txt").exists(),
     "the write outside the allow-list succeeded: {context}"
   );
-  assert!(stderr.contains("Permission denied"), "the denied write named no permission error: {context}");
-  assert!(!output.status.success(), "the command succeeded although its outside write failed: {context}");
+  assert!(
+    stderr.contains("Permission denied"),
+    "the denied write named no permission error: {context}"
+  );
+  assert!(
+    !output.status.success(),
+    "the command succeeded although its outside write failed: {context}"
+  );
 }
 
 #[ignore = "integration"]
 #[test]
-fn a_signal_to_a_process_outside_the_round_fails_with_eperm_and_one_to_the_rounds_own_child_succeeds() {
+fn a_signal_to_a_process_outside_the_round_fails_with_eperm_and_one_to_the_rounds_own_child_succeeds()
+ {
   // The process outside the round is a sleep that this test starts, so only the signal scope stands between the
   // sandboxed shell and it. The round's own child is a sleep that the sandboxed shell starts.
   // A direction of this test only, so the `/tmp` directories that the program creates are this test's own.
@@ -130,9 +138,18 @@ fn a_signal_to_a_process_outside_the_round_fails_with_eperm_and_one_to_the_round
   let has_line = |line: &str| stdout.lines().any(|found| found == line);
   assert!(output.status.success(), "the sandboxed shell failed: {context}");
   assert!(outside_alive, "a signal from the round reached the process outside it: {context}");
-  assert!(has_line("outside-refused"), "the signal to the outside process was not refused: {context}");
-  assert!(has_line("outside-probe-refused"), "the liveness probe of the outside process was not refused: {context}");
-  assert!(stderr.contains("Operation not permitted"), "the refused signal named no EPERM: {context}");
+  assert!(
+    has_line("outside-refused"),
+    "the signal to the outside process was not refused: {context}"
+  );
+  assert!(
+    has_line("outside-probe-refused"),
+    "the liveness probe of the outside process was not refused: {context}"
+  );
+  assert!(
+    stderr.contains("Operation not permitted"),
+    "the refused signal named no EPERM: {context}"
+  );
   assert!(has_line("own-signalled"), "the signal to the round's own child failed: {context}");
   assert!(has_line("own-exit=143"), "the round's own child did not end by SIGTERM: {context}");
 }
@@ -175,10 +192,20 @@ fn a_write_under_the_golden_scratch_directory_succeeds_and_a_neighbouring_path_f
 
   let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
   let context = format!("{}; stderr: {stderr}", kernel_summary());
-  assert_eq!(inside_text.as_deref(), Some("inside"), "the write under the golden scratch directory failed: {context}");
+  assert_eq!(
+    inside_text.as_deref(),
+    Some("inside"),
+    "the write under the golden scratch directory failed: {context}"
+  );
   assert!(!outside_written, "the write to the neighbouring path succeeded: {context}");
-  assert!(stderr.contains("Permission denied"), "the refused write named no permission error: {context}");
-  assert!(!output.status.success(), "the command succeeded although its neighbouring write failed: {context}");
+  assert!(
+    stderr.contains("Permission denied"),
+    "the refused write named no permission error: {context}"
+  );
+  assert!(
+    !output.status.success(),
+    "the command succeeded although its neighbouring write failed: {context}"
+  );
 }
 
 /// A direction without a clone is refused before any command runs. The refusal names the missing clone, and the program
@@ -205,8 +232,14 @@ fn a_direction_without_a_clone_is_refused_before_any_command_and_creates_no_clon
     .expect("the sandbox starts");
 
   let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-  assert!(!output.status.success(), "the sandbox accepted a direction without a clone: stderr: {stderr}");
-  assert!(stderr.contains(&clone.display().to_string()), "the refusal named no clone path: stderr: {stderr}");
+  assert!(
+    !output.status.success(),
+    "the sandbox accepted a direction without a clone: stderr: {stderr}"
+  );
+  assert!(
+    stderr.contains(&clone.display().to_string()),
+    "the refusal named no clone path: stderr: {stderr}"
+  );
   assert!(!marker.exists(), "the command ran although the clone is missing: stderr: {stderr}");
   assert!(!clone.exists(), "the sandbox created the clone path: stderr: {stderr}");
 }
@@ -248,8 +281,14 @@ fn the_round_cgroup_is_writable_and_the_directory_above_it_is_not() {
     "the write under the round cgroup failed: {context}"
   );
   assert!(!above.exists(), "the write above the round cgroup succeeded: {context}");
-  assert!(stderr.contains("Permission denied"), "the refused write named no permission error: {context}");
-  assert!(!output.status.success(), "the command succeeded although its write above the cgroup failed: {context}");
+  assert!(
+    stderr.contains("Permission denied"),
+    "the refused write named no permission error: {context}"
+  );
+  assert!(
+    !output.status.success(),
+    "the command succeeded although its write above the cgroup failed: {context}"
+  );
 }
 
 /// A call without `--round-cgroup` is refused before it creates any directory or runs its command. The refusal names the
@@ -272,7 +311,10 @@ fn a_round_without_its_cgroup_is_refused_before_any_directory_or_command() {
     .expect("the sandbox starts");
 
   let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-  assert!(!output.status.success(), "the sandbox accepted a round without its cgroup: stderr: {stderr}");
+  assert!(
+    !output.status.success(),
+    "the sandbox accepted a round without its cgroup: stderr: {stderr}"
+  );
   assert!(stderr.contains("--round-cgroup"), "the refusal named no flag: stderr: {stderr}");
   assert!(!marker.exists(), "the command ran although the round has no cgroup: stderr: {stderr}");
   assert!(
@@ -280,6 +322,10 @@ fn a_round_without_its_cgroup_is_refused_before_any_directory_or_command() {
     "the sandbox created the round's evidence directory before refusing: stderr: {stderr}"
   );
   for dir in charliebot_improve_sandbox::tmp_directories(&direction) {
-    assert!(!dir.exists(), "the sandbox created {} before refusing: stderr: {stderr}", dir.display());
+    assert!(
+      !dir.exists(),
+      "the sandbox created {} before refusing: stderr: {stderr}",
+      dir.display()
+    );
   }
 }

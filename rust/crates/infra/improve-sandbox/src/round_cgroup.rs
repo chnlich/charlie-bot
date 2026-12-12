@@ -12,7 +12,10 @@ use anyhow::{Result, bail};
 pub fn round_cgroup(path: &OsStr) -> Result<PathBuf> {
   let path = PathBuf::from(path);
   if path.as_os_str().is_empty() || !path.is_absolute() {
-    bail!("--round-cgroup must name an absolute directory, got {:?}; the boundary does not start", path);
+    bail!(
+      "--round-cgroup must name an absolute directory, got {:?}; the boundary does not start",
+      path
+    );
   }
   if !path.is_dir() {
     bail!("--round-cgroup names no directory: {}; the boundary does not start", path.display());

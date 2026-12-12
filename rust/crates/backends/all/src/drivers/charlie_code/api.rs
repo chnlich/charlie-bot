@@ -37,7 +37,6 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       traits: BackendTraits {
         restart_reattach: true,
         resume_reloads_instructions: false,
-        review_image_reads: charliebot_services::backend::ReviewImageReads::None,
         ..default_traits(ResumeStyle::NativeId)
       },
       option_model: |fields| options::CharlieCodeOption::from_fields(fields).map(|_| ()),

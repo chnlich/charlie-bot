@@ -123,8 +123,7 @@ web_evidence_check() {
   web_evidence_record "$dir" "$scratch/top-names" "$scratch/pre-review.ndjson" || return 1
   set +e
   charliebot screenshots check --pr-body "$body" --dir "$dir" --live-sessions "$live_sessions" \
-    --review-record "$scratch/pre-review.ndjson" --pre-review --base "$base" --head "$head" \
-    "${confirm_args[@]}" <"$changed" \
+    --review-record "$scratch/pre-review.ndjson" --base "$base" --head "$head" "${confirm_args[@]}" <"$changed" \
     >/dev/null 2>"$scratch/screenshots.err"
   status=$?
   set -e
@@ -182,36 +181,4 @@ web_evidence_refuse_pre_review() {
       return 2
       ;;
   esac
-}
-
-# web_evidence_review_backend <facts dir>: print the registered backend type of the review that wrote --review-record,
-# from <facts dir>/review/option.json (the launch directory inside a round, or the evidence directory outside one).
-# The improve host holds no config.yaml, so the screenshot check reads the record in that backend type's format.
-web_evidence_review_backend() {
-  local option="$1/review/option.json"
-  [[ -r $option ]] || {
-    printf 'Refused pr-merge: the review launch record %s is missing; nothing was merged.\n' "$option" >&2
-    return 2
-  }
-  jq -er '.option.id' "$option" >/dev/null || {
-    printf 'Refused pr-merge: %s names no review backend id; nothing was merged.\n' "$option" >&2
-    return 2
-  }
-  jq -er '.option.type' "$option" || {
-    printf 'Refused pr-merge: %s names no review backend type; nothing was merged.\n' "$option" >&2
-    return 2
-  }
-}
-
-# web_evidence_run_check <evidence dir> <changed> <check_args...>: run `charliebot` with `check_args`, pointing
-# CODEX_HOME at the kept Codex review directory when present so a Codex review's ImageView reads are found both inside
-# and outside a round.
-web_evidence_run_check() {
-  local evidence_dir=$1 changed=$2
-  shift 2
-  if [[ -n $evidence_dir && -d $evidence_dir/review-codex ]]; then
-    printf '%s\n' "$changed" | CODEX_HOME="$evidence_dir/review-codex" charliebot "$@"
-  else
-    printf '%s\n' "$changed" | charliebot "$@"
-  fi
 }

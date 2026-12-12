@@ -23,7 +23,7 @@ pub fn turn_message(
     let state = if selector.peek(&member.backend, &SelectionContext::new(now))?.choice.is_some() {
       "selectable; the resolver reads only the recorded member".to_string()
     } else {
-      selector.member_state_reason(&member.backend, &SelectionContext::new(now))?
+      selector.member_state_reason(&member.backend, now)?
     };
     members.push(format!("{} [{state}]", member.backend));
   }

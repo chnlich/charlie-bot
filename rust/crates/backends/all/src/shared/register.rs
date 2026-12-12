@@ -8,7 +8,7 @@ use std::sync::Arc;
 use charliebot_core::config::OptionField;
 use charliebot_services::account_usage::AccountProvider;
 use charliebot_services::backend::{
-  BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle, ReviewImageReads,
+  BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle,
 };
 use charliebot_services::hooks::{OptionModel, UsageResolverConstructor};
 use charliebot_services::usage::UsageSource;
@@ -28,7 +28,6 @@ pub const fn default_traits(resume: ResumeStyle) -> BackendTraits {
     manual_compact: false,
     compact_hint: None,
     resume_reloads_instructions: true,
-    review_image_reads: ReviewImageReads::None,
   }
 }
 

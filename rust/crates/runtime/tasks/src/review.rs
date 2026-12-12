@@ -148,7 +148,7 @@ pub fn select_reviewer_backend(
   }
 
   if !tried_backends.iter().any(|backend| backend == worker_backend)
-    && let Some(option) = option_of(selector, worker_backend, reviewer_context(tried_backends))?
+    && let Some(option) = option_of(selector, worker_backend, tried_backends)?
   {
     return Ok(ReviewerBackendDecision::Selected(reviewer_selection(
       option,
@@ -173,18 +173,10 @@ pub fn select_reviewer_backend(
   Ok(ReviewerBackendDecision::Unavailable { reason })
 }
 
-/// The selection of a reviewer at the moment, with the option ids `excluded` left out. A reviewer must read the
-/// screenshots that the review checks, so only an option whose review runs can read images is selectable.
-fn reviewer_context(excluded: &[String]) -> SelectionContext {
-  SelectionContext::new(UtcDateTime::now()).excluding(excluded).with_image_reads(true)
-}
-
-/// The option a selection of `backend` takes under `ctx`, `None` when no slot of it is selectable.
-fn option_of(
-  selector: &SlotSelector<'_>,
-  backend: &str,
-  ctx: SelectionContext,
-) -> anyhow::Result<Option<BackendOption>> {
+/// The option a selection of `backend` takes with the option ids `excluded` left out, `None` when no slot of it is
+/// selectable.
+fn option_of(selector: &SlotSelector<'_>, backend: &str, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
+  let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
   Ok(selector.select(backend, &ctx)?.choice.map(|choice| choice.option))
 }
 
@@ -197,9 +189,9 @@ enum ReviewTarget<'a> {
 impl ReviewTarget<'_> {
   fn select(self, selector: &SlotSelector<'_>, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
     match self {
-      Self::Backend(backend) => option_of(selector, backend, reviewer_context(excluded)),
+      Self::Backend(backend) => option_of(selector, backend, excluded),
       Self::Route(backends) => {
-        let ctx = reviewer_context(excluded);
+        let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
         Ok(selector.ordered(backends, &ctx)?.map(|choice| choice.option))
       }
     }
@@ -257,8 +249,9 @@ fn reviewer_unavailable_reason(
     members.push(worker_backend.to_string());
   }
   let mut lines = Vec::with_capacity(members.len());
+  let now = UtcDateTime::now();
   for backend in members {
-    let availability = selector.member_state_reason(&backend, &reviewer_context(&[]))?;
+    let availability = selector.member_state_reason(&backend, now)?;
     let state = if tried_backends.iter().any(|tried| tried == &backend) {
       // A tried reviewer that is out names its recovery time, as the writer backend does below.
       let role = if backend == worker_backend { "failed reviewer (writer backend)" } else { "failed reviewer" };
@@ -314,8 +307,7 @@ pub fn select_checker_backend(
       return Ok(Some((option.id, Some(model), tried_backends.to_vec())));
     }
     Some(CallTarget::Backend(target)) => {
-      if let Some(option) = option_of(selector, target, SelectionContext::new(UtcDateTime::now()).excluding(&excluded))?
-      {
+      if let Some(option) = option_of(selector, target, &excluded)? {
         let model = option.required_model("calls target").map_err(anyhow::Error::msg)?;
         let mut tried = tried_backends.to_vec();
         tried.push(option.id.clone());

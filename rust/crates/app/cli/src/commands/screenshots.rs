@@ -21,8 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
-use charliebot_services::backend::ReviewImageReads;
+use charliebot_cli_common::exit::CliExit;
 use charliebot_tasks::land::LandingRecord;
 use charliebot_tasks::web_screenshots::{self, WebPagePath};
 use clap::{Parser, Subcommand};
@@ -40,8 +39,6 @@ struct CheckOptions {
   dir: Option<PathBuf>,
   pr_body: Option<PathBuf>,
   review_record: Option<PathBuf>,
-  review_backend: Option<String>,
-  pre_review: bool,
   live_sessions: Option<PathBuf>,
   landing: Option<PathBuf>,
   confirm_logging_only_web_change: bool,
@@ -64,15 +61,6 @@ enum ScreenshotsCommand {
     /// The review run's `agent.raw.ndjson`: the raw event stream that the review run wrote in its run directory.
     #[arg(long, value_name = "FILE", conflicts_with = "landing")]
     review_record: Option<PathBuf>,
-    /// The review run's backend: a registered backend type name (such as `codex` or `cc-anthropic-compatible`), or an
-    /// option id configured in `config.yaml`. Its type declares how the review reads images, which names the record
-    /// format the reads are read from, so a Codex review's reads come from its rollout.
-    #[arg(long, value_name = "ID", requires = "review_record", conflicts_with = "landing")]
-    review_backend: Option<String>,
-    /// Judges the pre-review record that pr-create writes from the round's evidence: the kit's own record of Read calls,
-    /// which no review run wrote. It takes no --review-backend, and a merge refuses such a record.
-    #[arg(long, requires = "review_record", conflicts_with_all = ["review_backend", "landing"])]
-    pre_review: bool,
     /// The live sessions record (`live-sessions.tsv`) that judges each View line's session in place of the live server.
     /// The improve host has no server, so its round's merge names the round's record.
     #[arg(long, value_name = "FILE", requires = "dir", conflicts_with = "landing")]
@@ -115,8 +103,6 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       dir,
       pr_body,
       review_record,
-      review_backend,
-      pre_review,
       live_sessions,
       landing,
       confirm_logging_only_web_change,
@@ -126,8 +112,6 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       dir,
       pr_body,
       review_record,
-      review_backend,
-      pre_review,
       live_sessions,
       landing,
       confirm_logging_only_web_change,
@@ -274,20 +258,7 @@ fn check_round(
     })?;
     let body = std::fs::read_to_string(pr_body)
       .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", pr_body.display())))?;
-    let format = if options.pre_review {
-      ReviewImageReads::ReadTool { per_option: false }
-    } else {
-      let review_backend = options.review_backend.as_deref().ok_or_else(|| {
-        CliExit::error(
-          "the changed paths alter a web page, so this check needs --review-backend naming the review run's backend",
-        )
-      })?;
-      let home = charliebot_home_or_exit()?;
-      let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-      web_screenshots::declared_reads_for_round(&registry, &home, review_backend)
-        .map_err(|error| CliExit::error(format!("{error:#}")))?
-    };
-    web_screenshots::judge_round(dir, &body, review_record, options.live_sessions.as_deref(), format)
+    web_screenshots::judge_round(dir, &body, review_record, options.live_sessions.as_deref())
       .map_err(|error| CliExit::error(format!("{error:#}")))?;
   }
   print_web_change(pages, exempt);
@@ -316,11 +287,8 @@ fn check_landing(
   if pages.is_empty() {
     return Ok(());
   }
-  let home = charliebot_home_or_exit()?;
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let cfg = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   runtime
-    .block_on(web_screenshots::judge_landing(worktree, base, head, pages, &check, &registry, &cfg))
+    .block_on(web_screenshots::judge_landing(worktree, base, head, pages, &check))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!("web page change: {} path(s)", pages.len());
   Ok(())

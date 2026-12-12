@@ -742,7 +742,7 @@ async fn land_in<R: LandRemote>(
   web_screenshots::check_landing_views(&commit_views)?;
   let pr_body = report_body(&ctx.worktree, published, options).await?;
   let review_gate::FirstCall { views, check: screenshot_check } =
-    review_gate::first_call(ctx, home, &base_ref, pr_body, options, registry).await?;
+    review_gate::first_call(ctx, home, &base_ref, pr_body, options).await?;
 
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
@@ -1159,15 +1159,7 @@ async fn hold_and_publish<R: LandRemote>(
     if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {
       return Ok(end);
     }
-    review_gate::recheck_queued(
-      ctx,
-      lane.prev.screenshot_check.as_ref(),
-      &tested_base,
-      &round.sha,
-      lane.registry,
-      lane.home,
-    )
-    .await?;
+    review_gate::recheck_queued(ctx, lane.prev.screenshot_check.as_ref(), &tested_base, &round.sha).await?;
     match write_credential::status_route(ctx.origin_on_github, lane.registry, lane.home)? {
       StatusRoute::Write(commands) => {
         push_task_branch(ctx, &ctx.branch_name).await?;

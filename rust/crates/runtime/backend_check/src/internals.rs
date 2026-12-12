@@ -10,8 +10,11 @@ use anyhow::Context;
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths::VENV_DIR_NAME;
 use charliebot_core::{config, repo_root};
+use ignore::WalkBuilder;
+use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
 
 use crate::exemptions;
+use crate::exemptions::RootKind;
 use crate::rust_scan;
 use crate::text_scan;
 use crate::types::{Hit, Roots};
@@ -23,7 +26,7 @@ const SKIPPED_DIRS: [&str; 5] =
 
 /// The text files under `dir`, in walk order. Hidden files count. Ignored files and the skipped directories do not.
 pub(crate) fn walk(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let walker = ignore::WalkBuilder::new(dir)
+  let walker = WalkBuilder::new(dir)
     .hidden(false)
     .require_git(false)
     .filter_entry(|entry| {
@@ -173,7 +176,7 @@ pub(crate) fn test_only_files(files: &[PathBuf]) -> anyhow::Result<HashSet<PathB
 /// The modules a file declares out of line, with the file each names and whether a `cfg(test)` gate covers it. A
 /// `#[path]` attribute names the file relative to `path_dir`. Every other module is found under `base`.
 fn declared_modules(
-  items: &[syn::Item],
+  items: &[Item],
   base: &Path,
   path_dir: &Path,
   gated: bool,
@@ -181,7 +184,7 @@ fn declared_modules(
   children: &mut Vec<(PathBuf, bool)>,
 ) {
   for item in items {
-    let syn::Item::Mod(module) = item else { continue };
+    let Item::Mod(module) = item else { continue };
     let covered = gated || rust_scan::is_test_gated(&module.attrs);
     let name = module.ident.to_string();
     match &module.content {
@@ -207,10 +210,10 @@ fn declared_modules(
 }
 
 /// The file that a module's `#[path = "..."]` attribute names, or `None` when the module has no such attribute.
-fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
+fn path_attr(attrs: &[Attribute]) -> Option<String> {
   let attr = attrs.iter().find(|attr| attr.path().is_ident("path"))?;
-  let syn::Meta::NameValue(pair) = &attr.meta else { return None };
-  let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) = &pair.value else {
+  let Meta::NameValue(pair) = &attr.meta else { return None };
+  let Expr::Lit(ExprLit { lit: Lit::Str(text), .. }) = &pair.value else {
     return None;
   };
   Some(text.value())
@@ -227,9 +230,9 @@ fn module_dir(file: &Path) -> PathBuf {
 
 /// The path of a file under the first root that holds it, with that root's kind: the path an exemption row names, and
 /// the rows that the path is read against.
-fn key_path<'a>(roots: &Roots, path: &'a Path) -> Option<(exemptions::RootKind, &'a str)> {
-  let repo = roots.repo.iter().map(|repo| (exemptions::RootKind::Repo, repo));
-  let home = std::iter::once((exemptions::RootKind::Home, &roots.home));
+fn key_path<'a>(roots: &Roots, path: &'a Path) -> Option<(RootKind, &'a str)> {
+  let repo = roots.repo.iter().map(|repo| (RootKind::Repo, repo));
+  let home = std::iter::once((RootKind::Home, &roots.home));
   let (kind, relative) =
     repo.chain(home).find_map(|(kind, root)| Some((kind, path.strip_prefix(root).ok()?)))?;
   Some((kind, relative.to_str()?))

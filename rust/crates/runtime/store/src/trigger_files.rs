@@ -1,6 +1,7 @@
 //! The trigger-file walk shared by sidebar probes and trigger readers. Its three stat-keyed memos hold 1024 parsed
-//! files, 1024 directory verdicts, and 4096 walks. This module also owns the trigger record and its file: the record
-//! type, the one read and the one write.
+//! files, 1024 directory verdicts, and 4096 walks. A memo keeps an entry only for a signature that is settled, meaning
+//! its mtime is older than the clock window (see `FileSignature::is_settled`), so a same-tick change is read again.
+//! This module also owns the trigger record and its file: the record type, the one read and the one write.
 
 #[cfg(test)]
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 use crate::layout;
 use crate::lock::lock;
 use crate::metadata::{UtcDateTime, read_metadata_value};
-use crate::read_memos::{FileSignature, StatSignatureMemo};
+use crate::read_memos::{FileSignature, StatSignatureMemo, clock_ns};
 
 const TRIGGER_META_MEMO_LIMIT: usize = 1024;
 const TRIGGER_STATE_VERDICT_LIMIT: usize = 1024;
@@ -77,8 +78,9 @@ fn trigger_work(path: &Path) -> (usize, usize) {
 /// directory read and its stat is skipped. Errors opening or scanning the directory are returned to the caller.
 pub fn iter_trigger_file_stats(triggers_dir: impl AsRef<Path>) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
   let triggers_dir = triggers_dir.as_ref();
+  let observed_ns = clock_ns();
   let dir_stat = fs::metadata(triggers_dir)?;
-  iter_trigger_file_stats_at(triggers_dir, &dir_stat).map(|files| files.as_ref().clone())
+  iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns).map(|files| files.as_ref().clone())
 }
 
 /// Read every trigger record in a trigger directory, in file-name order. A missing directory has no records.
@@ -93,9 +95,12 @@ pub fn read_trigger_files(triggers_dir: impl AsRef<Path>) -> anyhow::Result<Vec<
   files.iter().map(|(path, _)| read_trigger(path)).collect()
 }
 
+/// The walk of `triggers_dir`, memoized on its directory signature. `observed_ns` is the clock reading taken before
+/// `dir_stat`, which decides whether the walk may be memoized.
 fn iter_trigger_file_stats_at(
   triggers_dir: &Path,
   dir_stat: &Metadata,
+  observed_ns: i128,
 ) -> std::io::Result<Arc<Vec<(PathBuf, Metadata)>>> {
   let key = (triggers_dir.to_path_buf(), dir_stat.mode());
   let signature = FileSignature::from_metadata(dir_stat);
@@ -121,13 +126,16 @@ fn iter_trigger_file_stats_at(
   #[cfg(test)]
   record_trigger_work(triggers_dir, true);
   let files = Arc::new(files);
-  lock(trigger_walks(), "trigger walk memo mutex").record(key, signature, Arc::clone(&files));
+  if signature.is_settled(observed_ns) {
+    lock(trigger_walks(), "trigger walk memo mutex").record(key, signature, Arc::clone(&files));
+  }
   Ok(files)
 }
 
 /// Return the pending trigger count and earliest parseable fire time for a trigger directory.
 pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<UtcDateTime>) {
   let triggers_dir = triggers_dir.as_ref();
+  let observed_ns = clock_ns();
   let dir_stat = match fs::metadata(triggers_dir) {
     Ok(metadata) => metadata,
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, None),
@@ -143,7 +151,7 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
   {
     return (count, next);
   }
-  let trigger_files = match iter_trigger_file_stats_at(triggers_dir, &dir_stat) {
+  let trigger_files = match iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns) {
     Ok(files) => files,
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, None),
     Err(error) => {
@@ -168,7 +176,9 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
           continue;
         }
       };
-      lock(trigger_meta(), "trigger metadata memo mutex").record(path.clone(), signature, Arc::clone(&trigger));
+      if signature.is_settled(observed_ns) {
+        lock(trigger_meta(), "trigger metadata memo mutex").record(path.clone(), signature, Arc::clone(&trigger));
+      }
       trigger
     };
     if trigger.get("status").and_then(serde_json::Value::as_str) != Some("pending") {
@@ -181,7 +191,9 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
       next_trigger = Some(next_trigger.map_or(parsed, |current: UtcDateTime| current.min(parsed)));
     }
   }
-  lock(trigger_states(), "trigger verdict memo mutex").store(dir_key, (dir_signature, pending_count, next_trigger));
+  if dir_signature.is_settled(observed_ns) {
+    lock(trigger_states(), "trigger verdict memo mutex").store(dir_key, (dir_signature, pending_count, next_trigger));
+  }
   (pending_count, next_trigger)
 }
 
@@ -347,6 +359,11 @@ mod tests {
     fs::create_dir(&triggers).unwrap();
     let path = triggers.join("pending.json");
     fs::write(&path, r#"{"status":"pending","fire_at":"2026-01-01T00:00:00Z"}"#).unwrap();
+    // The memos keep only settled signatures, so the fixture's mtimes move a minute back, past the clock window.
+    let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for settled_path in [&triggers, &path] {
+      fs::File::open(settled_path).unwrap().set_times(fs::FileTimes::new().set_modified(settled)).unwrap();
+    }
 
     assert_eq!(pending_trigger_state(&triggers).0, 1);
     assert_eq!(trigger_work(&triggers), (1, 1));
@@ -389,5 +406,26 @@ mod tests {
     assert!(error.starts_with("parse "), "{error}");
     assert!(matches!(read_trigger(&path.with_extension("absent")).unwrap_err().to_string(),
       text if text.starts_with("read ")));
+  }
+
+  /// A rename that lands in the clock tick of a memoized signature leaves the directory's (mtime, size) as it was, on a
+  /// kernel whose file clock is coarse. The memo must not answer from the older verdict then. The test restores the
+  /// directory's mtime after the rename, which is the signature such a tick gives both changes.
+  #[test]
+  fn a_change_in_the_memoized_clock_tick_is_read_again() {
+    let root = tempfile::tempdir().unwrap();
+    let triggers = root.path().join("triggers");
+    fs::create_dir(&triggers).unwrap();
+    let path = triggers.join("pending.json");
+    fs::write(&path, r#"{"status":"pending"}"#).unwrap();
+    assert_eq!(pending_trigger_state(&triggers).0, 1);
+
+    let tick = fs::metadata(&triggers).unwrap().modified().unwrap();
+    let replacement = triggers.join("replacement.json");
+    fs::write(&replacement, r#"{"status":"complete"}"#).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    fs::File::open(&triggers).unwrap().set_times(fs::FileTimes::new().set_modified(tick)).unwrap();
+
+    assert_eq!(pending_trigger_state(&triggers).0, 0);
   }
 }

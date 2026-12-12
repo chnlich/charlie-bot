@@ -5,11 +5,17 @@ use std::hash::Hash;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
 
 use crate::StoreResult;
+
+/// How far before a stat's clock reading an mtime must lie for its signature to be memoized. A kernel without
+/// multigrain timestamps stamps every change made within one clock tick (1 to 10 ms) with the same mtime. Such a change
+/// leaves (mtime, size) as it was, so a signature inside the window could hide a later change.
+const SETTLED_MTIME_WINDOW_NS: i128 = 100_000_000;
 
 /// The memo signature shared by the NDJSON, archive, and trigger readers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +28,19 @@ impl FileSignature {
   pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
     Self { mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), size: metadata.size() }
   }
+
+  /// Whether a memo may keep this signature, given `observed_ns`, the clock reading taken before the stat that
+  /// produced it. A signature whose mtime is older than the window cannot be matched by a later change.
+  pub(crate) fn is_settled(&self, observed_ns: i128) -> bool {
+    self.mtime_ns <= observed_ns - SETTLED_MTIME_WINDOW_NS
+  }
+}
+
+/// The wall clock in nanoseconds since the epoch, on the scale of [`FileSignature::mtime_ns`]. A caller reads it before
+/// its stat, so the reading is never later than the stat it bounds.
+pub(crate) fn clock_ns() -> i128 {
+  let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).expect("the wall clock is after the epoch");
+  timefmt::file_time_ns(since_epoch.as_secs() as i64, i64::from(since_epoch.subsec_nanos()))
 }
 
 pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, FileSignature)>> {

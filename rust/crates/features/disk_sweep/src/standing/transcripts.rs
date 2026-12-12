@@ -42,7 +42,8 @@ impl Layout {
   /// directory of its own home directory: charlie-code's `.charlie-code`, or codex's `.codex`. Any other root has no
   /// known layout, so a run that names it fails.
   fn of(root: &Path) -> Result<Self> {
-    let names: Vec<&str> = root.components().filter_map(|component| component.as_os_str().to_str()).collect();
+    let names: Vec<&str> =
+      root.components().filter_map(|component| component.as_os_str().to_str()).collect();
     if names.iter().any(|name| name.starts_with(CLAUDE_CONFIG_DIR_NAME)) {
       return Ok(Self::Claude);
     }
@@ -85,7 +86,9 @@ pub(super) fn select(
         if deadline.expired() {
           return Ok(ClassScan { candidates, kept, expired: true });
         }
-        if let Some(unit) = admit(&real_root, &members, protected, hours, inputs, records, &mut kept)? {
+        if let Some(unit) =
+          admit(&real_root, &members, protected, hours, inputs, records, &mut kept)?
+        {
           candidates.extend(unit);
         }
       }
@@ -159,7 +162,11 @@ fn unit_members(
         let members = children(&cwd.path)?;
         let transcripts = file_stems(&members, ".jsonl");
         for member in members {
-          let stem = if member.is_dir { Some(member.name.as_str()) } else { member.name.strip_suffix(".jsonl") };
+          let stem = if member.is_dir {
+            Some(member.name.as_str())
+          } else {
+            member.name.strip_suffix(".jsonl")
+          };
           if let Some(stem) = stem.filter(|stem| transcripts.contains(*stem)) {
             units.entry(cwd.path.join(stem)).or_default().push(member.path);
           }
@@ -170,7 +177,11 @@ fn unit_members(
       let members = children(root)?;
       let transcripts = file_stems(&members, ".json");
       for member in members {
-        let stem = if member.is_dir { member.name.strip_suffix(".d") } else { member.name.strip_suffix(".json") };
+        let stem = if member.is_dir {
+          member.name.strip_suffix(".d")
+        } else {
+          member.name.strip_suffix(".json")
+        };
         if let Some(stem) = stem.filter(|stem| transcripts.contains(*stem)) {
           units.entry(root.join(stem)).or_default().push(member.path);
         }
@@ -181,7 +192,10 @@ fn unit_members(
         let entry = match entry {
           Ok(entry) => entry,
           Err(error) if error.io_error().is_some_and(age::is_gone) => continue,
-          Err(error) => return Err(error).with_context(|| format!("walking transcript root {}", root.display())),
+          Err(error) => {
+            return Err(error)
+              .with_context(|| format!("walking transcript root {}", root.display()));
+          }
         };
         if entry.file_type().is_dir() || !entry.file_name().to_string_lossy().ends_with(".jsonl") {
           continue;
@@ -239,7 +253,8 @@ fn admit(
   match newest {
     Some(newest) if age::unchanged_longer_than(inputs.now, hours, newest) => {
       if let Some(record) = references::naming(&records.references, &candidates) {
-        let members: Vec<PathBuf> = candidates.iter().map(|candidate| candidate.path.clone()).collect();
+        let members: Vec<PathBuf> =
+          candidates.iter().map(|candidate| candidate.path.clone()).collect();
         keep_members(kept, &members, Guard::Reference, &record);
         return Ok(None);
       }
@@ -278,7 +293,9 @@ fn children(dir: &Path) -> Result<Vec<Child>> {
   let entries = match fs::read_dir(dir) {
     Ok(entries) => entries,
     Err(error) if age::is_gone(&error) => return Ok(Vec::new()),
-    Err(error) => return Err(error).with_context(|| format!("reading transcript directory {}", dir.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading transcript directory {}", dir.display()));
+    }
   };
   let mut children = Vec::new();
   for entry in entries {
@@ -286,7 +303,8 @@ fn children(dir: &Path) -> Result<Vec<Child>> {
     let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
       continue;
     };
-    let is_dir = entry.file_type().with_context(|| format!("inspecting {}", entry.path().display()))?.is_dir();
+    let is_dir =
+      entry.file_type().with_context(|| format!("inspecting {}", entry.path().display()))?.is_dir();
     children.push(Child { name, path: entry.path(), is_dir });
   }
   children.sort_by(|left, right| left.path.cmp(&right.path));

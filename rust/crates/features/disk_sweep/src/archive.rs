@@ -9,16 +9,21 @@ use tar::{Builder, EntryType, Header};
 
 use crate::git;
 
-pub(crate) fn archive_worktree(worktree: &Path, archive_path: &Path, untracked: &[PathBuf]) -> Result<()> {
-  let parent = archive_path.parent().context("the worktree archive path has no parent directory")?;
+pub(crate) fn archive_worktree(
+  worktree: &Path,
+  archive_path: &Path,
+  untracked: &[PathBuf],
+) -> Result<()> {
+  let parent =
+    archive_path.parent().context("the worktree archive path has no parent directory")?;
   if !parent.is_dir() {
     bail!("run directory is missing for archive: {}", parent.display());
   }
   let patch = git::tracked_diff(worktree)?;
   // The archive holds the worktree's uncommitted content, so it stays owner-only.
   fsutil::atomic_build_mode(archive_path, 0o600, |temporary| {
-    let mut file =
-      File::create(temporary).with_context(|| format!("creating temporary archive in {}", parent.display()))?;
+    let mut file = File::create(temporary)
+      .with_context(|| format!("creating temporary archive in {}", parent.display()))?;
     let mut builder = Builder::new(&mut file);
     let mut patch_header = Header::new_gnu();
     patch_header.set_entry_type(EntryType::Regular);
@@ -35,9 +40,9 @@ pub(crate) fn archive_worktree(worktree: &Path, archive_path: &Path, untracked: 
       .append_data(&mut patch_header, "tracked.patch", patch.as_slice())
       .context("adding tracked.patch to the worktree archive")?;
     for path in untracked {
-      let relative = path
-        .strip_prefix(worktree)
-        .with_context(|| format!("untracked path {} is outside worktree {}", path.display(), worktree.display()))?;
+      let relative = path.strip_prefix(worktree).with_context(|| {
+        format!("untracked path {} is outside worktree {}", path.display(), worktree.display())
+      })?;
       let mut archive_name = PathBuf::from("untracked");
       archive_name.push(relative);
       append_untracked(&mut builder, path, &archive_name)
@@ -50,7 +55,11 @@ pub(crate) fn archive_worktree(worktree: &Path, archive_path: &Path, untracked: 
 
 /// One untracked path into the archive. A link that still resolves archives its target's content. A link whose target
 /// is gone is written as a link entry, so the archive keeps the tree's shape. Any other read failure fails the archive.
-fn append_untracked(builder: &mut Builder<&mut File>, path: &Path, archive_name: &Path) -> Result<()> {
+fn append_untracked(
+  builder: &mut Builder<&mut File>,
+  path: &Path,
+  archive_name: &Path,
+) -> Result<()> {
   match fs::metadata(path) {
     Ok(_) => builder.append_path_with_name(path, archive_name)?,
     Err(error) if error.kind() == ErrorKind::NotFound => {

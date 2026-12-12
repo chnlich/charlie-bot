@@ -21,9 +21,10 @@ struct Reads {
 impl Reads {
   fn of(class: ClassName) -> Self {
     let (roots, unchanged_hours, markers, release) = match class {
-      ClassName::Tmp | ClassName::ScriptsDirs | ClassName::Transcripts | ClassName::ImproveEvidence => {
-        (true, true, false, false)
-      }
+      ClassName::Tmp
+      | ClassName::ScriptsDirs
+      | ClassName::Transcripts
+      | ClassName::ImproveEvidence => (true, true, false, false),
       ClassName::ScriptsRebuildable => (true, true, true, false),
       ClassName::PkgCaches => (true, false, false, false),
       ClassName::ReleaseLogs => (true, true, false, true),
@@ -44,7 +45,9 @@ pub(super) fn reject_unread(class: ClassName, settings: &ClassConfig) -> Result<
     ("releases_dir", settings.releases_dir.is_some() && !reads.release),
   ];
   match unread.iter().find(|(_, is_unread)| *is_unread) {
-    Some((key, _)) => bail!("disk_sweep.classes.{}.{key} is set, but the class does not read it", class.as_str()),
+    Some((key, _)) => {
+      bail!("disk_sweep.classes.{}.{key} is set, but the class does not read it", class.as_str())
+    }
     None => Ok(()),
   }
 }

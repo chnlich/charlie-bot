@@ -50,7 +50,10 @@ pub(crate) fn value_names(value: &Value, forms: &[String]) -> bool {
 /// component. `wt-1` therefore does not match inside `wt-10`.
 fn mentions(text: &str, form: &str) -> bool {
   text.match_indices(form).any(|(index, _)| {
-    text[index + form.len()..].chars().next().is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
+    text[index + form.len()..]
+      .chars()
+      .next()
+      .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
   })
 }
 
@@ -61,8 +64,9 @@ pub(crate) fn path_forms(path: &Path) -> Vec<String> {
   let home = paths::expanduser("~");
   let mut forms = Vec::new();
   for form in [absolute.clone(), real.clone()] {
-    if let Some(rest) =
-      form.strip_prefix(home.trim_end_matches('/')).filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    if let Some(rest) = form
+      .strip_prefix(home.trim_end_matches('/'))
+      .filter(|rest| rest.is_empty() || rest.starts_with('/'))
     {
       forms.push(format!("~{rest}"));
     }

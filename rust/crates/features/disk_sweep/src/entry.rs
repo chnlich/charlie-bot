@@ -28,9 +28,11 @@ fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Resul
     let started = Instant::now();
     let cfg = context.config.get()?;
     let roots = SweepRoots::from_config(&cfg);
-    let deadline = Deadline::start_at(Arc::new(SystemClock), started, roots.disk_sweep.run_deadline_seconds);
+    let deadline =
+      Deadline::start_at(Arc::new(SystemClock), started, roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = context.hooks.worktree_remover()?;
-    let report = sweep::run_sweep(roots, SweepMode::Apply, Utc::now(), deadline, remove_worktree).await?;
+    let report =
+      sweep::run_sweep(roots, SweepMode::Apply, Utc::now(), deadline, remove_worktree).await?;
     handler_result(&report)
   }
   .boxed()

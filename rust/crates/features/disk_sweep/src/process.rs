@@ -55,21 +55,27 @@ pub(crate) fn in_use_paths(
 /// is a byte prefix that ends at a `/`.
 fn is_within(held: &Path, root: &[u8]) -> bool {
   let held = held.as_os_str().as_bytes();
-  held.starts_with(root) && (held.len() == root.len() || root.ends_with(b"/") || held[root.len()] == b'/')
+  held.starts_with(root)
+    && (held.len() == root.len() || root.ends_with(b"/") || held[root.len()] == b'/')
 }
 
 /// The held paths of each same-uid process of one read, in process-table order; the processes the guard cannot read;
 /// and the processes whose read failed.
 type ProcessPaths = Vec<(u32, Vec<Arc<Path>>)>;
 
-fn process_paths(proc_root: &Path, memo: &RealpathMemo) -> Result<(ProcessPaths, UnreadableProcesses, HashSet<u32>)> {
+fn process_paths(
+  proc_root: &Path,
+  memo: &RealpathMemo,
+) -> Result<(ProcessPaths, UnreadableProcesses, HashSet<u32>)> {
   let process_dirs = proc_identity::list_process_dirs(proc_root)
     .with_context(|| format!("reading process root {}", proc_root.display()))?
     .collect::<std::io::Result<Vec<_>>>()
     .with_context(|| format!("reading process entry in {}", proc_root.display()))?;
   // SAFETY: `getuid` takes no arguments, reads no memory and cannot fail, so no precondition can be violated.
   let own_uid = unsafe { libc::getuid() };
-  let reads = parallel_walk::map(&process_dirs, |(_pid, process_dir)| read_process(process_dir, own_uid, memo));
+  let reads = parallel_walk::map(&process_dirs, |(_pid, process_dir)| {
+    read_process(process_dir, own_uid, memo)
+  });
   let mut processes = Vec::new();
   let mut unreadable = UnreadableProcesses::new();
   let mut failed = HashSet::new();
@@ -121,11 +127,22 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
     return Probe::OtherUser;
   }
   let mut failures = ReadFailures::default();
-  let cwd = link_target(proc_identity::read_link_target(process_dir, proc_identity::CWD_LINK), &mut failures);
-  let root = link_target(proc_identity::read_link_target(process_dir, proc_identity::ROOT_LINK), &mut failures);
-  let exe = link_target(proc_identity::read_link_target(process_dir, proc_identity::EXE_LINK), &mut failures);
+  let cwd = link_target(
+    proc_identity::read_link_target(process_dir, proc_identity::CWD_LINK),
+    &mut failures,
+  );
+  let root = link_target(
+    proc_identity::read_link_target(process_dir, proc_identity::ROOT_LINK),
+    &mut failures,
+  );
+  let exe = link_target(
+    proc_identity::read_link_target(process_dir, proc_identity::EXE_LINK),
+    &mut failures,
+  );
   let fds: Vec<PathBuf> = match proc_identity::read_fd_targets(process_dir) {
-    Ok(targets) => targets.into_iter().filter_map(|target| link_target(target, &mut failures)).collect(),
+    Ok(targets) => {
+      targets.into_iter().filter_map(|target| link_target(target, &mut failures)).collect()
+    }
     Err(error) if proc_identity::is_process_gone(&error) => Vec::new(),
     Err(error) => {
       failures.record(&error);
@@ -149,8 +166,10 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
       Vec::new()
     }
   };
-  let cwd_resolved =
-    cwd.as_deref().and_then(|cwd| absolute_raw(cwd.as_os_str().as_bytes())).map(|raw| memo.resolve(raw));
+  let cwd_resolved = cwd
+    .as_deref()
+    .and_then(|cwd| absolute_raw(cwd.as_os_str().as_bytes()))
+    .map(|raw| memo.resolve(raw));
   let mut reported: Vec<&[u8]> = Vec::new();
   let links = [cwd.as_deref(), root.as_deref(), exe.as_deref()];
   let link_and_fd_targets = links.into_iter().flatten().chain(fds.iter().map(PathBuf::as_path));
@@ -158,14 +177,19 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
     reported.extend(absolute_raw(target.as_os_str().as_bytes()));
   }
   if let Some(text) = &maps {
-    reported.extend(text.lines().filter_map(|line| maps_fields(line.as_bytes())).filter_map(absolute_raw));
+    reported.extend(
+      text.lines().filter_map(|line| maps_fields(line.as_bytes())).filter_map(absolute_raw),
+    );
   }
   let mut held: Vec<Arc<Path>> = cwd_resolved.into_iter().collect();
   held.extend(memo.resolve_all(reported.as_slice()));
   held.extend(cmdline_paths(&cmdline, cwd.as_deref(), memo));
   let withheld = match failures.withheld {
     Some(errno) => match proc_identity::read_comm(process_dir) {
-      Ok(comm) => Some(Unreadable::Withheld { comm: String::from_utf8_lossy(&comm).trim_end().to_string(), errno }),
+      Ok(comm) => Some(Unreadable::Withheld {
+        comm: String::from_utf8_lossy(&comm).trim_end().to_string(),
+        errno,
+      }),
       // A process that ended after the denial holds nothing and is not named.
       Err(error) if proc_identity::is_process_gone(&error) => None,
       Err(_) => {

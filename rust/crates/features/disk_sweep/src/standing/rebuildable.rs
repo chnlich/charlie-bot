@@ -50,7 +50,9 @@ pub(super) fn select(
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
+      if scan.has_socket
+        || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos)
+      {
         continue;
       }
       if marked.git && !clean_clone(&own)? {
@@ -114,7 +116,8 @@ fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
 /// stash, a checked-out branch, and every local branch at the commit of its upstream branch. Ignored entries count,
 /// because git cannot restore them.
 fn clean_clone(repo: &Path) -> Result<bool> {
-  if !git_stdout(repo, &["status", "--porcelain", "--ignored", "--untracked-files=all"])?.is_empty() {
+  if !git_stdout(repo, &["status", "--porcelain", "--ignored", "--untracked-files=all"])?.is_empty()
+  {
     return Ok(false);
   }
   if !git_stdout(repo, &["stash", "list"])?.is_empty() {
@@ -124,7 +127,10 @@ fn clean_clone(repo: &Path) -> Result<bool> {
     return Ok(false);
   }
   let remotes = remote_branches(repo)?;
-  let heads = git_stdout(repo, &["for-each-ref", "--format=%(refname) %(objectname) %(upstream)", "refs/heads"])?;
+  let heads = git_stdout(
+    repo,
+    &["for-each-ref", "--format=%(refname) %(objectname) %(upstream)", "refs/heads"],
+  )?;
   for line in heads.lines() {
     let mut fields = line.splitn(3, ' ');
     let (Some(_), Some(sha), Some(upstream)) = (fields.next(), fields.next(), fields.next()) else {
@@ -150,7 +156,8 @@ fn on_a_branch(repo: &Path) -> Result<bool> {
 /// The remote-tracking branches of `repo`, by full name, each with the commit it names.
 fn remote_branches(repo: &Path) -> Result<HashMap<String, String>> {
   let mut branches = HashMap::new();
-  let listing = git_stdout(repo, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"])?;
+  let listing =
+    git_stdout(repo, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"])?;
   for line in listing.lines() {
     let Some((name, sha)) = line.split_once(' ') else {
       bail!("unexpected remote branch line in {}: {line}", repo.display());
@@ -164,8 +171,14 @@ fn remote_branches(repo: &Path) -> Result<HashMap<String, String>> {
 fn git_stdout(repo: &Path, arguments: &[&str]) -> Result<String> {
   let output = run_git(repo, arguments, None)?;
   if !output.status.success() {
-    bail!("git {} failed in {}: {}", arguments.join(" "), repo.display(), decode_error(&output.stderr));
+    bail!(
+      "git {} failed in {}: {}",
+      arguments.join(" "),
+      repo.display(),
+      decode_error(&output.stderr)
+    );
   }
-  String::from_utf8(output.stdout)
-    .with_context(|| format!("git {} printed non-UTF-8 output in {}", arguments.join(" "), repo.display()))
+  String::from_utf8(output.stdout).with_context(|| {
+    format!("git {} printed non-UTF-8 output in {}", arguments.join(" "), repo.display())
+  })
 }

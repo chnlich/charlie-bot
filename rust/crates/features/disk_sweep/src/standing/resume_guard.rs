@@ -24,7 +24,9 @@ const TRANSCRIPT_SUFFIXES: [&str; 3] = [".jsonl", ".json", ".d"];
 /// that is not a JSON object or a run record that does not decode is an error.
 pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
   let mut ids = HashMap::new();
-  for session in directories(sessions).with_context(|| format!("reading sessions directory {}", sessions.display()))? {
+  for session in directories(sessions)
+    .with_context(|| format!("reading sessions directory {}", sessions.display()))?
+  {
     let metadata = layout::metadata_path(&session);
     if let Some(object) = session_object(&metadata)?
       && let Some(id) = cc_session_id(&object, &metadata)?
@@ -41,7 +43,8 @@ pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
         }
         Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => {
-          return Err(error).with_context(|| format!("reading run record {}", record_path.display()));
+          return Err(error)
+            .with_context(|| format!("reading run record {}", record_path.display()));
         }
       }
     }
@@ -77,7 +80,9 @@ fn session_object(path: &Path) -> Result<Option<Map<String, Value>>> {
     Ok(Some(object)) => Ok(Some(object)),
     Ok(None) => bail!("session metadata {} is not a JSON object", path.display()),
     Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error).with_context(|| format!("reading session metadata {}", path.display())),
+    Err(error) => {
+      Err(error).with_context(|| format!("reading session metadata {}", path.display()))
+    }
   }
 }
 

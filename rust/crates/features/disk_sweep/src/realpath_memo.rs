@@ -33,7 +33,11 @@ impl RealpathMemo {
 
   /// `resolve_all` with the realpath of a miss supplied by `realpath_of`, so a test can run another caller's store
   /// between this caller's read and its write.
-  fn resolve_all_with<R: AsRef<[u8]>>(&self, raws: &[R], realpath_of: impl Fn(&[u8]) -> PathBuf) -> Vec<Arc<Path>> {
+  fn resolve_all_with<R: AsRef<[u8]>>(
+    &self,
+    raws: &[R],
+    realpath_of: impl Fn(&[u8]) -> PathBuf,
+  ) -> Vec<Arc<Path>> {
     let mut resolved: Vec<Option<Arc<Path>>> = {
       let known = self.resolved.read().expect("the realpath memo lock is not poisoned");
       raws.iter().map(|raw| known.get(raw.as_ref()).cloned()).collect()

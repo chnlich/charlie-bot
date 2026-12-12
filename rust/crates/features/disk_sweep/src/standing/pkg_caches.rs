@@ -25,14 +25,19 @@ use crate::config::{ClassConfig, ClassName};
 const CLASS: ClassName = ClassName::PkgCaches;
 
 /// The store groups whose directories are units, by exact name.
-const STORE_GROUPS: [&str; 6] = ["archive-v0", "builds-v0", "git-v0", "pkgs", "conda-pypi-mapping", "repodata"];
+const STORE_GROUPS: [&str; 6] =
+  ["archive-v0", "builds-v0", "git-v0", "pkgs", "conda-pypi-mapping", "repodata"];
 /// The store groups named by a prefix and a version digit, such as `wheels-v5`.
 const VERSIONED_GROUPS: [&str; 4] = ["wheels-v", "sdists-v", "simple-v", "interpreter-v"];
 /// The environment stores: installed environments rather than caches.
 const ENVIRONMENT_STORES: [&str; 2] = ["environments-v2", "cached-envs-v0"];
 
 /// The candidates of the class: each unit with no file holding a second hard link, and no socket, in each root.
-pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], deadline: &Deadline) -> Result<ClassScan> {
+pub(super) fn select(
+  settings: &ClassConfig,
+  protected: &[PathBuf],
+  deadline: &Deadline,
+) -> Result<ClassScan> {
   let mut candidates = Vec::new();
   for root in keys::roots(CLASS, settings)? {
     let root = expanded(root);
@@ -99,13 +104,17 @@ fn is_group(name: &OsStr) -> bool {
   };
   STORE_GROUPS.contains(&name)
     || VERSIONED_GROUPS.iter().any(|prefix| {
-      name.strip_prefix(prefix).is_some_and(|version| version.starts_with(|digit: char| digit.is_ascii_digit()))
+      name
+        .strip_prefix(prefix)
+        .is_some_and(|version| version.starts_with(|digit: char| digit.is_ascii_digit()))
     })
 }
 
 /// Whether `path` lies inside an environment store under `root`.
 fn in_environment_store(root: &Path, path: &Path) -> bool {
   path.strip_prefix(root).is_ok_and(|inside| {
-    inside.components().any(|part| ENVIRONMENT_STORES.iter().any(|store| part.as_os_str() == OsStr::new(*store)))
+    inside
+      .components()
+      .any(|part| ENVIRONMENT_STORES.iter().any(|store| part.as_os_str() == OsStr::new(*store)))
   })
 }

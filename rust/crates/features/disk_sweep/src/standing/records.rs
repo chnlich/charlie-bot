@@ -62,7 +62,8 @@ pub struct PathOutcome {
 /// Writes `outcomes` into a new record file in `dir`, named for `now`, and returns its path. An existing file of that
 /// name is an error: a run never overwrites another run's record.
 pub(crate) fn write(dir: &Path, now: DateTime<Utc>, outcomes: &[PathOutcome]) -> Result<PathBuf> {
-  fs::create_dir_all(dir).with_context(|| format!("creating disk sweep records directory {}", dir.display()))?;
+  fs::create_dir_all(dir)
+    .with_context(|| format!("creating disk sweep records directory {}", dir.display()))?;
   let path = dir.join(format!("{}.tsv", now.format("%Y%m%dT%H%M%SZ")));
   let mut file = OpenOptions::new()
     .write(true)
@@ -77,24 +78,31 @@ pub(crate) fn write(dir: &Path, now: DateTime<Utc>, outcomes: &[PathOutcome]) ->
       paths::display(&outcome.path),
       outcome.result.record_text(),
     ];
-    let line = fields.iter().map(|field| field.replace(['\t', '\r', '\n'], " ")).collect::<Vec<_>>().join("\t");
+    let line = fields
+      .iter()
+      .map(|field| field.replace(['\t', '\r', '\n'], " "))
+      .collect::<Vec<_>>()
+      .join("\t");
     text.push_str(&line);
     text.push('\n');
   }
-  file.write_all(text.as_bytes()).with_context(|| format!("writing disk sweep record {}", path.display()))?;
+  file
+    .write_all(text.as_bytes())
+    .with_context(|| format!("writing disk sweep record {}", path.display()))?;
   Ok(path)
 }
 
 /// The bytes available to unprivileged writers on the file system that holds `path`.
 pub(crate) fn free_bytes(path: &Path) -> Result<u64> {
-  let name =
-    CString::new(path.as_os_str().as_bytes()).with_context(|| format!("path {} holds a NUL byte", path.display()))?;
+  let name = CString::new(path.as_os_str().as_bytes())
+    .with_context(|| format!("path {} holds a NUL byte", path.display()))?;
   // SAFETY: a zeroed `statvfs` is a valid out-parameter, and `name` is a NUL-terminated path that outlives the call.
   let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
   // SAFETY: as above; the call writes only into `stat`.
   let status = unsafe { libc::statvfs(name.as_ptr(), &mut stat) };
   if status != 0 {
-    return Err(std::io::Error::last_os_error()).with_context(|| format!("reading free space of {}", path.display()));
+    return Err(std::io::Error::last_os_error())
+      .with_context(|| format!("reading free space of {}", path.display()));
   }
   Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }

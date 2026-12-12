@@ -62,7 +62,10 @@ pub struct Selection {
 
 /// The protected paths of `config`, resolved. A configured class with no `protected` list fails the selection.
 pub fn protected_paths(config: &DiskSweepConfig) -> Result<Vec<PathBuf>> {
-  let protected = config.protected.as_ref().context("disk_sweep.protected is missing: a configured class needs it")?;
+  let protected = config
+    .protected
+    .as_ref()
+    .context("disk_sweep.protected is missing: a configured class needs it")?;
   Ok(protected.iter().map(|path| paths::realpath(&expanded(path))).collect())
 }
 
@@ -158,10 +161,18 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
     let bytes: u64 = selection.candidates.iter().map(|candidate| candidate.bytes).sum();
     lines.push(format!("class\t{name}\t{}\t{bytes}\t{age}", selection.candidates.len()));
     for candidate in &selection.candidates {
-      lines.push(format!("{name}\t{}\t{}\tcandidate\t{age}", paths::display(&candidate.path), candidate.bytes));
+      lines.push(format!(
+        "{name}\t{}\t{}\tcandidate\t{age}",
+        paths::display(&candidate.path),
+        candidate.bytes
+      ));
     }
     for candidate in &selection.in_use {
-      lines.push(format!("{name}\t{}\t{}\tin-use\t{age}", paths::display(&candidate.path), candidate.bytes));
+      lines.push(format!(
+        "{name}\t{}\t{}\tin-use\t{age}",
+        paths::display(&candidate.path),
+        candidate.bytes
+      ));
     }
     lines.extend(selection.kept.iter().map(kept::row));
   }
@@ -186,15 +197,23 @@ fn select_class(
 ) -> Result<ClassScan> {
   match class {
     ClassName::Tmp => {
-      children_candidates(class, settings, protected, inputs, deadline, |metadata| tmp::admits(metadata, inputs.uid))
+      children_candidates(class, settings, protected, inputs, deadline, |metadata| {
+        tmp::admits(metadata, inputs.uid)
+      })
     }
-    ClassName::ScriptsDirs => children_candidates(class, settings, protected, inputs, deadline, scripts_dirs::admits),
-    ClassName::ImproveEvidence => children_candidates(class, settings, protected, inputs, deadline, evidence::admits),
+    ClassName::ScriptsDirs => {
+      children_candidates(class, settings, protected, inputs, deadline, scripts_dirs::admits)
+    }
+    ClassName::ImproveEvidence => {
+      children_candidates(class, settings, protected, inputs, deadline, evidence::admits)
+    }
     ClassName::ScriptsRebuildable => rebuildable::select(settings, protected, inputs, deadline),
     ClassName::PkgCaches => pkg_caches::select(settings, protected, deadline),
     ClassName::ReleaseLogs => release_logs::select(settings, protected, inputs, deadline),
     ClassName::Transcripts => transcripts::select(settings, protected, inputs, deadline, records),
-    ClassName::TaskWorktrees => unreachable!("task_worktrees is selected by the sweep, not a root's children"),
+    ClassName::TaskWorktrees => {
+      unreachable!("task_worktrees is selected by the sweep, not a root's children")
+    }
   }
 }
 
@@ -228,7 +247,9 @@ fn children_candidates(
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
+      if scan.has_socket
+        || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos)
+      {
         continue;
       }
       candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });

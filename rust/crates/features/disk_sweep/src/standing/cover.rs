@@ -28,8 +28,10 @@ fn outermost(mut candidates: Vec<Candidate>, covering: &[PathBuf]) -> Vec<Candid
   candidates.sort_by(|left, right| left.path.cmp(&right.path));
   let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
   for candidate in candidates {
-    let covered =
-      covering.iter().chain(kept.iter().map(|outer| &outer.path)).any(|outer| candidate.path.starts_with(outer));
+    let covered = covering
+      .iter()
+      .chain(kept.iter().map(|outer| &outer.path))
+      .any(|outer| candidate.path.starts_with(outer));
     if !covered {
       kept.push(candidate);
     }

@@ -6,7 +6,10 @@ use crate::config::ClassName;
 
 /// One line per class in `classes`, in the order given. `classes` carries each class's age line, such as
 /// `unchanged-24h`; a class with no outcome still gets its line, with zero counts.
-pub(crate) fn class_lines(classes: &[(ClassName, String)], outcomes: &[PathOutcome]) -> Vec<String> {
+pub(crate) fn class_lines(
+  classes: &[(ClassName, String)],
+  outcomes: &[PathOutcome],
+) -> Vec<String> {
   classes
     .iter()
     .map(|(class, age)| {

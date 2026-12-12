@@ -131,10 +131,9 @@ impl TryFrom<String> for Marker {
   type Error = String;
 
   fn try_from(name: String) -> Result<Self, Self::Error> {
-    [Self::PyvenvCfg, Self::Git]
-      .into_iter()
-      .find(|marker| marker.entry_name() == name)
-      .ok_or_else(|| format!("unknown marker {name}: a marker is {PYVENV_CFG_NAME} or {GIT_DIR_NAME}"))
+    [Self::PyvenvCfg, Self::Git].into_iter().find(|marker| marker.entry_name() == name).ok_or_else(
+      || format!("unknown marker {name}: a marker is {PYVENV_CFG_NAME} or {GIT_DIR_NAME}"),
+    )
   }
 }
 

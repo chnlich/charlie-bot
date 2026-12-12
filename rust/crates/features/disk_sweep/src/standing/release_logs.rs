@@ -52,7 +52,9 @@ pub(super) fn select(
       if release == current || rollback.as_deref() == Some(release) {
         continue;
       }
-      if log.scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, log.scan.newest_nanos) {
+      if log.scan.has_socket
+        || !age::unchanged_longer_than(inputs.now, unchanged_hours, log.scan.newest_nanos)
+      {
         continue;
       }
       candidates.push(Candidate { path: log.path, bytes: log.scan.bytes, root: real_root.clone() });
@@ -106,9 +108,11 @@ fn logs_newest_first(
 /// must exist and hold a `current` link.
 fn current_and_rollback(releases: &Path) -> Result<(String, Option<String>)> {
   let link = releases.join("current");
-  let current_dir = fs::canonicalize(&link).with_context(|| format!("resolving {}", link.display()))?;
+  let current_dir =
+    fs::canonicalize(&link).with_context(|| format!("resolving {}", link.display()))?;
   let current = release_name(&current_dir)?;
-  let children = children_of(releases)?.with_context(|| format!("release root {} is missing", releases.display()))?;
+  let children = children_of(releases)?
+    .with_context(|| format!("release root {} is missing", releases.display()))?;
   let mut by_newest = Vec::new();
   for child in children {
     if !child.metadata.is_dir() {

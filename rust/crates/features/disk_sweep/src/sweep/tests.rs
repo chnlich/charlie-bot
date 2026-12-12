@@ -64,7 +64,11 @@ fn never_expires() -> Deadline {
 
 fn git(directory: &Path, arguments: &[&str]) -> Vec<u8> {
   let output = Command::new("git").args(arguments).current_dir(directory).output().unwrap();
-  assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {arguments:?}: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   output.stdout
 }
 
@@ -109,12 +113,17 @@ fn write_owner(roots: &SweepRoots, owner: Owner<'_>) -> PathBuf {
   fs::create_dir_all(&run).unwrap();
   fs::write(
     session.join("metadata.json"),
-    serde_json::to_vec(&json!({"task": {"goal": "synthetic task", "keep_worktree": owner.keep_worktree}})).unwrap(),
+    serde_json::to_vec(
+      &json!({"task": {"goal": "synthetic task", "keep_worktree": owner.keep_worktree}}),
+    )
+    .unwrap(),
   )
   .unwrap();
   let mut events = Vec::new();
   if let Some(closed_at) = owner.closed_at {
-    events.push(json!({"type": "task_closed", "timestamp": closed_at.to_rfc3339(), "outcome": "archived"}));
+    events.push(
+      json!({"type": "task_closed", "timestamp": closed_at.to_rfc3339(), "outcome": "archived"}),
+    );
   }
   if owner.reopened {
     events.push(json!({
@@ -222,13 +231,17 @@ type TreeEntry = (String, u32, u64, i64, i64, Option<Vec<u8>>);
 
 fn snapshot_tree(path: &Path) -> Vec<TreeEntry> {
   fn visit(base: &Path, path: &Path, output: &mut Vec<TreeEntry>) {
-    let mut entries = fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let mut entries =
+      fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     entries.sort();
     for entry in entries {
       let metadata = fs::symlink_metadata(&entry).unwrap();
       let kind = metadata.mode();
-      let content =
-        if metadata.is_file() && !metadata.file_type().is_symlink() { Some(fs::read(&entry).unwrap()) } else { None };
+      let content = if metadata.is_file() && !metadata.file_type().is_symlink() {
+        Some(fs::read(&entry).unwrap())
+      } else {
+        None
+      };
       output.push((
         entry.strip_prefix(base).unwrap().to_string_lossy().into_owned(),
         kind,
@@ -812,8 +825,14 @@ async fn test_ignored_entries_outside_the_rebuildable_whitelist_keep_a_worktree(
   let report = run(&roots, SweepMode::List, utc("2026-01-20T00:00:00Z")).await;
   assert_eq!(row_reason(&report, &cache_only), (SweepAction::Delete, "closed-task".to_string()));
   assert_eq!(row_reason(&report, &linked_env), (SweepAction::Delete, "closed-task".to_string()));
-  assert_eq!(row_reason(&report, &binary), (SweepAction::Skip, "non-rebuildable-ignored".to_string()));
-  assert_eq!(row_reason(&report, &real_env), (SweepAction::Skip, "non-rebuildable-ignored".to_string()));
+  assert_eq!(
+    row_reason(&report, &binary),
+    (SweepAction::Skip, "non-rebuildable-ignored".to_string())
+  );
+  assert_eq!(
+    row_reason(&report, &real_env),
+    (SweepAction::Skip, "non-rebuildable-ignored".to_string())
+  );
 }
 
 #[tokio::test]
@@ -857,7 +876,11 @@ async fn test_reference_command_keeps_the_named_worktree_and_not_one_whose_name_
   let one = closed_worktree(&roots, &repo, "wt-1");
   let ten = closed_worktree(&roots, &repo, "wt-10");
   let records = root.path().join("records.json");
-  fs::write(&records, json!([{"submit_cwd": ten.to_str().unwrap(), "state": "RUNNING"}]).to_string()).unwrap();
+  fs::write(
+    &records,
+    json!([{"submit_cwd": ten.to_str().unwrap(), "state": "RUNNING"}]).to_string(),
+  )
+  .unwrap();
   roots.disk_sweep.reference_command = Some(format!("cat {}", records.display()));
 
   let report = run(&roots, SweepMode::List, utc("2026-01-20T00:00:00Z")).await;
@@ -876,7 +899,8 @@ async fn test_failing_or_non_array_reference_command_fails_the_sweep_and_removes
 
   for command in ["exit 1", "echo '{}'"] {
     roots.disk_sweep.reference_command = Some(command.to_string());
-    let result = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await;
+    let result =
+      run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await;
     assert!(result.is_err(), "reference command {command:?} must fail the sweep");
     assert!(worktree.is_dir(), "reference command {command:?} must not remove anything");
   }
@@ -940,7 +964,9 @@ async fn test_the_archive_holds_a_valid_links_target_and_a_dangling_link_as_a_li
   assert!(report.failures().is_empty(), "{:?}", report.failures());
   assert!(!worktree.exists());
   let mut entries = BTreeMap::new();
-  for entry in tar::Archive::new(File::open(run_dir.join("worktree-changes.tar")).unwrap()).entries().unwrap() {
+  for entry in
+    tar::Archive::new(File::open(run_dir.join("worktree-changes.tar")).unwrap()).entries().unwrap()
+  {
     let mut entry = entry.unwrap();
     let name = entry.path().unwrap().to_string_lossy().into_owned();
     let link = entry.link_name().unwrap().map(|target| target.to_string_lossy().into_owned());
@@ -975,7 +1001,8 @@ async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_sum
   let good = make_tree(&tmp_root.join("good"));
   let bad = make_tree(&scripts.join("bad"));
   let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  let old_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
   set_tree_mtime(&good, old_time);
   set_tree_mtime(&bad, old_time);
   roots.disk_sweep = serde_json::from_value(json!({
@@ -991,14 +1018,17 @@ async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_sum
   let _restore = RestorePermissions(scripts.clone());
   fs::set_permissions(&scripts, Permissions::from_mode(0o555)).unwrap();
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await.unwrap();
+  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree)
+    .await
+    .unwrap();
   let error = crate::entry::handler_result(&report).expect_err("a failed delete fails the handler");
   let message = error.to_string();
   let (first, rest) = message.split_once('\n').expect("the summary follows the failure line");
   assert!(first.starts_with("disk_sweep failed: "), "{first}");
   assert!(first.contains(&bad.display().to_string()), "{first}");
   assert_eq!(rest, report.apply_summary());
-  let class_line = |name: &str| rest.lines().find(|line| line.starts_with(&format!("class\t{name}\t"))).unwrap();
+  let class_line =
+    |name: &str| rest.lines().find(|line| line.starts_with(&format!("class\t{name}\t"))).unwrap();
   assert!(class_line("tmp").contains("deleted=1"), "{rest}");
   assert!(class_line("scripts_dirs").contains("deleted=0\tfreed=0\tkept=0\tfailed=1"), "{rest}");
   assert!(rest.contains("total\t1\t"), "{rest}");
@@ -1016,8 +1046,10 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
   let old = make_tree(&tmp_root.join("old-dir"));
   let fresh = make_tree(&tmp_root.join("fresh-dir"));
   let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  let fresh_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(1)).timestamp() as u64);
+  let old_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  let fresh_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(1)).timestamp() as u64);
   set_tree_mtime(&old, old_time);
   set_tree_mtime(&fresh, fresh_time);
   roots.disk_sweep = serde_json::from_value(json!({
@@ -1027,12 +1059,17 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
   }))
   .unwrap();
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await.unwrap();
+  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree)
+    .await
+    .unwrap();
 
   let file = report.records_file.clone().expect("the run wrote its record file");
   assert_eq!(file, roots.records_dir.join("20260520T000000Z.tsv"));
   let freed = report.outcomes[0].freed;
-  assert_eq!(fs::read_to_string(&file).unwrap(), format!("tmp\t{freed}\t{}\tdeleted\n", old.display()));
+  assert_eq!(
+    fs::read_to_string(&file).unwrap(),
+    format!("tmp\t{freed}\t{}\tdeleted\n", old.display())
+  );
   let summary = report.apply_summary();
   assert!(summary.contains("class\ttmp\tunchanged-24h\tcandidates=1\t"), "{summary}");
   assert!(summary.contains(&format!("records\t{}", file.display())), "{summary}");
@@ -1045,7 +1082,8 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
 /// select. Returns that tree's path.
 fn old_tmp_candidate(roots: &mut SweepRoots, tmp_root: &Path, now: DateTime<Utc>) -> PathBuf {
   let old = make_tree(&tmp_root.join("old-dir"));
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  let old_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
   set_tree_mtime(&old, old_time);
   roots.disk_sweep = serde_json::from_value(json!({
     "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
@@ -1070,7 +1108,11 @@ async fn test_a_list_run_stops_on_a_process_read_error_that_stops_the_delete_sta
 
   let report = run(&roots, SweepMode::List, now).await;
 
-  assert!(report.stopped.as_deref().is_some_and(|reason| reason.contains("4242")), "{:?}", report.stopped);
+  assert!(
+    report.stopped.as_deref().is_some_and(|reason| reason.contains("4242")),
+    "{:?}",
+    report.stopped
+  );
   assert!(old.is_dir());
 }
 
@@ -1107,10 +1149,16 @@ async fn test_a_list_run_shows_a_held_candidate_as_in_use_and_names_a_withheld_p
   assert_eq!(report.withheld_lines(), vec!["withheld\t4242\tssh-agent\tEACCES".to_string()]);
   let selection = &report.standing[0];
   assert!(selection.candidates.is_empty());
-  assert_eq!(selection.in_use.iter().map(|candidate| &candidate.path).collect::<Vec<_>>(), vec![&old]);
+  assert_eq!(
+    selection.in_use.iter().map(|candidate| &candidate.path).collect::<Vec<_>>(),
+    vec![&old]
+  );
   let bytes = selection.in_use[0].bytes;
   let lines = report.list_lines();
-  assert!(lines.contains(&format!("tmp\t{}\t{bytes}\tin-use\tunchanged-24h\n", old.display())), "{lines}");
+  assert!(
+    lines.contains(&format!("tmp\t{}\t{bytes}\tin-use\tunchanged-24h\n", old.display())),
+    "{lines}"
+  );
   assert!(lines.contains("class\ttmp\t0\t0\tunchanged-24h\n"), "{lines}");
   assert!(old.is_dir());
 }
@@ -1129,7 +1177,8 @@ async fn test_a_run_report_names_each_withheld_process_by_pid_command_and_errno(
   let report = run(&roots, SweepMode::Apply, now).await;
 
   assert_eq!(report.stopped, None);
-  let result = crate::entry::handler_result(&report).expect("a withheld process does not fail the run");
+  let result =
+    crate::entry::handler_result(&report).expect("a withheld process does not fail the run");
   assert!(result.contains("\nwithheld\t4242\tssh-agent\tEACCES\n"), "{result}");
   assert_eq!(result.lines().last(), Some("total\t0\t0\t1\t1"), "{result}");
   assert!(old.is_dir());
@@ -1144,7 +1193,8 @@ async fn test_a_deadline_passing_during_the_scan_removes_nothing_and_fails_the_h
   let tmp_root = root.path().join("tmp-root");
   let old = make_tree(&tmp_root.join("old-dir"));
   let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  let old_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
   set_tree_mtime(&old, old_time);
   roots.disk_sweep = serde_json::from_value(json!({
     "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
@@ -1155,13 +1205,17 @@ async fn test_a_deadline_passing_during_the_scan_removes_nothing_and_fails_the_h
   // The clock reads 1 s after the start at the scan's first check, which is the limit.
   let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(1));
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree).await.unwrap();
+  let report =
+    run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree).await.unwrap();
 
   assert_eq!(report.stopped.as_deref(), Some("run deadline of 1 s exceeded"));
   assert_eq!(report.records_file, None);
   assert!(old.is_dir(), "a stopped run removes nothing");
   let error = crate::entry::handler_result(&report).expect_err("a stopped run fails the handler");
-  assert!(error.to_string().starts_with("disk_sweep stopped: run deadline of 1 s exceeded\n"), "{error:#}");
+  assert!(
+    error.to_string().starts_with("disk_sweep stopped: run deadline of 1 s exceeded\n"),
+    "{error:#}"
+  );
 }
 
 /// A host whose `disk_sweep:` section names no class runs nothing: the apply run removes nothing, writes no record,
@@ -1175,10 +1229,15 @@ async fn test_a_config_with_no_class_runs_nothing_and_leaves_closed_worktrees_al
   let worktree = closed_worktree(&roots, &repo, "closed");
   roots.disk_sweep = DiskSweepConfig::default();
 
-  let report =
-    run_sweep(roots.clone(), SweepMode::Apply, utc("2026-05-20T00:00:00Z"), never_expires(), remove_worktree)
-      .await
-      .unwrap();
+  let report = run_sweep(
+    roots.clone(),
+    SweepMode::Apply,
+    utc("2026-05-20T00:00:00Z"),
+    never_expires(),
+    remove_worktree,
+  )
+  .await
+  .unwrap();
 
   assert!(report.standing.is_empty() && report.outcomes.is_empty());
   assert!(report.rows.is_empty(), "the run reads no worktree rows");

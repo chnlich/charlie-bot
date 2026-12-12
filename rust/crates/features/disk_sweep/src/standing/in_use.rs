@@ -13,7 +13,10 @@ use crate::realpath_memo::RealpathMemo;
 /// Moves each candidate that a live process holds from its class's `candidates` to its `in_use`, and returns the ids of
 /// the processes the guard could not read. The process table is read once for all candidates, and a read the guard
 /// cannot finish returns its error with no candidate moved. A selection with no candidate reads nothing.
-pub fn split_in_use(selections: &mut [ClassSelection], proc_root: &Path) -> Result<UnreadableProcesses> {
+pub fn split_in_use(
+  selections: &mut [ClassSelection],
+  proc_root: &Path,
+) -> Result<UnreadableProcesses> {
   let paths: Vec<PathBuf> = selections
     .iter()
     .flat_map(|selection| selection.candidates.iter().map(|candidate| candidate.path.clone()))
@@ -23,8 +26,9 @@ pub fn split_in_use(selections: &mut [ClassSelection], proc_root: &Path) -> Resu
   }
   let (used, unreadable) = process::in_use_paths(&paths, proc_root, &RealpathMemo::default())?;
   for selection in selections.iter_mut() {
-    let (in_use, candidates): (Vec<_>, Vec<_>) =
-      std::mem::take(&mut selection.candidates).into_iter().partition(|candidate| used.contains(&candidate.path));
+    let (in_use, candidates): (Vec<_>, Vec<_>) = std::mem::take(&mut selection.candidates)
+      .into_iter()
+      .partition(|candidate| used.contains(&candidate.path));
     selection.candidates = candidates;
     selection.in_use = in_use;
   }

@@ -24,8 +24,19 @@ const USER_UNIT_DIR: &str = ".config/systemd/user";
 /// The directory of the system's systemd units, under `/etc`.
 const SYSTEM_UNIT_DIR: &str = "systemd/system";
 /// The suffixes of the unit files systemd loads from a unit directory.
-const UNIT_SUFFIXES: [&str; 11] =
-  [".service", ".socket", ".timer", ".path", ".target", ".mount", ".automount", ".slice", ".scope", ".swap", ".device"];
+const UNIT_SUFFIXES: [&str; 11] = [
+  ".service",
+  ".socket",
+  ".timer",
+  ".path",
+  ".target",
+  ".mount",
+  ".automount",
+  ".slice",
+  ".scope",
+  ".swap",
+  ".device",
+];
 
 /// A record that names paths, with the file it was read from: the file is what a keep report names.
 pub(super) struct NamingRecord {
@@ -86,7 +97,8 @@ fn unit_records(services: &HostServices) -> Result<Vec<NamingRecord>> {
 /// drop-in under a `<name>.d` directory one level down, and each unit a `<name>.wants` directory links. A link is read
 /// as the unit it points to; the other entries of a `.wants` directory are not units.
 fn unit_dir_files(dir: &Path) -> Result<Vec<PathBuf>> {
-  let mut files = regular_files(dir, |name| UNIT_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))?;
+  let mut files =
+    regular_files(dir, |name| UNIT_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))?;
   for sub in subdirectories(dir)? {
     let name = name_of(&sub);
     if name.ends_with(".wants") {
@@ -111,7 +123,10 @@ fn crontab_records(services: &HostServices) -> Result<Vec<NamingRecord>> {
   }
   let system_crontab = services.etc_dir.join("crontab");
   if let Some(text) = read_optional_text(&system_crontab)? {
-    records.push(NamingRecord { source: system_crontab, value: Value::String(expand_cron(&text, &home)) });
+    records.push(NamingRecord {
+      source: system_crontab,
+      value: Value::String(expand_cron(&text, &home)),
+    });
   }
   for source in regular_files(&services.etc_dir.join(CRON_D_DIR_NAME), |_| true)? {
     let value = Value::String(expand_cron(&read_text(&source)?, &home));
@@ -175,7 +190,8 @@ fn read_optional_text(path: &Path) -> Result<Option<String>> {
 }
 
 fn yaml_value(path: &Path, text: &str) -> Result<Value> {
-  let yaml: serde_yaml::Value = serde_yaml::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
+  let yaml: serde_yaml::Value =
+    serde_yaml::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
   serde_json::to_value(yaml).with_context(|| format!("reading {} as a document", path.display()))
 }
 
@@ -189,7 +205,9 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
   let listing = match fs::read_dir(dir) {
     Ok(listing) => listing,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => return Err(error).with_context(|| format!("reading directory {}", dir.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading directory {}", dir.display()));
+    }
   };
   let mut paths = Vec::new();
   for entry in listing {

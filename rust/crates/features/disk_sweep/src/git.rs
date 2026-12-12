@@ -25,20 +25,32 @@ pub(crate) struct WorktreeInspection {
 
 /// Caches and the one env file that a checkout rebuilds, so a removal may drop them. The 11-22 audit allowed exactly
 /// these. A real `.venv` directory is not among them.
-const REBUILDABLE_CACHE_DIRS: [&str; 4] = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
+const REBUILDABLE_CACHE_DIRS: [&str; 4] =
+  ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
 
 pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
-  let status =
-    git_output(path, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], None)?;
+  let status = git_output(
+    path,
+    &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+    None,
+  )?;
   if has_dirty_submodule(path, &status)? {
-    return Ok(WorktreeInspection { status, untracked: Vec::new(), skip_reason: Some("dirty-submodule") });
+    return Ok(WorktreeInspection {
+      status,
+      untracked: Vec::new(),
+      skip_reason: Some("dirty-submodule"),
+    });
   }
   if let Some(reason) = head_keeping_reason(path)? {
     return Ok(WorktreeInspection { status, untracked: Vec::new(), skip_reason: Some(reason) });
   }
   if has_non_rebuildable_ignored(path)? {
-    return Ok(WorktreeInspection { status, untracked: Vec::new(), skip_reason: Some("non-rebuildable-ignored") });
+    return Ok(WorktreeInspection {
+      status,
+      untracked: Vec::new(),
+      skip_reason: Some("non-rebuildable-ignored"),
+    });
   }
   let untracked = expanded_untracked_paths(path)?;
   for candidate in &untracked {
@@ -82,15 +94,25 @@ fn head_keeping(path: &Path) -> Result<HeadKeeping> {
   let own_branch = match branch.status.code() {
     Some(0) => Some(decode_error(&branch.stdout)),
     Some(1) => None,
-    _ => bail!("git symbolic-ref HEAD failed in {}: {}", path.display(), decode_error(&branch.stderr)),
+    _ => {
+      bail!("git symbolic-ref HEAD failed in {}: {}", path.display(), decode_error(&branch.stderr))
+    }
   };
   let containing = git_output(
     path,
-    &["for-each-ref", "--contains", commit.as_str(), "--format=%(refname)", "refs/remotes", "refs/heads"],
+    &[
+      "for-each-ref",
+      "--contains",
+      commit.as_str(),
+      "--format=%(refname)",
+      "refs/remotes",
+      "refs/heads",
+    ],
     None,
   )?;
-  let other_ref =
-    String::from_utf8_lossy(&containing).lines().any(|reference| own_branch.as_deref() != Some(reference));
+  let other_ref = String::from_utf8_lossy(&containing)
+    .lines()
+    .any(|reference| own_branch.as_deref() != Some(reference));
   Ok(if other_ref { HeadKeeping::Reachable } else { HeadKeeping::Unreachable })
 }
 
@@ -99,7 +121,8 @@ fn head_keeping(path: &Path) -> Result<HeadKeeping> {
 /// a `.venv` symlink to the main checkout's env (or a dangling one), or a 0-byte `.torch-runtime.lock`.
 fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
   let listed = git_output(repo, &["ls-files", "-o", "-i", "--exclude-standard", "-z"], None)?;
-  let collapsed = git_output(repo, &["status", "--ignored=matching", "--porcelain=v1", "-z"], None)?;
+  let collapsed =
+    git_output(repo, &["status", "--ignored=matching", "--porcelain=v1", "-z"], None)?;
   let main_venv = main_checkout(repo)?.join(VENV_DIR_NAME);
   let ignored_files = listed.split(|byte| *byte == 0).filter(|raw| !raw.is_empty());
   let ignored_entries = collapsed
@@ -139,7 +162,8 @@ fn is_rebuildable(repo: &Path, relative: &Path, main_venv: &Path) -> Result<bool
 /// A `.venv` entry is rebuildable only as a symlink that dangles or resolves to the main checkout's `.venv`. A real
 /// directory is refused without looking inside it.
 fn venv_link_is_rebuildable(link: &Path, main_venv: &Path) -> Result<bool> {
-  let metadata = fs::symlink_metadata(link).with_context(|| format!("inspecting ignored path {}", link.display()))?;
+  let metadata = fs::symlink_metadata(link)
+    .with_context(|| format!("inspecting ignored path {}", link.display()))?;
   if !metadata.file_type().is_symlink() {
     return Ok(false);
   }
@@ -147,7 +171,8 @@ fn venv_link_is_rebuildable(link: &Path, main_venv: &Path) -> Result<bool> {
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
     Err(error) => Err(error).with_context(|| format!("inspecting ignored path {}", link.display())),
     Ok(_) => {
-      let target = fs::canonicalize(link).with_context(|| format!("resolving {}", link.display()))?;
+      let target =
+        fs::canonicalize(link).with_context(|| format!("resolving {}", link.display()))?;
       match fs::canonicalize(main_venv) {
         Ok(main) => Ok(target == main),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
@@ -160,7 +185,8 @@ fn venv_link_is_rebuildable(link: &Path, main_venv: &Path) -> Result<bool> {
 /// The main checkout that owns this repository's git directory: the parent of the common `.git` directory, which a
 /// linked worktree shares with its main checkout.
 pub(crate) fn main_checkout(repo: &Path) -> Result<PathBuf> {
-  let common = git_output(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)?;
+  let common =
+    git_output(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)?;
   let common = PathBuf::from(OsString::from_vec(common.trim_ascii_end().to_vec()));
   common
     .parent()
@@ -175,7 +201,12 @@ pub(crate) fn tracked_diff(path: &Path) -> Result<Vec<u8>> {
 fn git_output(path: &Path, arguments: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
   let output = run_git(path, arguments, input)?;
   if !output.status.success() {
-    bail!("git {} failed in {}: {}", arguments.join(" "), path.display(), decode_error(&output.stderr));
+    bail!(
+      "git {} failed in {}: {}",
+      arguments.join(" "),
+      path.display(),
+      decode_error(&output.stderr)
+    );
   }
   Ok(output.stdout)
 }
@@ -229,7 +260,11 @@ fn has_dirty_submodule(repo: &Path, status: &[u8]) -> Result<bool> {
   }
   let submodule_status = git_output(repo, &["submodule", "status", "--recursive"], None)?;
   let submodule_status = String::from_utf8_lossy(&submodule_status);
-  Ok(submodule_status.lines().any(|line| line.starts_with('+') || line.starts_with('U') || line.contains("-dirty")))
+  Ok(
+    submodule_status
+      .lines()
+      .any(|line| line.starts_with('+') || line.starts_with('U') || line.contains("-dirty")),
+  )
 }
 
 fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
@@ -239,8 +274,8 @@ fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
   for raw in untracked {
     let relative = PathBuf::from(OsString::from_vec(raw.to_vec()));
     let path = repo.join(relative);
-    let metadata =
-      fs::symlink_metadata(&path).with_context(|| format!("inspecting untracked path {}", path.display()))?;
+    let metadata = fs::symlink_metadata(&path)
+      .with_context(|| format!("inspecting untracked path {}", path.display()))?;
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
       collect_untracked_leaves(&path, &mut candidates)?;
     } else {
@@ -249,7 +284,9 @@ fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
   }
   let mut relative_paths = candidates
     .into_iter()
-    .map(|path| path.strip_prefix(repo).expect("untracked path is below its repository").to_path_buf())
+    .map(|path| {
+      path.strip_prefix(repo).expect("untracked path is below its repository").to_path_buf()
+    })
     .collect::<Vec<_>>();
   relative_paths.sort();
   if relative_paths.is_empty() {
@@ -270,7 +307,13 @@ fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
     .filter(|raw| !raw.is_empty())
     .map(|raw| PathBuf::from(OsString::from_vec(raw.to_vec())))
     .collect();
-  Ok(relative_paths.into_iter().filter(|path| !ignored.contains(path)).map(|path| repo.join(path)).collect())
+  Ok(
+    relative_paths
+      .into_iter()
+      .filter(|path| !ignored.contains(path))
+      .map(|path| repo.join(path))
+      .collect(),
+  )
 }
 
 fn collect_untracked_leaves(directory: &Path, output: &mut HashSet<PathBuf>) -> Result<()> {
@@ -280,8 +323,8 @@ fn collect_untracked_leaves(directory: &Path, output: &mut HashSet<PathBuf>) -> 
       continue;
     }
     let path = entry.path();
-    let metadata =
-      fs::symlink_metadata(&path).with_context(|| format!("inspecting untracked path {}", path.display()))?;
+    let metadata = fs::symlink_metadata(&path)
+      .with_context(|| format!("inspecting untracked path {}", path.display()))?;
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
       collect_untracked_leaves(&path, output)?;
     } else {
@@ -331,7 +374,8 @@ mod tests {
     }
 
     let gitignore = repo.join(".gitignore");
-    let kept = tokio::task::spawn_blocking(move || expanded_untracked_paths(&repo)).await.unwrap().unwrap();
+    let kept =
+      tokio::task::spawn_blocking(move || expanded_untracked_paths(&repo)).await.unwrap().unwrap();
     // The outer `.gitignore` is untracked and not ignored, so it is the one candidate that survives.
     assert_eq!(kept, vec![gitignore]);
   }

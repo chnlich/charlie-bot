@@ -37,8 +37,11 @@ const NO_CRONTAB: &str = "echo 'no crontab for test' >&2; exit 1";
 /// The inputs of a selection whose profile home is `home`. The user's home is `home` too and `/etc` is
 /// `home/etc`, so no unit file or system crontab exists for the guards to read, and the user has no crontab.
 fn inputs_at(home: &Path) -> Inputs {
-  let services =
-    HostServices { user_home: home.to_path_buf(), etc_dir: home.join("etc"), crontab_command: NO_CRONTAB.to_string() };
+  let services = HostServices {
+    user_home: home.to_path_buf(),
+    etc_dir: home.join("etc"),
+    crontab_command: NO_CRONTAB.to_string(),
+  };
   Inputs { now: fixed_now(), uid: current_uid(), home: home.to_path_buf(), services }
 }
 
@@ -54,7 +57,8 @@ fn select(config: &DiskSweepConfig, inputs: Inputs) -> anyhow::Result<Vec<ClassS
 
 /// A `disk_sweep:` section as the config loader parses it, with the two keys every configured class needs set.
 fn section(classes: Value) -> DiskSweepConfig {
-  serde_json::from_value(json!({"classes": classes, "protected": [], "run_deadline_seconds": 300})).unwrap()
+  serde_json::from_value(json!({"classes": classes, "protected": [], "run_deadline_seconds": 300}))
+    .unwrap()
 }
 
 /// A section with one class over `roots`.
@@ -92,9 +96,16 @@ fn set_mtime(path: &Path, timestamp: SystemTime) {
   let name = CString::new(path.as_os_str().as_bytes()).unwrap();
   let time = libc::timespec { tv_sec: seconds as libc::time_t, tv_nsec: 0 };
   // SAFETY: `name` is a NUL-terminated path, and both timespecs are read before the call returns.
-  let status =
-    unsafe { libc::utimensat(libc::AT_FDCWD, name.as_ptr(), [time, time].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
-  assert_eq!(status, 0, "setting the age of {}: {}", path.display(), std::io::Error::last_os_error());
+  let status = unsafe {
+    libc::utimensat(libc::AT_FDCWD, name.as_ptr(), [time, time].as_ptr(), libc::AT_SYMLINK_NOFOLLOW)
+  };
+  assert_eq!(
+    status,
+    0,
+    "setting the age of {}: {}",
+    path.display(),
+    std::io::Error::last_os_error()
+  );
 }
 
 /// The candidate paths one class selected, or none when the class did not run.
@@ -111,7 +122,9 @@ fn kept_rows(selections: &[ClassSelection], class: ClassName) -> Vec<(PathBuf, G
   selections
     .iter()
     .filter(|selection| selection.class == class)
-    .flat_map(|selection| selection.kept.iter().map(|kept| (kept.path.clone(), kept.guard, kept.record.clone())))
+    .flat_map(|selection| {
+      selection.kept.iter().map(|kept| (kept.path.clone(), kept.guard, kept.record.clone()))
+    })
     .collect()
 }
 
@@ -145,11 +158,18 @@ fn test_each_class_selects_a_tree_one_second_past_its_age_line_and_keeps_one_a_s
 
     set_tree_mtime(&tree, epoch_at(cutoff - 1));
     let selections = select(&section_for(name, &[&root], hours as u64), fixed_inputs()).unwrap();
-    assert_eq!(candidate_paths(&selections, class), vec![tree.clone()], "{name} at its age line plus one second");
+    assert_eq!(
+      candidate_paths(&selections, class),
+      vec![tree.clone()],
+      "{name} at its age line plus one second"
+    );
 
     set_tree_mtime(&tree, epoch_at(cutoff + 1));
     let selections = select(&section_for(name, &[&root], hours as u64), fixed_inputs()).unwrap();
-    assert!(candidate_paths(&selections, class).is_empty(), "{name} one second short of its age line");
+    assert!(
+      candidate_paths(&selections, class).is_empty(),
+      "{name} one second short of its age line"
+    );
   }
 }
 
@@ -224,7 +244,8 @@ fn test_a_symlink_directly_under_its_root_is_selected_as_a_link_and_judged_by_it
 fn test_a_configured_class_without_protected_or_deadline_fails_the_run() {
   let classes = json!({"tmp": {"roots": [], "unchanged_hours": 24}});
   let no_protected: DiskSweepConfig =
-    serde_json::from_value(json!({"classes": classes.clone(), "run_deadline_seconds": 300})).unwrap();
+    serde_json::from_value(json!({"classes": classes.clone(), "run_deadline_seconds": 300}))
+      .unwrap();
   let error = select(&no_protected, fixed_inputs()).unwrap_err();
   assert!(format!("{error:#}").contains("disk_sweep.protected is missing"), "{error:#}");
 
@@ -240,13 +261,16 @@ fn test_a_configured_class_without_protected_or_deadline_fails_the_run() {
 #[test]
 fn test_unknown_config_keys_and_class_names_are_rejected() {
   let class = json!({"roots": [], "unchanged_hours": 24});
-  let section_key: Result<DiskSweepConfig, _> =
-    serde_json::from_value(json!({"classes": {}, "protected": [], "run_deadline_seconds": 300, "bogus": 1}));
+  let section_key: Result<DiskSweepConfig, _> = serde_json::from_value(
+    json!({"classes": {}, "protected": [], "run_deadline_seconds": 300, "bogus": 1}),
+  );
   assert!(section_key.is_err());
-  let class_key: Result<DiskSweepConfig, _> =
-    serde_json::from_value(json!({"classes": {"tmp": {"roots": [], "unchanged_hours": 24, "bogus": []}}}));
+  let class_key: Result<DiskSweepConfig, _> = serde_json::from_value(
+    json!({"classes": {"tmp": {"roots": [], "unchanged_hours": 24, "bogus": []}}}),
+  );
   assert!(class_key.is_err());
-  let class_name: Result<DiskSweepConfig, _> = serde_json::from_value(json!({"classes": {"bogus": class}}));
+  let class_name: Result<DiskSweepConfig, _> =
+    serde_json::from_value(json!({"classes": {"bogus": class}}));
   assert!(class_name.is_err());
   let unknown_marker: Result<DiskSweepConfig, _> = serde_json::from_value(
     json!({"classes": {"scripts_rebuildable": {"roots": [], "unchanged_hours": 24, "markers": ["node_modules"]}}}),
@@ -258,8 +282,14 @@ fn test_unknown_config_keys_and_class_names_are_rejected() {
 fn test_a_key_a_class_reads_must_be_set_and_a_key_it_does_not_read_is_refused() {
   let cases = [
     (json!({"tmp": {"roots": []}}), "tmp.unchanged_hours is missing"),
-    (json!({"tmp": {"roots": [], "unchanged_hours": 24, "markers": []}}), "tmp.markers is set, but the class does not"),
-    (json!({"scripts_rebuildable": {"roots": [], "unchanged_hours": 24}}), "scripts_rebuildable.markers is missing"),
+    (
+      json!({"tmp": {"roots": [], "unchanged_hours": 24, "markers": []}}),
+      "tmp.markers is set, but the class does not",
+    ),
+    (
+      json!({"scripts_rebuildable": {"roots": [], "unchanged_hours": 24}}),
+      "scripts_rebuildable.markers is missing",
+    ),
     (
       json!({"pkg_caches": {"roots": [], "unchanged_hours": 24}}),
       "pkg_caches.unchanged_hours is set, but the class does not",
@@ -279,7 +309,10 @@ fn test_a_key_a_class_reads_must_be_set_and_a_key_it_does_not_read_is_refused() 
       }),
       "tmp.keep_newest is set, but the class does not",
     ),
-    (json!({"task_worktrees": {"roots": []}}), "task_worktrees.roots is set, but the class does not read it"),
+    (
+      json!({"task_worktrees": {"roots": []}}),
+      "task_worktrees.roots is set, but the class does not read it",
+    ),
   ];
   for (classes, needle) in cases {
     let error = select(&section(classes.clone()), fixed_inputs()).unwrap_err();
@@ -353,7 +386,10 @@ fn rebuildable_section(root: &Path) -> DiskSweepConfig {
 
 /// The `scripts_rebuildable` candidates under `root`.
 fn rebuildable_candidates(root: &Path) -> Vec<PathBuf> {
-  candidate_paths(&select(&rebuildable_section(root), fixed_inputs()).unwrap(), ClassName::ScriptsRebuildable)
+  candidate_paths(
+    &select(&rebuildable_section(root), fixed_inputs()).unwrap(),
+    ClassName::ScriptsRebuildable,
+  )
 }
 
 /// A directory holding a `pyvenv.cfg` and one module under `lib`: the smallest Python environment.
@@ -409,7 +445,11 @@ fn test_a_python_environment_uses_its_whole_tree_age() {
   let line = fixed_now().timestamp() - 24 * 3600;
 
   set_tree_mtime(&venv, epoch_at(line - 1));
-  assert_eq!(rebuildable_candidates(&root), vec![venv.clone()], "every entry one second past the age line");
+  assert_eq!(
+    rebuildable_candidates(&root),
+    vec![venv.clone()],
+    "every entry one second past the age line"
+  );
 
   // A module changed inside the line renews the whole tree, though `pyvenv.cfg` is still old.
   set_mtime(&venv.join("lib").join("site.py"), epoch_at(line + 1));
@@ -468,7 +508,10 @@ fn test_a_pkg_cache_unit_with_a_second_link_is_kept_and_environments_are_untouch
   let config = section(json!({"pkg_caches": {"roots": [root.to_str().unwrap()]}}));
   let selections = select(&config, fixed_inputs()).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::PkgCaches), vec![alone, wheel]);
-  assert!(environment.join("lib").join("file").is_file(), "the environment store keeps its linked file");
+  assert!(
+    environment.join("lib").join("file").is_file(),
+    "the environment store keeps its linked file"
+  );
   let pkg = selections.iter().find(|selection| selection.class == ClassName::PkgCaches).unwrap();
   assert_eq!(pkg.unchanged_hours, None);
 }
@@ -478,7 +521,9 @@ fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases(
   let (base, logs) = temp_root();
   let releases = base.path().join("releases");
   // Each release's own time orders them: `sha-current` is current, and `sha-rollback` is the release just older.
-  for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-older", 9), ("sha-oldest", 20)] {
+  for (name, days) in
+    [("sha-current", 2), ("sha-rollback", 5), ("sha-older", 9), ("sha-oldest", 20)]
+  {
     let release = releases.join(name);
     fs::create_dir_all(&release).unwrap();
     set_mtime(&release, days_before_now(days));
@@ -639,8 +684,10 @@ async fn test_a_clone_is_selected_only_when_git_proves_it_rebuildable() {
   }
 
   let config = rebuildable_section(&root);
-  let selections = tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap();
-  let clean: Vec<PathBuf> = cases.iter().filter(|(_, _, clean)| *clean).map(|(name, _, _)| root.join(name)).collect();
+  let selections =
+    tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap();
+  let clean: Vec<PathBuf> =
+    cases.iter().filter(|(_, _, clean)| *clean).map(|(name, _, _)| root.join(name)).collect();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsRebuildable), clean);
 }
 
@@ -658,7 +705,10 @@ async fn test_a_git_read_that_fails_fails_the_whole_run() {
   set_tree_mtime(&repo, days_before_now(5));
 
   let config = rebuildable_section(&root);
-  let error = tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap_err();
+  let error = tokio::task::spawn_blocking(move || select(&config, fixed_inputs()))
+    .await
+    .unwrap()
+    .unwrap_err();
   assert!(format!("{error:#}").contains("failed in"), "{error:#}");
 }
 
@@ -674,7 +724,11 @@ impl Drop for RestorePermissions {
 }
 
 /// The apply context of these tests: the fixed clock, the given protected paths and process table, and a deadline.
-fn context<'a>(protected: &'a [PathBuf], proc_root: &'a Path, deadline: &'a Deadline) -> ApplyContext<'a> {
+fn context<'a>(
+  protected: &'a [PathBuf],
+  proc_root: &'a Path,
+  deadline: &'a Deadline,
+) -> ApplyContext<'a> {
   ApplyContext { now: fixed_now(), protected, proc_root, deadline }
 }
 
@@ -738,7 +792,10 @@ fn test_a_path_a_process_opens_after_the_scan_is_kept() {
   hold_open(&proc_root, "4242", &old.join("inner"));
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Kept("in-use".to_string()))]);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(old.clone(), PathResult::Kept("in-use".to_string()))]
+  );
   assert!(old.is_dir());
 }
 
@@ -753,7 +810,11 @@ fn test_a_process_table_wide_enough_to_split_keeps_only_the_candidate_a_process_
   fs::create_dir_all(&proc_root).unwrap();
   // Enough same-uid processes that one read splits across threads; only one holds a candidate.
   for index in 0..80 {
-    hold_open(&proc_root, &format!("{}", 1_000 + index), &base.path().join(format!("elsewhere-{index}")));
+    hold_open(
+      &proc_root,
+      &format!("{}", 1_000 + index),
+      &base.path().join(format!("elsewhere-{index}")),
+    );
   }
   hold_open(&proc_root, "5000", &held.join("inner"));
   let deadline = never_expires();
@@ -763,7 +824,10 @@ fn test_a_process_table_wide_enough_to_split_keeps_only_the_candidate_a_process_
 
   let mut results = outcome_results(&outcome.outcomes);
   results.sort_by(|left, right| left.0.cmp(&right.0));
-  let mut expected = vec![(held.clone(), PathResult::Kept("in-use".to_string())), (free.clone(), PathResult::Deleted)];
+  let mut expected = vec![
+    (held.clone(), PathResult::Kept("in-use".to_string())),
+    (free.clone(), PathResult::Deleted),
+  ];
   expected.sort_by(|left, right| left.0.cmp(&right.0));
   assert_eq!(results, expected);
   assert!(held.is_dir() && !free.exists());
@@ -785,7 +849,10 @@ fn test_a_path_held_through_a_symbolic_link_keeps_the_candidate_the_link_names()
   hold_open(&proc_root, "4242", &alias.join("old").join("inner"));
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Kept("in-use".to_string()))]);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(old.clone(), PathResult::Kept("in-use".to_string()))]
+  );
   assert!(old.is_dir());
 }
 
@@ -813,7 +880,9 @@ fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert!(outcome.stopped.as_deref().is_some_and(|reason| reason.contains("outside its class root")));
+  assert!(
+    outcome.stopped.as_deref().is_some_and(|reason| reason.contains("outside its class root"))
+  );
   assert!(outcome.outcomes.iter().all(|outcome| outcome.result == PathResult::NotRun));
   assert!(old.exists() && stray.is_dir());
 }
@@ -838,7 +907,11 @@ fn test_the_deadline_stops_at_a_path_boundary_and_records_the_rest_as_not_run() 
   let [a, b, c] = names.map(|name| root.join(name));
   assert_eq!(
     outcome_results(&outcome.outcomes),
-    vec![(a.clone(), PathResult::Deleted), (b.clone(), PathResult::NotRun), (c.clone(), PathResult::NotRun)]
+    vec![
+      (a.clone(), PathResult::Deleted),
+      (b.clone(), PathResult::NotRun),
+      (c.clone(), PathResult::NotRun)
+    ]
   );
   assert_eq!(outcome.stopped.as_deref(), Some("run deadline of 2 s exceeded"));
   assert!(!a.exists() && b.is_dir() && c.is_dir());
@@ -880,7 +953,12 @@ fn blocks_of(path: &Path) -> u64 {
 
 /// The listed bytes a selection gives `path`.
 fn listed_of(selections: &[ClassSelection], path: &Path) -> u64 {
-  selections.iter().flat_map(|selection| &selection.candidates).find(|candidate| candidate.path == path).unwrap().bytes
+  selections
+    .iter()
+    .flat_map(|selection| &selection.candidates)
+    .find(|candidate| candidate.path == path)
+    .unwrap()
+    .bytes
 }
 
 /// The freed bytes of the outcome for `path`.
@@ -957,7 +1035,11 @@ fn test_a_shared_inode_frees_once_on_the_removal_that_drops_its_last_link() {
   // copy1 is removed first, since equal listed bytes keep path order, so copy2's removal drops x.bin's last link.
   assert_eq!(freed_of(&outcome.outcomes, &tree.copy1), copy1_blocks);
   assert_eq!(freed_of(&outcome.outcomes, &tree.copy2), copy2_blocks + x_blocks);
-  assert_eq!(fs::symlink_metadata(&tree.outside).unwrap().nlink(), 1, "the outside link keeps its file");
+  assert_eq!(
+    fs::symlink_metadata(&tree.outside).unwrap().nlink(),
+    1,
+    "the outside link keeps its file"
+  );
 }
 
 #[test]
@@ -966,7 +1048,9 @@ fn test_a_shared_inode_is_not_freed_while_its_last_link_sits_in_a_row_the_deadli
   let tree = shared_link_tree(base.path(), &root);
   let proc_root = base.path().join("proc");
   fs::create_dir_all(&proc_root).unwrap();
-  let env_listed = blocks_of(&tree.env) + blocks_of(&tree.env.join("own.bin")) + blocks_of(&tree.env.join("pair_a"));
+  let env_listed = blocks_of(&tree.env)
+    + blocks_of(&tree.env.join("own.bin"))
+    + blocks_of(&tree.env.join("pair_a"));
   let copy1_blocks = blocks_of(&tree.copy1);
   let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
   // The clock reads once at the start and once before each path: the budget passes before the third path, copy2.
@@ -1049,7 +1133,11 @@ fn test_removing_a_tree_prunes_the_parents_it_empties_and_never_the_root() {
   let selections = vec![ClassSelection {
     class: ClassName::Tmp,
     unchanged_hours: Some(24),
-    candidates: vec![Candidate { path: entry.clone(), bytes: 0, root: fs::canonicalize(&root).unwrap() }],
+    candidates: vec![Candidate {
+      path: entry.clone(),
+      bytes: 0,
+      root: fs::canonicalize(&root).unwrap(),
+    }],
     in_use: Vec::new(),
     kept: Vec::new(),
   }];
@@ -1114,7 +1202,8 @@ fn withheld_process(proc_root: &Path, pid: &str, held: &Path) -> RestorePermissi
 }
 
 #[test]
-fn test_a_same_uid_process_whose_links_the_kernel_withholds_is_unreadable_and_keeps_its_cmdline_paths() {
+fn test_a_same_uid_process_whose_links_the_kernel_withholds_is_unreadable_and_keeps_its_cmdline_paths()
+ {
   assert_ne!(current_uid(), 0, "a denied fd table needs a non-root test user");
   let (base, root) = temp_root();
   let old = make_tree(&root.join("old"));
@@ -1126,11 +1215,18 @@ fn test_a_same_uid_process_whose_links_the_kernel_withholds_is_unreadable_and_ke
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert!(outcome.stopped.is_none(), "a withheld process does not stop the run: {:?}", outcome.stopped);
+  assert!(
+    outcome.stopped.is_none(),
+    "a withheld process does not stop the run: {:?}",
+    outcome.stopped
+  );
   // The first denied read is the fd table's, so the errno it names is EACCES.
   let withheld = Unreadable::Withheld { comm: "sleep".to_string(), errno: "EACCES" };
   assert_eq!(outcome.unreadable, UnreadableProcesses::from([(4242, withheld)]));
-  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Kept("in-use".to_string()))]);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(old.clone(), PathResult::Kept("in-use".to_string()))]
+  );
   assert!(old.is_dir());
 }
 
@@ -1152,7 +1248,11 @@ fn test_an_eio_read_of_a_same_uid_process_stops_the_run_and_removes_nothing() {
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert!(outcome.stopped.as_deref().is_some_and(|reason| reason.contains("4242")), "{:?}", outcome.stopped);
+  assert!(
+    outcome.stopped.as_deref().is_some_and(|reason| reason.contains("4242")),
+    "{:?}",
+    outcome.stopped
+  );
   assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::NotRun)]);
   assert!(outcome.unreadable.is_empty(), "an EIO read is not a withheld process");
   assert!(old.is_dir());
@@ -1174,7 +1274,11 @@ fn test_a_process_that_ends_during_its_reads_is_skipped_and_the_run_goes_on() {
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
 
-  assert!(outcome.stopped.is_none(), "a process that ended does not stop the run: {:?}", outcome.stopped);
+  assert!(
+    outcome.stopped.is_none(),
+    "a process that ended does not stop the run: {:?}",
+    outcome.stopped
+  );
   assert!(outcome.unreadable.is_empty(), "a process that ended is not named as withheld");
   assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Deleted)]);
   assert!(!old.exists());
@@ -1248,7 +1352,13 @@ fn test_a_failed_record_read_fails_the_run_and_selects_no_transcript() {
       fs::remove_dir_all(home.join("sessions")).unwrap();
     }),
     ("a run record that is not text", |home: &Path| {
-      let record = home.join("sessions").join("sid").join("data").join("runs").join("run1").join("metadata.json");
+      let record = home
+        .join("sessions")
+        .join("sid")
+        .join("data")
+        .join("runs")
+        .join("run1")
+        .join("metadata.json");
       fs::write(record, [0xff, 0xfe]).unwrap();
     }),
   ];
@@ -1256,7 +1366,11 @@ fn test_a_failed_record_read_fails_the_run_and_selects_no_transcript() {
     let (base, root) = temp_root();
     let (rollout, config) = record_fixture(base.path(), &root);
     let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
-    assert_eq!(candidate_paths(&selections, ClassName::Transcripts), vec![rollout], "{name}: intact fixture");
+    assert_eq!(
+      candidate_paths(&selections, ClassName::Transcripts),
+      vec![rollout],
+      "{name}: intact fixture"
+    );
 
     break_record(&base.path().join("home"));
     assert!(select(&config, inputs_at(&base.path().join("home"))).is_err(), "{name} fails the run");
@@ -1296,7 +1410,8 @@ fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_i
   let session = base.path().join("home").join("sessions").join("sid");
   let run = session.join("data").join("runs").join("run1");
   fs::create_dir_all(&run).unwrap();
-  fs::write(session.join("metadata.json"), json!({"cc_session_id": NAMED_CLAUDE_ID}).to_string()).unwrap();
+  fs::write(session.join("metadata.json"), json!({"cc_session_id": NAMED_CLAUDE_ID}).to_string())
+    .unwrap();
   let run_record = json!({"id": "run1", "session_id": "sid", "native_session_id": NAMED_CODEX_ID});
   fs::write(run.join("metadata.json"), run_record.to_string()).unwrap();
 
@@ -1307,7 +1422,10 @@ fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_i
   let unnamed_codex = codex_rollout(&root.join(".codex").join("sessions"), UNNAMED_ID, 10);
 
   // The glob `.claude*` matches the `.claude-work` account directory, as the shell does.
-  let config = transcripts_section(&[root.join(".claude*").join("projects"), root.join(".codex").join("sessions")]);
+  let config = transcripts_section(&[
+    root.join(".claude*").join("projects"),
+    root.join(".codex").join("sessions"),
+  ]);
   let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
   let mut expected = vec![unnamed_claude.0, unnamed_claude.1, unnamed_codex];
   expected.sort();
@@ -1339,7 +1457,8 @@ fn test_a_codex_rollout_is_kept_by_the_id_that_ends_its_name() {
   let _named = codex_rollout(&sessions, NAMED_CODEX_ID, 10);
   let unnamed = codex_rollout(&sessions, UNNAMED_ID, 10);
 
-  let selections = select(&transcripts_section(&[sessions]), inputs_at(&base.path().join("home"))).unwrap();
+  let selections =
+    select(&transcripts_section(&[sessions]), inputs_at(&base.path().join("home"))).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::Transcripts), vec![unnamed]);
 }
 
@@ -1354,7 +1473,8 @@ fn test_a_transcript_root_without_a_known_layout_fails_the_run() {
   fs::write(&chat_events, b"{}\n").unwrap();
   set_mtime(&chat_events, days_before_now(10));
 
-  let error = select(&transcripts_section(&[store]), inputs_at(&base.path().join("home"))).unwrap_err();
+  let error =
+    select(&transcripts_section(&[store]), inputs_at(&base.path().join("home"))).unwrap_err();
   assert!(format!("{error:#}").contains("has no known layout"), "{error:#}");
 }
 
@@ -1405,7 +1525,8 @@ fn test_a_directory_without_its_transcript_file_is_not_selected() {
 fn test_paths_named_by_a_pending_trigger_a_cron_prompt_or_a_login_command_are_kept() {
   let (base, root) = temp_root();
   let scripts = root.join("scripts");
-  for name in ["by-trigger", "by-fired-trigger", "by-cron", "by-login", "by-other-config", "plain"] {
+  for name in ["by-trigger", "by-fired-trigger", "by-cron", "by-login", "by-other-config", "plain"]
+  {
     let tree = make_tree(&scripts.join(name));
     set_tree_mtime(&tree, days_before_now(5));
   }
@@ -1433,16 +1554,25 @@ fn test_paths_named_by_a_pending_trigger_a_cron_prompt_or_a_login_command_are_ke
   let cron = home.join("config.d").join("cron.d");
   fs::create_dir_all(&cron).unwrap();
   let prompt = scripts.join("by-cron").join("prompt.md");
-  fs::write(cron.join("job.yaml"), format!("handler: disk_sweep\nprompt_file: \"{}\"\n", prompt.display())).unwrap();
+  fs::write(
+    cron.join("job.yaml"),
+    format!("handler: disk_sweep\nprompt_file: \"{}\"\n", prompt.display()),
+  )
+  .unwrap();
   let other_config = home.join("config.d").join("other.d");
   fs::create_dir_all(&other_config).unwrap();
-  fs::write(other_config.join("section.yaml"), format!("path: \"{}\"\n", scripts.join("by-other-config").display()))
-    .unwrap();
+  fs::write(
+    other_config.join("section.yaml"),
+    format!("path: \"{}\"\n", scripts.join("by-other-config").display()),
+  )
+  .unwrap();
   let login = scripts.join("by-login").join("login.sh");
-  fs::write(home.join("config.yaml"), format!("login_command: \"sh {}\"\n", login.display())).unwrap();
+  fs::write(home.join("config.yaml"), format!("login_command: \"sh {}\"\n", login.display()))
+    .unwrap();
 
   let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs_at(&home)).unwrap();
-  let mut expected = vec![scripts.join("by-fired-trigger"), scripts.join("by-other-config"), scripts.join("plain")];
+  let mut expected =
+    vec![scripts.join("by-fired-trigger"), scripts.join("by-other-config"), scripts.join("plain")];
   expected.sort();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), expected);
   // Each kept path names the record that keeps it: the pending trigger's file, the cron file or the host config.
@@ -1467,12 +1597,14 @@ fn scripts_with_old_trees(user: &Path, names: &[&str]) -> PathBuf {
 /// The inputs of a host whose user's home is `user`, whose `/etc` is `etc`, and whose crontab command is
 /// `crontab_command`. The profile home is `home`.
 fn host_inputs(home: &Path, user: &Path, etc: &Path, crontab_command: String) -> Inputs {
-  let services = HostServices { user_home: user.to_path_buf(), etc_dir: etc.to_path_buf(), crontab_command };
+  let services =
+    HostServices { user_home: user.to_path_buf(), etc_dir: etc.to_path_buf(), crontab_command };
   Inputs { services, ..inputs_at(home) }
 }
 
 #[test]
-fn test_a_systemd_unit_naming_a_scripts_dir_through_the_home_specifier_keeps_it_and_names_the_unit() {
+fn test_a_systemd_unit_naming_a_scripts_dir_through_the_home_specifier_keeps_it_and_names_the_unit()
+{
   let (base, _root) = temp_root();
   let user = base.path().join("user");
   let scripts = scripts_with_old_trees(&user, &["x", "xy"]);
@@ -1481,10 +1613,14 @@ fn test_a_systemd_unit_naming_a_scripts_dir_through_the_home_specifier_keeps_it_
   let unit = units.join("aigw-forwarder.service");
   fs::write(&unit, "[Service]\nExecStart=%h/scripts/x/run.py\n").unwrap();
 
-  let inputs = host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
+  let inputs =
+    host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
   let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("xy")]);
-  assert_eq!(kept_rows(&selections, ClassName::ScriptsDirs), vec![(scripts.join("x"), Guard::Reference, unit)]);
+  assert_eq!(
+    kept_rows(&selections, ClassName::ScriptsDirs),
+    vec![(scripts.join("x"), Guard::Reference, unit)]
+  );
 }
 
 #[test]
@@ -1496,7 +1632,8 @@ fn test_drop_ins_wants_links_and_system_units_keep_the_paths_they_name_and_other
   let units = user.join(".config/systemd/user");
   // A `.conf` drop-in under `<unit>.d` is read. A file in the unit directory that is no unit file is not.
   fs::create_dir_all(units.join("b.service.d")).unwrap();
-  fs::write(units.join("b.service.d/override.conf"), "[Service]\nWorkingDirectory=%h/scripts/b\n").unwrap();
+  fs::write(units.join("b.service.d/override.conf"), "[Service]\nWorkingDirectory=%h/scripts/b\n")
+    .unwrap();
   fs::write(units.join("c.service"), "[Service]\nExecStart=%h/scripts/c/run\n").unwrap();
   fs::write(units.join("notes.txt"), "%h/scripts/e\n").unwrap();
   // A `*.wants` link is read as the unit it points to, here a unit outside every unit directory.
@@ -1560,7 +1697,8 @@ fn test_an_unreadable_unit_or_crontab_fails_the_run_and_missing_ones_name_nothin
   let (base, _root) = temp_root();
   let user = base.path().join("user");
   let scripts = scripts_with_old_trees(&user, &["old"]);
-  let inputs = host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
+  let inputs =
+    host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
   let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("old")]);
 
@@ -1588,7 +1726,9 @@ fn test_an_unreadable_unit_or_crontab_fails_the_run_and_missing_ones_name_nothin
       fs::write(etc.join("cron.d/bad"), [0xff]).unwrap();
       NO_CRONTAB.to_string()
     }),
-    ("a crontab command that fails", |_user: &Path, _etc: &Path| "echo boom >&2; exit 2".to_string()),
+    ("a crontab command that fails", |_user: &Path, _etc: &Path| {
+      "echo boom >&2; exit 2".to_string()
+    }),
   ];
   for (name, break_read) in breaks {
     let (base, _root) = temp_root();
@@ -1597,6 +1737,9 @@ fn test_an_unreadable_unit_or_crontab_fails_the_run_and_missing_ones_name_nothin
     let scripts = scripts_with_old_trees(&user, &["old"]);
     let crontab_command = break_read(&user, &etc);
     let inputs = host_inputs(&base.path().join("home"), &user, &etc, crontab_command);
-    assert!(select(&section_for("scripts_dirs", &[&scripts], 72), inputs).is_err(), "{name} fails the run");
+    assert!(
+      select(&section_for("scripts_dirs", &[&scripts], 72), inputs).is_err(),
+      "{name} fails the run"
+    );
   }
 }

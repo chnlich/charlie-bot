@@ -24,6 +24,9 @@ impl GuardRecords {
   /// Reads the records of the profile home and of the host services `inputs` locates.
   pub(super) fn load(inputs: &Inputs) -> Result<Self> {
     let sessions = sessions_dir_in(&inputs.home);
-    Ok(Self { resume_ids: resume_guard::load(&sessions)?, references: references::load(inputs, &sessions)? })
+    Ok(Self {
+      resume_ids: resume_guard::load(&sessions)?,
+      references: references::load(inputs, &sessions)?,
+    })
   }
 }

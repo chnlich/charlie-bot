@@ -120,7 +120,11 @@ impl SweepRow {
   /// The file that receives this worktree's uncommitted changes, inside its owning run's directory.
   fn archive_path(&self, sessions_root: &Path) -> Result<PathBuf> {
     let run = self.owner()?;
-    Ok(layout::runs_dir(&sessions_root.join(&run.session_id)).join(&run.id).join("worktree-changes.tar"))
+    Ok(
+      layout::runs_dir(&sessions_root.join(&run.session_id))
+        .join(&run.id)
+        .join("worktree-changes.tar"),
+    )
   }
 
   /// Marks the row skipped with `reason`, dropping the bytes it would have listed and freed.
@@ -165,8 +169,11 @@ impl SweepRow {
       if self.action == SweepAction::ArchiveDelete {
         let archive_path = self.archive_path(&roots.sessions_root)?;
         archive::archive_worktree(&self.path, &archive_path, &inspection.untracked)?;
-        let (used, unreadable_now) =
-          process::in_use_paths(std::slice::from_ref(&self.path), &roots.proc_root, &RealpathMemo::default())?;
+        let (used, unreadable_now) = process::in_use_paths(
+          std::slice::from_ref(&self.path),
+          &roots.proc_root,
+          &RealpathMemo::default(),
+        )?;
         unreadable.extend(unreadable_now);
         if used.contains(&self.path) {
           self.mark_skipped("in-use");
@@ -221,7 +228,8 @@ impl SweepReport {
   /// The total line of a list run: the worktree rows it would remove, their freed bytes, the rows kept, and the
   /// processes that could not be read.
   pub fn total_line(&self) -> String {
-    let deleted: Vec<&SweepRow> = self.rows.iter().filter(|row| row.action != SweepAction::Skip).collect();
+    let deleted: Vec<&SweepRow> =
+      self.rows.iter().filter(|row| row.action != SweepAction::Skip).collect();
     let freed: u64 = deleted.iter().map(|row| row.freed_bytes).sum();
     let skipped = self.rows.len() - deleted.len();
     format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable.len())
@@ -258,14 +266,22 @@ impl SweepReport {
   /// The scheduled run's result: one class line per class that ran, the free space before and after, the record file,
   /// the kept paths counted per reason code, one `withheld` row per withheld process, then the total line. The reason code is the reason up to its first `:`.
   pub fn apply_summary(&self) -> String {
-    let mut classes: Vec<(ClassName, String)> =
-      self.standing.iter().map(|selection| (selection.class, standing::age_label(selection.unchanged_hours))).collect();
+    let mut classes: Vec<(ClassName, String)> = self
+      .standing
+      .iter()
+      .map(|selection| (selection.class, standing::age_label(selection.unchanged_hours)))
+      .collect();
     if self.outcomes.iter().any(|outcome| outcome.class == ClassName::TaskWorktrees) {
       classes.push((ClassName::TaskWorktrees, "closed-task".to_string()));
     }
     let mut lines = summary::class_lines(&classes, &self.outcomes);
     if let Some(free) = &self.free {
-      lines.push(format!("free\t{}\tbefore={}\tafter={}", paths::display(&free.dir), free.before, free.after));
+      lines.push(format!(
+        "free\t{}\tbefore={}\tafter={}",
+        paths::display(&free.dir),
+        free.before,
+        free.after
+      ));
     }
     if let Some(file) = &self.records_file {
       lines.push(format!("records\t{}", paths::display(file)));
@@ -286,7 +302,8 @@ impl SweepReport {
     let deleted: Vec<&PathOutcome> =
       self.outcomes.iter().filter(|outcome| outcome.result == PathResult::Deleted).collect();
     let freed: u64 = deleted.iter().map(|outcome| outcome.freed).sum();
-    let skipped = self.outcomes.iter().filter(|outcome| matches!(outcome.result, PathResult::Kept(_))).count();
+    let skipped =
+      self.outcomes.iter().filter(|outcome| matches!(outcome.result, PathResult::Kept(_))).count();
     format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable.len())
   }
 }
@@ -327,8 +344,9 @@ pub async fn run_sweep(
   if mode == SweepMode::Apply {
     let records_dir = roots.records_dir.clone();
     let before = on_blocking(move || {
-      fs::create_dir_all(&records_dir)
-        .with_context(|| format!("creating disk sweep records directory {}", records_dir.display()))?;
+      fs::create_dir_all(&records_dir).with_context(|| {
+        format!("creating disk sweep records directory {}", records_dir.display())
+      })?;
       records::free_bytes(&records_dir)
     })
     .await?;
@@ -339,13 +357,22 @@ pub async fn run_sweep(
     if stopped.is_none() {
       let selections = report.standing.clone();
       // A run with no selected class has nothing to guard, so a config with no class needs no `protected` list.
-      let protected = if selections.is_empty() { Vec::new() } else { standing::protected_paths(&roots.disk_sweep)? };
+      let protected = if selections.is_empty() {
+        Vec::new()
+      } else {
+        standing::protected_paths(&roots.disk_sweep)?
+      };
       let proc_root = roots.proc_root.clone();
       let apply_deadline = deadline.clone();
       let (applied, returned) = on_blocking(move || {
         let applied = standing::apply_with_ledger(
           &selections,
-          &ApplyContext { now, protected: &protected, proc_root: &proc_root, deadline: &apply_deadline },
+          &ApplyContext {
+            now,
+            protected: &protected,
+            proc_root: &proc_root,
+            deadline: &apply_deadline,
+          },
           &mut ledger,
         );
         Ok((applied, ledger))
@@ -417,10 +444,15 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<Sc
   Ok(ScanResult { report, unreadable })
 }
 
-fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<WorktreeScan> {
+fn scan_worktrees(
+  roots: &SweepRoots,
+  now: DateTime<Utc>,
+  deadline: &Deadline,
+) -> Result<WorktreeScan> {
   let worktree_root = absolute(&roots.worktree_root)?;
   let groups = load_run_groups(&roots.sessions_root)?;
-  let (mut rows, expired) = worktree_rows(&roots.sessions_root, &groups, &worktree_root, now, deadline)?;
+  let (mut rows, expired) =
+    worktree_rows(&roots.sessions_root, &groups, &worktree_root, now, deadline)?;
   if expired {
     return Ok(WorktreeScan { rows, unreadable: UnreadableProcesses::new(), expired: true });
   }
@@ -438,9 +470,13 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
       }
     }
   }
-  let eligible =
-    rows.iter().filter(|row| row.action != SweepAction::Skip).map(|row| row.path.clone()).collect::<Vec<_>>();
-  let (used, unreadable) = process::in_use_paths(&eligible, &roots.proc_root, &RealpathMemo::default())?;
+  let eligible = rows
+    .iter()
+    .filter(|row| row.action != SweepAction::Skip)
+    .map(|row| row.path.clone())
+    .collect::<Vec<_>>();
+  let (used, unreadable) =
+    process::in_use_paths(&eligible, &roots.proc_root, &RealpathMemo::default())?;
   for row in &mut rows {
     if used.contains(&row.path) {
       row.mark_skipped("in-use");
@@ -494,11 +530,15 @@ fn load_run_groups(sessions_root: &Path) -> Result<RunGroups> {
       let record: RunRecord = match read_run_record_file(&metadata_path) {
         Ok(record) => record,
         Err(MetadataReadError::Io(error)) => {
-          return Err(anyhow::Error::new(error).context(format!("reading run metadata {}", metadata_path.display())));
+          return Err(
+            anyhow::Error::new(error)
+              .context(format!("reading run metadata {}", metadata_path.display())),
+          );
         }
         Err(MetadataReadError::Json(message)) => {
           return Err(
-            anyhow::Error::msg(message).context(format!("unreadable run metadata at {}", metadata_path.display())),
+            anyhow::Error::msg(message)
+              .context(format!("unreadable run metadata at {}", metadata_path.display())),
           );
         }
       };
@@ -518,7 +558,12 @@ fn load_run_groups(sessions_root: &Path) -> Result<RunGroups> {
         continue;
       };
       let worktree_path = absolute(&PathBuf::from(paths::expanduser(worktree_path)))?;
-      groups.entry(worktree_path).or_default().entry(record.session_id.clone()).or_default().push(record);
+      groups
+        .entry(worktree_path)
+        .or_default()
+        .entry(record.session_id.clone())
+        .or_default()
+        .push(record);
     }
   }
   Ok(groups)
@@ -613,15 +658,13 @@ fn task_keep_worktree(sessions_root: &Path, session_id: &str) -> Result<Option<b
     return Ok(None);
   }
   let metadata = read_metadata_object(&metadata_path).map_err(|error| match error {
-    MetadataReadError::Io(error) => {
-      anyhow::Error::new(error).context(format!("reading session metadata {}", metadata_path.display()))
-    }
-    MetadataReadError::Json(message) => {
-      anyhow::Error::msg(message).context(format!("reading session metadata {}", metadata_path.display()))
-    }
+    MetadataReadError::Io(error) => anyhow::Error::new(error)
+      .context(format!("reading session metadata {}", metadata_path.display())),
+    MetadataReadError::Json(message) => anyhow::Error::msg(message)
+      .context(format!("reading session metadata {}", metadata_path.display())),
   })?;
-  let metadata =
-    metadata.with_context(|| format!("session metadata at {} is not an object", metadata_path.display()))?;
+  let metadata = metadata
+    .with_context(|| format!("session metadata at {} is not an object", metadata_path.display()))?;
   let Some(task) = metadata.get("task").filter(|task| task.is_object()) else {
     return Ok(None);
   };
@@ -631,8 +674,9 @@ fn task_keep_worktree(sessions_root: &Path, session_id: &str) -> Result<Option<b
 }
 
 fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
-  let event_paths = chat_events::session_log_paths(session_dir)
-    .with_context(|| format!("reading directory {}", layout::archives_dir(session_dir).display()))?;
+  let event_paths = chat_events::session_log_paths(session_dir).with_context(|| {
+    format!("reading directory {}", layout::archives_dir(session_dir).display())
+  })?;
   let mut latest = None;
   for event_path in event_paths {
     let lines = chat_events::read_chat_lines(&event_path, LineRule::PerLine)
@@ -645,13 +689,16 @@ fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
         }
         Err(error) => return Err(error.into()),
       };
-      let event: Value =
-        line.decode().with_context(|| format!("invalid chat event at {}:{}", event_path.display(), line.number))?;
-      event
-        .as_object()
-        .with_context(|| format!("chat event at {}:{} is not an object", event_path.display(), line.number))?;
+      let event: Value = line.decode().with_context(|| {
+        format!("invalid chat event at {}:{}", event_path.display(), line.number)
+      })?;
+      event.as_object().with_context(|| {
+        format!("chat event at {}:{} is not an object", event_path.display(), line.number)
+      })?;
       let kind = event.get("type").and_then(Value::as_str).unwrap_or_default();
-      if [event_types::CLONE_START, event_types::TASK_CLOSED, event_types::TASK_REOPENED].contains(&kind) {
+      if [event_types::CLONE_START, event_types::TASK_CLOSED, event_types::TASK_REOPENED]
+        .contains(&kind)
+      {
         latest = Some(event);
       }
     }
@@ -662,8 +709,10 @@ fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
   if event.get("type").and_then(Value::as_str) != Some(event_types::TASK_CLOSED) {
     return Ok(None);
   }
-  let timestamp =
-    event.get("timestamp").and_then(Value::as_str).with_context(|| "task_closed event has no timestamp")?;
+  let timestamp = event
+    .get("timestamp")
+    .and_then(Value::as_str)
+    .with_context(|| "task_closed event has no timestamp")?;
   let closed_at = DateTime::parse_from_rfc3339(timestamp)
     .with_context(|| format!("invalid task_closed timestamp: {timestamp}"))?
     .with_timezone(&Utc);
@@ -678,7 +727,9 @@ fn choose_owner_run(owners: &BTreeMap<String, Vec<RunRecord>>) -> Option<RunReco
       record.repo_path.as_deref().is_some_and(|path| !path.is_empty())
         && record.branch_name.as_deref().is_some_and(|branch| !branch.is_empty())
     })
-    .min_by(|left, right| left.started_at.cmp(&right.started_at).then_with(|| left.id.cmp(&right.id)))
+    .min_by(|left, right| {
+      left.started_at.cmp(&right.started_at).then_with(|| left.id.cmp(&right.id))
+    })
     .cloned()
 }
 
@@ -733,7 +784,8 @@ async fn apply_rows(
     }
     let row = rows[index].clone();
     let prepare_roots = roots.clone();
-    let (prepared, unreadable_now) = on_blocking(move || Ok(row.prepare_apply(&prepare_roots))).await?;
+    let (prepared, unreadable_now) =
+      on_blocking(move || Ok(row.prepare_apply(&prepare_roots))).await?;
     unreadable.extend(unreadable_now);
     match prepared {
       Ok(PreparedApply::Skip(row)) => {
@@ -759,7 +811,13 @@ async fn apply_rows(
 }
 
 /// Stores the row after its apply step and records its outcome.
-fn finish_row(rows: &mut [SweepRow], index: usize, outcomes: &mut Vec<PathOutcome>, row: SweepRow, result: PathResult) {
+fn finish_row(
+  rows: &mut [SweepRow],
+  index: usize,
+  outcomes: &mut Vec<PathOutcome>,
+  row: SweepRow,
+  result: PathResult,
+) {
   outcomes.push(row_outcome(&row, result));
   rows[index] = row;
 }
@@ -779,7 +837,13 @@ fn finish_failed_row(
 /// The outcome of a row. Only a deleted row frees its bytes; every other result frees none.
 fn row_outcome(row: &SweepRow, result: PathResult) -> PathOutcome {
   let freed = if result == PathResult::Deleted { row.freed_bytes } else { 0 };
-  PathOutcome { class: ClassName::TaskWorktrees, bytes: row.listed_bytes, freed, path: row.path.clone(), result }
+  PathOutcome {
+    class: ClassName::TaskWorktrees,
+    bytes: row.listed_bytes,
+    freed,
+    path: row.path.clone(),
+    result,
+  }
 }
 
 /// The outcomes of standing candidates a stopped run never removed.
@@ -803,7 +867,11 @@ enum PreparedApply {
   RemoveWorktree(SweepRow, TreeInodes),
 }
 
-async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_worktree: WorktreeRemovalFn) -> Result<()> {
+async fn apply_worktree_removal(
+  row: &SweepRow,
+  roots: &SweepRoots,
+  remove_worktree: WorktreeRemovalFn,
+) -> Result<()> {
   let run = row.owner()?;
   let branch_name = run.branch_name.as_deref().context("worktree owner run has no branch name")?;
   let worktree_path = paths::display(&row.path);
@@ -852,7 +920,8 @@ where
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
-  let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+  let path =
+    if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
   let mut normalized = PathBuf::new();
   for component in path.components() {
     match component {

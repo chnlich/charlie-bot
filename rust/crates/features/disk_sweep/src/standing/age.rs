@@ -48,7 +48,8 @@ impl TreeScan {
           return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
         }
       };
-      newest = Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
+      newest =
+        Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
       has_socket |= metadata.file_type().is_socket();
       tree.record(&metadata);
     }

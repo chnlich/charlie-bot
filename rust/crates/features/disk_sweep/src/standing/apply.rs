@@ -51,9 +51,9 @@ pub(crate) fn apply_with_ledger(
   ledger: &mut Ledger,
 ) -> ApplyOutcome {
   let planned: Vec<Planned<'_>> = priority::ordered(selections);
-  let bad_root = planned
-    .iter()
-    .find_map(|item| guards::check_entry(&item.candidate.root, &item.candidate.path, ctx.protected).err());
+  let bad_root = planned.iter().find_map(|item| {
+    guards::check_entry(&item.candidate.root, &item.candidate.path, ctx.protected).err()
+  });
   if let Some(error) = bad_root {
     return stopped_at(&planned, Vec::new(), UnreadableProcesses::new(), format!("{error:#}"));
   }
@@ -68,7 +68,9 @@ pub(crate) fn apply_with_ledger(
     }
     match remove(item, ctx, &mut unreadable, ledger, &memo) {
       Ok((result, freed)) => outcomes.push(outcome(item, result, freed)),
-      Err(error) => return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}")),
+      Err(error) => {
+        return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}"));
+      }
     }
   }
   ApplyOutcome { outcomes, unreadable, stopped: None }
@@ -90,7 +92,8 @@ fn remove(
     Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   };
-  let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(path), ctx.proc_root, memo)?;
+  let (used, unreadable_now) =
+    process::in_use_paths(std::slice::from_ref(path), ctx.proc_root, memo)?;
   unreadable.extend(unreadable_now);
   if used.contains(path) {
     return Ok((PathResult::Kept("in-use".to_string()), 0));
@@ -103,10 +106,14 @@ fn remove(
     return Ok((PathResult::Kept("socket".to_string()), 0));
   }
   // A class with no age line (`pkg_caches`) has no age to recheck; its process and socket checks still run.
-  if item.unchanged_hours.is_some_and(|hours| !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos)) {
+  if item
+    .unchanged_hours
+    .is_some_and(|hours| !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos))
+  {
     return Ok((PathResult::Kept("changed".to_string()), 0));
   }
-  let removed = delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path));
+  let removed =
+    delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path));
   Ok(match removed {
     // A failure after the delete (the prune of empty parents) records no freed bytes and leaves its links in the
     // ledger, so a later removal of a shared inode frees less than the disk gained, never more.
@@ -131,13 +138,17 @@ fn delete(path: &Path, metadata: &Metadata) -> Result<()> {
 fn prune_empty_parents(root: &Path, removed: &Path) -> Result<()> {
   let mut directory = removed.parent();
   while let Some(parent) = directory.filter(|parent| *parent != root && parent.starts_with(root)) {
-    let mut entries = fs::read_dir(parent).with_context(|| format!("reading {}", parent.display()))?;
+    let mut entries =
+      fs::read_dir(parent).with_context(|| format!("reading {}", parent.display()))?;
     match entries.next() {
       None => {}
       Some(Ok(_)) => break,
-      Some(Err(error)) => return Err(error).with_context(|| format!("reading {}", parent.display())),
+      Some(Err(error)) => {
+        return Err(error).with_context(|| format!("reading {}", parent.display()));
+      }
     }
-    fs::remove_dir(parent).with_context(|| format!("removing empty directory {}", parent.display()))?;
+    fs::remove_dir(parent)
+      .with_context(|| format!("removing empty directory {}", parent.display()))?;
     directory = parent.parent();
   }
   Ok(())
@@ -151,8 +162,10 @@ fn make_dirs_owner_writable(path: &Path) -> Result<()> {
     if !entry.file_type().is_dir() {
       continue;
     }
-    let mut permissions =
-      entry.metadata().with_context(|| format!("inspecting {}", entry.path().display()))?.permissions();
+    let mut permissions = entry
+      .metadata()
+      .with_context(|| format!("inspecting {}", entry.path().display()))?
+      .permissions();
     permissions.set_mode(permissions.mode() | 0o700);
     fs::set_permissions(entry.path(), permissions)
       .with_context(|| format!("making {} owner-writable for removal", entry.path().display()))?;
@@ -161,7 +174,13 @@ fn make_dirs_owner_writable(path: &Path) -> Result<()> {
 }
 
 fn outcome(item: &Planned<'_>, result: PathResult, freed: u64) -> PathOutcome {
-  PathOutcome { class: item.class, bytes: item.candidate.bytes, freed, path: item.candidate.path.clone(), result }
+  PathOutcome {
+    class: item.class,
+    bytes: item.candidate.bytes,
+    freed,
+    path: item.candidate.path.clone(),
+    result,
+  }
 }
 
 /// The run stops with `reason`: each path in `rest` is recorded as not run after the outcomes already made.

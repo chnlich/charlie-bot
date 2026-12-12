@@ -12,15 +12,32 @@ use charliebot_core::paths;
 /// symbolic link directly under a root is judged as a link inside that root, never by its target. Fails when the entry
 /// is the root itself or lies outside `real_root`, or when it overlaps one of the `protected` paths: it lies under one,
 /// or one lies under it.
-pub(super) fn check_entry(real_root: &Path, entry: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
-  let name = entry.file_name().with_context(|| format!("standing class entry {} has no name", entry.display()))?;
-  let parent = entry.parent().with_context(|| format!("standing class entry {} has no parent", entry.display()))?;
+pub(super) fn check_entry(
+  real_root: &Path,
+  entry: &Path,
+  protected: &[PathBuf],
+) -> Result<PathBuf> {
+  let name = entry
+    .file_name()
+    .with_context(|| format!("standing class entry {} has no name", entry.display()))?;
+  let parent = entry
+    .parent()
+    .with_context(|| format!("standing class entry {} has no parent", entry.display()))?;
   let own = paths::realpath(parent).join(name);
   if own == real_root || !own.starts_with(real_root) {
-    bail!("standing class entry {} is outside its class root {}", entry.display(), real_root.display());
+    bail!(
+      "standing class entry {} is outside its class root {}",
+      entry.display(),
+      real_root.display()
+    );
   }
-  if let Some(path) = protected.iter().find(|path| own.starts_with(path) || path.starts_with(&own)) {
-    bail!("standing class entry {} overlaps the protected path {}", entry.display(), path.display());
+  if let Some(path) = protected.iter().find(|path| own.starts_with(path) || path.starts_with(&own))
+  {
+    bail!(
+      "standing class entry {} overlaps the protected path {}",
+      entry.display(),
+      path.display()
+    );
   }
   Ok(own)
 }

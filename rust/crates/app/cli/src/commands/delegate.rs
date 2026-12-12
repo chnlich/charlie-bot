@@ -24,14 +24,12 @@ use serde_json::{Map, Value, json};
 mod delegate_origin_check;
 #[path = "delegate_requester_quotes.rs"]
 mod delegate_requester_quotes;
-#[path = "delegate_sources.rs"]
-mod delegate_sources;
-#[path = "task_spec_headings.rs"]
-mod task_spec_headings;
+
+use charliebot_tasks::delegate_sources::{self, SourceCheckError};
+use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
 use delegate_requester_quotes::parse_requester_line;
-use task_spec_headings::{is_heading, is_next_heading};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.
@@ -256,9 +254,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   .map_err(CliExit::usage)?;
   let home = charliebot_home_or_exit()?;
   if let Some(repo) = &cli.repo {
-    delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
+    delegate_sources::check_source_files(&task_spec, Path::new(repo)).map_err(source_check_exit)?;
   } else if task_type_kind == StoreTaskType::Implement {
-    delegate_sources::check_repo_less_implement(&task_spec, &home)?;
+    let workspace_dirs = configured_workspace_dirs(&home)?;
+    delegate_sources::check_repo_less_implement(&task_spec, &workspace_dirs).map_err(source_check_exit)?;
   }
   if cli.repo.is_some() {
     delegate_origin_check::check_task_spec(&task_spec, &home)?;
@@ -301,6 +300,22 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   };
   let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
   print_spawned(&result)
+}
+
+/// The exit a source check's failure gets: a refusal is a usage error, and a check that cannot read a path or repository
+/// is a failure.
+fn source_check_exit(error: SourceCheckError) -> CliExit {
+  match error {
+    SourceCheckError::Refused(message) => CliExit::usage(message),
+    SourceCheckError::Failed(message) => CliExit::error(message),
+  }
+}
+
+/// The profile's `paths.workspace_dirs`, which the repo-less implement check reads.
+fn configured_workspace_dirs(home: &Path) -> Result<Vec<String>, CliExit> {
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
+  let cfg = registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?;
+  Ok(cfg.paths.workspace_dirs.clone())
 }
 
 fn required_non_empty_id<'a>(result: &'a Value, field: &str) -> Result<&'a str, CliExit> {
@@ -729,8 +744,7 @@ mod tests {
       let source = path.join("src/code.rs");
       let task = spec(&source);
       validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-      let error = delegate_sources::check_source_files(&task, &repo).unwrap_err();
-      let message = error.body["error"].as_str().unwrap();
+      let message = delegate_sources::check_source_files(&task, &repo).unwrap_err().to_string();
       assert!(message.contains(copy.to_str().unwrap()), "{message}");
       assert!(message.contains("src/code.rs"), "{message}");
     }

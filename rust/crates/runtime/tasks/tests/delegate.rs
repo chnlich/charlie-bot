@@ -26,7 +26,8 @@ use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body, init_repo_with_origin, post_delegate,
-  post_delegate_as, post_internal_as_operator, result_script, settle_until, task_spec_markdown, write_sitrep,
+  post_delegate_as, post_internal_as_operator, result_script, settle_until, synthetic_git, task_spec_markdown,
+  write_sitrep,
 };
 use serde_json::{Map, Value, json};
 
@@ -1467,5 +1468,130 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
     }))
   })
   .await?;
+  Ok(())
+}
+
+/// A task spec whose `## Source Files` section names each of `sources`.
+fn spec_with_sources(sources: &[String]) -> String {
+  let entries: String = sources.iter().map(|source| format!("- {source}\n")).collect();
+  format!("## Goal\n\nsynthetic task\n\n## Source Files\n{entries}\n## Expected Outputs\n- (none)\n")
+}
+
+/// The route refuses a repository task whose source is the target repository or a local copy of it, and that refusal
+/// names no child. The copy shares the origin's address, so it is the same repository to the check.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_source_in_a_local_copy_of_the_target_repository_is_refused_by_the_route() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  std::fs::create_dir_all(repo.join("src"))?;
+  std::fs::write(repo.join("src/code.rs"), "code\n")?;
+  let copy = dir.path().join("copy");
+  synthetic_git(dir.path(), &["clone", "-q", &origin.display().to_string(), &copy.display().to_string()])?;
+  std::fs::create_dir_all(copy.join("src"))?;
+  std::fs::write(copy.join("src/code.rs"), "code\n")?;
+  let scripts = Scripts::new(Vec::new());
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+
+  for source in [repo.join("src/code.rs"), copy.join("src/code.rs")] {
+    let mut body = delegate_body(&manager.id, &repo, "implement");
+    body["description"] = json!(spec_with_sources(&[source.display().to_string()]));
+    let (status, response) = post_delegate(&router, body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{source:?}: {response}");
+    assert!(text(&response, "detail")?.contains("in the task body relative to the worktree"), "{response}");
+  }
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+  Ok(())
+}
+
+/// The route refuses a repo-less implement that names a path in a checkout under `paths.workspace_dirs`, and names no
+/// child.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repo_less_implement_naming_a_workspace_checkout_is_refused_by_the_route() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let workspace = dir.path().join("workspace");
+  let checkout = workspace.join("project");
+  std::fs::create_dir_all(checkout.join("src"))?;
+  synthetic_git(&checkout, &["init", "-q"])?;
+  let scripts = Scripts::new(Vec::new());
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let mut cfg = (*stack.cfg).clone();
+  cfg.paths.workspace_dirs = vec![workspace.display().to_string()];
+  stack.replace_config(cfg)?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  user_message(&stack, &manager.id, "Take off. Fix the project.").await?;
+  let router = routes::routes(&stack.tasks);
+
+  let named = checkout.join("src/lib.rs").display().to_string();
+  let body = json!({
+    "session_id": manager.id,
+    "description": spec_with_sources(&[]).replace("## Goal\n\nsynthetic task", &format!("## Goal\n\nFix {named}")),
+    "task_type": "implement",
+    "repo_path": null,
+    "base_branch": null,
+  });
+  let (status, response) = post_delegate(&router, body).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  assert!(text(&response, "detail")?.contains("under paths.workspace_dirs"), "{response}");
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+  Ok(())
+}
+
+/// The requests the checks allow still delegate: a repository task whose source is a host file, a repo-less implement
+/// that names only host paths, and a repo-less script-run that names a checkout's path.
+#[tokio::test]
+#[ignore = "integration"]
+async fn sources_outside_the_repository_and_repo_less_script_runs_still_delegate() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let workspace = dir.path().join("workspace");
+  let checkout = workspace.join("project");
+  std::fs::create_dir_all(checkout.join("src"))?;
+  synthetic_git(&checkout, &["init", "-q"])?;
+  let host_file = dir.path().join("LESSONS.md");
+  std::fs::write(&host_file, "reference\n")?;
+  let scripts = Scripts::new((0..3).map(|n| result_script(&format!("done {n}"))).collect());
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let mut cfg = (*stack.cfg).clone();
+  cfg.paths.workspace_dirs = vec![workspace.display().to_string()];
+  stack.replace_config(cfg)?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.tasks);
+  let checkout_path = checkout.join("src/lib.rs").display().to_string();
+
+  let mut repo_task = delegate_body(&manager.id, &repo, "quick-edit");
+  repo_task["description"] = json!(spec_with_sources(&[host_file.display().to_string()]));
+  let cases = [
+    (repo_task, "quick-edit with a host source"),
+    (
+      json!({
+        "session_id": manager.id,
+        "description": spec_with_sources(&[]).replace("synthetic task", &format!("Fix {}", host_file.display())),
+        "task_type": "implement",
+        "repo_path": null,
+        "base_branch": null,
+      }),
+      "repo-less implement with a host path",
+    ),
+    (
+      json!({
+        "session_id": manager.id,
+        "description": spec_with_sources(&[]).replace("synthetic task", &format!("Check {checkout_path}")),
+        "task_type": "script-run",
+        "repo_path": null,
+        "base_branch": null,
+      }),
+      "repo-less script-run naming a checkout",
+    ),
+  ];
+  for (body, label) in cases {
+    let (status, response) = post_delegate(&router, body).await?;
+    assert_eq!(status, StatusCode::OK, "{label}: {response}");
+    settle_runs(&stack, &text(&response, "session_id")?).await?;
+  }
   Ok(())
 }

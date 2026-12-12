@@ -5,8 +5,9 @@
 //! process tree only. A review run and a manager turn keep their environment unchanged: their scripts compare the
 //! repository's hook path and push `refs/notes/review` through hooks that the wrapper must not intercept.
 //!
-//! `pre-push` runs the push decision; `pre-commit` and `commit-msg` forward to the repository's own hooks, so a work
-//! run's commits keep the repository's commit-time checks (a leak scan, a message format) without a push decision.
+//! `pre-push` runs the push decision. `pre-commit` and `commit-msg` run the commit decision, which refuses a script-run
+//! task's commits, and otherwise forward to the repository's own hooks, so a work run's commits keep the repository's
+//! commit-time checks (a leak scan, a message format).
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -5,19 +5,19 @@
 //! push the work-run rule forbids, and otherwise runs the repository's own `pre-push` hook with the same arguments,
 //! stdin, output and exit code.
 //!
-//! `push-guard --hook <name> [args...]` is the commit hooks' entry: `pre-commit` and `commit-msg` carry no push
-//! decision, so the entry runs the repository's own hook with Git's arguments, environment and stdio, and returns
-//! the hook's exit code.
+//! `push-guard --hook <name> [args...]` is the commit hooks' entry. The run identity decides first whether the commit
+//! is allowed: a script-run task creates no commits, except in the profile's memory repository. An allowed commit runs
+//! the repository's own hook with Git's arguments, environment and stdio, and the entry returns the hook's exit code.
 
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
-use charliebot_core::home::{CHARLIEBOT_HOME_ENV, explicit_charliebot_home};
+use charliebot_core::home::{CHARLIEBOT_HOME_ENV, MEMORY_DIR_NAME, explicit_charliebot_home};
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
-use charliebot_tasks::caller_identity;
+use charliebot_tasks::caller_identity::{self, CallerIdentity};
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
   CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOK_NAME, HOOKS_DIR, HOOKS_PATH_KEY,
@@ -51,9 +51,7 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   let mut input = Vec::new();
   std::io::stdin().read_to_end(&mut input).map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
   let home = charliebot_home()?;
-  let token = std::env::var(RUN_TOKEN_ENV)
-    .map_err(|_| anyhow::anyhow!("{RUN_TOKEN_ENV} is not set, so push-guard cannot identify its run"))?;
-  let caller = caller_identity::verify(&home, &token)?;
+  let caller = verified_caller(&home)?;
   let repo = std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
   if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &input, &repo)? {
     eprintln!("{refusal}");
@@ -62,7 +60,8 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   forward(&home, &remote_name, &remote_url, &input)
 }
 
-/// `push-guard --hook <name> [args...]`: forward Git's call to the repository's own commit hook.
+/// `push-guard --hook <name> [args...]`: refuse the commit the run's identity forbids, or forward Git's call to the
+/// repository's own commit hook.
 fn forward_entry(args: &[OsString]) -> anyhow::Result<i32> {
   let Some((name, hook_args)) = args.split_first() else {
     eprintln!("usage: push-guard --hook <hook-name> [args...]");
@@ -72,7 +71,22 @@ fn forward_entry(args: &[OsString]) -> anyhow::Result<i32> {
   if !FORWARD_HOOKS.contains(&name.as_str()) {
     anyhow::bail!("push-guard --hook forwards only {}, not {name:?}", FORWARD_HOOKS.join(", "));
   }
-  forward_hook(&charliebot_home()?, &name, hook_args)
+  let home = charliebot_home()?;
+  let caller = verified_caller(&home)?;
+  let repo = paths::realpath(&repo_top_level()?);
+  let memory = paths::realpath(&home.join(MEMORY_DIR_NAME));
+  if let Some(refusal) = push_guard::commit_refusal(&caller, &repo, &memory) {
+    eprintln!("{refusal}");
+    return Ok(1);
+  }
+  forward_hook(&home, &name, hook_args)
+}
+
+/// The run that Git's hook serves, verified from `CHARLIEBOT_RUN_TOKEN`. A hook without a token cannot name its run.
+fn verified_caller(home: &Path) -> anyhow::Result<CallerIdentity> {
+  let token = std::env::var(RUN_TOKEN_ENV)
+    .map_err(|_| anyhow::anyhow!("{RUN_TOKEN_ENV} is not set, so push-guard cannot identify its run"))?;
+  caller_identity::verify(home, &token)
 }
 
 /// The profile home `push-guard` needs to locate its wrapper hooks and its run record.

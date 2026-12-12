@@ -28,6 +28,24 @@ pub fn task_type_allows_branch_push(task_type: Option<TaskType>) -> bool {
   matches!(task_type, None | Some(TaskType::Implement | TaskType::QuickEdit))
 }
 
+/// The refusal of the commit that a work run's `pre-commit` or `commit-msg` hook guards, or `None` to forward the
+/// commit to the repository's own hook. A script-run task has no commit step, so its commits are refused. `repo` is the
+/// canonical working tree the commit is made in, and `memory` the canonical profile memory repository, whose commits a
+/// script-run task may still make: the memory repository is exempt whether or not a commit runs through this hook.
+pub fn commit_refusal(caller: &CallerIdentity, repo: &Path, memory: &Path) -> Option<String> {
+  if caller.run.kind != RunKind::Work || repo.starts_with(memory) {
+    return None;
+  }
+  if caller.task.as_ref().and_then(|task| task.task_type) != Some(TaskType::ScriptRun) {
+    return None;
+  }
+  Some(format!(
+    "work run {} refuses this commit: a script-run task must not create commits. Report the result in the run; the \
+     review run or the manager commits any change.",
+    caller.run.id
+  ))
+}
+
 /// The refusal of the push that `input` describes, or `None` when the push may run. `repo` is the directory the hook
 /// runs in, where the fast-forward check reads history.
 pub fn refusal(

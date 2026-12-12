@@ -14,11 +14,13 @@
 //!
 //! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
 //! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes
-//! outside `/tmp` or its writing Git invocations.
+//! outside `/tmp` or its writing Git invocations. A registered plan version file that its session's `plans.json` binds
+//! is fixed, so a write that would overwrite it is refused too.
 
 mod command;
 mod home_output;
 mod metadata_write;
+mod plan_write;
 mod review_write;
 mod shell;
 mod ssh_gpu;
@@ -165,6 +167,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = metadata_write::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = plan_write::refusal(event)? {
       return Ok(Some(reason));
     }
     if let Some(reason) = review_write::refusal(event)? {

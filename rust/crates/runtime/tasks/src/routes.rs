@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use crate::completion::{self, CompletionEvidence};
 use crate::delegate_replay;
+use crate::delegate_sources;
 use crate::dispatch;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use crate::session_relay;
@@ -383,6 +384,17 @@ async fn run_delegation(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
+  // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
+  let source_check = match request.repo_path.as_deref() {
+    Some(repo) => delegate_sources::check_source_files(&request.description, std::path::Path::new(repo)),
+    None if request.task_type == TaskType::Implement => {
+      delegate_sources::check_repo_less_implement(&request.description, &cfg.paths.workspace_dirs)
+    }
+    None => Ok(()),
+  };
+  if let Err(error) = source_check {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
+  }
   let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
   // path runs when routing is unset or the router gives no answer.

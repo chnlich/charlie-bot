@@ -29,7 +29,7 @@ pub(super) const TASK_SPEC_REASON: &str = "scan-guard refuses writes to a run's 
 /// `$CHARLIEBOT_HOME`.
 pub(in crate::commands::scan_guard) struct Roots {
   pub(super) home: PathBuf,
-  pub(super) store: PathBuf,
+  pub(in crate::commands::scan_guard) store: PathBuf,
 }
 
 /// `text` expanded (`~`, `$HOME`, `${HOME}`, `$CHARLIEBOT_HOME`, `${CHARLIEBOT_HOME}`), joined to `dir` when relative,

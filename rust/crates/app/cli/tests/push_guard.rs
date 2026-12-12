@@ -163,13 +163,33 @@ impl Venue {
     self.push_command(remote, refspec).output().expect("git push runs")
   }
 
-  /// A `git commit` command that carries the run identity and the wrapper's `core.hooksPath` entry.
+  /// A `git commit` command in the worktree that carries the run identity and the wrapper's `core.hooksPath` entry.
   fn commit_command(&self, message: &str) -> Command {
+    self.guarded_git(&self.worktree, &["commit", "-q", "-m", message])
+  }
+
+  /// A `git` command in `dir` that carries the run identity and the wrapper's `core.hooksPath` entry.
+  fn guarded_git(&self, dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
       .arg("-C")
-      .arg(&self.worktree)
-      .args(["commit", "-q", "-m", message])
+      .arg(dir)
+      .args(args)
+      .env("CHARLIEBOT_HOME", &self.home)
+      .env(RUN_TOKEN_ENV, &self.token)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .env("GIT_CONFIG_COUNT", "1")
+      .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+      .env("GIT_CONFIG_VALUE_0", self.hooks_dir());
+    command
+  }
+
+  /// A commit hook run directly as Git runs it from the worktree, with the run identity in its environment.
+  fn wrapper_command(&self, hook: &str) -> Command {
+    let mut command = Command::new(self.hooks_dir().join(hook));
+    command
+      .current_dir(&self.worktree)
       .env("CHARLIEBOT_HOME", &self.home)
       .env(RUN_TOKEN_ENV, &self.token)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -631,4 +651,89 @@ fn an_unknown_or_unsafe_hook_name_fails_closed() {
     .output()
     .expect("push-guard runs");
   assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_script_run_refuses_every_commit_before_the_repository_hooks_run() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::ScriptRun);
+  let ran = venue.root.path().join("script-run-hook-ran");
+  write_executable(&venue.repo.join(".git/hooks/pre-commit"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
+  write_executable(&venue.repo.join(".git/hooks/commit-msg"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
+
+  let head = venue.worktree_sha();
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("a script-run commit");
+  assert!(!output.status.success(), "the script-run commit was allowed");
+  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert_eq!(venue.worktree_sha(), head);
+  assert!(!ran.exists(), "a repository hook ran for a refused commit");
+
+  let message_file = venue.root.path().join("script-run-message.txt");
+  fs::write(&message_file, "a script-run commit\n").expect("the message file is written");
+  let output = venue.wrapper_command("commit-msg").arg(&message_file).output().expect("the wrapper runs");
+  assert!(!output.status.success(), "the script-run commit-msg was allowed");
+  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert!(!ran.exists(), "a repository hook ran for a refused commit message");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_script_run_refuses_a_merge_commit() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::ScriptRun);
+  git(&venue.worktree, &["switch", "-q", "-c", "side", "main"]);
+  fs::write(venue.worktree.join("side.txt"), "side\n").expect("the side file is written");
+  git(&venue.worktree, &["add", "side.txt"]);
+  git(&venue.worktree, &["commit", "-q", "-m", "side"]);
+  git(&venue.worktree, &["switch", "-q", TASK_BRANCH]);
+
+  let head = venue.worktree_sha();
+  let output = venue
+    .guarded_git(&venue.worktree, &["merge", "-q", "--no-ff", "-m", "a script-run merge", "side"])
+    .output()
+    .expect("git merge runs");
+  assert!(!output.status.success(), "the script-run merge commit was allowed");
+  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert_eq!(venue.worktree_sha(), head);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_script_run_commit_in_the_memory_repository_forwards_to_its_own_hook() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::ScriptRun);
+  let memory = venue.home.join("memory");
+  fs::create_dir_all(&memory).expect("the memory directory is created");
+  git(&memory, &["init", "-q", "-b", "main"]);
+  git(&memory, &["config", "user.name", "Synthetic"]);
+  git(&memory, &["config", "user.email", "synthetic@example.test"]);
+  let ran = venue.root.path().join("memory-hook-ran");
+  write_executable(
+    &memory.join(".git/hooks/pre-commit"),
+    &format!("#!/bin/sh\necho memory-pre-commit >> {}\n", ran.display()),
+  );
+  fs::write(memory.join("note.md"), "memory\n").expect("the memory note is written");
+  git(&memory, &["add", "note.md"]);
+
+  let output = venue.guarded_git(&memory, &["commit", "-q", "-m", "memory note"]).output().expect("git commit runs");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(git(&memory, &["log", "-1", "--format=%s"]), "memory note");
+  assert_eq!(fs::read_to_string(&ran).expect("the memory hook wrote its record"), "memory-pre-commit\n");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quick_edit_commit_passes_and_forwards_the_repository_hook() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::QuickEdit);
+  let ran = venue.root.path().join("quick-edit-hook-ran");
+  write_executable(&venue.repo.join(".git/hooks/pre-commit"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
+
+  venue.stage("commit.txt", "commit\n");
+  let output = venue.commit("a quick edit");
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.head_subject(), "a quick edit");
+  assert_eq!(fs::read_to_string(&ran).expect("the hook wrote its record"), "ran\n");
 }

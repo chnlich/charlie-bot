@@ -225,6 +225,35 @@ fn synthetic_git_repo(path: &Path) -> String {
   String::from_utf8(git(path, &["rev-parse", "HEAD"]).stdout).expect("synthetic git hash is UTF-8").trim().to_string()
 }
 
+fn write_landing_record(h: &CompletionHarness, session_id: &str, state: &str, base: &str, sha: &str) {
+  let path = h.base.store.session_dir(session_id).join("landing.json");
+  let pushed_at = matches!(state, "landed" | "landed-no-ci").then_some("2026-01-01T00:00:00Z");
+  fs::write(
+    path,
+    json!({
+      "state": state,
+      "repo": "synthetic/repo",
+      "base": base,
+      "sha": sha,
+      "pr_url": null,
+      "checks": [],
+      "head_pushed_at": "2026-01-01T00:00:00Z",
+      "ci_passed_at": null,
+      "pushed_at": pushed_at,
+      "rebase_retries": 0,
+      "queue_ref": null,
+      "base_before": null,
+      "fix_rounds": 0,
+      "prior_write": null,
+      "new_failures": null,
+      "screenshot_check": null,
+      "error": null
+    })
+    .to_string(),
+  )
+  .expect("landing record is written");
+}
+
 #[tokio::test]
 async fn three_level_delivery_closes_workers_and_keeps_project_open() {
   let h = CompletionHarness::new();
@@ -827,10 +856,10 @@ async fn implement_completion_requires_review_and_landing_evidence() {
   review.base_branch = Some("main".into());
   h.register_record(review).await;
   h.finish(&task.id, "review-run", RunOutcomeKind::Success).await;
-  let mut complete = evidence("implementation", &["run:work-run"], &["work-run"]);
+  write_landing_record(&h, &task.id, "landed", "main", &commit);
+  let landed_ref = format!("landed:main@{commit}");
+  let mut complete = evidence("implementation", &["run:work-run", &landed_ref], &["work-run"]);
   complete.review_run_ids = vec!["review-run".into()];
-  complete.landing =
-    Some(LandingEvidence { branch: "main".into(), commit, repo_path: Some(repo.to_string_lossy().into_owned()) });
   assert_eq!(
     h.completion
       .evaluate_automatic_completion(&task.id, "work-run", None, None, Some("valid-implement"), Some(&complete))
@@ -844,17 +873,11 @@ async fn implement_completion_requires_review_and_landing_evidence() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn worker_automatic_close_with_forged_landing_ref_stays_open() {
+async fn worker_automatic_close_with_noop_landing_ref_stays_open() {
   let h = CompletionHarness::new();
   let temp = tempfile::tempdir().unwrap();
   let repo = temp.path().join("repo");
-  let _landed = synthetic_git_repo(&repo);
-  assert!(git(&repo, &["switch", "-q", "-c", "side-work"]).status.success());
-  fs::write(repo.join("unlanded.txt"), "synthetic unlanded result\n").unwrap();
-  assert!(git(&repo, &["add", "-A"]).status.success());
-  assert!(git(&repo, &["commit", "-q", "-m", "unlanded result"]).status.success());
-  let unlanded = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_string();
-  assert!(git(&repo, &["switch", "-q", "main"]).status.success());
+  let unchanged_base = synthetic_git_repo(&repo);
 
   let task = h
     .create_with_task(
@@ -890,16 +913,76 @@ async fn worker_automatic_close_with_forged_landing_ref_stays_open() {
   h.register_record(review).await;
   h.finish(&task.id, "review-run", RunOutcomeKind::Success).await;
 
-  let mut completion = evidence("forged landing", &["run:work-run", &format!("landed:main@{unlanded}")], &["work-run"]);
+  let mut completion =
+    evidence("no-op landing", &["run:work-run", &format!("landed:main@{unchanged_base}")], &["work-run"]);
   completion.review_run_ids = vec!["review-run".into()];
   let result = h
     .completion
     .evaluate_automatic_completion(&task.id, "work-run", None, None, Some("forged-auto"), Some(&completion))
     .await;
   assert!(
-    matches!(result, Err(StoreError::Conflict(blockers)) if blockers.iter().any(|b| b.starts_with("landing evidence unverified in ")))
+    matches!(result, Err(StoreError::Conflict(blockers)) if blockers.iter().any(|b| b.contains("the task has no landing record")))
   );
   assert_eq!(h.base.store.task_state(&task.id).unwrap(), "open");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn branch_delivery_accepts_its_approved_record_while_the_base_stays_unchanged() {
+  let h = CompletionHarness::new();
+  let temp = tempfile::tempdir().unwrap();
+  let repo = temp.path().join("repo");
+  let base_sha = synthetic_git_repo(&repo);
+  assert!(git(&repo, &["switch", "-q", "-c", "task/approved"]).status.success());
+  fs::write(repo.join("branch-only.txt"), "approved task branch\n").unwrap();
+  assert!(git(&repo, &["add", "-A"]).status.success());
+  assert!(git(&repo, &["commit", "-q", "-m", "approved task branch"]).status.success());
+  let branch_sha = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_string();
+  let origin = temp.path().join("origin.git");
+  let cloned = Command::new("git").args(["clone", "--bare"]).arg(&repo).arg(&origin).output().unwrap();
+  assert!(cloned.status.success(), "git clone --bare failed: {}", String::from_utf8_lossy(&cloned.stderr));
+  assert!(git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]).status.success());
+
+  let task = h
+    .create_with_task(
+      "branch-delivery",
+      None,
+      TaskProfile::Worker,
+      "Branch delivery",
+      TaskSpec {
+        goal: format!("{}\n\n## Delivery\n- branch\n", task_spec_markdown("synthetic implementation")),
+        repo_path: Some(repo.to_string_lossy().into_owned()),
+        base_branch: Some("main".into()),
+        task_type: Some(TaskType::Implement),
+        ..TaskSpec::default()
+      },
+    )
+    .await;
+  let mut work = new_run(&task.id, "work-run");
+  work.repo_path = Some(repo.to_string_lossy().into_owned());
+  work.base_branch = Some("main".into());
+  work.branch_name = Some("task/approved".into());
+  h.register_record(work).await;
+  h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;
+  let mut review = new_run(&task.id, "review-run");
+  review.kind = RunKind::Review;
+  review.review_of_run_id = Some("work-run".into());
+  h.register_record(review).await;
+  h.finish(&task.id, "review-run", RunOutcomeKind::Success).await;
+  write_landing_record(&h, &task.id, "approved-not-landed", "main", &branch_sha);
+
+  let approved_ref = format!("approved:origin/task/approved@{branch_sha}");
+  let mut approved = evidence("branch delivered", &["run:work-run", &approved_ref], &["work-run"]);
+  approved.review_run_ids = vec!["review-run".into()];
+  approved.landing = Some(LandingEvidence {
+    branch: "origin/task/approved".into(),
+    commit: branch_sha,
+    repo_path: Some(repo.to_string_lossy().into_owned()),
+  });
+  let meta = h.base.store.load_task_meta(&task.id).await.unwrap();
+  let blockers = h.completion.verified_evidence_blockers(&meta, &approved, None).await.unwrap();
+  assert!(blockers.is_empty(), "a branch delivery's approval record verifies: {blockers:?}");
+  assert_eq!(String::from_utf8(git(&repo, &["rev-parse", "main"]).stdout).unwrap().trim(), base_sha);
 }
 
 #[tokio::test]

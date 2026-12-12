@@ -431,9 +431,12 @@ impl TaskCompletion {
     if claims.is_empty() {
       return Ok(blockers);
     }
+    let records = self.store().list_run_records_sync(&meta.id)?;
+    let landing_record = crate::land::read_landing_record(&self.store().session_dir(&meta.id))
+      .map_err(|error| StoreError::new(format!("cannot read the task landing record: {error:#}")))?;
     let mut fallback_repo = meta.task.as_ref().and_then(|task| task.repo_path.clone());
     if fallback_repo.is_none() {
-      fallback_repo = self.store().list_run_records_sync(&meta.id)?.into_iter().find_map(|run| run.repo_path);
+      fallback_repo = records.iter().find_map(|run| run.repo_path.clone());
     }
     for (branch, commit, repo_override) in claims {
       let Some(repo) = repo_override.or_else(|| fallback_repo.clone()) else {
@@ -442,6 +445,12 @@ impl TaskCompletion {
         ));
         continue;
       };
+      if let Some(reason) =
+        crate::completion_landing::record_mismatch(meta, &records, landing_record.as_ref(), &branch, &commit)
+      {
+        blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
+        continue;
+      }
       let (landed, reason) = git::git_verify_commit_landed(Path::new(&repo), &branch, &commit).await;
       if !landed {
         blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));

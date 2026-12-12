@@ -150,7 +150,7 @@ impl TaskExecutionAdapter {
     }
 
     if run.kind == RunKind::Review {
-      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left).await;
+      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false).await;
     }
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
@@ -487,6 +487,7 @@ impl TaskExecutionAdapter {
     durable_outcome: &str,
     quota_failure: Option<QuotaFailure>,
     failover_left: Vec<String>,
+    replaying: bool,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let work_run = self
@@ -513,6 +514,11 @@ impl TaskExecutionAdapter {
         ReviewSpawnOutcome::Pending(retried_id) => {
           let events = self.features.store.load_all_facts(session_id)?;
           if run_records::terminal_outcome(&events, &retried_id)? == Some(RunOutcomeKind::Success) {
+            // A replay finds the failed run's retry already finished: the retry carries the outcome, so the
+            // failure is stale and no report goes to the parent.
+            if replaying {
+              return Ok(());
+            }
             let mut summary = None;
             if let Some(failure) = quota_failure.as_ref() {
               match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {

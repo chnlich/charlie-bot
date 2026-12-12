@@ -20,6 +20,7 @@ pub mod cold_read_shorthand;
 pub mod cold_read_trim;
 pub mod completion;
 pub mod completion_evidence;
+mod completion_landing;
 pub mod delegate_origin;
 mod delegate_replay;
 pub mod delivery_mode;

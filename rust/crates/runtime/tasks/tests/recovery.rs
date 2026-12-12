@@ -1794,6 +1794,33 @@ async fn first_review_of(
   Ok(review_id)
 }
 
+async fn failed_review_with_succeeded_retry(
+  stack: &Stack,
+  session_id: &str,
+  repo: &SyntheticRepo,
+  branch: &str,
+  worktree: &Path,
+) -> anyhow::Result<()> {
+  finished_work_run(stack, session_id, "run-work", repo, branch, worktree, None).await?;
+  first_review_of(stack, session_id, "run-work", RunOutcomeKind::Failed, "fake2", 0).await?;
+  let retry_id = control_events::stable_run_id(session_id, "review:run-work:2");
+  let retry = RunRecord {
+    kind: RunKind::Review,
+    backend: Some("fake3".to_string()),
+    model: Some("fake3-model".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.to_string()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    work_commits: Some(0),
+    ..queued_run(session_id, &retry_id, RunKind::Review)
+  };
+  stack.register(retry).await?;
+  stack.record_terminal(session_id, &retry_id, RunOutcomeKind::Success).await?;
+  Ok(())
+}
+
 fn test_access_key(stack: &Stack) -> anyhow::Result<()> {
   std::fs::write(stack.cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
   Ok(())
@@ -1804,6 +1831,34 @@ fn worktree(repo: &SyntheticRepo, stack: &Stack, _session_id: &str, run_id: &str
   let path = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(&branch));
   repo.add_worktree(&path, &branch)?;
   Ok((branch, path))
+}
+
+fn synthetic_repo_without_push() -> anyhow::Result<SyntheticRepo> {
+  let dir = tempfile::tempdir()?;
+  let repo = dir.path().join("repo");
+  let origin = dir.path().join("origin.git");
+  std::fs::create_dir(&repo)?;
+  let run_git = |path: &Path, args: &[&str]| -> anyhow::Result<()> {
+    let output = Command::new("git").arg("-C").arg(path).args(args).output()?;
+    anyhow::ensure!(
+      output.status.success(),
+      "git {args:?} failed in {}: {}",
+      path.display(),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+  };
+  run_git(&repo, &["init", "-q", "-b", "main"])?;
+  run_git(&repo, &["config", "user.email", "synthetic@example.test"])?;
+  run_git(&repo, &["config", "user.name", "Synthetic"])?;
+  std::fs::write(repo.join("README.md"), "synthetic repository\n")?;
+  run_git(&repo, &["add", "README.md"])?;
+  run_git(&repo, &["commit", "-q", "-m", "synthetic seed"])?;
+  let cloned = Command::new("git").args(["clone", "--bare"]).arg(&repo).arg(&origin).output()?;
+  anyhow::ensure!(cloned.status.success(), "git clone --bare failed: {}", String::from_utf8_lossy(&cloned.stderr));
+  run_git(&repo, &["remote", "add", "origin", origin.to_str().context("origin path is UTF-8")?])?;
+  run_git(&repo, &["fetch", "origin", "main"])?;
+  Ok(SyntheticRepo { _dir: dir, repo, origin })
 }
 
 /// Commit one empty change on *worktree*'s branch: a work run that delivers carries a commit of its own.
@@ -1834,6 +1889,34 @@ fn repo_commit(repo: &SyntheticRepo, branch: &str) -> anyhow::Result<String> {
   let output = Command::new("git").arg("-C").arg(&repo.repo).args(["rev-parse", branch]).output()?;
   anyhow::ensure!(output.status.success(), "git rev-parse {branch} failed");
   Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+/// Writes the landing record that `charliebot land` leaves once `branch`'s commit is on the base, so the task's
+/// `landed:` completion claim has the record that verifies it.
+fn record_landing(stack: &Stack, session_id: &str, repo: &SyntheticRepo, branch: &str) -> anyhow::Result<()> {
+  let sha = repo_commit(repo, branch)?;
+  repo.name_origin_as_github()?;
+  let record = json!({
+    "state": "landed",
+    "repo": "synthetic/repo",
+    "base": "main",
+    "sha": sha,
+    "pr_url": null,
+    "checks": [],
+    "head_pushed_at": "2026-01-01T00:00:00Z",
+    "ci_passed_at": null,
+    "pushed_at": "2026-01-01T00:00:00Z",
+    "rebase_retries": 0,
+    "queue_ref": null,
+    "base_before": null,
+    "fix_rounds": 0,
+    "prior_write": null,
+    "new_failures": null,
+    "screenshot_check": null,
+    "error": null
+  });
+  std::fs::write(stack.store().session_dir(session_id).join("landing.json"), record.to_string())?;
+  Ok(())
 }
 
 async fn wait_for_run(
@@ -1893,6 +1976,7 @@ async fn recovery_never_rereviews_a_successfully_reviewed_work_run() -> anyhow::
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-reviewed")?;
   commit_work(&worktree)?;
   repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
   finished_work_run(&stack, &worker.id, "run-reviewed", &repo, &branch, &worktree, None).await?;
   review_of(&stack, &worker.id, "review-done", "run-reviewed", RunOutcomeKind::Success, "fake2").await?;
 
@@ -1915,6 +1999,7 @@ async fn recovery_spawns_no_review_for_a_superseded_work_run_on_a_closed_task() 
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work-late")?;
   commit_work(&worktree)?;
   repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
   finished_work_run(&stack, &worker.id, "run-work-early", &repo, &branch, &worktree, Some("2026-10-18T09:00:00Z"))
     .await?;
   finished_work_run(&stack, &worker.id, "run-work-late", &repo, &branch, &worktree, Some("2026-10-18T09:30:00Z"))
@@ -1929,6 +2014,70 @@ async fn recovery_spawns_no_review_for_a_superseded_work_run_on_a_closed_task() 
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "completed");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_replays_no_failed_review_report_for_a_closed_task() -> anyhow::Result<()> {
+  let repo = synthetic_repo_without_push()?;
+  let options = vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")];
+  let pool = vec!["fake2".to_string()];
+  let stack = Stack::start_with(options.clone(), pool.clone()).await?;
+  test_access_key(&stack)?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  let review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
+  stack
+    .register(RunRecord {
+      kind: RunKind::Review,
+      backend: Some("fake2".to_string()),
+      model: Some("fake2-model".to_string()),
+      review_of_run_id: Some("run-work".to_string()),
+      repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+      base_branch: Some("main".to_string()),
+      branch_name: Some(branch),
+      worktree_path: Some(worktree.to_string_lossy().into_owned()),
+      work_commits: Some(0),
+      ..queued_run(&worker.id, &review_id, RunKind::Review)
+    })
+    .await?;
+  stack.record_terminal(&worker.id, &review_id, RunOutcomeKind::Failed).await?;
+  stack.close(&worker.id, "close-after-failed-review").await?;
+  assert_eq!(stack.store().task_state(&worker.id)?, "completed");
+  assert!(child_reports(&stack, &manager.id)?.is_empty());
+
+  let rebooted = Stack::start_on_home(Arc::clone(&stack.home), options, pool).await?;
+  rebooted.node_pass(&worker.id).await?;
+  assert!(child_reports(&rebooted, &manager.id)?.is_empty(), "closed-task replay emits no child report");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_does_not_report_a_superseded_failed_review_after_its_retry_succeeds() -> anyhow::Result<()> {
+  let repo = synthetic_repo_without_push()?;
+  let options =
+    vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0"), script_option("fake3", "exit 0")];
+  let pool = vec!["fake2".to_string(), "fake3".to_string()];
+  let stack = Stack::start_with(options.clone(), pool.clone()).await?;
+  test_access_key(&stack)?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  failed_review_with_succeeded_retry(&stack, &worker.id, &repo, &branch, &worktree).await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue after review.", "user", json!({})).await?;
+
+  let rebooted = Stack::start_on_home(Arc::clone(&stack.home), options, pool).await?;
+  rebooted.node_pass(&worker.id).await?;
+  assert_eq!(rebooted.store().task_state(&worker.id)?, "open");
+  assert!(child_reports(&rebooted, &manager.id)?.is_empty(), "superseded failed review emits no child report");
   Ok(())
 }
 
@@ -2063,6 +2212,7 @@ async fn recovery_reopened_task_reproves_landing() -> anyhow::Result<()> {
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
   commit_work(&worktree)?;
   repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
   finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
   review_of(&stack, &worker.id, "review-done", "run-work", RunOutcomeKind::Success, "fake2").await?;
   stack.close(&worker.id, "close-1").await?;
@@ -2088,6 +2238,7 @@ async fn recovery_open_task_landing_unchanged() -> anyhow::Result<()> {
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
   commit_work(&worktree)?;
   repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
   finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
   review_of(&stack, &worker.id, "review-done", "run-work", RunOutcomeKind::Success, "fake2").await?;
 

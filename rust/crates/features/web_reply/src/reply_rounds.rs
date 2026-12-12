@@ -127,7 +127,7 @@ mod tests {
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
-    (6) 「要收回，回复“不是 e2e”」是指令菜单句。";
+    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none";
 
   #[test]
   fn an_unchecked_reply_is_read_in_round_one() {
@@ -158,7 +158,7 @@ mod tests {
     // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
     let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
       且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none";
+      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none";
 
     assert_eq!(read_findings(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });

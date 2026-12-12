@@ -1617,6 +1617,7 @@ async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers(
   // The continuation commits and publishes its change while it waits at its gate, as its landing push would.
   git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic continued work"])?;
   repo.publish_worktree(Path::new(&worktree))?;
+  write_landed_record(&stack, &worker.id, &repo, &git(Path::new(&worktree), &["rev-parse", "HEAD"])?)?;
   fs::write(control.path().join("release-2"), "release")?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, &continuation.id).await?;
@@ -1769,6 +1770,7 @@ async fn commit_published_only_on_origin_base_closes_the_reviewed_task() -> anyh
   let commit = git(&repo.repo, &["rev-parse", branch])?;
   assert_eq!(git(&repo.repo, &["rev-parse", "origin/main"])?, commit);
   assert_ne!(git(&repo.repo, &["rev-parse", "main"])?, commit);
+  write_landed_record(&stack, &worker.id, &repo, &commit)?;
   let work = RunRecord {
     backend: Some("fake".to_string()),
     model: Some("fake-model".to_string()),
@@ -1878,6 +1880,7 @@ async fn land_gated_work(
     .context("work run has a worktree")?;
   git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic work"])?;
   repo.publish_worktree(Path::new(&worktree))?;
+  write_landed_record(stack, session_id, repo, &git(Path::new(&worktree), &["rev-parse", "HEAD"])?)?;
   fs::write(control.join("release-1"), "release")?;
   Ok(())
 }
@@ -2138,6 +2141,7 @@ fn name_origin_as_url(repo: &SyntheticRepo) -> anyhow::Result<()> {
 
 /// Write the session's landing record for *sha* as landed on the repository's base, as `charliebot land` writes it.
 fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
+  repo.name_origin_as_github()?;
   let record = LandingRecord {
     state: STATE_LANDED.to_string(),
     repo: repo.repo.to_string_lossy().into_owned(),

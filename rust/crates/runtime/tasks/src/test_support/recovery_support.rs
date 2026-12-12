@@ -1071,6 +1071,14 @@ impl SyntheticRepo {
     Ok(())
   }
 
+  /// Name the origin as a GitHub repository, as a landing record requires: the configured URL names GitHub while
+  /// `insteadOf` sends the transport to the synthetic origin.
+  pub fn name_origin_as_github(&self) -> anyhow::Result<()> {
+    const GITHUB_ORIGIN: &str = "https://github.com/synthetic/repo.git";
+    run_git(&self.repo, &["config", "remote.origin.url", GITHUB_ORIGIN])?;
+    run_git(&self.repo, &["config", &format!("url.{}.insteadOf", self.origin.display()), GITHUB_ORIGIN])
+  }
+
   /// Push the current worktree's branch tip to the published `main` ref.
   pub fn publish_worktree(&self, path: &Path) -> anyhow::Result<()> {
     run_git(path, &["push", REMOTE_NAME, "HEAD:main"])?;

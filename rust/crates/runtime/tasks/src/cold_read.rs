@@ -40,7 +40,7 @@ const OPENING_SYSTEM_SECTION: &str = "opening_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
-pub const REPLY_QUESTION_COUNT: usize = 6;
+pub const REPLY_QUESTION_COUNT: usize = 7;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -638,16 +638,16 @@ mod tests {
     }
   }
 
-  /// The reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions: each number up to the count labels one, and the
-  /// next number labels none.
+  /// The parsed reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions in order.
   #[test]
   fn the_reply_questions_number_exactly_the_reply_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
     let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(repo).unwrap();
-    for number in 1..=REPLY_QUESTION_COUNT {
-      assert!(questions.contains(&format!("({number})")), "the reply questions lack ({number})");
-    }
-    assert!(!questions.contains(&format!("({})", REPLY_QUESTION_COUNT + 1)));
+    let numbers = questions
+      .lines()
+      .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
+      .collect::<Vec<_>>();
+    assert_eq!(numbers, (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
   }
 
   /// The Now prompt numbers exactly `NOW_QUESTION_COUNT` questions, the same as the reply prompt does.

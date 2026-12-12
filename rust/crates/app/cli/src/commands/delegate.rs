@@ -41,8 +41,8 @@ fn delegate_epilog() -> String {
 
   ## Goal - one concise deliverable.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
-  For every spec, list only active input files outside the repository's local copies; name repository files in the
-  body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
+  List only active input files outside repo copies; name repo files by relative path, or <branch>:<path> for pushed
+  branches (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
   Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
@@ -51,14 +51,14 @@ fn delegate_epilog() -> String {
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
-  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch; the base
-  moves only through the repository landing steps the spec names, or not at all.
+  ## Delivery - optional; implement with --repo. `- branch`: review publishes the task branch; the
+  base follows specified repository landing steps or stays unchanged.
 
-  The worker carries base and worker rules; the spec does not restate them.
+  The task carries base and worker rules.
 
-  --repo and --base-branch: give both, or omit both for a repo-less implement, quick-edit, or
-  script-run task. verify forbids both. An implement naming a path in a checkout under
-  paths.workspace_dirs must give both.
+  --repo and --base-branch: pass both for repo tasks; omit both for repo-less tasks. verify forbids
+  both. An implement naming a path in `paths.workspace_dirs` needs both. The base branch is also
+  the default review landing target; `## Delivery` `- branch` publishes the task branch instead.
   --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
   worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
@@ -151,7 +151,7 @@ struct DelegateCli {
   task_spec_file: Option<String>,
   #[arg(
     long,
-    help = "Worktree base branch (rules in the epilog)",
+    help = "Worktree base; default review landing target, unless Delivery - branch",
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
   )]
   base_branch: Option<String>,
@@ -529,6 +529,9 @@ mod tests {
   fn test_main_help_stays_bounded_and_names_every_delegation_fact() {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
+    let compact_help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(compact_help.contains("default review landing target"));
+    assert!(compact_help.contains("## Delivery` `- branch` publishes the task branch instead"));
     let char_count = help.chars().count();
     assert!(char_count <= 6400, "help is {char_count} characters");
     for name in [

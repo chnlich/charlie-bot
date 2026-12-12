@@ -1227,7 +1227,7 @@ async fn replay_followups_with_records(
       }) {
         continue;
       }
-      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new()).await?;
+      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new(), true).await?;
     }
   }
   // Every follow-up has registered its review by now. A replay that crashed before a run's end reached the worktree

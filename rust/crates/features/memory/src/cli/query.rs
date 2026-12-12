@@ -65,16 +65,24 @@ pub(super) fn query(args: &QueryArgs) -> Result<(), CliExit> {
     Some(path) => PathBuf::from(charliebot_core::paths::expanduser(&path.to_string_lossy())),
     None => store_root::memory_dir_in(&charliebot_home_or_exit()?),
   };
-  let store = crate::memory::load_store(&memory_dir).map_err(|error| CliExit::error(error.to_string()))?;
-  let unknown: Vec<&str> =
-    args.topic.iter().map(String::as_str).filter(|topic| !store.topics.contains_key(*topic)).collect();
+  let store =
+    crate::memory::load_store(&memory_dir).map_err(|error| CliExit::error(error.to_string()))?;
+  let unknown: Vec<&str> = args
+    .topic
+    .iter()
+    .map(String::as_str)
+    .filter(|topic| !store.topics.contains_key(*topic))
+    .collect();
   if !unknown.is_empty() {
     for value in unknown {
-      let topic_hint = value.split_once('/').map(|(topic, _)| topic).filter(|topic| store.topics.contains_key(*topic));
+      let topic_hint = value
+        .split_once('/')
+        .map(|(topic, _)| topic)
+        .filter(|topic| store.topics.contains_key(*topic));
       match topic_hint {
-        Some(topic) => {
-          error_line(&format!("error: unknown topic: {value} (index lines are topic/slug; try --topic {topic})"))
-        }
+        Some(topic) => error_line(&format!(
+          "error: unknown topic: {value} (index lines are topic/slug; try --topic {topic})"
+        )),
         None => error_line(&format!("error: unknown topic: {value}")),
       }
     }
@@ -86,11 +94,17 @@ pub(super) fn query(args: &QueryArgs) -> Result<(), CliExit> {
   let mut matched: Vec<_> = store
     .entries
     .iter()
-    .filter(|entry| wanted.is_empty() || entry.topic.as_deref().is_some_and(|topic| wanted.contains(topic)))
+    .filter(|entry| {
+      wanted.is_empty() || entry.topic.as_deref().is_some_and(|topic| wanted.contains(topic))
+    })
     .filter(|entry| audience.is_none_or(|value| crate::memory::audience_allows(entry, value)))
-    .filter(|entry| !args.resident || entry.topic.as_deref().is_some_and(|topic| residents.contains(topic)))
+    .filter(|entry| {
+      !args.resident || entry.topic.as_deref().is_some_and(|topic| residents.contains(topic))
+    })
     .collect();
-  matched.sort_by(|left, right| crate::memory::entry_order_key(left).cmp(&crate::memory::entry_order_key(right)));
+  matched.sort_by(|left, right| {
+    crate::memory::entry_order_key(left).cmp(&crate::memory::entry_order_key(right))
+  });
   if args.index {
     for entry in matched {
       println!("{}", crate::memory::index_line(entry));
@@ -112,7 +126,8 @@ fn refusal_line(detail: &str) -> String {
 }
 
 fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> {
-  let credentials = credentials::load_credentials(home_dir).map_err(|error| CliExit::error(error.to_string()))?;
+  let credentials =
+    credentials::load_credentials(home_dir).map_err(|error| CliExit::error(error.to_string()))?;
   let key = credentials.access_key().unwrap_or_default();
   let claims = match run_token::verify_run_token(token, &key) {
     Ok(claims) => claims,
@@ -121,7 +136,8 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   let sessions_root = config::sessions_dir_in(home_dir);
   let session_dir = sessions_root.join(&claims.session_id);
   let run_path = layout::runs_dir(&session_dir).join(&claims.run_id).join(METADATA_FILE_NAME);
-  let identity = run_identity::read_run_identity_sync(&run_path).map_err(|error| CliExit::error(error.to_string()))?;
+  let identity = run_identity::read_run_identity_sync(&run_path)
+    .map_err(|error| CliExit::error(error.to_string()))?;
   let Some(identity) = identity else {
     exit_error(&refusal_line(RUN_IDENTITY_UNKNOWN_DETAIL));
   };
@@ -155,17 +171,27 @@ fn read_run_events(path: &Path) -> Result<Vec<Value>, CliExit> {
   let lines = match chat_events::read_chat_lines(path, LineRule::PerLine) {
     Ok(lines) => lines,
     Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(LogReadError::Io(error)) => return Err(CliExit::error(format!("read {}: {error}", path.display()))),
+    Err(LogReadError::Io(error)) => {
+      return Err(CliExit::error(format!("read {}: {error}", path.display())));
+    }
     Err(error @ LogReadError::Line { .. }) => return Err(CliExit::error(error.to_string())),
   };
   let mut run_finished = Vec::new();
   for line in lines {
     let line = line.map_err(|error| CliExit::error(error.to_string()))?;
     let event = line.decode().map_err(|error| {
-      CliExit::error(format!("{}: line {}: not a JSON object: {error}", path.display(), line.number))
+      CliExit::error(format!(
+        "{}: line {}: not a JSON object: {error}",
+        path.display(),
+        line.number
+      ))
     })?;
     if !event.is_object() {
-      return Err(CliExit::error(format!("{}: line {}: not a JSON object", path.display(), line.number)));
+      return Err(CliExit::error(format!(
+        "{}: line {}: not a JSON object",
+        path.display(),
+        line.number
+      )));
     }
     if event.get("type").and_then(Value::as_str) == Some(event_types::RUN_FINISHED) {
       run_finished.push(event);
@@ -180,7 +206,9 @@ fn load_json_metadata(path: &Path) -> Result<Option<Value>, CliExit> {
   }
   match metadata::read_metadata_value(path) {
     Ok(value) => Ok(Some(value)),
-    Err(MetadataReadError::Io(error)) => Err(CliExit::error(format!("read {}: {error}", path.display()))),
+    Err(MetadataReadError::Io(error)) => {
+      Err(CliExit::error(format!("read {}: {error}", path.display())))
+    }
     // A file that is not JSON names no profile: the read answers None for one.
     Err(MetadataReadError::Json(_)) => Ok(None),
   }
@@ -194,7 +222,8 @@ mod tests {
   fn a_half_json_line_in_the_chat_log_fails_the_query_naming_the_file_and_line() {
     let temp = tempfile::tempdir().expect("a temp directory");
     let path = temp.path().join("chat_events.jsonl");
-    std::fs::write(&path, b"{\"type\": \"run_finished\"}\n{\"type\": \"run_fin\n").expect("the log is written");
+    std::fs::write(&path, b"{\"type\": \"run_finished\"}\n{\"type\": \"run_fin\n")
+      .expect("the log is written");
 
     let error = read_run_events(&path).expect_err("the half line fails the query");
 
@@ -206,7 +235,8 @@ mod tests {
   fn a_blank_line_in_the_chat_log_is_skipped_and_the_run_finished_event_after_it_is_found() {
     let temp = tempfile::tempdir().expect("a temp directory");
     let path = temp.path().join("chat_events.jsonl");
-    std::fs::write(&path, b"{\"type\": \"text\"}\n\n{\"type\": \"run_finished\"}\n").expect("the log is written");
+    std::fs::write(&path, b"{\"type\": \"text\"}\n\n{\"type\": \"run_finished\"}\n")
+      .expect("the log is written");
 
     let events = read_run_events(&path).expect("the blank line is skipped");
 
@@ -229,8 +259,11 @@ mod tests {
   fn a_run_finished_event_is_read_from_a_whole_log() {
     let temp = tempfile::tempdir().expect("a temp directory");
     let path = temp.path().join("chat_events.jsonl");
-    std::fs::write(&path, b"{\"type\": \"user\"}\n{\"type\": \"run_finished\", \"run_id\": \"r1\"}\n")
-      .expect("the log is written");
+    std::fs::write(
+      &path,
+      b"{\"type\": \"user\"}\n{\"type\": \"run_finished\", \"run_id\": \"r1\"}\n",
+    )
+    .expect("the log is written");
 
     let events = read_run_events(&path).expect("the log reads");
 
@@ -242,14 +275,24 @@ mod tests {
   fn the_index_and_topic_queries_on_a_worktree_of_the_store_read_the_worktrees_entries() {
     let temp = tempfile::tempdir().expect("a temp directory");
     let (store, worktree) = crate::tests::store_with_worktree(temp.path());
-    let index =
-      QueryArgs { topic: Vec::new(), audience: None, index: true, resident: false, dir: Some(worktree.clone()) };
+    let index = QueryArgs {
+      topic: Vec::new(),
+      audience: None,
+      index: true,
+      resident: false,
+      dir: Some(worktree.clone()),
+    };
     query(&index).expect("the index query on the worktree succeeds");
     let topic = QueryArgs { topic: vec!["profile".to_string()], index: false, ..index };
     query(&topic).expect("the topic query on the worktree succeeds");
 
     let ids = |root: &Path| -> Vec<String> {
-      crate::memory::load_store(root).expect("the store loads").entries.iter().map(|entry| entry.id()).collect()
+      crate::memory::load_store(root)
+        .expect("the store loads")
+        .entries
+        .iter()
+        .map(|entry| entry.id())
+        .collect()
     };
     assert_eq!(ids(&worktree), ["profile/main-entry", "profile/proposal-entry"]);
     assert_eq!(ids(&store), ["profile/main-entry"]);

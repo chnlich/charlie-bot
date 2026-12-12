@@ -31,10 +31,14 @@ impl TurnContribution for MemoryTurn {
 /// The audience mapping: a manager turn takes the master selection, and every
 /// worker kind takes the worker selection for its repo. A spelling that names
 /// no run kind is an error.
-fn memory_selection_for(meta: &SessionMetadata, kind: &str, cfg: &CharlieBotConfig) -> Result<Option<MemorySelection>> {
+fn memory_selection_for(
+  meta: &SessionMetadata,
+  kind: &str,
+  cfg: &CharlieBotConfig,
+) -> Result<Option<MemorySelection>> {
   let memory_dir = store_root::memory_dir(cfg);
-  let kind =
-    RunKind::parse(kind).with_context(|| format!("unknown run kind {kind:?}: no memory contribution serves it"))?;
+  let kind = RunKind::parse(kind)
+    .with_context(|| format!("unknown run kind {kind:?}: no memory contribution serves it"))?;
   match kind {
     RunKind::ManagerTurn => memory::select_master_memory(&memory_dir),
     RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
@@ -157,7 +161,8 @@ mod tests {
   fn a_repo_less_worker_gets_the_index_only_and_no_guessed_project() {
     let home = seeded_home();
     let cfg = synthetic_config(home.path());
-    let segments = MemoryTurn.instruction_segments(&worker_meta(None), "review", &cfg, &checkout()).unwrap();
+    let segments =
+      MemoryTurn.instruction_segments(&worker_meta(None), "review", &cfg, &checkout()).unwrap();
     assert!(segments.iter().all(|segment| segment.delivery != "full"));
     assert!(segments.iter().any(|segment| segment.delivery == "index"));
   }
@@ -165,8 +170,12 @@ mod tests {
   #[test]
   fn an_unknown_run_kind_is_refused() {
     let home = seeded_home();
-    let result =
-      MemoryTurn.instruction_segments(&worker_meta(None), "cold_read", &synthetic_config(home.path()), &checkout());
+    let result = MemoryTurn.instruction_segments(
+      &worker_meta(None),
+      "cold_read",
+      &synthetic_config(home.path()),
+      &checkout(),
+    );
     assert!(result.is_err());
   }
 }

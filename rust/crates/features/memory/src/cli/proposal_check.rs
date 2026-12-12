@@ -10,7 +10,8 @@ use regex::Regex;
 use super::store::{BODY_LINE_COLUMN_LIMIT, display_width, entry_body};
 
 const SENTENCE_WORD_LIMIT: usize = 25;
-const NEGATION_ADVICE: &str = "state the standing reality or the action to take, and keep the fact it carried";
+const NEGATION_ADVICE: &str =
+  "state the standing reality or the action to take, and keep the fact it carried";
 
 /// Negation and contrast words, whole words, case-insensitive.
 static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -46,7 +47,8 @@ pub(super) fn prose_violations(text: &str, base_text: Option<&str>) -> Vec<Strin
     let width = display_width(line);
     if width > BODY_LINE_COLUMN_LIMIT {
       let preview: String = line.chars().take(60).collect();
-      violations.push(format!("body line over {BODY_LINE_COLUMN_LIMIT} columns ({width}): {preview}"));
+      violations
+        .push(format!("body line over {BODY_LINE_COLUMN_LIMIT} columns ({width}): {preview}"));
     }
   }
   violations
@@ -141,7 +143,9 @@ fn sentences(unit: &str) -> Vec<String> {
       i += 1;
     }
   }
-  if start < masked.len() && masked[start..].iter().any(|&character| !str_methods::is_whitespace(character)) {
+  if start < masked.len()
+    && masked[start..].iter().any(|&character| !str_methods::is_whitespace(character))
+  {
     out.push(chars[mapping[start]..].iter().collect());
   }
   out

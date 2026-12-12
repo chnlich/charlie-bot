@@ -78,7 +78,8 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
   let mut rows: Vec<(f64, String, String)> = Vec::new();
   let mut invalid_utf8_files = Vec::new();
   for entry in entries {
-    let entry = entry.map_err(|error| CliExit::error(format!("read {}: {error}", sessions.display())))?;
+    let entry =
+      entry.map_err(|error| CliExit::error(format!("read {}: {error}", sessions.display())))?;
     let session_dir = entry.path();
     if !session_dir.is_dir() {
       continue;
@@ -89,8 +90,9 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
       Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
     };
-    let modified =
-      metadata.modified().map_err(|error| CliExit::error(format!("read {}: {error}", events_path.display())))?;
+    let modified = metadata
+      .modified()
+      .map_err(|error| CliExit::error(format!("read {}: {error}", events_path.display())))?;
     if now - system_time_seconds(modified) > WINDOW_S {
       continue;
     }
@@ -105,10 +107,13 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
       let line = match line {
         Ok(line) => line,
         Err(LogReadError::Line { number, error, .. }) if error.kind() == ErrorKind::InvalidData => {
-          invalid_utf8.get_or_insert_with(|| InvalidUtf8Lines::new(&events_path, number)).count += 1;
+          invalid_utf8.get_or_insert_with(|| InvalidUtf8Lines::new(&events_path, number)).count +=
+            1;
           continue;
         }
-        Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
+        Err(error) => {
+          return Err(CliExit::error(format!("read {}: {error}", events_path.display())));
+        }
       };
       let Ok(Value::Object(event)) = line.decode() else {
         continue;
@@ -122,7 +127,8 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
       if content.trim().is_empty() || content.starts_with('/') {
         continue;
       }
-      let timestamp = event.get("timestamp").and_then(Value::as_str).unwrap_or("").replace('Z', "+00:00");
+      let timestamp =
+        event.get("timestamp").and_then(Value::as_str).unwrap_or("").replace('Z', "+00:00");
       let Some(at) = parse_timestamp(&timestamp) else {
         continue;
       };
@@ -155,7 +161,9 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
 fn event_kind(event: &Map<String, Value>) -> Option<&str> {
   match event.get("type") {
     Some(Value::String(text)) if !text.is_empty() => Some(text.as_str()),
-    Some(Value::String(_)) | Some(Value::Null) | None => event.get("event_type").and_then(Value::as_str),
+    Some(Value::String(_)) | Some(Value::Null) | None => {
+      event.get("event_type").and_then(Value::as_str)
+    }
     Some(_) => None,
   }
 }
@@ -188,12 +196,18 @@ fn parse_timestamp(text: &str) -> Option<f64> {
   }
   for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
     if let Ok(naive) = NaiveDateTime::parse_from_str(text, format) {
-      return Local.from_local_datetime(&naive).earliest().map(|moment| moment.timestamp_micros() as f64 / 1_000_000.0);
+      return Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|moment| moment.timestamp_micros() as f64 / 1_000_000.0);
     }
   }
   let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
   let naive = date.and_hms_opt(0, 0, 0)?;
-  Local.from_local_datetime(&naive).earliest().map(|moment| moment.timestamp_micros() as f64 / 1_000_000.0)
+  Local
+    .from_local_datetime(&naive)
+    .earliest()
+    .map(|moment| moment.timestamp_micros() as f64 / 1_000_000.0)
 }
 
 #[cfg(test)]
@@ -294,7 +308,9 @@ mod tests {
     let mut bytes = format!("{before}\n").into_bytes();
     bytes.extend_from_slice(b"{\"type\": \"user\", \"content\": \"truncated ");
     bytes.extend_from_slice(&[0xE4, 0xBD]);
-    bytes.extend_from_slice(b"{\"type\": \"user\", \"content\": \"fused\", \"timestamp\": \"2026-10-28T06:00:00Z\"}");
+    bytes.extend_from_slice(
+      b"{\"type\": \"user\", \"content\": \"fused\", \"timestamp\": \"2026-10-28T06:00:00Z\"}",
+    );
     bytes.push(b'\n');
     bytes.extend_from_slice(format!("{after}\n").as_bytes());
     std::fs::write(&path, bytes).unwrap();
@@ -319,8 +335,10 @@ mod tests {
   #[test]
   fn messages_older_than_the_window_and_stale_files_are_skipped() {
     let fixture = Fixture::new();
-    fixture.session("11111111-session-id", &[user_event("outside the window", "2026-10-01T06:00:00Z")]);
-    let stale = fixture.session("22222222-session-id", &[user_event("stale file", "2026-10-28T06:00:00Z")]);
+    fixture
+      .session("11111111-session-id", &[user_event("outside the window", "2026-10-01T06:00:00Z")]);
+    let stale =
+      fixture.session("22222222-session-id", &[user_event("stale file", "2026-10-28T06:00:00Z")]);
     let stale_path = layout::chat_events_path(&stale);
     let file = fs::OpenOptions::new().write(true).open(&stale_path).unwrap();
     let old = UNIX_EPOCH + std::time::Duration::from_secs_f64(now() - 8.0 * 86400.0);

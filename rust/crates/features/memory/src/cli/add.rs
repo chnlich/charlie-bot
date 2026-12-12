@@ -42,7 +42,8 @@ pub(super) fn add(args: &AddArgs) -> Result<(), CliExit> {
   let home_dir = charliebot_home_or_exit()?;
   let cwd = std::env::current_dir().map_err(|error| CliExit::error(error.to_string()))?;
   let memory_dir = store_root::memory_dir_in(&home_dir);
-  let target = write_capture(&memory_dir, &config::sessions_dir_in(&home_dir), &cwd, title, &body, cli_clock)?;
+  let target =
+    write_capture(&memory_dir, &config::sessions_dir_in(&home_dir), &cwd, title, &body, cli_clock)?;
   println!("{}", target.display());
   Ok(())
 }
@@ -62,15 +63,15 @@ pub(super) fn write_capture(
   let slug = if slug.is_empty() { "capture" } else { &slug };
   let filename = format!("{timestamp}-{session_slug}-{slug}.md");
   let target = memory_dir.join(crate::memory::STAGING_DIRNAME).join(filename);
-  fs::write(&target, body).map_err(|error| CliExit::error(format!("write {}: {error}", target.display())))?;
+  fs::write(&target, body)
+    .map_err(|error| CliExit::error(format!("write {}: {error}", target.display())))?;
   Ok(target)
 }
 
 fn cli_clock() -> Result<OffsetDateTime, CliExit> {
   match std::env::var(TEST_NOW_ENV) {
-    Ok(value) => {
-      OffsetDateTime::parse(&value, &Rfc3339).map_err(|error| CliExit::error(format!("{TEST_NOW_ENV}: {error}")))
-    }
+    Ok(value) => OffsetDateTime::parse(&value, &Rfc3339)
+      .map_err(|error| CliExit::error(format!("{TEST_NOW_ENV}: {error}"))),
     Err(VarError::NotPresent) => Ok(OffsetDateTime::now_utc()),
     Err(error) => Err(CliExit::error(format!("{TEST_NOW_ENV}: {error}"))),
   }
@@ -79,9 +80,13 @@ fn cli_clock() -> Result<OffsetDateTime, CliExit> {
 pub(super) fn session_slug8(sessions_root: &Path, cwd: &Path) -> String {
   // The comparison runs against the canonical sessions root: a symlinked CHARLIEBOT_HOME must not hide
   // the session directory, since the cwd a process reads is already symlink-free.
-  let sessions_root = &fs::canonicalize(sessions_root).unwrap_or_else(|_| sessions_root.to_path_buf());
+  let sessions_root =
+    &fs::canonicalize(sessions_root).unwrap_or_else(|_| sessions_root.to_path_buf());
   if cwd.parent() == Some(sessions_root) {
-    cwd.file_name().map(|name| name.to_string_lossy().chars().take(8).collect()).unwrap_or_else(|| "nosess".to_string())
+    cwd
+      .file_name()
+      .map(|name| name.to_string_lossy().chars().take(8).collect())
+      .unwrap_or_else(|| "nosess".to_string())
   } else {
     "nosess".to_string()
   }

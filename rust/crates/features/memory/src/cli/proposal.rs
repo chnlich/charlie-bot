@@ -139,12 +139,18 @@ fn diff_path(memory_dir: &Path, base: &str, head: &str) -> String {
 
 fn run_git(cwd: &Path, args: &[&str]) -> ProposalResult<GitOutput> {
   let output = charliebot_core::git::output(cwd, args, &[]).map_err(|error| {
-    ProposalError::Cli(CliExit::error(format!("run git {} in {}: {error}", args.join(" "), cwd.display())))
+    ProposalError::Cli(CliExit::error(format!(
+      "run git {} in {}: {error}",
+      args.join(" "),
+      cwd.display()
+    )))
   })?;
-  let stdout = String::from_utf8(output.stdout)
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("git stdout is not UTF-8: {error}"))))?;
-  let stderr = String::from_utf8(output.stderr)
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("git stderr is not UTF-8: {error}"))))?;
+  let stdout = String::from_utf8(output.stdout).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("git stdout is not UTF-8: {error}")))
+  })?;
+  let stderr = String::from_utf8(output.stderr).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("git stderr is not UTF-8: {error}")))
+  })?;
   Ok(GitOutput { success: output.status.success(), stdout, stderr })
 }
 
@@ -191,11 +197,14 @@ fn validate_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
     )));
   }
   let worktree_common_dir = git(worktree, &["rev-parse", "--git-common-dir"])?;
-  let worktree_common = fs::canonicalize(worktree.join(worktree_common_dir.trim()))
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}"))))?;
+  let worktree_common =
+    fs::canonicalize(worktree.join(worktree_common_dir.trim())).map_err(|error| {
+      ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}")))
+    })?;
   let live_common_dir = git(memory_dir, &["rev-parse", "--git-common-dir"])?;
-  let live_common = fs::canonicalize(memory_dir.join(live_common_dir.trim()))
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}"))))?;
+  let live_common = fs::canonicalize(memory_dir.join(live_common_dir.trim())).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}")))
+  })?;
   if worktree_common != live_common {
     return Err(ProposalError::Refusal(format!(
       "{} exists but is not a worktree of the memory repo at {}",
@@ -208,8 +217,9 @@ fn validate_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
 
 fn ensure_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
   if !worktree.exists() {
-    let worktree_path =
-      worktree.to_str().ok_or_else(|| ProposalError::Cli(CliExit::error("the proposal worktree path is not UTF-8")))?;
+    let worktree_path = worktree.to_str().ok_or_else(|| {
+      ProposalError::Cli(CliExit::error("the proposal worktree path is not UTF-8"))
+    })?;
     git(memory_dir, &worktree_add_existing_branch_args(worktree_path, PROPOSAL_BRANCH))?;
   }
   Ok(())
@@ -219,7 +229,9 @@ fn ahead_count(memory_dir: &Path, base: &str) -> ProposalResult<u64> {
   let range = format!("{base}..{PROPOSAL_BRANCH}");
   let count = git(memory_dir, &["rev-list", "--count", &range])?;
   count.trim().parse().map_err(|error| {
-    ProposalError::Cli(CliExit::error(format!("git rev-list --count returned an invalid count: {error}")))
+    ProposalError::Cli(CliExit::error(format!(
+      "git rev-list --count returned an invalid count: {error}"
+    )))
   })
 }
 
@@ -330,8 +342,9 @@ fn store_path(path: &str) -> ProposalResult<PathBuf> {
 
 /// The message file as the caller named it: `~` expanded, and a relative path read from the caller's working directory.
 fn caller_path(path: &Path) -> ProposalResult<PathBuf> {
-  std::path::absolute(paths::expanduser(&path.to_string_lossy()))
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("resolve {}: {error}", path.display()))))
+  std::path::absolute(paths::expanduser(&path.to_string_lossy())).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("resolve {}: {error}", path.display())))
+  })
 }
 
 /// The text of `<rev>:<path>`, or `None` when the revision holds no such file. Git's output is read with universal
@@ -393,7 +406,12 @@ fn repeated_lines(counts: &LineCounts) -> Vec<String> {
 /// `replace_pr_lines` lists the lost ones under `Replaced PR lines:`. The prose check then refuses a commit whose
 /// added or rewritten text breaks the writing rules. The negation check never refuses: its hits come back as warnings
 /// and land under `Negation warnings:`.
-fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: bool) -> ProposalResult<Committed> {
+fn commit(
+  memory_dir: &Path,
+  path: &str,
+  message_file: &Path,
+  replace_pr_lines: bool,
+) -> ProposalResult<Committed> {
   let relative = store_path(path)?;
   let message_file = caller_path(message_file)?;
   let worktree = proposal_worktree(memory_dir);
@@ -404,11 +422,16 @@ fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: 
     )));
   }
   let base = base_branch(memory_dir)?;
-  let added =
-    counts_minus(&rev_line_counts(memory_dir, PROPOSAL_BRANCH, path)?, &rev_line_counts(memory_dir, &base, path)?);
+  let added = counts_minus(
+    &rev_line_counts(memory_dir, PROPOSAL_BRANCH, path)?,
+    &rev_line_counts(memory_dir, &base, path)?,
+  );
   let current_file = worktree.join(&relative);
-  let current_text =
-    if current_file.is_file() { Some(store::read_text(&current_file).map_err(ProposalError::Cli)?) } else { None };
+  let current_text = if current_file.is_file() {
+    Some(store::read_text(&current_file).map_err(ProposalError::Cli)?)
+  } else {
+    None
+  };
   let current = current_text.as_deref().map(non_blank_counts).unwrap_or_default();
   let replaced = repeated_lines(&counts_minus(&added, &current));
   if !replaced.is_empty() && !replace_pr_lines {
@@ -427,8 +450,12 @@ fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: 
     let base_text = rev_text(memory_dir, &base, path)?;
     let violations = proposal_check::prose_violations(text, base_text.as_deref());
     if !violations.is_empty() {
-      let listed: Vec<String> = violations.iter().map(|violation| format!("  {violation}")).collect();
-      return Err(ProposalError::Refusal(format!("{path}: prose check failed:\n{}", listed.join("\n"))));
+      let listed: Vec<String> =
+        violations.iter().map(|violation| format!("  {violation}")).collect();
+      return Err(ProposalError::Refusal(format!(
+        "{path}: prose check failed:\n{}",
+        listed.join("\n")
+      )));
     }
     warnings = proposal_check::negation_warnings(text, base_text.as_deref());
     if relative.starts_with(MEMORY_ENTRIES_DIR_NAME)
@@ -438,12 +465,16 @@ fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: 
       body_lines = Some(store::entry_body(text).len());
     }
   }
-  let scratch = tempfile::tempdir()
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("create the commit message directory: {error}"))))?;
+  let scratch = tempfile::tempdir().map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("create the commit message directory: {error}")))
+  })?;
   let commit_message = scratch.path().join("message");
   if replaced.is_empty() && warnings.is_empty() {
     fs::copy(&message_file, &commit_message).map_err(|error| {
-      ProposalError::Cli(CliExit::error(format!("copy {} to the commit message: {error}", message_file.display())))
+      ProposalError::Cli(CliExit::error(format!(
+        "copy {} to the commit message: {error}",
+        message_file.display()
+      )))
     })?;
   } else {
     let mut message = store::read_text(&message_file).map_err(ProposalError::Cli)?;
@@ -462,16 +493,21 @@ fn commit(memory_dir: &Path, path: &str, message_file: &Path, replace_pr_lines: 
         message.push_str(&format!("  {warning}\n"));
       }
     }
-    fs::write(&commit_message, message)
-      .map_err(|error| ProposalError::Cli(CliExit::error(format!("write {}: {error}", commit_message.display()))))?;
+    fs::write(&commit_message, message).map_err(|error| {
+      ProposalError::Cli(CliExit::error(format!("write {}: {error}", commit_message.display())))
+    })?;
   }
   let commit_message_path = commit_message
     .to_str()
     .ok_or_else(|| ProposalError::Cli(CliExit::error("the commit message path is not UTF-8")))?;
   git(&worktree, &["add", "--", path])?;
-  let committing = run_git(&worktree, &["commit", "--only", "-F", commit_message_path, "--", path])?;
+  let committing =
+    run_git(&worktree, &["commit", "--only", "-F", commit_message_path, "--", path])?;
   if !committing.success {
-    return Err(ProposalError::Refusal(format!("committing {path} failed: {}", committing.stderr.trim())));
+    return Err(ProposalError::Refusal(format!(
+      "committing {path} failed: {}",
+      committing.stderr.trim()
+    )));
   }
   let sha = git(&worktree, &["rev-parse", "HEAD"])?;
   Ok(Committed { sha: sha.trim().to_string(), warnings, body_lines })
@@ -489,12 +525,17 @@ fn land(memory_dir: &Path, sha: &str) -> ProposalResult<Vec<(String, String)>> {
   let requested_commit = format!("{sha}^{{commit}}");
   let resolved = run_git(memory_dir, &["rev-parse", "--verify", "--quiet", &requested_commit])?;
   if !resolved.success {
-    return Err(ProposalError::Refusal(format!("'{sha}' does not resolve to a commit in {}", memory_dir.display())));
+    return Err(ProposalError::Refusal(format!(
+      "'{sha}' does not resolve to a commit in {}",
+      memory_dir.display()
+    )));
   }
   let commit_sha = resolved.stdout.trim();
   let on_proposal = run_git(memory_dir, &ancestry_args(commit_sha, PROPOSAL_BRANCH))?;
   if !on_proposal.success {
-    return Err(ProposalError::Refusal(format!("'{sha}' is not on the '{PROPOSAL_BRANCH}' branch")));
+    return Err(ProposalError::Refusal(format!(
+      "'{sha}' is not on the '{PROPOSAL_BRANCH}' branch"
+    )));
   }
   let base_is_ancestor = run_git(memory_dir, &ancestry_args(&base, commit_sha))?;
   if !base_is_ancestor.success {
@@ -525,24 +566,30 @@ fn land(memory_dir: &Path, sha: &str) -> ProposalResult<Vec<(String, String)>> {
 }
 
 fn lint_tree(memory_dir: &Path, commit_sha: &str) -> ProposalResult<()> {
-  let temporary = tempfile::tempdir()
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("create temporary lint tree: {error}"))))?;
+  let temporary = tempfile::tempdir().map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("create temporary lint tree: {error}")))
+  })?;
   let tree = temporary.path().join("tree");
-  fs::create_dir(&tree)
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("create {}: {error}", tree.display()))))?;
+  fs::create_dir(&tree).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("create {}: {error}", tree.display())))
+  })?;
   let archive = temporary.path().join("tree.tar");
-  let archive_path = archive
-    .to_str()
-    .ok_or_else(|| ProposalError::Cli(CliExit::error("the proposal lint archive path is not UTF-8")))?;
+  let archive_path = archive.to_str().ok_or_else(|| {
+    ProposalError::Cli(CliExit::error("the proposal lint archive path is not UTF-8"))
+  })?;
   git(memory_dir, &["archive", "--format=tar", "--output", archive_path, commit_sha])?;
-  let archive_file = File::open(&archive)
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("open {}: {error}", archive.display()))))?;
-  Archive::new(archive_file)
-    .unpack(&tree)
-    .map_err(|error| ProposalError::Cli(CliExit::error(format!("extract {}: {error}", archive.display()))))?;
+  let archive_file = File::open(&archive).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("open {}: {error}", archive.display())))
+  })?;
+  Archive::new(archive_file).unpack(&tree).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("extract {}: {error}", archive.display())))
+  })?;
   let (violations, _warnings) = super::store::lint_store(&tree).map_err(ProposalError::Cli)?;
   if !violations.is_empty() {
-    return Err(ProposalError::Refusal(format!("the proposed tree fails the store lint:\n{}", violations.join("\n"))));
+    return Err(ProposalError::Refusal(format!(
+      "the proposed tree fails the store lint:\n{}",
+      violations.join("\n")
+    )));
   }
   Ok(())
 }

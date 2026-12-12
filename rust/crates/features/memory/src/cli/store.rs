@@ -5,7 +5,9 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::str_methods;
 use unicode_width::UnicodeWidthChar;
 
-use crate::memory::{MemoryFormatError, STAGING_DIRNAME, TOPICS_FILENAME, Topic, parse_topics_text, validate_entry};
+use crate::memory::{
+  MemoryFormatError, STAGING_DIRNAME, TOPICS_FILENAME, Topic, parse_topics_text, validate_entry,
+};
 
 pub(super) const BODY_LINE_COLUMN_LIMIT: usize = 120;
 
@@ -62,7 +64,8 @@ pub(super) fn entry_files(root: &Path) -> Result<Vec<PathBuf>, CliExit> {
 }
 
 pub(super) fn sorted_markdown_files(directory: &Path) -> Result<Vec<PathBuf>, CliExit> {
-  crate::memory::sorted_markdown_files(directory).map_err(|error| CliExit::error(format!("{error:#}")))
+  crate::memory::sorted_markdown_files(directory)
+    .map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn entry_warnings(root: &Path, files: &[PathBuf]) -> Result<Vec<String>, CliExit> {
@@ -70,7 +73,8 @@ fn entry_warnings(root: &Path, files: &[PathBuf]) -> Result<Vec<String>, CliExit
   let mut longest = None;
   for path in files {
     let text = read_text(path)?;
-    let relative = path.strip_prefix(root).expect("entry files are under their store root").to_string_lossy();
+    let relative =
+      path.strip_prefix(root).expect("entry files are under their store root").to_string_lossy();
     let body = entry_body(&text);
     if longest.as_ref().is_none_or(|(count, _)| body.len() > *count) {
       longest = Some((body.len(), relative.to_string()));
@@ -79,7 +83,9 @@ fn entry_warnings(root: &Path, files: &[PathBuf]) -> Result<Vec<String>, CliExit
       let width = display_width(line);
       if width > BODY_LINE_COLUMN_LIMIT {
         let preview: String = line.chars().take(60).collect();
-        warnings.push(format!("{relative}: body line over {BODY_LINE_COLUMN_LIMIT} columns ({width}): {preview}"));
+        warnings.push(format!(
+          "{relative}: body line over {BODY_LINE_COLUMN_LIMIT} columns ({width}): {preview}"
+        ));
       }
     }
   }
@@ -97,7 +103,11 @@ pub(super) fn entry_body(text: &str) -> Vec<&str> {
   let indexed_lines_after_opener = lines.iter().enumerate().skip(1);
   for (index, line) in indexed_lines_after_opener {
     if str_methods::strip(line) == "---" {
-      return lines[index + 1..].iter().copied().filter(|line| !str_methods::strip(line).is_empty()).collect();
+      return lines[index + 1..]
+        .iter()
+        .copied()
+        .filter(|line| !str_methods::strip(line).is_empty())
+        .collect();
     }
   }
   Vec::new()

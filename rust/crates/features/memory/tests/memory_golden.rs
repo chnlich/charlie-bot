@@ -24,8 +24,11 @@ fn memory_selections_and_store_setup_match_the_recorded_cases() {
   let mut counts = json!({"selections": 0, "segments": 0, "none": 0, "format_errors": 0});
   let indexed_stores = fixture["stores"].as_array().unwrap().iter().enumerate();
   for (index, store) in indexed_stores {
-    let store_dir =
-      root.path().join("stores").join(format!("{index:03}-{}", store["name"].as_str().unwrap())).join("memory");
+    let store_dir = root
+      .path()
+      .join("stores")
+      .join(format!("{index:03}-{}", store["name"].as_str().unwrap()))
+      .join("memory");
     materialize(&store_dir, &store["files"]);
     let requests = store["requests"].as_array().unwrap();
     let expected = store["expected"].as_array().unwrap();
@@ -34,9 +37,13 @@ fn memory_selections_and_store_setup_match_the_recorded_cases() {
     let request_pairs = requests.iter().zip(expected);
     for (request, expected) in request_pairs {
       let answer = match request["audience"].as_str().unwrap() {
-        "master" => memory::select_master_memory(&store_dir).map(|selection| selection.map(selection_json)),
-        "worker" => memory::select_worker_memory(&store_dir, request["repo_basename"].as_str().unwrap())
-          .map(|selection| Some(selection_json(selection))),
+        "master" => {
+          memory::select_master_memory(&store_dir).map(|selection| selection.map(selection_json))
+        }
+        "worker" => {
+          memory::select_worker_memory(&store_dir, request["repo_basename"].as_str().unwrap())
+            .map(|selection| Some(selection_json(selection)))
+        }
         audience => panic!("unknown recorded audience {audience:?}"),
       };
       let actual = match answer {
@@ -50,11 +57,13 @@ fn memory_selections_and_store_setup_match_the_recorded_cases() {
         store["name"]
       );
       if actual.get("error").is_some() {
-        counts["format_errors"] = counts["format_errors"].as_u64().unwrap().checked_add(1).unwrap().into();
+        counts["format_errors"] =
+          counts["format_errors"].as_u64().unwrap().checked_add(1).unwrap().into();
       } else if actual["selection"].is_null() {
         counts["none"] = counts["none"].as_u64().unwrap().checked_add(1).unwrap().into();
       } else {
-        counts["selections"] = counts["selections"].as_u64().unwrap().checked_add(1).unwrap().into();
+        counts["selections"] =
+          counts["selections"].as_u64().unwrap().checked_add(1).unwrap().into();
         counts["segments"] = counts["segments"]
           .as_u64()
           .unwrap()
@@ -113,8 +122,12 @@ fn materialize(root: &Path, files: &Value) {
 fn materialize_paths(mut value: Value, root: &Path) -> Value {
   match &mut value {
     Value::String(text) => *text = text.replace("$TMPROOT", &root.to_string_lossy()),
-    Value::Array(values) => values.iter_mut().for_each(|value| *value = materialize_paths(value.clone(), root)),
-    Value::Object(values) => values.values_mut().for_each(|value| *value = materialize_paths(value.clone(), root)),
+    Value::Array(values) => {
+      values.iter_mut().for_each(|value| *value = materialize_paths(value.clone(), root))
+    }
+    Value::Object(values) => {
+      values.values_mut().for_each(|value| *value = materialize_paths(value.clone(), root))
+    }
     _ => {}
   }
   value

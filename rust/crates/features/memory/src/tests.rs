@@ -36,8 +36,9 @@ pub(crate) fn store_with_worktree(root: &Path) -> (PathBuf, PathBuf) {
 fn write_entry(store: &Path, slug: &str, title: &str) {
   let directory = store.join("entries").join("profile");
   fs::create_dir_all(&directory).unwrap();
-  let text =
-    format!("---\nscope: user\ntopic: profile\naudience: master, worker\ntitle: {title}\n---\nbody of {slug}\n");
+  let text = format!(
+    "---\nscope: user\ntopic: profile\naudience: master, worker\ntitle: {title}\n---\nbody of {slug}\n"
+  );
   fs::write(directory.join(format!("{slug}.md")), text).unwrap();
 }
 

@@ -32,10 +32,15 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
   if hook_is_current(&hook, body.as_bytes()) {
     return Ok(());
   }
-  let mut temp =
-    NamedTempFile::new_in(&hooks).with_context(|| format!("create a temporary file in {}", hooks.display()))?;
-  temp.write_all(body.as_bytes()).with_context(|| format!("write the hook for {}", hook.display()))?;
-  temp.as_file().set_permissions(Permissions::from_mode(0o755)).with_context(|| format!("chmod {}", hook.display()))?;
+  let mut temp = NamedTempFile::new_in(&hooks)
+    .with_context(|| format!("create a temporary file in {}", hooks.display()))?;
+  temp
+    .write_all(body.as_bytes())
+    .with_context(|| format!("write the hook for {}", hook.display()))?;
+  temp
+    .as_file()
+    .set_permissions(Permissions::from_mode(0o755))
+    .with_context(|| format!("chmod {}", hook.display()))?;
   temp.persist(&hook).with_context(|| format!("install {}", hook.display()))?;
   Ok(())
 }
@@ -111,7 +116,8 @@ mod tests {
     assert!(worktree.join(GIT_DIR_NAME).is_file());
     let expected = pre_commit_body(&charliebot_beside_current_exe().unwrap());
     assert_eq!(fs::read_to_string(&hook).unwrap(), expected);
-    let git_hook = crate::tests::git_stdout(&worktree, &["rev-parse", "--git-path", "hooks/pre-commit"]);
+    let git_hook =
+      crate::tests::git_stdout(&worktree, &["rev-parse", "--git-path", "hooks/pre-commit"]);
     assert_eq!(fs::canonicalize(git_hook.trim_end()).unwrap(), fs::canonicalize(&hook).unwrap());
   }
 }

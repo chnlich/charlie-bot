@@ -47,8 +47,12 @@ fn test_cli_add_creates_one_staging_file() {
     fs::write(memory_dir.join(crate::memory::TOPICS_FILENAME), "profile resident\n").unwrap();
     let body = "# Prefers Dark Mode\n\nThe user prefers dark themes across all UIs.\n";
     let target =
-      write_capture(&memory_dir, &sessions_root, &cwd, "Prefers Dark Mode", body, || Ok(fixed_clock())).unwrap();
-    let files = store::sorted_markdown_files(&memory_dir.join(crate::memory::STAGING_DIRNAME)).unwrap();
+      write_capture(&memory_dir, &sessions_root, &cwd, "Prefers Dark Mode", body, || {
+        Ok(fixed_clock())
+      })
+      .unwrap();
+    let files =
+      store::sorted_markdown_files(&memory_dir.join(crate::memory::STAGING_DIRNAME)).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(target.file_name().unwrap(), "20261027T123456Z-12345678-prefers-dark-mode.md");
     assert_eq!(fs::read_to_string(&target).unwrap(), body);
@@ -67,7 +71,9 @@ fn test_cli_add_on_a_fresh_home_creates_the_scaffold_and_the_capture() {
     let sessions_root = home_dir.join("sessions");
     let cwd = temp.path().to_path_buf();
     let body = "# Fresh Capture\n\nA fact to record.\n";
-    let target = write_capture(&memory_dir, &sessions_root, &cwd, "Fresh Capture", body, || Ok(fixed_clock())).unwrap();
+    let target =
+      write_capture(&memory_dir, &sessions_root, &cwd, "Fresh Capture", body, || Ok(fixed_clock()))
+        .unwrap();
     for name in [".git", "topics", ".gitignore", "entries", "staging"] {
       assert!(memory_dir.join(name).exists(), "{name}");
     }
@@ -75,8 +81,12 @@ fn test_cli_add_on_a_fresh_home_creates_the_scaffold_and_the_capture() {
       fs::read_to_string(memory_dir.join(crate::memory::TOPICS_FILENAME)).unwrap(),
       crate::memory::DEFAULT_MEMORY_TOPICS
     );
-    assert_eq!(fs::read_to_string(memory_dir.join(".gitignore")).unwrap(), crate::memory::default_memory_gitignore());
-    let files = store::sorted_markdown_files(&memory_dir.join(crate::memory::STAGING_DIRNAME)).unwrap();
+    assert_eq!(
+      fs::read_to_string(memory_dir.join(".gitignore")).unwrap(),
+      crate::memory::default_memory_gitignore()
+    );
+    let files =
+      store::sorted_markdown_files(&memory_dir.join(crate::memory::STAGING_DIRNAME)).unwrap();
     assert_eq!(files.as_slice(), std::slice::from_ref(&target));
     assert_eq!(fs::read_to_string(target).unwrap(), body);
   });

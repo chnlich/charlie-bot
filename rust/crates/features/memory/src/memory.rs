@@ -25,8 +25,7 @@ pub(crate) const STAGING_DIRNAME: &str = "staging";
 const GITIGNORE_FILENAME: &str = ".gitignore";
 
 /// The vocabulary seeded when a store has no `topics` file (`DEFAULT_MEMORY_TOPICS`).
-pub const DEFAULT_MEMORY_TOPICS: &str =
-  "profile resident\ncommunication resident\nworkflow resident\nrulings resident\nhost resident\ncharliebot\n";
+pub const DEFAULT_MEMORY_TOPICS: &str = "profile resident\ncommunication resident\nworkflow resident\nrulings resident\nhost resident\ncharliebot\n";
 
 /// The `.gitignore` seeded when a store has none: the staging directory, ignored by its one name.
 pub fn default_memory_gitignore() -> String {
@@ -140,7 +139,9 @@ static ENSURE_STORE_LOCK: Mutex<()> = Mutex::new(());
 /// is absent, seeds `topics` and `.gitignore` only when missing, creates `entries/` and `staging/`, and rewrites the
 /// store's pre-commit hook to the `charliebot` beside this executable (`commit_gate`).
 pub fn ensure_store(memory_dir: &Path) -> anyhow::Result<()> {
-  let _guard = ENSURE_STORE_LOCK.lock().expect("the memory store lock was poisoned by an earlier ensure_store");
+  let _guard = ENSURE_STORE_LOCK
+    .lock()
+    .expect("the memory store lock was poisoned by an earlier ensure_store");
   fs::create_dir_all(memory_dir).with_context(|| format!("create {}", memory_dir.display()))?;
   if !memory_dir.join(GIT_DIR_NAME).exists() {
     git_init(memory_dir)?;
@@ -159,7 +160,12 @@ fn git_init(memory_dir: &Path) -> anyhow::Result<()> {
   if !output.status.success() {
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    bail!("git init in {} failed with {}: {}", memory_dir.display(), output.status, text.trim_end());
+    bail!(
+      "git init in {} failed with {}: {}",
+      memory_dir.display(),
+      output.status,
+      text.trim_end()
+    );
   }
   Ok(())
 }
@@ -213,11 +219,16 @@ pub fn parse_entry(path: &Path) -> anyhow::Result<Entry> {
 pub fn parse_entry_text(text: &str, entry_path: &Path) -> Result<Entry, MemoryFormatError> {
   let location = entry_path.display();
   let malformed = |line_no: usize, line: &str| {
-    MemoryFormatError(format!("{location}: line {line_no}: malformed header line: {}", str_repr(line)))
+    MemoryFormatError(format!(
+      "{location}: line {line_no}: malformed header line: {}",
+      str_repr(line)
+    ))
   };
   let lines: Vec<&str> = text.split('\n').collect();
   if lines[0] != "---" {
-    return Err(MemoryFormatError(format!("{location}: line 1: expected '---' front matter opener")));
+    return Err(MemoryFormatError(format!(
+      "{location}: line 1: expected '---' front matter opener"
+    )));
   }
   let mut header: BTreeMap<&str, String> = BTreeMap::new();
   let mut i = 1;
@@ -228,16 +239,24 @@ pub fn parse_entry_text(text: &str, entry_path: &Path) -> Result<Entry, MemoryFo
       return Err(malformed(line_no, line));
     };
     if !KNOWN_FIELDS.contains(&key) {
-      return Err(MemoryFormatError(format!("{location}: line {line_no}: unknown header field {}", str_repr(key))));
+      return Err(MemoryFormatError(format!(
+        "{location}: line {line_no}: unknown header field {}",
+        str_repr(key)
+      )));
     }
     if header.contains_key(key) {
-      return Err(MemoryFormatError(format!("{location}: line {line_no}: duplicate header field {}", str_repr(key))));
+      return Err(MemoryFormatError(format!(
+        "{location}: line {line_no}: duplicate header field {}",
+        str_repr(key)
+      )));
     }
     let value = match key {
       "title" => {
         let title = str_methods::strip(value);
         if title.is_empty() {
-          return Err(MemoryFormatError(format!("{location}: line {line_no}: empty 'title' header value")));
+          return Err(MemoryFormatError(format!(
+            "{location}: line {line_no}: empty 'title' header value"
+          )));
         }
         title.to_string()
       }
@@ -263,7 +282,10 @@ pub fn parse_entry_text(text: &str, entry_path: &Path) -> Result<Entry, MemoryFo
   Ok(Entry {
     path: entry_path.to_path_buf(),
     topic: header.get("topic").cloned(),
-    slug: entry_path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
+    slug: entry_path
+      .file_stem()
+      .map(|stem| stem.to_string_lossy().into_owned())
+      .unwrap_or_default(),
     scope: header.get("scope").cloned(),
     audience: header
       .get("audience")
@@ -285,7 +307,8 @@ fn split_header_line(line: &str) -> Option<(&str, &str)> {
 
 /// `^[A-Za-z0-9._-]+$`.
 fn is_slug(value: &str) -> bool {
-  !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+  !value.is_empty()
+    && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// `^[A-Za-z0-9._-]+( *, *[A-Za-z0-9._-]+)*$`: slug elements separated by commas, with spaces
@@ -319,7 +342,10 @@ fn parse_topic_line(raw: &str) -> Option<(&str, bool)> {
 fn load_topics(memory_dir: &Path) -> anyhow::Result<BTreeMap<String, Topic>> {
   let topics_path = memory_dir.join(TOPICS_FILENAME);
   if !topics_path.is_file() {
-    return Err(format_error(format!("{}: topics vocabulary file not found", topics_path.display())));
+    return Err(format_error(format!(
+      "{}: topics vocabulary file not found",
+      topics_path.display()
+    )));
   }
   let text = read_text(&topics_path)?;
   parse_topics_text(&topics_path, &text).map_err(format_error)
@@ -327,7 +353,10 @@ fn load_topics(memory_dir: &Path) -> anyhow::Result<BTreeMap<String, Topic>> {
 
 /// The topics named by a vocabulary file's `text`, keyed by topic name. `topics_path` names the file in each
 /// violation message, which is the store's format error and the lint's violation text.
-pub(crate) fn parse_topics_text(topics_path: &Path, text: &str) -> Result<BTreeMap<String, Topic>, String> {
+pub(crate) fn parse_topics_text(
+  topics_path: &Path,
+  text: &str,
+) -> Result<BTreeMap<String, Topic>, String> {
   let mut topics = BTreeMap::new();
   let indexed_lines = text.split('\n').enumerate();
   for (index, raw) in indexed_lines {
@@ -336,10 +365,18 @@ pub(crate) fn parse_topics_text(topics_path: &Path, text: &str) -> Result<BTreeM
     }
     let lineno = index + 1;
     let Some((name, resident)) = parse_topic_line(raw) else {
-      return Err(format!("{}: line {lineno}: malformed topic line: {}", topics_path.display(), str_repr(raw)));
+      return Err(format!(
+        "{}: line {lineno}: malformed topic line: {}",
+        topics_path.display(),
+        str_repr(raw)
+      ));
     };
     if topics.contains_key(name) {
-      return Err(format!("{}: line {lineno}: duplicate topic {}", topics_path.display(), str_repr(name)));
+      return Err(format!(
+        "{}: line {lineno}: duplicate topic {}",
+        topics_path.display(),
+        str_repr(name)
+      ));
     }
     topics.insert(name.to_string(), Topic { name: name.to_string(), resident });
   }
@@ -350,11 +387,15 @@ pub(crate) fn parse_topics_text(topics_path: &Path, text: &str) -> Result<BTreeM
 /// Empty when the entry is valid.
 pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) -> Vec<String> {
   let topic_label = entry.topic.as_deref().unwrap_or("?");
-  let violation = |message: String| format!("{MEMORY_ENTRIES_DIR_NAME}/{topic_label}/{}.md: {message}", entry.slug);
+  let violation = |message: String| {
+    format!("{MEMORY_ENTRIES_DIR_NAME}/{topic_label}/{}.md: {message}", entry.slug)
+  };
   let mut violations = Vec::new();
   if !is_slug(&entry.slug) {
-    violations
-      .push(violation(format!("filename slug {} does not match slug charset [A-Za-z0-9._-]", str_repr(&entry.slug))));
+    violations.push(violation(format!(
+      "filename slug {} does not match slug charset [A-Za-z0-9._-]",
+      str_repr(&entry.slug)
+    )));
   }
   match entry.topic.as_deref() {
     None => violations.push(violation("missing required header field 'topic'".to_string())),
@@ -366,9 +407,19 @@ pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) ->
   if let Some(topic) = entry.topic.as_deref().filter(|topic| !topics.contains_key(*topic)) {
     violations.push(violation(format!("topic {} not in topics vocabulary", str_repr(topic))));
   }
-  let parent_name = entry.path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+  let parent_name = entry
+    .path
+    .parent()
+    .and_then(Path::file_name)
+    .unwrap_or_default()
+    .to_string_lossy()
+    .into_owned();
   if let Some(topic) = entry.topic.as_deref().filter(|topic| *topic != parent_name) {
-    violations.push(violation(format!("directory name {} != topic {}", str_repr(&parent_name), str_repr(topic))));
+    violations.push(violation(format!(
+      "directory name {} != topic {}",
+      str_repr(&parent_name),
+      str_repr(topic)
+    )));
   }
   if entry.scope.is_none() {
     violations.push(violation("missing required header field 'scope'".to_string()));
@@ -379,10 +430,14 @@ pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) ->
   if let Some(scope) = entry.scope.as_deref().filter(|scope| !SCOPES.contains(scope)) {
     violations.push(violation(format!("scope {} not in {{user, host}}", str_repr(scope))));
   }
-  let unknown_elements =
-    entry.audience.iter().flatten().filter(|element| !AUDIENCE_ELEMENTS.contains(&element.as_str()));
+  let unknown_elements = entry
+    .audience
+    .iter()
+    .flatten()
+    .filter(|element| !AUDIENCE_ELEMENTS.contains(&element.as_str()));
   for element in unknown_elements {
-    violations.push(violation(format!("audience element {} not in {{master, worker}}", str_repr(element))));
+    violations
+      .push(violation(format!("audience element {} not in {{master, worker}}", str_repr(element))));
   }
   violations
 }
@@ -414,7 +469,8 @@ pub(crate) fn sorted_markdown_files(directory: &Path) -> anyhow::Result<Vec<Path
 
 fn sorted_children(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
   let children = fs::read_dir(dir).with_context(|| format!("list {}", dir.display()))?;
-  let mut paths = children.map(|child| child.map(|child| child.path())).collect::<io::Result<Vec<_>>>()?;
+  let mut paths =
+    children.map(|child| child.map(|child| child.path())).collect::<io::Result<Vec<_>>>()?;
   paths.sort();
   Ok(paths)
 }
@@ -434,7 +490,10 @@ pub fn index_line(entry: &Entry) -> String {
 /// Whether the entry's audience header names `audience`. An entry without an audience
 /// header admits nobody.
 pub fn audience_allows(entry: &Entry, audience: &str) -> bool {
-  entry.audience.as_ref().is_some_and(|audiences| audiences.iter().any(|element| element == audience))
+  entry
+    .audience
+    .as_ref()
+    .is_some_and(|audiences| audiences.iter().any(|element| element == audience))
 }
 
 /// The store's canonical entry order, `(topic, slug)`.
@@ -457,7 +516,8 @@ pub fn select_master_memory(memory_dir: &Path) -> anyhow::Result<Option<MemorySe
     .entries
     .iter()
     .filter(|entry| {
-      audience_allows(entry, "master") && entry.topic.as_deref().is_some_and(|topic| residents.contains(topic))
+      audience_allows(entry, "master")
+        && entry.topic.as_deref().is_some_and(|topic| residents.contains(topic))
     })
     .collect();
   if full.is_empty() {
@@ -469,7 +529,10 @@ pub fn select_master_memory(memory_dir: &Path) -> anyhow::Result<Option<MemorySe
 /// The worker selection for `repo_basename`: the full text of worker entries whose topic matches that repo, then the
 /// index lines of the other worker entries, then the usage line. A topic matches a repo when their normalized names are
 /// equal, so the topic `charliebot` serves the repo `charlie-bot`.
-pub fn select_worker_memory(memory_dir: &Path, repo_basename: &str) -> anyhow::Result<MemorySelection> {
+pub fn select_worker_memory(
+  memory_dir: &Path,
+  repo_basename: &str,
+) -> anyhow::Result<MemorySelection> {
   let store = load_store(memory_dir)?;
   let repo_name = normalized_name(repo_basename);
   let mut full = Vec::new();
@@ -482,7 +545,13 @@ pub fn select_worker_memory(memory_dir: &Path, repo_basename: &str) -> anyhow::R
       index.push(entry);
     }
   }
-  Ok(selection_from_parts("worker", Some(repo_basename.to_string()), full, index, Some(WORKER_USAGE_LINE)))
+  Ok(selection_from_parts(
+    "worker",
+    Some(repo_basename.to_string()),
+    full,
+    index,
+    Some(WORKER_USAGE_LINE),
+  ))
 }
 
 /// A topic or repo name in the form that topic matching compares: lowercase, with `-` and `_` removed.
@@ -536,10 +605,14 @@ fn selection_from_parts(
   if let Some(usage) = usage_line {
     match segments.last_mut() {
       // The usage line rides the index segment. A selection with no index entries gets a usage-only one.
-      Some(last) if last.delivery == DELIVERY_INDEX => last.text = format!("{}\n\n{usage}", last.text),
-      None | Some(_) => {
-        segments.push(MemorySegment { delivery: DELIVERY_INDEX, text: usage.to_string(), sources: Vec::new() })
+      Some(last) if last.delivery == DELIVERY_INDEX => {
+        last.text = format!("{}\n\n{usage}", last.text)
       }
+      None | Some(_) => segments.push(MemorySegment {
+        delivery: DELIVERY_INDEX,
+        text: usage.to_string(),
+        sources: Vec::new(),
+      }),
     }
   }
   let text = (!segments.is_empty()).then(|| {
@@ -627,19 +700,31 @@ mod tests {
   #[ignore = "integration"]
   fn the_store_load_rejects_each_placement_with_the_violation_it_names() {
     let cases = [
-      ("entries/nonexistent/x.md", entry_text("nonexistent", "master, worker"), "not in topics vocabulary"),
+      (
+        "entries/nonexistent/x.md",
+        entry_text("nonexistent", "master, worker"),
+        "not in topics vocabulary",
+      ),
       (
         "entries/wrongdir/slug.md",
         entry_text("profile", "master, worker"),
         "directory name 'wrongdir' != topic 'profile'",
       ),
-      ("entries/profile/bad slug.md", entry_text("profile", "master, worker"), "does not match slug charset"),
+      (
+        "entries/profile/bad slug.md",
+        entry_text("profile", "master, worker"),
+        "does not match slug charset",
+      ),
       (
         "entries/profile/rev.md",
         entry_text("profile", "master, worker").replacen("---\n", "---\nrevises: old-entry\n", 1),
         "unknown header field 'revises'",
       ),
-      ("entries/profile/a.md", entry_text("profile", "master,all"), "audience element 'all' not in {master, worker}"),
+      (
+        "entries/profile/a.md",
+        entry_text("profile", "master,all"),
+        "audience element 'all' not in {master, worker}",
+      ),
     ];
     for (relative, text, fragment) in cases {
       let dir = tempfile::tempdir().unwrap();
@@ -669,7 +754,10 @@ mod tests {
       assert!(memory_dir.join(name).exists(), "{name} is missing");
     }
     assert_eq!(fs::read_to_string(memory_dir.join("topics")).unwrap(), DEFAULT_MEMORY_TOPICS);
-    assert_eq!(fs::read_to_string(memory_dir.join(".gitignore")).unwrap(), default_memory_gitignore());
+    assert_eq!(
+      fs::read_to_string(memory_dir.join(".gitignore")).unwrap(),
+      default_memory_gitignore()
+    );
   }
 
   #[test]
@@ -740,11 +828,17 @@ mod tests {
     write_files(dir.path(), &[("entries/profile/dark-mode.md", MASTER_ENTRY)]);
     write_files(
       dir.path(),
-      &[("entries/beta/worker-only.md", "---\nscope: user\ntopic: beta\naudience: worker\ntitle: W\n---\nworker\n")],
+      &[(
+        "entries/beta/worker-only.md",
+        "---\nscope: user\ntopic: beta\naudience: worker\ntitle: W\n---\nworker\n",
+      )],
     );
     write_files(
       dir.path(),
-      &[("entries/beta/master-note.md", "---\nscope: host\ntopic: beta\naudience: master\ntitle: M\n---\nmaster\n")],
+      &[(
+        "entries/beta/master-note.md",
+        "---\nscope: host\ntopic: beta\naudience: master\ntitle: M\n---\nmaster\n",
+      )],
     );
     let selection = select_master_memory(dir.path()).unwrap().unwrap();
     let deliveries: Vec<&str> = selection.segments.iter().map(|segment| segment.delivery).collect();
@@ -761,7 +855,10 @@ mod tests {
     write_files(dir.path(), &[("topics", "beta\n")]);
     write_files(
       dir.path(),
-      &[("entries/beta/master-note.md", "---\nscope: host\ntopic: beta\naudience: master\ntitle: M\n---\nmaster\n")],
+      &[(
+        "entries/beta/master-note.md",
+        "---\nscope: host\ntopic: beta\naudience: master\ntitle: M\n---\nmaster\n",
+      )],
     );
     assert!(select_master_memory(dir.path()).unwrap().is_none());
   }

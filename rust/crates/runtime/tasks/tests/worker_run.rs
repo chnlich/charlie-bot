@@ -2177,13 +2177,14 @@ async fn single_model_worker_with_failed_run(stack: &Stack, manager: &str) -> an
   Ok(worker)
 }
 
-/// Asserts the A1 contract for `worker`, a single-model child of `manager` on `model`, whose run `run-work` ended on a
+/// Asserts the A1 contract for `worker`, a single-model child of `manager` on `model`, whose run `run_id` ended on a
 /// member failure: no retry starts, the child keeps its model with no pool member, no failover event is written, the
 /// model is recorded out, and the parent receives one failed report whose summary names the model and `reason_line`.
 async fn assert_single_model_failure(
   stack: &Stack,
   manager: &str,
   worker: &str,
+  run_id: &str,
   model: &str,
   reason_line: &str,
 ) -> anyhow::Result<()> {
@@ -2203,7 +2204,7 @@ async fn assert_single_model_failure(
     "{reports:?}"
   );
   // The failed report is the parent's one notice for this run: a worker's end sends no run-error notice on top of it.
-  let notice_id = charliebot_store::control_events::stable_run_error_notice_id(worker, "run-work");
+  let notice_id = charliebot_store::control_events::stable_run_error_notice_id(worker, run_id);
   let run_error_notices = stack
     .run_event_values(manager)?
     .into_iter()
@@ -2225,8 +2226,15 @@ async fn a_routed_single_model_run_on_quota_fails_and_reports_the_model_and_its_
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   stack.adapter.record_quota_failure_for_test(&worker, "run-work", Some(resets_at));
   stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
-  assert_single_model_failure(&stack, &manager.id, &worker, "fake3", "quota_error, recovers at 2030-01-02T03:04")
-    .await?;
+  assert_single_model_failure(
+    &stack,
+    &manager.id,
+    &worker,
+    "run-work",
+    "fake3",
+    "quota_error, recovers at 2030-01-02T03:04",
+  )
+  .await?;
   settle_node(&stack, &manager.id).await
 }
 
@@ -2245,7 +2253,7 @@ async fn a_single_model_run_refused_for_access_fails_and_reports_the_model() -> 
     charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED,
   );
   stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
-  assert_single_model_failure(&stack, &manager.id, &worker, "fake3", "access_refused, recovers at").await?;
+  assert_single_model_failure(&stack, &manager.id, &worker, "run-work", "fake3", "access_refused, recovers at").await?;
   settle_node(&stack, &manager.id).await
 }
 
@@ -3039,6 +3047,22 @@ fn assert_named_member_recorded_out(error: &ErrorEventRun) -> anyhow::Result<()>
   Ok(())
 }
 
+/// Acceptance A2: a named single-model child holds the A1 contract. Its one failed report names the model and the recovery
+/// line that the model's ledger entry states, the same line the summary builder writes for a routed child.
+async fn assert_named_single_model_report(error: &ErrorEventRun) -> anyhow::Result<()> {
+  let entry = bucket(&error.stack.pool, &error.first_backend)?.expect("the named model is recorded out");
+  let line = format!("{}, recovers at {}", entry.reason.event_reason(), format_minutes(entry.out_until));
+  assert_single_model_failure(
+    &error.stack,
+    &error.manager_id,
+    &error.worker_id,
+    "run-initial",
+    &error.first_backend,
+    &line,
+  )
+  .await
+}
+
 /// The run's events log holds the `result` event that the test scripted.
 fn assert_result_logged(error: &ErrorEventRun, result: &str) -> anyhow::Result<()> {
   let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
@@ -3445,7 +3469,8 @@ async fn a_named_backend_capacity_error_reports_failure_without_failover() -> an
   let error = launch_error_event_worker(&[error_event(CAPACITY_MESSAGE, "")], false).await?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
-  assert_no_failover(&error).await
+  assert_no_failover(&error).await?;
+  assert_named_single_model_report(&error).await
 }
 
 // A 502 result error fails over on the worker path.
@@ -3512,7 +3537,8 @@ async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -
   let row = bucket(&Arc::clone(&error.stack.pool), "fake")?.expect("the named model is recorded out");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.detail, AIGW_SPENT_QUOTA, "the record keeps the quota error");
-  assert_no_failover(&error).await
+  assert_no_failover(&error).await?;
+  assert_named_single_model_report(&error).await
 }
 
 // A request error whose request id carries 429 digits is not a spent quota: it fails fast and cools no member.

@@ -173,6 +173,17 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent_with_decider(session_id, run, outcome, summary, None).await
   }
 
+  pub(crate) async fn report_declared_blocker_to_parent(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<bool> {
+    let run_dir = self.features.store.run_dir(session_id, &run.id);
+    let Some(summary) = crate::worker_blocker::read_report(&run_dir)? else { return Ok(false) };
+    self.report_failure_to_parent(session_id, run, "blocked", Some(&summary)).await?;
+    Ok(true)
+  }
+
   pub(super) async fn report_failure_to_parent_with_decider(
     &self,
     session_id: &str,

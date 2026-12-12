@@ -62,6 +62,9 @@ async fn check_outputs(features: &FeatureContext, input: &TurnInput) -> anyhow::
   let run = store
     .read_run_sync(&input.session_id, &input.run_id)?
     .with_context(|| format!("run {} is not recorded in session {}", input.run_id, input.session_id))?;
+  if crate::worker_blocker::read_report(&store.run_dir(&meta.id, &run.id))?.is_some() {
+    return Ok(CheckResult::Pass);
+  }
   let unmet = expected_outputs::unmet_for_run(store, &meta, &run).await?;
   if unmet.is_empty() {
     Ok(CheckResult::Pass)

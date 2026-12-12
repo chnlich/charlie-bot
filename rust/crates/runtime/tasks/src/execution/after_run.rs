@@ -152,6 +152,12 @@ impl TaskExecutionAdapter {
     if run.kind == RunKind::Review {
       return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left).await;
     }
+    if run.kind == RunKind::Work
+      && durable_outcome == RunOutcomeKind::Success.as_str()
+      && self.report_declared_blocker_to_parent(session_id, run).await?
+    {
+      return Ok(());
+    }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     if task_type == Some(TaskType::ColdRead)
       && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))

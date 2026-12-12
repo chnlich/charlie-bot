@@ -4879,6 +4879,32 @@ async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::
   Ok(())
 }
 
+/// A worker that declares a blocker sends one blocked report to its manager without an output handback.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handback() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let scripts = Scripts::new(vec![turn_script(None, "BLOCKED: the user must approve the server login")]);
+  let stack = scripted_stack(&scripts).await?;
+  list_outputs_check(&stack)?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+  assert_eq!(scripts.builds().len(), 1, "a blocked report ends the turn without a handback");
+  assert_eq!(stack.run_ids_of_kind(&worker.id, RunKind::Work)?, [run], "the blocked report adds no run");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
+  assert!(summary.starts_with("BLOCKED: the user must approve the server login"), "{summary}");
+  Ok(())
+}
+
 /// A turn that never writes its declared output is handed the line eight times, then ends. The task closes blocked, and
 /// its report names the missing line and the eight handbacks.
 #[tokio::test]

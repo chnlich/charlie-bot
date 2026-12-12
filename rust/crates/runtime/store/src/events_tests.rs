@@ -610,6 +610,20 @@ mod parity {
     std::fs::write(&path, meta.to_json_string(&store.slots, true)).unwrap();
   }
 
+  /// Age a fixture a minute back, so the memos keep its signature. A fixture written in the current clock tick is not
+  /// memoized, so a test that asserts a memo hit on it ages it first.
+  fn settle(path: &Path) {
+    let settled = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(settled)).unwrap();
+  }
+
+  /// Stamp a fixture with a mtime a minute ahead of the clock. No memo settles that signature, however long the test
+  /// takes before its first read, so the same-tick rewrite keeps a signature the base memo would have served.
+  fn stamp_ahead_of_the_clock(path: &Path) {
+    let ahead = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(ahead)).unwrap();
+  }
+
   fn ids(events: &[ChatEvent]) -> Vec<String> {
     events.iter().map(|event| event["id"].as_str().unwrap().to_string()).collect()
   }
@@ -910,9 +924,11 @@ mod parity {
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 6);
   }
 
-  /// A store append carries the count memo to the signature its line makes, so the next count reads no bytes.
+  /// A store append lands in its own clock tick, so the count memo keeps no entry for the signature it makes. The next
+  /// count reads the log again and still returns the right total. The old carry-forward recorded that unsettled
+  /// signature, which a same-size rewrite in the same tick could then hide.
   #[tokio::test]
-  async fn event_count_follows_a_store_append_without_reading_the_log_again() {
+  async fn event_count_after_a_store_append_in_its_tick_reads_the_log_again() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     let session_id = "synthetic-session";
@@ -921,6 +937,7 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let body = "{\"i\": 0}\n{\"i\": 1}\n{\"i\": 2}\n{\"i\": 3}\n{\"i\": 4}\n";
     std::fs::write(&path, body).unwrap();
+    settle(&path);
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 5);
     let counted = store.event_read_caches.lock().unwrap().count_bytes_read;
     assert_eq!(counted, body.len(), "the first count reads the whole log");
@@ -928,10 +945,9 @@ mod parity {
     store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 6);
-    assert_eq!(
-      store.event_read_caches.lock().unwrap().count_bytes_read,
-      counted,
-      "the append carried the memo forward, so the count did not read the log again"
+    assert!(
+      store.event_read_caches.lock().unwrap().count_bytes_read > counted,
+      "the append's own signature is not memoized in its tick, so the count reads the log again"
     );
   }
 
@@ -1006,9 +1022,13 @@ mod parity {
         body.pop();
       }
       std::fs::write(&path, &body).unwrap();
+      settle(&path);
       assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), LINE_INDEX_STRIDE);
       let before = file_signature(&path).unwrap().unwrap().1;
       let written = append_event(&path, &serde_json::json!({"id": "appended"})).unwrap();
+      // The record stats the log inside the append's own clock tick, which keeps no entry. The test ages the appended
+      // log, as a record that lands a tick later would find it, so the carried index is kept.
+      settle(&path);
 
       store.record_appended_line_count(&path, Some(before), written).unwrap();
 
@@ -1056,6 +1076,7 @@ mod parity {
       body.push_str(&format!("{{\"id\": \"event-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
     }
     std::fs::write(&path, body).unwrap();
+    settle(&path);
 
     let (tail, total, has_more) = store.load_chat_events_tail(session_id, 10).unwrap();
     assert_eq!(total, 30_000);
@@ -1128,12 +1149,90 @@ mod parity {
     std::fs::create_dir_all(&archive_dir).unwrap();
     std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n").unwrap();
     std::fs::write(archive_dir.join("chat_events.2025-W06.jsonl"), "{\"id\": \"second\"}\n").unwrap();
+    settle(&archive_dir.join("chat_events.2025-W05.jsonl"));
+    settle(&archive_dir.join("chat_events.2025-W06.jsonl"));
+    settle(&archive_dir);
 
     assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["first"]);
     assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["first"]);
     let caches = store.event_read_caches.lock().unwrap();
     assert_eq!(caches.archive_file_reads, 1);
     assert_eq!(caches.archive_dir_walks, 1);
+  }
+
+  /// A rename that moves an archive file within its directory, in the clock tick of the memoized listing, leaves the
+  /// directory's (mtime, size) as it was. The next listing must still name the file under its new name.
+  #[test]
+  fn an_archive_renamed_in_the_memoized_clock_tick_is_listed_under_its_new_name() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    let session_id = "synthetic-session";
+    let archive_dir = store.session_dir(session_id).join("data").join("archives");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n").unwrap();
+    stamp_ahead_of_the_clock(&archive_dir);
+    assert_eq!(store.archive_paths(session_id).unwrap().len(), 1);
+
+    let tick = std::fs::metadata(&archive_dir).unwrap().modified().unwrap();
+    std::fs::rename(archive_dir.join("chat_events.2025-W05.jsonl"), archive_dir.join("chat_events.2025-W06.jsonl"))
+      .unwrap();
+    std::fs::File::open(&archive_dir).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
+
+    let names: Vec<String> = store
+      .archive_paths(session_id)
+      .unwrap()
+      .iter()
+      .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+      .collect();
+    assert_eq!(names, ["chat_events.2025-W06.jsonl"]);
+  }
+
+  /// An archive file replaced by a rename of a same-size sibling, in the clock tick of its memoized read, leaves the
+  /// file's (mtime, size) as it was. The next read must return the new file's events.
+  #[test]
+  fn an_archive_rewritten_in_the_memoized_clock_tick_is_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    let session_id = "synthetic-session";
+    let archive_dir = store.session_dir(session_id).join("data").join("archives");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let archive = archive_dir.join("chat_events.2025-W05.jsonl");
+    std::fs::write(&archive, "{\"id\": \"first\"}\n").unwrap();
+    stamp_ahead_of_the_clock(&archive);
+    assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["first"]);
+
+    let tick = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    let sibling = archive_dir.join("rewrite.tmp");
+    std::fs::write(&sibling, "{\"id\": \"other\"}\n").unwrap();
+    std::fs::File::open(&sibling).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
+    std::fs::rename(&sibling, &archive).unwrap();
+
+    assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["other"]);
+  }
+
+  /// A live log replaced by a rename of a same-size sibling, in the clock tick of its memoized count and tail, leaves
+  /// the log's (mtime, size) as it was. The next count and tail must describe the new log.
+  #[test]
+  fn an_event_log_rewritten_in_the_memoized_clock_tick_is_counted_again() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    let session_id = "synthetic-session";
+    seed_metadata(&store, session_id);
+    let path = store.chat_events_path(session_id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "a\n".repeat(12)).unwrap();
+    stamp_ahead_of_the_clock(&path);
+    assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 12);
+    assert_eq!(store.load_chat_events_tail(session_id, 10).unwrap().1, 12);
+
+    let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let sibling = path.with_file_name("rewrite.tmp");
+    std::fs::write(&sibling, "a".repeat(24)).unwrap();
+    std::fs::File::open(&sibling).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
+    std::fs::rename(&sibling, &path).unwrap();
+
+    assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 1);
+    assert_eq!(store.load_chat_events_tail(session_id, 10).unwrap().1, 1);
   }
 
   #[test]
@@ -1158,6 +1257,7 @@ mod parity {
       body.push_str(&format!("{{\"id\": \"live-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
     }
     std::fs::write(&path, body).unwrap();
+    settle(&path);
 
     let (page, _) = store.load_chat_events_range(session_id, 1 + EVENT_COUNT - 10, 1 + EVENT_COUNT).unwrap();
     assert_eq!(ids(&page).first().unwrap(), "live-29990");
@@ -1183,6 +1283,7 @@ mod parity {
     let path = store.chat_events_path(session_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{\"id\":\"first\"}\n{\"id\":\"second\"}\n").unwrap();
+    settle(&path);
 
     let first = store.live_range_lines(session_id, 1).unwrap().0;
     let second = store.live_range_lines(session_id, 1).unwrap().0;
@@ -1199,6 +1300,7 @@ mod parity {
     let path = store.chat_events_path(session_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"i\": 0}\n".repeat(10_000)).unwrap();
+    settle(&path);
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 10_000);
     let bytes = store.event_read_caches.lock().unwrap().count_bytes_read;

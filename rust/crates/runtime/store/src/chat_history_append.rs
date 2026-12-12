@@ -12,7 +12,7 @@ use crate::history_change::HistoryChangeCheck;
 use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
-use crate::read_memos::{FileSignature, ends_with_newline, file_signature};
+use crate::read_memos::{FileSignature, clock_ns, ends_with_newline, file_signature};
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
@@ -107,7 +107,9 @@ impl Store {
     Ok(Some(compact))
   }
 
-  /// Record the count this append makes while the memo still names the file version it grew.
+  /// Record the count this append makes while the memo still names the file version it grew. The record is kept only for
+  /// a settled signature (see `StatSignatureMemo::record_settled`). The stat follows the append in its own clock tick,
+  /// so the memo keeps no entry and the next count reads the log.
   pub(crate) fn record_appended_line_count(
     &self,
     path: &Path,
@@ -123,13 +125,19 @@ impl Store {
     if held_signature != before {
       return Ok(());
     }
+    let observed_ns = clock_ns();
     let Some((_, after)) = file_signature(path)? else { return Ok(()) };
     if after.size != before.size.saturating_add(line_bytes as u64) {
       return Ok(());
     }
     let separator = u64::from(!ends_with_newline(path, before.size)?);
     index.record_append(before.size + separator);
-    lock(&self.event_read_caches, "event read cache mutex").count.record(path.to_path_buf(), after, index);
+    lock(&self.event_read_caches, "event read cache mutex").count.record_settled(
+      path.to_path_buf(),
+      after,
+      observed_ns,
+      index,
+    );
     Ok(())
   }
 }

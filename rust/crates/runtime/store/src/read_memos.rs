@@ -63,7 +63,8 @@ pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
   Ok(last[0] == b'\n')
 }
 
-/// A bounded LRU whose entries are served only while `(mtime_ns, size)` still matches.
+/// A bounded LRU whose entries are served only while `(mtime_ns, size)` still matches. An entry is recorded only for a
+/// settled signature (see [`StatSignatureMemo::record_settled`]).
 pub(crate) struct StatSignatureMemo<K, V> {
   entries: BoundedMemo<K, (FileSignature, V)>,
 }
@@ -90,6 +91,14 @@ where
 
   pub(crate) fn record(&mut self, key: K, signature: FileSignature, value: V) {
     self.entries.store(key, (signature, value));
+  }
+
+  /// Record `value` for `signature` only when the signature is settled at `observed_ns`, the clock reading taken before
+  /// the stat that produced it. An unsettled signature is not kept, so the next read stats and reads again.
+  pub(crate) fn record_settled(&mut self, key: K, signature: FileSignature, observed_ns: i128, value: V) {
+    if signature.is_settled(observed_ns) {
+      self.record(key, signature, value);
+    }
   }
 }
 

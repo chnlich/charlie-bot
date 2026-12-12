@@ -6,7 +6,7 @@ use std::sync::Arc;
 use charliebot_core::memo::BoundedMemo;
 
 use crate::event_types::{ChatEvent, SharedChatEvent};
-use crate::read_memos::StatSignatureMemo;
+use crate::read_memos::{FileSignature, StatSignatureMemo};
 
 pub(crate) const EVENT_COUNT_MEMO_LIMIT: usize = 64;
 pub(crate) const EVENT_TAIL_MEMO_LIMIT: usize = 64;
@@ -90,7 +90,8 @@ pub(crate) struct TailLineWalk {
   pub(crate) bytes_read: usize,
 }
 
-/// Bounded file-signature memos for the event readers.
+/// Bounded file-signature memos for the event readers. Each keeps an entry only for a settled signature, so a change in
+/// the clock tick of its read is read again (see [`FileSignature::is_settled`]).
 pub(crate) struct EventReadCaches {
   pub(crate) count: StatSignatureMemo<PathBuf, LineIndex>,
   pub(crate) tail: StatSignatureMemo<(PathBuf, usize), TailPage>,
@@ -113,6 +114,17 @@ pub(crate) struct EventReadCaches {
   pub(crate) archive_dir_walks: usize,
   #[cfg(test)]
   pub(crate) count_bytes_read: usize,
+}
+
+impl EventReadCaches {
+  /// Store a live-range entry under the signature it covers, unless that signature is unsettled at `observed_ns`, the
+  /// clock reading taken before the stat that produced it.
+  pub(crate) fn store_live_range(&mut self, path: PathBuf, observed_ns: i128, entry: LiveRangeMemo) {
+    let signature = FileSignature { mtime_ns: entry.mtime_ns, size: entry.size };
+    if signature.is_settled(observed_ns) {
+      self.live_ranges.store(path, entry);
+    }
+  }
 }
 
 impl Default for EventReadCaches {

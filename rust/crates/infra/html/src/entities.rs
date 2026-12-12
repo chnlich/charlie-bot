@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 static HTML5_ENTITIES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-  serde_json::from_str(include_str!("html5_entities.json")).expect("generated HTML5 entity table is valid JSON")
+  serde_json::from_str(include_str!("html5_entities.json"))
+    .expect("generated HTML5 entity table is valid JSON")
 });
 
 /// Which HTML context escaped text lands in: element text, or a quoted attribute value.
@@ -62,7 +63,9 @@ pub(crate) fn unescape_attribute(input: &str) -> String {
       continue;
     };
 
-    if reference.starts_with("&#") || (!reference.ends_with('=') && HTML5_ENTITIES.contains_key(&reference[1..])) {
+    if reference.starts_with("&#")
+      || (!reference.ends_with('=') && HTML5_ENTITIES.contains_key(&reference[1..]))
+    {
       output.push_str(&unescape(&reference));
     } else {
       output.push_str(&reference);
@@ -127,7 +130,8 @@ fn parse_charref(input: &str, amp: usize) -> Option<(usize, String)> {
 fn numeric_digits(input: &str, after_hash: usize) -> Option<(usize, usize, u32)> {
   let bytes = input.as_bytes();
   let hex = matches!(bytes.get(after_hash), Some(b'x' | b'X'));
-  let is_digit: fn(u8) -> bool = if hex { |byte| byte.is_ascii_hexdigit() } else { |byte| byte.is_ascii_digit() };
+  let is_digit: fn(u8) -> bool =
+    if hex { |byte| byte.is_ascii_hexdigit() } else { |byte| byte.is_ascii_digit() };
   let start = if hex { after_hash + 1 } else { after_hash };
   let mut end = start;
   while end < bytes.len() && is_digit(bytes[end]) {
@@ -138,7 +142,8 @@ fn numeric_digits(input: &str, after_hash: usize) -> Option<(usize, usize, u32)>
 
 fn numeric_reference(input: &str, amp: usize) -> Option<(usize, String, u32)> {
   let (digits_start, digits_end, radix) = numeric_digits(input, amp + 2)?;
-  let end = if input.as_bytes().get(digits_end) == Some(&b';') { digits_end + 1 } else { digits_end };
+  let end =
+    if input.as_bytes().get(digits_end) == Some(&b';') { digits_end + 1 } else { digits_end };
   Some((end, input[digits_start..digits_end].to_owned(), radix))
 }
 
@@ -151,7 +156,8 @@ fn numeric_replacement(digits: &str, radix: u32) -> String {
   if significant.len() > maximum_digits {
     return "\u{fffd}".to_owned();
   }
-  let number = u32::from_str_radix(significant, radix).expect("validated numeric character reference");
+  let number =
+    u32::from_str_radix(significant, radix).expect("validated numeric character reference");
   match number {
     0 => "\u{fffd}".to_owned(),
     0x0d => "\r".to_owned(),

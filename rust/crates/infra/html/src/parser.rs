@@ -14,7 +14,8 @@ use crate::entities::{unescape, unescape_attribute};
 // The tag, attribute and tag-end patterns. ATTRFIND and LOCATETAGEND retain the fixed-width lookbehind at
 // attribute boundaries.
 static TAGFIND_TOLERANT: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"([a-zA-Z][^\t\n\r\x0c />]*)(?:[\t\n\r\x0c ]|/(?!>))*").expect("valid tagfind_tolerant pattern")
+  Regex::new(r"([a-zA-Z][^\t\n\r\x0c />]*)(?:[\t\n\r\x0c ]|/(?!>))*")
+    .expect("valid tagfind_tolerant pattern")
 });
 static ATTRFIND_TOLERANT: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(concat!(
@@ -156,7 +157,13 @@ struct Parser<'source, F> {
 
 impl<'source, F: FnMut(StreamEvent)> Parser<'source, F> {
   fn new(source: &'source str, convert_charrefs: bool, handler: F) -> Self {
-    Self { source, convert_charrefs, cdata_elem: None, reference_mode: ReferenceMode::Resolve, handler }
+    Self {
+      source,
+      convert_charrefs,
+      cdata_elem: None,
+      reference_mode: ReferenceMode::Resolve,
+      handler,
+    }
   }
 
   fn emit(&mut self, kind: EventKind, args: Value, at: usize, starttag_text: Option<String>) {
@@ -189,7 +196,9 @@ impl<'source, F: FnMut(StreamEvent)> Parser<'source, F> {
           // The n-34 tail window counts Unicode code points, while this scanner uses byte offsets.
           let tail_start = i.max(char_offset_from_end(self.source, 34));
           let amp = self.source[tail_start..].rfind('&').map(|position| tail_start + position);
-          if amp.is_some_and(|position| !self.source[position..].chars().skip(1).any(is_reference_delimiter)) {
+          if amp.is_some_and(|position| {
+            !self.source[position..].chars().skip(1).any(is_reference_delimiter)
+          }) {
             None
           } else {
             Some(n)
@@ -351,14 +360,16 @@ impl<'source, F: FnMut(StreamEvent)> Parser<'source, F> {
     let mut cursor = tag_match.get(0).expect("tag match exists").end();
     let mut attrs: Vec<(String, Option<String>)> = Vec::new();
     while cursor < endpos {
-      let Some(attribute_match) = captures_from_pos(&ATTRFIND_TOLERANT, self.source, cursor)? else {
+      let Some(attribute_match) = captures_from_pos(&ATTRFIND_TOLERANT, self.source, cursor)?
+      else {
         break;
       };
       let whole = attribute_match.get(0).expect("attribute match exists");
       if whole.start() != cursor || whole.end() > endpos {
         break;
       }
-      let name = attribute_match.get(1).expect("attribute name capture exists").as_str().to_lowercase();
+      let name =
+        attribute_match.get(1).expect("attribute name capture exists").as_str().to_lowercase();
       let rest = attribute_match.get(2);
       let mut value = if rest.is_none() {
         None
@@ -401,7 +412,10 @@ impl<'source, F: FnMut(StreamEvent)> Parser<'source, F> {
   fn check_for_whole_start_tag(&self, i: usize) -> Result<Option<usize>, ParseError> {
     let tag_start = i + 1;
     let Some(match_) = capture_at_exact(&LOCATETAGEND, self.source, tag_start)? else {
-      return Err(ParseError::new("AssertionError", "check_for_whole_start_tag() expected a match"));
+      return Err(ParseError::new(
+        "AssertionError",
+        "check_for_whole_start_tag() expected a match",
+      ));
     };
     let end = match_.get(0).expect("tag end match exists").end();
     if self.source[..end].ends_with('>') { Ok(Some(end)) } else { Ok(None) }
@@ -542,22 +556,39 @@ impl SourcePositions {
   }
 }
 
-fn captures_from_pos<'a>(regex: &Regex, source: &'a str, pos: usize) -> Result<Option<Captures<'a>>, ParseError> {
-  regex.captures_from_pos(source, pos).map_err(|error| ParseError::new("RuntimeError", error.to_string()))
+fn captures_from_pos<'a>(
+  regex: &Regex,
+  source: &'a str,
+  pos: usize,
+) -> Result<Option<Captures<'a>>, ParseError> {
+  regex
+    .captures_from_pos(source, pos)
+    .map_err(|error| ParseError::new("RuntimeError", error.to_string()))
 }
 
-fn capture_at_exact<'a>(regex: &Regex, source: &'a str, pos: usize) -> Result<Option<Captures<'a>>, ParseError> {
+fn capture_at_exact<'a>(
+  regex: &Regex,
+  source: &'a str,
+  pos: usize,
+) -> Result<Option<Captures<'a>>, ParseError> {
   Ok(
-    captures_from_pos(regex, source, pos)?.filter(|captures| captures.get(0).is_some_and(|whole| whole.start() == pos)),
+    captures_from_pos(regex, source, pos)?
+      .filter(|captures| captures.get(0).is_some_and(|whole| whole.start() == pos)),
   )
 }
 
 fn starts_with_start_tag(source: &str, position: usize) -> bool {
-  source[position..].strip_prefix('<').and_then(|tail| tail.chars().next()).is_some_and(|ch| ch.is_ascii_alphabetic())
+  source[position..]
+    .strip_prefix('<')
+    .and_then(|tail| tail.chars().next())
+    .is_some_and(|ch| ch.is_ascii_alphabetic())
 }
 
 fn starts_with_end_tag(source: &str, position: usize) -> bool {
-  source[position..].strip_prefix("</").and_then(|tail| tail.chars().next()).is_some_and(|ch| ch.is_ascii_alphabetic())
+  source[position..]
+    .strip_prefix("</")
+    .and_then(|tail| tail.chars().next())
+    .is_some_and(|ch| ch.is_ascii_alphabetic())
 }
 
 fn starts_with_doctype(source: &str) -> bool {
@@ -691,7 +722,10 @@ fn char_offset_from_end(source: &str, count: usize) -> usize {
 }
 
 fn matching_quote(value: &str) -> bool {
-  matches!((value.chars().next(), value.chars().last()), (Some('\''), Some('\'')) | (Some('"'), Some('"')))
+  matches!(
+    (value.chars().next(), value.chars().last()),
+    (Some('\''), Some('\'')) | (Some('"'), Some('"'))
+  )
 }
 
 #[cfg(test)]

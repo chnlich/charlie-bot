@@ -39,7 +39,7 @@ fn hooks(names: &[&str]) -> String {
 }
 
 /// The names the test contribution answers. Each answers from the turn's events, as the web checks do.
-const TEST_CHECKS: [&str; 8] = [
+const TEST_CHECKS: [&str; 9] = [
   "pass-after-continuation",
   "always-blocks",
   "always-blocks-two",
@@ -48,6 +48,7 @@ const TEST_CHECKS: [&str; 8] = [
   "notice-after-continuation",
   "fails",
   "hangs",
+  "refuses-the-run",
 ];
 
 /// The event that `AttachingTurns` persists for each notice it attaches.
@@ -68,6 +69,7 @@ async fn answer(name: &str, input: &TurnInput) -> anyhow::Result<CheckResult> {
     // Blocks until the turn holds a continuation's event, then passes with a notice.
     "notice-after-continuation" => Ok(if continued { CheckResult::Notice("needs a look".to_string()) } else { block }),
     "fails" => anyhow::bail!("the check failed"),
+    "refuses-the-run" => Ok(CheckResult::Fail("the report still does not parse".to_string())),
     "hangs" => {
       tokio::time::sleep(Duration::from_secs(30)).await;
       Ok(CheckResult::Pass)
@@ -354,6 +356,22 @@ async fn a_failing_check_is_shown_and_ends_the_turn_without_continuing() {
   let errors: Vec<&Value> = turn.iter().filter(|event| event["type"] == ERROR).collect();
   assert_eq!(errors.len(), 1);
   assert!(errors[0]["message"].as_str().unwrap().starts_with("Turn-end check fails failed: "), "{}", errors[0]);
+}
+
+#[tokio::test]
+async fn a_refusal_fails_the_run_with_its_reason_and_hands_nothing_back() {
+  let home = tempfile::tempdir().unwrap();
+  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["refuses-the-run"]), "turn-hooks-refusal").await;
+  let features = &tasks.features;
+  let session_id = &meta.id;
+
+  let error = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap_err();
+  assert!(error.to_string().contains("the report still does not parse"), "{error}");
+  let turn = turn_events(features, session_id);
+  let record = turn.iter().find(|event| event["type"] == TURN_HOOKS).unwrap();
+  assert_eq!(record["results"][0]["result"], "fail");
+  assert!(record.get(HANDED_BACK_TO).is_none(), "{record}");
+  assert_eq!(count_of(&turn, ERROR), 1);
 }
 
 #[tokio::test]

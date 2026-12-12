@@ -1,12 +1,14 @@
 //! The turn-end check of a taste-match verify run: the run's final report must parse as a verdict report before its
-//! turn ends. A malformed verdict line hands the worker back in the same turn, instead of failing later when the
-//! delivery gate reads the report. Every other turn passes.
+//! turn ends. The first malformed report hands the same run back with the parse error, so the run rewrites the report.
+//! A report that still does not parse after that rewrite fails the run with the parse error. Every other turn passes.
 
 use anyhow::Context;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::TaskType;
-use serde_json::Value;
+use charliebot_store::run_records::RUN_EVENTS_NAME;
+use charliebot_tasks::review::read_worker_summary_file;
+use charliebot_tasks::turn_handbacks;
 
 use crate::check_history::SCOPE_LINE;
 use crate::verdict_report;
@@ -14,8 +16,8 @@ use crate::verdict_report;
 /// The turn-end check name that `hooks/turn_end.json` lists for this check.
 pub const REPORT_CHECK: &str = "taste-match-report";
 
-/// Runs the report check for the turn `input`: `Block` when the turn ends a taste-match verify run whose final report
-/// does not parse, `Pass` otherwise.
+/// Runs the report check for the turn `input`. It passes every turn except one that ends a taste-match verify run whose
+/// final report does not parse; for that turn, `answer` decides between a handback and a failure of the run.
 pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Result<CheckResult> {
   if !input.exit_is_judged() {
     return Ok(CheckResult::Pass);
@@ -42,85 +44,78 @@ pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Resu
   if !spec.contains(SCOPE_LINE) {
     return Ok(CheckResult::Pass);
   }
-  Ok(match report_block(&input.turn) {
-    Some(reason) => CheckResult::Block(reason),
-    None => CheckResult::Pass,
-  })
+  // The worker's output is in the run's own events log. The session's log holds the chat turn, not the worker's text.
+  let events = store.run_dir(&input.session_id, &input.run_id).join(RUN_EVENTS_NAME);
+  let report = if events.is_file() { read_worker_summary_file(&events)?.unwrap_or_default() } else { String::new() };
+  let handbacks = turn_handbacks::handbacks(store, &input.session_id, &input.run_id, REPORT_CHECK)?;
+  Ok(answer(&report, handbacks))
 }
 
-/// The handback for a turn whose final report does not parse, or `None` when it parses.
-fn report_block(turn: &[Value]) -> Option<String> {
-  verdict_report::parse(&final_agent_text(turn)).err().map(|reason| {
-    format!(
-      "The taste-match report does not parse: {reason}. Send the final report again in the verdict format: one \
+/// The check's answer for a run's final `report` when this check has handed the run back `handbacks` times: `Pass` when
+/// the report parses, a handback with the parse error the first time, and a failure of the run after that.
+fn answer(report: &str, handbacks: usize) -> CheckResult {
+  let Err(error) = verdict_report::parse(report) else {
+    return CheckResult::Pass;
+  };
+  if handbacks == 0 {
+    CheckResult::Block(format!(
+      "The taste-match report does not parse: {error}. Send the final report again in the verdict format: one \
        `<verdict> | <claim> | <anchor> | <evidence>` line per checked open decision, then the RESULT: trailer."
-    )
-  })
-}
-
-/// The text of the turn's last assistant message that holds text, or empty when the turn holds none.
-fn final_agent_text(turn: &[Value]) -> String {
-  turn
-    .iter()
-    .rev()
-    .filter(|event| event["type"].as_str() == Some("assistant"))
-    .map(assistant_text)
-    .find(|text| !text.is_empty())
-    .unwrap_or_default()
-}
-
-/// The text blocks of one assistant event, joined by newlines.
-fn assistant_text(event: &Value) -> String {
-  event["message"]["content"]
-    .as_array()
-    .into_iter()
-    .flatten()
-    .filter(|block| block["type"].as_str() == Some("text"))
-    .filter_map(|block| block["text"].as_str())
-    .collect::<Vec<_>>()
-    .join("\n")
+    ))
+  } else {
+    CheckResult::Fail(format!("The taste-match report still does not parse after its rewrite: {error}."))
+  }
 }
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
-
   use super::*;
 
+  /// The report of taste check `5eb4f4d1`: its verdict lines are sound, but its verdict words are backticked and its
+  /// trailer is a backticked `RESULT` with a full-width colon, so it has no `RESULT:` trailer line.
+  const SAMPLE: &str = include_str!("../tests/fixtures/taste_report_5eb4f4d1.md");
   const VALID: &str = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
-  const UNCOVERED_MISMATCH: &str = "mismatch | [F1] Which store? | uncovered; none | the rules let the session take the step\n\
-     RESULT: 1 mismatch (0 approval)";
   const CONTRADICTED: &str = "mismatch-approval | [F1] Which store? | uncovered; none | a boundary applies\n\
      RESULT: 1 mismatch (1 approval)";
+  const UNCOVERED_MISMATCH: &str = "mismatch | [F1] Which store? | uncovered; none | the rules let the session take the step\n\
+     RESULT: 1 mismatch (0 approval)";
 
-  /// A turn whose only event is one assistant message carrying `text`.
-  fn turn(text: &str) -> Vec<Value> {
-    vec![json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})]
+  #[test]
+  fn the_sample_report_is_refused_on_its_first_turn_for_the_missing_trailer() {
+    let CheckResult::Block(reason) = answer(SAMPLE, 0) else {
+      panic!("the sample report is handed back");
+    };
+    assert!(reason.contains("no RESULT: trailer line"), "{reason}");
   }
 
   #[test]
-  fn a_malformed_taste_match_report_is_handed_back_in_its_own_turn() {
-    let reason = report_block(&turn(CONTRADICTED)).expect("the uncovered mismatch-approval verdict is refused");
+  fn a_report_that_still_fails_after_its_rewrite_fails_the_run_with_the_parse_error() {
+    let CheckResult::Fail(reason) = answer(SAMPLE, 1) else {
+      panic!("a refusal after a handback fails the run");
+    };
+    assert!(reason.contains("no RESULT: trailer line"), "{reason}");
+  }
+
+  #[test]
+  fn a_well_formed_report_passes_on_its_first_turn_and_after_a_handback() {
+    assert_eq!(answer(VALID, 0), CheckResult::Pass);
+    assert_eq!(answer(VALID, 1), CheckResult::Pass);
+    assert_eq!(answer(UNCOVERED_MISMATCH, 0), CheckResult::Pass);
+  }
+
+  #[test]
+  fn a_contradicted_report_is_handed_back_with_its_reason() {
+    let CheckResult::Block(reason) = answer(CONTRADICTED, 0) else {
+      panic!("the uncovered mismatch-approval verdict is refused");
+    };
     assert!(reason.contains("does not parse") && reason.contains("uncovered"), "{reason}");
   }
 
   #[test]
-  fn a_valid_taste_match_report_passes() {
-    assert!(report_block(&turn(VALID)).is_none());
-    assert!(report_block(&turn(UNCOVERED_MISMATCH)).is_none());
-  }
-
-  #[test]
-  fn a_turn_with_no_report_text_is_handed_back() {
-    let reason = report_block(&[]).expect("a turn with no report is refused");
+  fn a_run_with_no_report_is_handed_back() {
+    let CheckResult::Block(reason) = answer("", 0) else {
+      panic!("a run with no report is refused");
+    };
     assert!(reason.contains("does not parse"), "{reason}");
-  }
-
-  #[test]
-  fn the_last_assistant_text_is_the_report_and_tool_events_are_not() {
-    let mut events = turn(CONTRADICTED);
-    events.push(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}));
-    events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": VALID}]}}));
-    assert_eq!(final_agent_text(&events), VALID);
   }
 }

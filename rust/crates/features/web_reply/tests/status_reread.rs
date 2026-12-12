@@ -26,6 +26,7 @@ fn each_sample_turn_gets_its_verdict_and_reason() {
       CheckResult::Pass => ("pass", ""),
       CheckResult::Block(text) => ("block", text.as_str()),
       CheckResult::Notice(text) => ("notice", text.as_str()),
+      CheckResult::Fail(text) => ("fail", text.as_str()),
     };
     assert_eq!(verdict, sample.expect, "{}: {answer:?}", sample.name);
     for fragment in &sample.reason_contains {

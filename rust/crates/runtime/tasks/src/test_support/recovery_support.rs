@@ -974,6 +974,13 @@ impl Stack {
     Ok(self.dispatch.finish_run(session_id, run_id, RunOutcome::new(outcome)).await?)
   }
 
+  /// Persist a failed run's terminal fact with the error that ended it, through the dispatcher's finish path.
+  pub async fn finish_with_error(&self, session_id: &str, run_id: &str, error: &str) -> anyhow::Result<RunRecord> {
+    let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
+    outcome.error = Some(error.to_string());
+    Ok(self.dispatch.finish_run(session_id, run_id, outcome).await?)
+  }
+
   /// A run's terminal fact as a crash leaves it: the store's finish, with no dispatcher follow-up behind it.
   pub async fn record_terminal(
     &self,

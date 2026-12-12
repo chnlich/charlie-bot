@@ -262,6 +262,10 @@ impl TaskExecutionAdapter {
   }
 
   pub(super) async fn worker_failure_summary(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {
+    // The error that ended the run states the failure. The run's last output can be the report that the error refused.
+    if let Some(error) = run.error.as_deref().filter(|error| !error.is_empty()) {
+      return Ok(error.to_string());
+    }
     let events_path = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
     if events_path.is_file() {
       if let Some(summary) = read_worker_summary_file(&events_path).await? {

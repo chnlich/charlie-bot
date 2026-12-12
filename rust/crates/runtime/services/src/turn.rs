@@ -70,4 +70,6 @@ pub enum CheckResult {
   Notice(String),
   /// The check misses; the reason continues the turn.
   Block(String),
+  /// The check refuses the run for good: the turn ends and the run fails with the reason.
+  Fail(String),
 }

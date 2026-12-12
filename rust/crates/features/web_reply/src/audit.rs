@@ -382,7 +382,7 @@ mod tests {
 
   fn text_of(result: &CheckResult) -> &str {
     match result {
-      CheckResult::Block(text) | CheckResult::Notice(text) => text,
+      CheckResult::Block(text) | CheckResult::Notice(text) | CheckResult::Fail(text) => text,
       CheckResult::Pass => panic!("the check passed"),
     }
   }

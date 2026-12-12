@@ -73,7 +73,7 @@ pub mod task_runtime;
 pub mod task_sessions;
 pub mod text_length;
 pub mod tool_line;
-mod turn_handbacks;
+pub mod turn_handbacks;
 pub mod turn_hooks;
 pub mod turn_merge;
 pub mod upload;

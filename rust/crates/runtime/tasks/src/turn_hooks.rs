@@ -3,9 +3,10 @@
 //! The list is `hooks/turn_end.json` in the served repo: an array of check names. Each name runs in process on the
 //! applicable contribution that answers it (`TurnContribution::run_turn_end_check`), from the shared `TurnInput`. A
 //! session can have several applicable contributions, and each answers only the names it lists. A check passes, passes
-//! with a notice, or blocks with a reason. A check that returns an error, or runs past `ENTRY_TIMEOUT`, is an `error`:
-//! it is shown, and the turn ends without continuing. A name that no applicable contribution answers passes: a list
-//! shared by the manager and worker sessions names checks that only one of them serves.
+//! with a notice, blocks with a reason, or fails with a reason. A check that returns an error, or runs past
+//! `ENTRY_TIMEOUT`, is an `error`: it is shown, and the turn ends without continuing. A failed check refuses the run: its
+//! reason is shown, and the run fails with it. A name that no applicable contribution answers passes: a list shared by
+//! the manager and worker sessions names checks that only one of them serves.
 //!
 //! A checkpoint runs every name in list order and writes one `turn_hooks` event with all the results. Each block's
 //! reason is shown in the session, and the same conversation continues with the reasons, at most `MAX_CONTINUATIONS`
@@ -45,6 +46,7 @@ pub const ENTRY_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Outcome {
   Pass { notice: Option<String> },
   Block { reason: String },
+  Fail { reason: String },
   Error { message: String },
 }
 
@@ -94,6 +96,7 @@ async fn run_check(
     Ok(Ok(CheckResult::Pass)) => Outcome::Pass { notice: None },
     Ok(Ok(CheckResult::Notice(message))) => Outcome::Pass { notice: Some(message) },
     Ok(Ok(CheckResult::Block(reason))) => Outcome::Block { reason },
+    Ok(Ok(CheckResult::Fail(reason))) => Outcome::Fail { reason },
     Ok(Err(error)) => Outcome::Error { message: format!("{error:#}") },
     Err(_) => Outcome::Error { message: format!("timed out after {} s", timeout.as_secs()) },
   }
@@ -334,9 +337,10 @@ pub(crate) async fn checkpoint(
   }
   let results: Vec<Value> = ran.iter().map(result_json).collect();
   let errored = ran.iter().any(|run| matches!(run.outcome, Outcome::Error { .. }));
+  let failed = ran.iter().any(|run| matches!(run.outcome, Outcome::Fail { .. }));
   let blocked = ran.iter().any(|run| matches!(run.outcome, Outcome::Block { .. }));
   let under_cap = continued_blocks(&log.turn, run_id) < MAX_CONTINUATIONS;
-  let continues = !errored && blocked && under_cap && has_conversation;
+  let continues = !errored && !failed && blocked && under_cap && has_conversation;
   let mut record_event = json!({"type": TURN_HOOKS, "results": results});
   if continues {
     record_event[HANDED_BACK_TO] = json!(run_id);
@@ -347,6 +351,14 @@ pub(crate) async fn checkpoint(
   // The blocks show their reasons before an error ends the turn, so a block that an error follows is not lost.
   show_reasons(features, session_id, &record_value, 0).await?;
 
+  // A refusal ends the run with its reason, so the run is recorded failed and no other check's result rescues it.
+  if let Some(Ran { name, outcome: Outcome::Fail { reason }, .. }) =
+    ran.iter().find(|run| matches!(run.outcome, Outcome::Fail { .. }))
+  {
+    let text = format!("Turn-end check {name} refused the run: {reason}");
+    show_error(features, session_id, &text).await?;
+    return Err(anyhow::anyhow!(text));
+  }
   if let Some(Ran { name, outcome: Outcome::Error { message }, .. }) =
     ran.iter().find(|run| matches!(run.outcome, Outcome::Error { .. }))
   {
@@ -425,6 +437,7 @@ fn result_json(run: &Ran) -> Value {
       result
     }
     Outcome::Block { reason } => json!({"name": run.name, "result": "block", "reason": reason}),
+    Outcome::Fail { reason } => json!({"name": run.name, "result": "fail", "reason": reason}),
     Outcome::Error { message } => json!({"name": run.name, "result": "error", "reason": message}),
   };
   result["duration_ms"] = json!(run.duration_ms);

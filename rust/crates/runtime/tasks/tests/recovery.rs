@@ -2887,6 +2887,24 @@ fn retry_fields() -> RetryRunFields {
   }
 }
 
+/// A failed worker run that names the error ending it reports that error to its parent, not the run's last output.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_reports_a_failed_worker_run_with_the_error_that_ended_it() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.queue_run(&worker.id, "run-failed", RunKind::Work).await?;
+  stack.finish_with_error(&worker.id, "run-failed", "the verdict report does not parse").await?;
+
+  stack.node_pass(&worker.id).await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed");
+  assert_eq!(reports[0]["summary"], "the verdict report does not parse");
+  Ok(())
+}
+
 /// A failed run whose retry an operator registered still reports its parent at replay: the operator's retry is not
 /// the failed run's follow-up, so the report is not lost.
 #[tokio::test]

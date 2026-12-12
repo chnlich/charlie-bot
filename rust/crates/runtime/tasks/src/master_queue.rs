@@ -1,7 +1,7 @@
 //! Per-session queue for serialized manager turns.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::completion::TaskCompletion;
 use anyhow::{Context, anyhow};
@@ -16,13 +16,16 @@ use charliebot_store::metadata::{HAS_RUNNING_TASKS, NATIVE_BACKEND, SessionMetad
 use charliebot_store::run_logs;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tokio::sync::watch::Sender;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::autonamer;
 use crate::master_run;
+use crate::master_run::{TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRequest, MasterTurnRequest, WorkItem};
 use crate::turn_hooks;
+use crate::turn_hooks::Checkpoint;
 
 use crate::master_state::RunTracking;
 pub use crate::master_state::{
@@ -34,11 +37,11 @@ pub use crate::master_state::{
 struct QueueState {
   session_queues: HashMap<String, VecDeque<WorkItem>>,
   session_consumers: HashMap<String, JoinHandle<()>>,
-  consumer_cancel: HashMap<String, watch::Sender<bool>>,
+  consumer_cancel: HashMap<String, Sender<bool>>,
   /// The sessions whose consumer is running a turn. Only the session key matters: the running turn's input ids live on
   /// its work item and its `master_done`, not in the queue.
   current_items: HashSet<String>,
-  idle_reservations: HashMap<String, watch::Sender<bool>>,
+  idle_reservations: HashMap<String, Sender<bool>>,
   running_turns: HashMap<String, Arc<Mutex<SessionMetadata>>>,
   shutdown: bool,
 }
@@ -269,7 +272,7 @@ impl MasterQueue {
         .expect("master queue mutex is not poisoned")
         .idle_reservations
         .get(session_id)
-        .map(watch::Sender::subscribe);
+        .map(Sender::subscribe);
       let Some(mut receiver) = receiver else {
         return Ok(());
       };
@@ -366,9 +369,7 @@ impl MasterQueue {
         state.running_turns.remove(&session_id);
       }
       if let Err(error) = outcome {
-        if error.downcast_ref::<master_run::TurnLetGo>().is_none()
-          && error.downcast_ref::<master_run::TurnCancelled>().is_none()
-        {
+        if error.downcast_ref::<TurnLetGo>().is_none() && error.downcast_ref::<TurnCancelled>().is_none() {
           tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "session_consumer_item_error");
         }
         if let Some(completion) = item.completion.take() {
@@ -466,9 +467,9 @@ impl MasterQueue {
       if result.let_go || result.cancelled {
         arm_idle_after_round(self, item, session_id, ran_backend).await;
         if result.let_go {
-          return Err(master_run::TurnLetGo.into());
+          return Err(TurnLetGo.into());
         }
-        return Err(master_run::TurnCancelled.into());
+        return Err(TurnCancelled.into());
       }
       if result.finish_extras.get("zero_output").and_then(Value::as_bool) == Some(true) {
         if result.error_msg.is_none() {
@@ -524,7 +525,7 @@ impl MasterQueue {
       let meta = item.session_metadata();
       let has_conversation = meta.cc_session_id.as_deref().is_some_and(|id| !id.is_empty());
       let checkpoint = if turn_hooks::skips_checkpoint(&result.finish_extras) {
-        turn_hooks::Checkpoint::Finish
+        Checkpoint::Finish
       } else {
         turn_hooks::checkpoint(
           &features,
@@ -538,8 +539,8 @@ impl MasterQueue {
         .await?
       };
       match checkpoint {
-        turn_hooks::Checkpoint::Finish => break (result, ran_backend),
-        turn_hooks::Checkpoint::Continue(prompt) => {
+        Checkpoint::Finish => break (result, ran_backend),
+        Checkpoint::Continue(prompt) => {
           // The continuation resumes the conversation that the previous process persisted.
           item.task_run.fresh_native_context = false;
           item.user_content = prompt.clone();
@@ -672,7 +673,7 @@ async fn arm_idle_after_round(
 
 async fn arm_idle_compaction(
   features: Arc<FeatureContext>,
-  queue: std::sync::Weak<MasterQueue>,
+  queue: Weak<MasterQueue>,
   cfg: Arc<CharlieBotConfig>,
   session_id: String,
   backend_id: String,
@@ -715,7 +716,7 @@ async fn arm_idle_compaction(
 }
 
 /// The queue side of a backend's idle compaction: its start reservation outlives the arm call.
-struct QueueIdleStartGate(std::sync::Weak<MasterQueue>);
+struct QueueIdleStartGate(Weak<MasterQueue>);
 
 impl IdleStartGate for QueueIdleStartGate {
   fn reserve(&self, session_id: &str) -> anyhow::Result<bool> {

@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 /// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`); version 17 adds the
 /// priced calls of the seeded week to that ledger; version 18 adds one synthetic serve session with the
 /// artifact-comment bubble and an open sudo request (`bubble_and_pending`). Version 19 copies version 18 and changes
-/// only the files it declares: the ledger leaves out the calls of the model with no list price, the home holds a
-/// synthetic Claude credential (`claude_credential`), the fixture session holds the artifact page its bubble names, and
-/// the manifest declares those files with their total byte count (`declared_files`). Version 19 also names
+/// the files it declares: the ledger leaves out the calls of the model with no list price, the home holds a synthetic
+/// Claude credential (`claude_credential`), the fixture session holds the artifact page its bubble names, and the
+/// manifest declares those files with their total byte count (`declared_files`). Version 19 also names
 /// `UNHOSTED_HOME_ROOT` as the home's final path in its artifact links and run records, where earlier versions name the
-/// output path (`names_output_path`), so no file of it carries the path of the host that generated it.
+/// output path (`names_output_path`). The session files that held that path therefore differ from version 18's, and no
+/// file of a version 19 home carries the path of the host that generated it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]

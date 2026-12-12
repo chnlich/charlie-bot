@@ -29,6 +29,7 @@ use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::HashSet;
+use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -442,8 +443,8 @@ pub const AGENTS_INSTRUCTIONS_FILE_NAME: &str = "AGENTS.md";
 /// no `AGENTS.md`.
 pub const CLAUDE_INSTRUCTIONS_FILE_NAME: &str = "CLAUDE.md";
 
-impl std::fmt::Display for LaunchRefused {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for LaunchRefused {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(&self.message)
   }
 }

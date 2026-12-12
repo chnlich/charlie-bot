@@ -3,7 +3,7 @@
 
 use crate::child_env::Env;
 use crate::member_failure::MemberFailure;
-use crate::midturn_delivery::ExitedProbe;
+use crate::midturn_delivery::{DeliveryState, ExitedProbe};
 use crate::route_claims::RouteClaims;
 use axum::extract::ws::WebSocketUpgrade;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -13,22 +13,24 @@ use charliebot_store::run_records::RunKind;
 use charliebot_store::{SharedChatEvent, Store};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
+use serde_yaml::Mapping;
 use std::any::Any;
 use std::ffi::OsString;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::io::AsyncWrite;
-use tokio::sync::watch;
+use tokio::sync::watch::Receiver;
 
 /// A hook refused: a second entry for a single-entry hook, a duplicate name, or a backend type that a type already
 /// serves. The static wiring in `app/wiring` names the hook that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookError(pub String);
 
-impl fmt::Display for HookError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for HookError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.write_str(&self.0)
   }
 }
@@ -125,7 +127,7 @@ pub struct BackendTraits {
 }
 
 /// Validates one `backends.options[]` entry's type-specific keys.
-pub type OptionModel = fn(&serde_yaml::Mapping) -> Result<(), String>;
+pub type OptionModel = fn(&Mapping) -> Result<(), String>;
 
 /// Edits one agent child process's environment in place (`backend_lifecycle_registration.register_child_env`).
 pub type ChildEnvFn = fn(&mut Env);
@@ -334,7 +336,7 @@ pub struct RetryAfter {
   /// The minimum duration before a retry may start.
   pub after: Duration,
   /// The absolute reset stated by the backend, or calculated from its relative reset text.
-  pub resets_at: time::OffsetDateTime,
+  pub resets_at: OffsetDateTime,
 }
 
 pub trait AgentBackend: Send {
@@ -356,7 +358,7 @@ pub trait AgentBackend: Send {
   }
   /// The live-input state of this process, when the turn takes live user input (`midturn_delivery`). The runner
   /// sets its run directory and resumes it before the initial prompt is written.
-  fn midturn_state(&self) -> Option<Arc<crate::midturn_delivery::DeliveryState>> {
+  fn midturn_state(&self) -> Option<Arc<DeliveryState>> {
     None
   }
   /// Whether the process reads its input from the named pipe the runner creates in the run directory, rather than from
@@ -607,7 +609,7 @@ pub struct ServeTurnArgs {
   /// The directory of the session cgroup that the process runs in, when it runs in one.
   pub cgroup_path: Option<PathBuf>,
   /// The turn process's exit: `None` while it runs, then its exit code or the error that ended it.
-  pub exit: watch::Receiver<Option<Result<i32, String>>>,
+  pub exit: Receiver<Option<Result<i32, String>>>,
   pub on_event: EmitFn,
 }
 
@@ -707,15 +709,15 @@ pub struct ResolvedPlace {
 #[derive(Clone, Copy, Debug)]
 pub struct ListenerPlace {
   /// The listener file key of the thread `origin` names: its address fields joined by `-`.
-  pub key_of: fn(&serde_json::Value) -> Option<String>,
+  pub key_of: fn(&Value) -> Option<String>,
   /// The listener file key of the channel that holds the thread `origin` names.
-  pub channel_key_of: fn(&serde_json::Value) -> Option<String>,
+  pub channel_key_of: fn(&Value) -> Option<String>,
   /// The thread id that keys the read point of the thread `origin` names (`read_points` in the listener file).
-  pub thread_of: fn(&serde_json::Value) -> Option<String>,
+  pub thread_of: fn(&Value) -> Option<String>,
   /// The origin a thread's listener file key names.
-  pub origin_of_key: fn(&str) -> Option<serde_json::Value>,
+  pub origin_of_key: fn(&str) -> Option<Value>,
   /// The origin of one thread of the channel a channel's listener file key names: the thread id is the reply target.
-  pub thread_origin_in_channel: fn(&str, &str) -> Option<serde_json::Value>,
+  pub thread_origin_in_channel: fn(&str, &str) -> Option<Value>,
 }
 
 /// One platform's listener hook. The hook reads its platform through the handles it captured when it was registered, so

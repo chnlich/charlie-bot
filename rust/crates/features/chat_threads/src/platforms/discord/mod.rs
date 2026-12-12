@@ -15,6 +15,7 @@ mod listener_intake;
 mod listener_platform;
 pub mod metadata;
 mod origin_keys;
+mod presence;
 pub mod thread_contract;
 
 pub use entry::register;

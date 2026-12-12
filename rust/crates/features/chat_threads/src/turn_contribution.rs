@@ -61,8 +61,8 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     sender_role::role_line(input_event, D::platform().name)
   }
 
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    thread_entry::thread_applies_to_turn(meta, D::platform())
+  fn applies_to_turn(&self, features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    thread_entry::thread_applies_to_turn(features, meta, D::platform())
   }
 
   fn show_turn_notice<'a>(

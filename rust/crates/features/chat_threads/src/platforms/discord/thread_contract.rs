@@ -49,8 +49,19 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
 
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part() -> String {
+  contract_part(None)
+}
+
+/// The Discord contract for a session that listens to the channel `channel_id` as a whole.
+pub fn channel_contract_part(channel_id: &str) -> String {
+  contract_part(Some(channel_id))
+}
+
+fn contract_part(channel_id: Option<&str>) -> String {
+  let channel_line = channel_id.map(|id| format!("本频道：channel `{id}`。\n")).unwrap_or_default();
   format!(
     "{}\n\
+     {channel_line}\
      用 `{READ_COMMAND}` 读这条线程（服务端代读，返回 bot 在这条线程里能看到的消息，未读的随之记为已读）。\n\
      回复挂着整个频道的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个线程时不带。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
@@ -58,4 +69,16 @@ pub fn thread_contract_part() -> String {
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::channel_contract_part;
+
+  #[test]
+  fn a_whole_channel_contract_names_the_channel_and_reply_target() {
+    let part = channel_contract_part("900000000000000020");
+    assert!(part.contains("channel `900000000000000020`"), "{part}");
+    assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
+  }
 }

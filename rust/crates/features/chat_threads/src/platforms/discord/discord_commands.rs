@@ -24,7 +24,6 @@ use crate::platforms::discord::discord_client::{
   DiscordAPIError, Message, message_content_intent_enabled, missing_permissions, parse_message_link,
 };
 use crate::platforms::discord::discord_listener::{Bot, DISCORD, DiscordThreadAdapter};
-use crate::platforms::discord::listener_intake::eligible_message;
 use crate::platforms::discord::metadata::DiscordOrigin;
 
 /// The readback's `message` view of one thread message: ids, the author's name and configured person,
@@ -87,8 +86,7 @@ impl Bot {
     };
     // One read feeds both the window and the unread flags. A message that lands after this fetch is simply not in the
     // readback, never an id the window pick misses.
-    let judged: Vec<ThreadMessage> =
-      thread_messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect();
+    let judged: Vec<ThreadMessage> = thread_messages.iter().map(thread_message).collect();
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
     let unread_ids =
       reply_list::read_unread_ids(&dyn_adapter, &self.handles, &session.meta, &session.origin, &judged).await?;

@@ -47,8 +47,19 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
 
 /// The Feishu part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part() -> String {
+  contract_part(None)
+}
+
+/// The Feishu contract for a session that listens to the chat `chat_id` as a whole.
+pub fn channel_contract_part(chat_id: &str) -> String {
+  contract_part(Some(chat_id))
+}
+
+fn contract_part(chat_id: Option<&str>) -> String {
+  let channel_line = chat_id.map(|id| format!("本群：chat `{id}`。\n")).unwrap_or_default();
   format!(
     "{}\n\
+     {channel_line}\
      用 `{READ_COMMAND}` 读这条话题（未读消息随之记为已读）；召唤指向话题外的内容时，用 `{READ_COMMAND} --chat` \
      读本群主聊天、`{READ_COMMAND} --topic <thread_id>` 读本群其他话题，两者只读、不记已读，也不读其他群。\n\
      回复挂着整个群的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个话题时不带。\n\
@@ -57,4 +68,16 @@ pub fn thread_contract_part() -> String {
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::channel_contract_part;
+
+  #[test]
+  fn a_whole_chat_contract_names_the_chat_and_reply_target() {
+    let part = channel_contract_part("oc_synthetic_chat");
+    assert!(part.contains("chat `oc_synthetic_chat`"), "{part}");
+    assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
+  }
 }

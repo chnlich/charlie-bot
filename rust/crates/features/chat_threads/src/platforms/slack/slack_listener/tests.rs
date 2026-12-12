@@ -52,7 +52,7 @@ async fn slack_thread_reads_request_all_metadata_and_one_hundred_messages() {
   let origin = json!({"channel_id": "C_TEST", "thread_ts": TS});
   let config = home.features.config.get().unwrap();
 
-  adapter.read_eligible(&origin, &config).await.unwrap();
+  adapter.read_thread(&origin, &config).await.unwrap();
 
   let replies = api.calls().into_iter().find(|call| call.1 == "/api/conversations.replies").unwrap().2;
   assert_eq!(replies["include_all_metadata"], "true");
@@ -267,7 +267,7 @@ fn colleague_mention() -> Value {
 }
 
 #[tokio::test]
-async fn colleague_mention_in_a_thread_with_the_operator_starts_a_summon_that_records_its_sender() {
+async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_records_its_sender() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   api.set_member_pages(&[&["U_ALLOWED"]]);
@@ -289,7 +289,7 @@ async fn colleague_mention_in_a_thread_with_the_operator_starts_a_summon_that_re
     .collect::<Vec<_>>();
   let summon = events.iter().find(|event| event.get("slack").is_some()).expect("the colleague mention is persisted");
   assert_eq!(summon["slack"]["sender_user_id"], COLLEAGUE);
-  assert_eq!(summon["slack"]["sender_role"], "colleague", "intake's verdict is the turn's sender role");
+  assert_eq!(summon["slack"]["sender_role"], "other", "intake's verdict is the turn's sender role");
 }
 
 #[tokio::test]
@@ -327,29 +327,6 @@ async fn a_failed_colleague_summon_admission_sends_one_owner_dm_and_starts_no_su
 }
 
 #[tokio::test]
-async fn colleague_follow_message_that_is_not_admitted_arms_no_follow() {
-  let home = Home::new();
-  let api = FakeApi::start(&[]).await;
-  api.set_member_pages(&[&["U_OTHER"]]);
-  let session_id = summon_session_id("T_TEST", "C_TEST", TS);
-  home.thread_session(&session_id, TS).await;
-  let event = json!({
-    "type": "message",
-    "channel": "C_TEST",
-    "user": COLLEAGUE,
-    "thread_ts": TS,
-    "ts": LATER_TS,
-  });
-
-  let armed =
-    listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
-
-  assert_eq!(armed, None);
-  let triggers = home.handles.triggers.clone();
-  assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
   let api = FakeApi::start(&[]).await;
   let home = Home::with_api(&api);
@@ -375,36 +352,6 @@ async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
 }
 
 #[tokio::test]
-async fn backfill_sends_one_owner_dm_when_the_colleague_gate_read_fails() {
-  let api = FakeApi::start(&[]).await;
-  let home = Home::with_api(&api);
-  let later = recent_ts(200);
-  let session_id = summon_session_id("T_TEST", "C_TEST", TS);
-  home.thread_session(&session_id, TS).await;
-  home
-    .features
-    .store
-    .append_chat_event(&session_id, json!({"type": "agent_message", "slack": {"sender_user_id": COLLEAGUE}}))
-    .await
-    .unwrap();
-  api.set_thread_messages(vec![
-    json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
-    json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
-  ]);
-  api.set_replies_error_on_call(2, json!({"ok": false, "error": "channel_not_found"}));
-
-  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
-
-  assert_eq!(armed, 0, "a failed colleague gate read does not arm a follow");
-  let dms = home.owner_dms();
-  assert_eq!(dms.len(), 1, "one owner DM reports the gate read failure: {dms:?}");
-  for expected in ["follow wake admission", "C_TEST", TS, COLLEAGUE, "channel_not_found"] {
-    assert!(dms[0].contains(expected), "owner DM lacks {expected}: {}", dms[0]);
-  }
-  assert!(dms[0].contains(&format!("https://charlie.synthetic.test/?session={session_id}")));
-}
-
-#[tokio::test]
 async fn unhandled_event_drops_with_no_side_effects() {
   for event in [
     json!({"type": "app_mention", "user": "U_OTHER", "channel": "C_TEST", "ts": TS}),
@@ -413,7 +360,10 @@ async fn unhandled_event_drops_with_no_side_effects() {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     assert_eq!(handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap(), None);
-    assert!(api.calls().is_empty());
+    // An other person's mention reads the channel's members before it is dropped; a plain message reads nothing.
+    if event["type"] == "message" {
+      assert!(api.calls().is_empty());
+    }
     assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
   }
 }
@@ -429,7 +379,7 @@ async fn remove_reaction_treats_no_reaction_as_success() {
 }
 
 #[tokio::test]
-async fn eligible_thread_message_arms_the_follow_trigger() {
+async fn a_thread_message_arms_the_follow_trigger() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let cases = [(TS, None, "1700000000.000200"), ("1700000000.000150", Some(TS), "1700000000.000250")];
@@ -460,7 +410,7 @@ async fn eligible_thread_message_arms_the_follow_trigger() {
 }
 
 #[tokio::test]
-async fn read_eligible_over_the_real_client_keeps_only_allowed_human_messages() {
+async fn read_thread_over_the_real_client_returns_every_message_with_its_author() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   api.set_thread_messages(vec![
@@ -471,19 +421,36 @@ async fn read_eligible_over_the_real_client_keeps_only_allowed_human_messages() 
   let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
   let config = home.features.config.get().unwrap();
   let origin = json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": TS});
-  let messages = adapter.read_eligible(&origin, &config).await.unwrap();
+  let messages = adapter.read_thread(&origin, &config).await.unwrap();
 
   assert_eq!(
     messages,
-    [ThreadMessage {
-      id: "1700000000.000200".to_string(),
-      user: Some("U_ALLOWED".to_string()),
-      text: "hi".to_string(),
-      created_at: None,
-      metadata: None,
-      bot_id: None,
-      eligible: true,
-    }]
+    [
+      ThreadMessage {
+        id: "1700000000.000200".to_string(),
+        user: Some("U_ALLOWED".to_string()),
+        text: "hi".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: None,
+      },
+      ThreadMessage {
+        id: "1700000000.000300".to_string(),
+        user: None,
+        text: "bot".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: Some("B_TEST".to_string()),
+      },
+      ThreadMessage {
+        id: "1700000000.000400".to_string(),
+        user: Some("U_OTHER".to_string()),
+        text: "lurker".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: None,
+      },
+    ]
   );
   let call = api.calls().into_iter().find(|call| call.1 == "/api/conversations.replies").unwrap();
   assert_eq!(call.0, "GET");
@@ -515,10 +482,6 @@ async fn thread_message_guard_chain_drops() {
       "type": "message", "subtype": "message_deleted", "user": "U_ALLOWED",
       "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200",
     }),
-    json!({"type": "message", "bot_id": "B_TEST", "channel": "C_TEST", "thread_ts": TS,
-      "ts": "1700000000.000200"}),
-    json!({"type": "message", "user": "U_OTHER", "channel": "C_TEST", "thread_ts": TS,
-      "ts": "1700000000.000200"}),
     json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": TS}),
     json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS,
       "ts": "1700000000.000040"}),
@@ -563,7 +526,7 @@ async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
   assert_eq!(events_after.last().unwrap()["type"], charliebot_core::event_types::ASSISTANT_ERROR);
 }
 
-/// The reported failure end to end: a person outside the roster started the thread, and the operator's `@` summoned the
+/// The reported failure end to end: another person started the thread, and the operator's `@` summoned the
 /// session in it. A round claims the summon, and the reply to that summon posts through the Slack adapter.
 #[tokio::test]
 async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
@@ -572,7 +535,7 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
   let root = "1796837810.527979";
   let summon = "1796893379.121889";
   api.set_thread_messages(vec![
-    json!({"user": "U_OUTSIDER", "ts": root, "text": "question from outside the roster"}),
+    json!({"user": "U_OUTSIDER", "ts": root, "text": "question from another person"}),
     json!({"user": "U_ALLOWED", "ts": summon, "text": "<@U_BOT> answer this"}),
   ]);
   let mention =

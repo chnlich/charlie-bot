@@ -105,26 +105,12 @@ fn sacct_availability_searches_once_per_program_for_the_process() {
   assert_eq!(PROGRAM_SEARCHES.load(Ordering::Relaxed), before + 2);
 }
 
+/// The feature context over an isolated home with no hooks registered.
 fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
-  feature_context_built(None, None)
-}
-
-/// The feature context over an isolated home, with the colleague gate and the wake gate the test names installed.
-fn feature_context_built(
-  colleague: Option<Arc<dyn charliebot_services::hooks::ColleagueGate>>,
-  wake: Option<Arc<dyn charliebot_services::hooks::WakeGate>>,
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("credentials file");
-  let mut hooks = RuntimeHooks::new();
-  if let Some(gate) = colleague {
-    hooks.set_colleague_gate(gate).expect("the colleague gate registers once");
-  }
-  if let Some(gate) = wake {
-    hooks.set_wake_gate(gate).expect("the wake gate registers once");
-  }
-  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
   (home, features)
 }
 
@@ -1691,97 +1677,52 @@ async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
   );
 }
 
-/// A wake gate that refuses every wake, so the fire path's check is the only one the test reaches.
-struct RefusingWakeGate;
-
-impl charliebot_services::hooks::WakeGate for RefusingWakeGate {
-  fn admits_wake<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _session_id: &'a str,
-    _label: &'a str,
-  ) -> futures_util::future::BoxFuture<'a, bool> {
-    Box::pin(async { false })
-  }
-}
-
-#[tokio::test]
-async fn a_wake_the_colleague_gate_refuses_is_cancelled_before_input_is_admitted() {
-  let (_home, features) = feature_context_built(None, Some(Arc::new(RefusingWakeGate)));
-  add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
-  let manager = manager_over(&features);
-  let mut trigger = pending_trigger("synthetic-follow-trigger", SESSION_ID, near_future(-1), Vec::new());
-  trigger.message = "slack-thread-follow".to_string();
-  manager.save_trigger(&trigger).await.expect("save trigger");
-
-  manager.wait_and_fire(trigger.clone(), false).await.expect("fire trigger");
-
-  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read cancelled trigger");
-  assert_eq!(fresh.status, TriggerStatus::Cancelled);
-  assert_eq!(fresh.fire_reason.as_deref(), Some("colleague message not admitted"));
-  let events = features.store.load_all_facts(SESSION_ID).expect("read task events");
-  assert!(
-    events.iter().all(|event| event.get("type").and_then(CompactValue::as_str) != Some(event_types::SCHEDULED_TRIGGER)),
-    "a refused wake admits no scheduled input",
-  );
-}
-
-/// A colleague gate that refuses every agent caller's work request, so the route guard alone decides the entry.
-struct RefuseAgentWork;
-
-impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
-  fn run_read_only<'a>(
-    &'a self,
-    _features: &'a charliebot_services::FeatureContext,
-    _session_id: &'a str,
-    _run_id: &'a str,
-  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-    Box::pin(async { false })
-  }
-
-  fn refuse_agent_work<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _caller: &'a CallerIdentity,
-  ) -> BoxFuture<'a, Option<&'static str>> {
-    Box::pin(async { Some("refused: synthetic colleague thread") })
-  }
-}
-
-#[tokio::test]
-async fn schedule_trigger_refuses_a_colleague_run_with_403() {
-  let (home, features) = feature_context_built(Some(Arc::new(RefuseAgentWork)), None);
-  let manager = manager_over(&features);
-  add_task_node(&features, "synthetic-caller").await;
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
-    .expect("credentials file");
-  let run_path = features.store.run_metadata_path("synthetic-caller", "caller-run");
-  std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-  let run = json!({"id": "caller-run", "session_id": "synthetic-caller", "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
-  std::fs::write(&run_path, run.to_string()).expect("launched run record");
+/// Signs a run token for run `run_id` of session `session_id` with the synthetic access key.
+fn run_token(session_id: &str, run_id: &str) -> String {
   let claims = charliebot_core::run_token::RunTokenClaims {
-    session_id: "synthetic-caller".to_string(),
-    run_id: "caller-run".to_string(),
+    session_id: session_id.to_string(),
+    run_id: run_id.to_string(),
     agent: "synthetic".to_string(),
   };
-  let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
-  let request = Request::builder()
+  charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token")
+}
+
+fn schedule_trigger_request(session_id: &str, token: &str) -> Request<Body> {
+  Request::builder()
     .method(Method::POST)
     .uri(SCHEDULE_TRIGGER_PATH)
     .header(header::CONTENT_TYPE, "application/json")
     .header(header::AUTHORIZATION, format!("Bearer {token}"))
-    .body(Body::from(
-      json!({"session_id": "synthetic-caller", "delay_seconds": 60, "message": "synthetic wake"}).to_string(),
-    ))
-    .expect("request builds");
+    .body(Body::from(json!({"session_id": session_id, "delay_seconds": 60, "message": "synthetic wake"}).to_string()))
+    .expect("request builds")
+}
 
-  let response = routes(&manager).oneshot(request).await.expect("router handles request");
+#[tokio::test]
+async fn schedule_trigger_refuses_a_run_token_whose_run_is_unknown_with_401() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  add_task_node(&features, "synthetic-caller").await;
+  let token = run_token("synthetic-caller", "no-such-run");
 
-  assert_eq!(response.status(), StatusCode::FORBIDDEN);
-  let refusal = response_json(response).await;
-  assert_eq!(refusal["detail"], "refused: synthetic colleague thread");
-  assert!(features.store.load_all_facts_view_sync("synthetic-caller").is_ok());
+  let response = routes(&manager).oneshot(schedule_trigger_request("synthetic-caller", &token)).await.expect("router");
+
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn schedule_trigger_admits_a_colleague_run_that_holds_a_launched_run_record() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  add_task_node(&features, "synthetic-caller").await;
+  let run_path = features.store.run_metadata_path("synthetic-caller", "caller-run");
+  std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
+  let run = json!({"id": "caller-run", "session_id": "synthetic-caller", "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
+  std::fs::write(&run_path, run.to_string()).expect("launched run record");
+  let token = run_token("synthetic-caller", "caller-run");
+
+  let response = routes(&manager).oneshot(schedule_trigger_request("synthetic-caller", &token)).await.expect("router");
+
+  assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]

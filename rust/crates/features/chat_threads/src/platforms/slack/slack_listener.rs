@@ -31,9 +31,9 @@ pub fn summon_session_id(team_id: &str, channel_id: &str, thread_ts: &str) -> St
 }
 
 /// The acceptance of one `app_mention`. A mention in a place that a session listens to lands in that session
-/// (`listener_intake::handle_mention`). Any other mention is a summon: an allowed sender's, or a colleague's, opens or
-/// reuses the thread's session. `team_id` is the envelope's top-level `team_id`. A failure for a listed sender sends
-/// the owner one DM.
+/// (`listener_intake::handle_mention`). Any other mention is a summon from a human: the operator's opens or reuses the
+/// thread's session, and another person's must first pass the admission check (`colleague_admitted`). `team_id` is the
+/// envelope's top-level `team_id`. A failure sends the owner one DM.
 pub async fn handle_app_mention(
   event: &Value,
   team_id: Option<&str>,
@@ -54,19 +54,12 @@ pub async fn handle_app_mention(
     return Ok(None);
   };
   let is_operator = slack_config.allowed_user_ids.iter().any(|allowed| allowed == user);
-  let is_colleague = slack_config.colleague_user_ids.iter().any(|id| id == user);
   // The envelope's team id is read inside the result, so a failure of it reaches the owner's DM like any other.
   let result = async {
     let team = listener_intake::required_team_id(team_id)?;
-    match listener_intake::handle_mention(event, team, handles, Arc::clone(&client), slack_config, user).await? {
+    match listener_intake::handle_mention(event, team, handles, Arc::clone(&client)).await? {
       Some(session) => Ok(Some(session)),
-      None if is_operator || is_colleague => {
-        accept_app_mention(event, team_id, handles, &client, slack_config, user, is_colleague).await
-      }
-      None => {
-        tracing::debug!(event = "slack_mention_dropped", channel = ?event.get(CHANNEL), slack_user = ?user);
-        Ok(None)
-      }
+      None => accept_app_mention(event, team_id, handles, &client, slack_config, user, is_operator).await,
     }
   }
   .await;
@@ -83,7 +76,7 @@ async fn accept_app_mention(
   client: &Arc<SlackClient>,
   slack_config: &SlackConfig,
   user: &str,
-  is_colleague: bool,
+  is_operator: bool,
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let channel_id = required_text(event, CHANNEL)?;
@@ -93,7 +86,7 @@ async fn accept_app_mention(
   let mention_ts = required_text(event, "ts")?;
   let team_id = listener_intake::required_team_id(team_id)?;
   let session_id = summon_session_id(team_id, channel_id, thread_ts);
-  if is_colleague
+  if !is_operator
     && !colleague_admitted(features, client, slack_config, channel_id, thread_ts, user, Some(&session_id)).await
   {
     return Ok(None);
@@ -107,8 +100,7 @@ async fn accept_app_mention(
     (SENDER_USER_ID): user,
   });
   let content = thread_entry::summon_content(&SLACK, event.get(TEXT).and_then(Value::as_str));
-  // Reached only for an operator, or for a colleague whose admission just passed: the sender is admitted either way.
-  let role = SenderRole::of(slack_config.allowed_user_ids.iter().any(|id| id == user), true);
+  let role = SenderRole::of(false, is_operator);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(client)));
   let result = thread_entry::accept_summon(

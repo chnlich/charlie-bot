@@ -28,9 +28,10 @@ use tokio::time::Instant;
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::DiscordConfig;
 use crate::platforms::discord::discord_client::{DiscordClient, is_not_found, nonce_of};
-use crate::platforms::discord::listener_intake::{self, eligible_message, thread_message};
+use crate::platforms::discord::listener_intake::{self, thread_message};
 use crate::platforms::discord::metadata::DiscordOrigin;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
+use crate::platforms::discord::presence;
 pub use crate::platforms::discord::thread_contract::{
   DISCORD, FOLLOW_TRIGGER_PREFIX, MAX_POST_CHARS, READ_COMMAND, REPLY_COMMAND,
 };
@@ -234,7 +235,6 @@ impl ThreadAdapter for DiscordThreadAdapter {
             created_at: Some(message.timestamp),
             metadata: None,
             bot_id: None,
-            eligible: false,
           })
           .collect(),
       };
@@ -269,7 +269,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
   fn read_thread<'a>(
     &'a self,
     origin: &'a Value,
-    config: &'a CharlieBotConfig,
+    _config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
       let channel_target = origin
@@ -277,7 +277,6 @@ impl ThreadAdapter for DiscordThreadAdapter {
         .and_then(Value::as_str)
         .is_some_and(|channel| origin.get(PARENT_CHANNEL_ID).and_then(Value::as_str) == Some(channel));
       let origin = origin_of(origin)?;
-      let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
       let client = self.client().await?;
       let messages = match client.all_messages(&origin.thread_id).await {
         Ok(messages) => messages,
@@ -286,7 +285,20 @@ impl ThreadAdapter for DiscordThreadAdapter {
         }
         Err(error) => return Err(error),
       };
-      Ok(messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect())
+      Ok(messages.iter().filter(|message| listener_intake::is_new_message(message)).map(thread_message).collect())
+    })
+  }
+
+  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let config = self.bot.handles.features.config.get().map_err(ThreadReplyError::failure)?;
+      let operators = &config.section::<DiscordConfig>("discord").allowed_users;
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      let guild_id = str_field(address, GUILD_ID).map_err(ThreadReplyError::failure)?;
+      let parent_channel_id = str_field(address, PARENT_CHANNEL_ID).map_err(ThreadReplyError::failure)?;
+      presence::operator_present(client, guild_id, parent_channel_id, operators)
+        .await
+        .map_err(ThreadReplyError::failure)
     })
   }
 
@@ -422,7 +434,7 @@ pub async fn handle_message_create(
         block: &block,
         content: &content,
         user: author_id,
-        // The eligibility check above admits only an allowed author, Discord's one roster.
+        // The eligibility check above admits only an allowed author, so the summoner is the operator.
         role: SenderRole::Operator,
       },
     )

@@ -21,8 +21,8 @@ pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
 pub struct ExpectedOutputsTurn;
 
 impl TurnContribution for ExpectedOutputsTurn {
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    meta.profile == TaskProfile::Worker
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(meta.profile == TaskProfile::Worker)
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {

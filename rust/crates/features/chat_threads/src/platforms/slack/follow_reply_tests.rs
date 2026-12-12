@@ -3,8 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::thread_entry::ThreadAdapter;
-use charliebot_core::test_support::LogCapture;
+use crate::thread_base::ThreadAdapter;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::listener_intake::handle_message;
@@ -53,67 +52,22 @@ async fn operator_reply_shapes_arm_the_follow_like_a_plain_reply() {
 }
 
 #[tokio::test]
-async fn colleague_reply_shapes_run_the_admission_gate_and_arm_when_admitted() {
-  for subtype in REPLY_SHAPES {
-    let home = Home::new();
-    let api = FakeApi::start(&[]).await;
-    api.set_member_pages(&[&["U_ALLOWED"]]);
-    api.set_thread_messages(vec![json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"})]);
-    let session_id = summon_session_id("T_TEST", "C_TEST", TS);
-    home.thread_session(&session_id, TS).await;
-
-    let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
-
-    assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
-    assert!(
-      api.calls().iter().any(|call| call.1 == "/api/conversations.members"),
-      "the admission gate reads the channel for reply shape {subtype:?}"
-    );
-  }
-}
-
-#[tokio::test]
-async fn colleague_reply_shapes_run_the_admission_gate_and_log_a_refusal() {
-  for subtype in REPLY_SHAPES {
-    let home = Home::new();
-    let api = FakeApi::start(&[]).await;
-    api.set_member_pages(&[&["U_OTHER"]]);
-    api.set_thread_messages(vec![json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"})]);
-    let session_id = summon_session_id("T_TEST", "C_TEST", TS);
-    home.thread_session(&session_id, TS).await;
-    let log = LogCapture::default();
-    let _capture = log.install();
-
-    let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
-
-    assert_eq!(armed, None, "reply shape {subtype:?}");
-    assert!(
-      log.text().contains("slack_colleague_message_not_admitted"),
-      "reply shape {subtype:?} logs the refusal: {}",
-      log.text()
-    );
-    let triggers = home.handles.triggers.clone();
-    assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty(), "reply shape {subtype:?}");
-  }
-}
-
-#[tokio::test]
-async fn read_eligible_keeps_file_and_broadcast_replies_from_humans_and_drops_bot_replies() {
+async fn read_thread_returns_file_broadcast_and_bot_replies_in_order() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   api.set_thread_messages(vec![
     json!({"type": "message", "subtype": "thread_broadcast", "user": COLLEAGUE, "ts": LATER_TS, "text": "broadcast"}),
     json!({"type": "message", "subtype": "file_share", "user": "U_ALLOWED", "ts": "1700000000.000300", "text": "file"}),
     json!({"type": "message", "subtype": "thread_broadcast", "bot_id": "B_TEST", "ts": "1700000000.000400", "text": "bot"}),
+    json!({"type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "ts": "1700000000.000500", "text": "edit"}),
+    json!({"type": "message", "subtype": "message_deleted", "user": "U_ALLOWED", "ts": "1700000000.000600", "text": "deleted"}),
   ]);
   let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
   let config = home.features.config.get().unwrap();
   let origin = json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": TS});
 
-  let messages = adapter.read_eligible(&origin, &config).await.unwrap();
+  let messages = adapter.read_thread(&origin, &config).await.unwrap();
 
   let ids: Vec<&str> = messages.iter().map(|message| message.id.as_str()).collect();
-  assert_eq!(ids, [LATER_TS, "1700000000.000300"]);
+  assert_eq!(ids, [LATER_TS, "1700000000.000300", "1700000000.000400"]);
 }

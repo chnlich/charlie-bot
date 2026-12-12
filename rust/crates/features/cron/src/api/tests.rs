@@ -39,7 +39,6 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
 }
 use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
-use crate::test_support::feature_context_with_colleague_gate;
 use crate::test_support::{
   child_manager, feature_context, feature_context_with_login_hosts, manager, write_prompted_task,
 };
@@ -300,11 +299,6 @@ fn keyed_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   keyed(home, tasks)
 }
 
-fn keyed_with_gate() -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  let (home, tasks) = feature_context_with_colleague_gate(Arc::new(RefuseAgentWork));
-  keyed(home, tasks)
-}
-
 /// The scheduler over the task objects, built as the registration builds it once the task objects exist.
 fn scheduler_over(tasks: &Arc<TaskRuntime>) -> Arc<CronScheduler> {
   Arc::new(CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()))
@@ -410,50 +404,6 @@ async fn an_agent_manager_creates_a_task_whose_bound_session_is_its_child() {
   assert_eq!(node.group.as_deref(), None);
   let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert_eq!(persisted.get("session_id").and_then(serde_yaml::Value::as_str), Some(session_id));
-}
-
-/// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
-struct RefuseAgentWork;
-
-impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
-  fn run_read_only<'a>(
-    &'a self,
-    _features: &'a charliebot_services::FeatureContext,
-    _session_id: &'a str,
-    _run_id: &'a str,
-  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-    Box::pin(async { false })
-  }
-
-  fn refuse_agent_work<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _caller: &'a charliebot_services::caller_identity::CallerIdentity,
-  ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
-    Box::pin(async { Some("refused: synthetic colleague thread") })
-  }
-}
-
-#[tokio::test]
-async fn cron_work_entries_refuse_a_colleague_run_with_403() {
-  let (home, tasks) = keyed_with_gate();
-  let features = Arc::clone(&tasks.features);
-  let caller = manager(&features, "cron-colleague-caller").await.unwrap();
-  let token = agent_token(&features, &caller.id).await;
-  let prompt = home.path().join("synthetic-prompt.md");
-  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
-  let router = routes(&scheduler_over(&tasks));
-  let body = create_body("colleague-create", &prompt, Some(caller.id.as_str()));
-  let entries = [
-    ("POST", "/api/cron/tasks", body.clone()),
-    ("PUT", "/api/cron/tasks/colleague-update", body),
-    ("POST", "/api/cron/tasks/colleague-run/run", json!({})),
-  ];
-  for (method, path, body) in entries {
-    let (status, refusal) = send_as(&router, method, path, body, Some(&token)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
-    assert_eq!(refusal["detail"], "refused: synthetic colleague thread", "{method} {path}");
-  }
 }
 
 #[tokio::test]

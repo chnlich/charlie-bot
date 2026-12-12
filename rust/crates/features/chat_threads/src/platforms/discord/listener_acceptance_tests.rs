@@ -4,6 +4,7 @@
 //! answers the fake serves. Snowflakes that the backfill window reads are the current time (`recent_snowflake`); the
 //! places an old message sits in are fixed ids from 2021, which the window does not reach.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::channel_harness::read_points;
@@ -11,20 +12,24 @@ use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
 use crate::listener::reply::stored_message_id;
+use crate::listener::turn::is_read_only;
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::run_token::RunTokenClaims;
 use charliebot_core::test_support::LogCapture;
-use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
 use serde_json::{Value, json};
 
 use crate::platforms::discord::discord_client::{DiscordClient, nonce_of};
 use crate::platforms::discord::discord_listener::{handle_message_create, listener_adapter};
+use crate::platforms::discord::driver::DiscordDriver;
 use crate::platforms::discord::listener_intake::backfill_on_connect;
 use crate::platforms::discord::test_support::{ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake};
 use crate::platforms::discord::thread_contract::DISCORD;
+use crate::turn_contribution::ChannelTurn;
+use charliebot_core::RepoRoot;
+use charliebot_services::Late;
+use charliebot_services::turn::TurnContribution;
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 
 const GUILD: &str = "900000000000000010";
 /// The text channel a whole-channel listener holds.
@@ -64,7 +69,7 @@ fn describe_places(home: &Home) {
 }
 
 /// Writes the listener file of `thread` for `session_id`, with its read point when given, as an attach writes it. The
-/// session opened no `@` in the thread, so its roster does not gate the thread's messages.
+/// session opened no `@` in the thread, so the thread's messages are taken as they arrive.
 async fn listen_thread(home: &Home, session_id: &str, thread: &str, read_point: Option<&str>) {
   home.plain_session(session_id).await;
   let key = format!("{CHANNEL_KEY}-{thread}");
@@ -74,6 +79,35 @@ async fn listen_thread(home: &Home, session_id: &str, thread: &str, read_point: 
 /// Writes the listener file of the whole `PARENT` channel for `session_id`, with its top-level read point when given.
 async fn listen_channel(home: &Home, session_id: &str, read_point: Option<&str>) {
   home.listen(&DISCORD, CHANNEL_KEY, session_id, "Discord #general", read_points("", read_point)).await;
+}
+
+#[tokio::test]
+async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  listen_channel(&home, "s-channel", None).await;
+  listen_thread(&home, "s-thread", THREAD, None).await;
+  let config = home.features.config.get().expect("the config loads");
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate is under the checkout");
+  let repo = RepoRoot::new(Some(repo_root.to_path_buf().into_os_string())).expect("the checkout root is valid");
+  let turn = ChannelTurn::<DiscordDriver>::new(Late::default());
+
+  let channel = SessionMetadata::new("s-channel", "Discord #general", TaskProfile::Manager);
+  let channel_segments =
+    turn.instruction_segments(&channel, "manager_turn", &config, &repo).expect("the channel listener contract builds");
+  assert_eq!(channel_segments.len(), 1);
+  assert!(channel_segments[0].text.contains(&format!("channel `{PARENT}`")));
+  assert!(channel_segments[0].text.contains("--thread <MESSAGE_ID>"));
+  assert!(channel_segments[0].sources.iter().any(|source| source.source_ref == "prompts/discord_reply_scope.md"));
+  assert!(channel_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
+
+  let thread = SessionMetadata::new("s-thread", "Discord thread", TaskProfile::Manager);
+  let thread_segments = turn
+    .instruction_segments(&thread, "manager_turn", &config, &repo)
+    .expect("the manual thread listener contract builds");
+  assert_eq!(thread_segments.len(), 1);
+  assert!(thread_segments[0].sources.iter().any(|source| source.source_ref == "prompts/discord_reply_scope.md"));
+  assert!(thread_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
 }
 
 /// A `MESSAGE_CREATE` payload in a channel or thread: the author, whether it is a bot, and the text.
@@ -224,18 +258,14 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
   assert_eq!(stored_post[DISCORD.name]["bot_id"], ALERT_BOT, "the arrival stores the bot marker: {stored_post}");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input(&session, "run-alert", input_id);
-  let caller = CallerIdentity::Agent {
-    claims: RunTokenClaims {
-      session_id: session.clone(),
-      run_id: "run-alert".to_string(),
-      agent: "synthetic".to_string(),
-    },
-  };
-  assert!(refuse_colleague_work(&home.features, &caller).await.is_none(), "a bot-started full turn is admitted");
+  assert!(
+    !is_read_only(&home.features, &session, "run-alert").await.unwrap(),
+    "a bot-started full turn is not read-only"
+  );
 }
 
 #[tokio::test]
-async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
+async fn a_bot_post_in_a_thread_a_colleague_wrote_in_stays_a_full_turn() {
   let home = Home::new(true).await;
   describe_places(&home);
   listen_thread(&home, "s-colleague", THREAD, Some("999")).await;
@@ -248,16 +278,9 @@ async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
   let stored_post = home.stored_event(&session, "alert fired");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input(&session, "run-colleague", input_id);
-  let caller = CallerIdentity::Agent {
-    claims: RunTokenClaims {
-      session_id: session.clone(),
-      run_id: "run-colleague".to_string(),
-      agent: "synthetic".to_string(),
-    },
-  };
   assert!(
-    refuse_colleague_work(&home.features, &caller).await.is_some(),
-    "a colleague's message in the thread makes the bot-started run read-only"
+    !is_read_only(&home.features, &session, "run-colleague").await.unwrap(),
+    "a colleague's message the run does not take as input leaves the bot-started run a full turn"
   );
 }
 

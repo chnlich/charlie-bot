@@ -130,10 +130,6 @@ impl TriggerManager {
       self.cancel_undeliverable(&mut fresh, reason).await?;
       return Ok(());
     }
-    if !charliebot_services::colleague_gate::admits_wake(&self.features, &fresh.session_id, &fresh.message).await {
-      self.cancel_undeliverable(&mut fresh, "colleague message not admitted".to_string()).await?;
-      return Ok(());
-    }
     // Only a trigger with remote targets gains the end fields. A local or pure-delay trigger keeps its plain line.
     let fire_log = has_remote_target(&fresh.watch_targets)
       .then(|| build_fire_log(&fresh, fired_at, &outcome.remote_ends, recovered));

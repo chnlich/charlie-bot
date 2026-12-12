@@ -28,10 +28,12 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
+use crate::listener::sender_role::SenderRole;
 use crate::platforms::slack::api::{ACK_PATH, REPLY_PATH, THREAD};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_target;
+use crate::platforms::slack::slack_client::USER;
 use crate::platforms::slack::token::{self, TokenKind};
 use crate::thread_entry::MESSAGE_IDS;
 
@@ -180,7 +182,7 @@ fn run_request_at(home_dir: &Path, args: &RequestCommand) -> Result<(), CliExit>
 }
 
 /// The `conversations.replies` body with each message's `role` added from the profile's `slack:` section: `operator`,
-/// `colleague` or `other`. Every other response passes unchanged.
+/// `other` or `bot`. Every other response passes unchanged.
 fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec<u8>, CliExit> {
   let parsed = Url::parse(url).map_err(|error| CliExit::usage(format!("invalid URL: {error}")))?;
   if !parsed.path().ends_with("/conversations.replies") {
@@ -198,9 +200,14 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
   let mut payload: Value = serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
     for message in messages.iter_mut() {
-      let role = slack.role_of(message);
+      let bot = message.get("bot_id").is_some_and(|bot| !bot.is_null());
+      let operator = message
+        .get(USER)
+        .and_then(Value::as_str)
+        .is_some_and(|user| slack.allowed_user_ids.iter().any(|id| id == user));
+      let role = SenderRole::of(bot, operator);
       if let Some(object) = message.as_object_mut() {
-        object.insert("role".to_string(), Value::String(role.to_string()));
+        object.insert("role".to_string(), Value::String(role.as_str().to_string()));
       }
     }
   }
@@ -794,11 +801,8 @@ mod tests {
   #[test]
   fn thread_replies_carry_each_senders_role_from_the_slack_section() {
     let home = tempfile::tempdir().expect("temporary home");
-    std::fs::write(
-      home.path().join(config::CONFIG_FILENAME),
-      "slack:\n  allowed_user_ids: [U_ALLOWED]\n  colleague_user_ids: [U_COLLEAGUE]\n",
-    )
-    .expect("config file");
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "slack:\n  allowed_user_ids: [U_ALLOWED]\n")
+      .expect("config file");
     let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"}]}"#;
     let url = "https://slack.com/api/conversations.replies?channel=C_TEST&ts=1";
 
@@ -811,7 +815,7 @@ mod tests {
       .iter()
       .map(|message| message["role"].as_str().expect("a role"))
       .collect();
-    assert_eq!(roles, ["operator", "colleague", "other"]);
+    assert_eq!(roles, ["operator", "other", "other"]);
     let other_url = "https://slack.com/api/conversations.info?channel=C_TEST";
     assert_eq!(
       label_thread_replies(home.path(), other_url, body.to_vec()).expect("other responses pass"),

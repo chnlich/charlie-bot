@@ -12,6 +12,7 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
+use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::feishu::adapter::{Bot, backfill_lost_summons};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::config::FeishuConfig;
@@ -21,7 +22,7 @@ use crate::platforms::feishu::listener_platform;
 use crate::platforms::feishu::metadata::feishu_origin;
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
-use crate::platforms::feishu::thread_contract::{FEISHU, thread_contract_part};
+use crate::platforms::feishu::thread_contract::{FEISHU, channel_contract_part, thread_contract_part};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Feishu driver, the one value the shared engine is parameterized over for Feishu.
@@ -49,8 +50,14 @@ impl ChannelDriver for FeishuDriver {
     Box::pin(async move { backfill_lost_summons(&handles).await })
   }
 
-  fn contract_part(meta: &SessionMetadata, _cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
-    Ok(feishu_origin(meta)?.map(|_| thread_contract_part()))
+  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+    if feishu_origin(meta)?.is_some() {
+      return Ok(Some(thread_contract_part()));
+    }
+    if let Some(chat_id) = whole_channel_id(&cfg.charliebot_home, &FEISHU, &meta.id)? {
+      return Ok(Some(channel_contract_part(&chat_id)));
+    }
+    Ok(listens_to_place(&cfg.charliebot_home, FEISHU.name, &meta.id)?.then(thread_contract_part))
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {

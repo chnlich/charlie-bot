@@ -359,11 +359,9 @@ mod tests {
   use axum::http::Request;
   use charliebot_compat::responses::Failure;
   use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_services::caller_identity::CallerIdentity;
   use charliebot_services::hooks::ColleagueGate;
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::{RunKind, RunRecord};
-  use futures_util::future::BoxFuture;
   use serde_json::Value;
   use tower::ServiceExt;
 
@@ -519,24 +517,10 @@ mod tests {
 
   /// The run a colleague started in this test. Every other run is the operator's.
   const COLLEAGUE_RUN: &str = "synthetic-colleague-run";
-  /// The refusal the colleague gate answers the colleague's requests with.
-  const COLLEAGUE_DETAIL: &str = "refused: synthetic colleague thread";
-
-  /// A colleague gate that refuses the agent work and the writes of `COLLEAGUE_RUN`, and reads that run as colleague
-  /// started. It answers both questions from the run's claims, as the platform gate answers them.
+  /// A colleague gate that reads `COLLEAGUE_RUN` as a read-only run, and every other run as a full one.
   struct ColleagueRun;
 
   impl ColleagueGate for ColleagueRun {
-    fn refuse_agent_work<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      caller: &'a CallerIdentity,
-    ) -> BoxFuture<'a, Option<&'static str>> {
-      Box::pin(async move {
-        (caller.claims().map(|claims| claims.run_id.as_str()) == Some(COLLEAGUE_RUN)).then_some(COLLEAGUE_DETAIL)
-      })
-    }
-
     fn run_read_only<'a>(
       &'a self,
       _features: &'a FeatureContext,
@@ -625,7 +609,7 @@ mod tests {
         json!({"session_id": session_id, "name": "reply", "text": "hi", "backend": "b", "findings": []}),
       ),
     ];
-    // A read-only run writes its page: the reply, the status and their read-back checks are not agent work.
+    // A read-only run writes its page: the reply, the status and their read-back checks stay open to it.
     for (path, body) in &writes {
       let response = router.clone().oneshot(request(Method::POST, path, Some(&token), Some(body))).await.unwrap();
       assert_ne!(response.status(), StatusCode::FORBIDDEN, "{path}");

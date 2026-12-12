@@ -886,6 +886,8 @@ mod tests {
         Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
       } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
         response_items(vec![message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "summon")])
+      } else if request.target.contains("/members") {
+        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
       } else {
         list(Vec::new(), false, None)
       }

@@ -293,7 +293,7 @@ pub async fn land(
   target: &Target,
   origin: &Value,
   message: &ThreadMessage,
-  summons: Option<SenderRole>,
+  mention: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let platform = adapter.platform();
   let home = home_of(features)?;
@@ -329,7 +329,8 @@ pub async fn land(
         skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
         return Ok(None);
       };
-      let event = arrival_event(adapter.as_ref(), origin, target, message, sender, summons);
+      let role = sender_role(features, platform, message)?;
+      let event = arrival_event(adapter.as_ref(), origin, target, message, sender, role, mention);
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
       let held = features
         .store
@@ -366,11 +367,33 @@ pub async fn store_messages(
   };
   let mut appended = Vec::new();
   for message in messages {
-    if let Some(event) = land(adapter, features, &target, origin, message, None).await? {
+    if let Some(event) = land(adapter, features, &target, origin, message, false).await? {
       appended.push(event);
     }
   }
   Ok(appended)
+}
+
+/// The role of `message`'s sender on `platform`: `bot` for a bot's post, `operator` for the operator's own message, and
+/// `other` for any other person's message, which a message with no sender also is.
+fn sender_role(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  message: &ThreadMessage,
+) -> Result<SenderRole, ThreadReplyError> {
+  if message.bot_id.is_some() {
+    return Ok(SenderRole::Bot);
+  }
+  let Some(user) = message.user.as_deref() else {
+    return Ok(SenderRole::Other);
+  };
+  let hook = features
+    .hooks
+    .listener_platforms()
+    .find(|(name, _)| *name == platform.name)
+    .map(|(_, hook)| hook)
+    .ok_or_else(|| ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name)))?;
+  Ok(SenderRole::of(false, hook.is_operator(user)?))
 }
 
 /// The key of a listener arrival's platform block that names how the message arrived: `mention` for a message that
@@ -419,15 +442,16 @@ pub fn summon_block(block: &Value, user: Option<&str>, role: SenderRole) -> Valu
 }
 
 /// The `agent_message` input a thread message stores as: its text, the sender's name the prompt frames it with, and the
-/// platform block that names the place, the message and how it arrived. A summons (`summons`) also names its mention key
-/// and the sender's role. The event id derives from the message id, so storing the message twice keeps one.
+/// platform block that names the place, the message, how it arrived and the sender's role. A mention (`mention`) also
+/// names its mention key. The event id derives from the message id, so storing the message twice keeps one.
 fn arrival_event(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
   target: &Target,
   message: &ThreadMessage,
   sender: &str,
-  summons: Option<SenderRole>,
+  role: SenderRole,
+  mention: bool,
 ) -> Value {
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
@@ -439,13 +463,13 @@ fn arrival_event(
   // The place the message landed in: a channel's message names the channel, so the place's waiting messages move with
   // it.
   block.insert(event_types::LISTENER_PLACE.to_string(), json!(target.key));
-  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival_kind(target, summons.is_some())));
+  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival_kind(target, mention)));
   // A mention that lands in a listened place is a summons like a first `@`: the end-of-turn reply check reads a summons
   // through its mention key, so a follow-up `@` carries the key too.
-  if let Some(role) = summons {
+  if mention {
     block.insert(platform.mention_key.to_string(), json!(message.id));
-    block.insert(SENDER_ROLE.to_string(), json!(role.as_str()));
   }
+  block.insert(SENDER_ROLE.to_string(), json!(role.as_str()));
   if let Some(user) = &message.user {
     block.insert(SENDER_USER_ID.to_string(), json!(user));
   }

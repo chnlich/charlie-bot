@@ -135,8 +135,8 @@ impl FeishuThreadAdapter {
     self.client.get_or_try_init(|| async { self.bot.client() }).await
   }
 
-  /// Every message of a thread, oldest first. The thread id comes from the origin when it holds one, else from the root
-  /// message, which names its thread once the first reply has created it. A thread that does not exist yet has no
+  /// Every live message of a thread, oldest first. The thread id comes from the origin when it holds one, else from the
+  /// root message, which names its thread once the first reply has created it. A thread that does not exist yet has no
   /// messages.
   pub(crate) async fn thread_messages(
     &self,
@@ -156,7 +156,9 @@ impl FeishuThreadAdapter {
     loop {
       let Page { items, next_page_token } = client.thread_messages(&thread_id, page_token.as_deref()).await?;
       for item in &items {
-        messages.push(thread_message(item)?);
+        if let Some(message) = live_thread_message(item)? {
+          messages.push(message);
+        }
       }
       match next_page_token {
         Some(token) => page_token = Some(token),
@@ -166,7 +168,7 @@ impl FeishuThreadAdapter {
   }
 
   /// The summon's root message, when the thread listing does not already carry it. The root holds the summon's text in a
-  /// thread the bot started from a message, and it is read with the thread's eligibility.
+  /// thread the bot started from a message, and a deleted root is absent from the reply read.
   pub(crate) async fn root_message(
     &self,
     origin: &FeishuOrigin,
@@ -176,7 +178,7 @@ impl FeishuThreadAdapter {
       return Ok(None);
     }
     let item = self.client().await?.message(&origin.root_id).await?;
-    Ok(Some(thread_message(&item)?))
+    live_thread_message(&item)
   }
 }
 
@@ -188,9 +190,8 @@ fn is_own_app_reaction(item: &Value, app_id: &str) -> bool {
   operator_type == Some("app") && operator_id == Some(app_id)
 }
 
-/// One thread message from the message list: the composite id, the sender, the text, and the eligibility the follow
-/// and the readback share (`eligible_message`). Every non-deleted message from a human is eligible. The group's
-/// admission is checked where the thread is read. The bot's own posts carry the app id as `bot_id`.
+/// One thread message from the message list: the composite id, the sender, and the text. The bot's own posts carry the
+/// app id as `bot_id`.
 pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
   let text_of = |object: &Value, name: &str| -> anyhow::Result<String> {
     Ok(object.get(name).and_then(Value::as_str).with_context(|| format!("a message has no {name}"))?.to_string())
@@ -227,8 +228,15 @@ pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
       (THREAD_ID): thread_id,
     })),
     bot_id: (sender_type == "app").then_some(sender_id.clone()),
-    eligible: is_user && !deleted,
   })
+}
+
+/// A live Feishu history item as a thread message. Deletion tombstones are no longer messages the listener can take.
+fn live_thread_message(item: &Value) -> anyhow::Result<Option<ThreadMessage>> {
+  if item.get("deleted").and_then(Value::as_bool).unwrap_or(false) {
+    return Ok(None);
+  }
+  Ok(Some(thread_message(item)?))
 }
 
 impl ThreadAdapter for FeishuThreadAdapter {
@@ -335,6 +343,16 @@ impl ThreadAdapter for FeishuThreadAdapter {
     Box::pin(async move {
       let origin = origin_of(origin)?;
       self.thread_messages(&origin.root_id, origin.thread_id.as_deref()).await
+    })
+  }
+
+  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let chat_id = str_field(address, CHAT_ID).map_err(ThreadReplyError::failure)?;
+      let config = self.bot.config().map_err(ThreadReplyError::failure)?;
+      let owners = &config.section::<FeishuConfig>(NAME).allowed_users;
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      owners::chat_has_owner(client, owners, chat_id).await.map_err(ThreadReplyError::failure)
     })
   }
 
@@ -505,7 +523,7 @@ pub async fn accept_summon(
       block: &block,
       content: &content,
       user: Some(message.sender_id.as_str()),
-      role: SenderRole::of(owners::is_operator(features, &message.sender_id)?, true),
+      role: SenderRole::of(false, owners::is_operator(features, &message.sender_id)?),
     },
   )
   .await?;
@@ -681,7 +699,7 @@ mod tests {
   }
 
   #[test]
-  fn any_human_message_in_a_thread_is_eligible() {
+  fn any_human_message_in_a_thread_names_its_sender() {
     let item = json!({
       "message_id": "om_human",
       "create_time": "1700000000000",
@@ -690,7 +708,16 @@ mod tests {
       "body": {"content": "{\"text\":\"hi\"}"},
     });
     let message = thread_message(&item).unwrap();
-    assert!(message.eligible);
     assert_eq!(message.user.as_deref(), Some("ou_synthetic_stranger"));
+  }
+
+  #[test]
+  fn a_deleted_history_item_is_not_a_thread_message() {
+    let mut item = thread_item("om_deleted", "1700000000000", "removed");
+    item["deleted"] = json!(true);
+    assert!(live_thread_message(&item).unwrap().is_none());
+
+    let live = live_thread_message(&thread_item("om_live", "1700000000001", "kept")).unwrap().unwrap();
+    assert_eq!(live.text, "kept");
   }
 }

@@ -48,8 +48,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
   directly to the user:
   - web replies;
   - session status text;
-  - full-turn thread replies that meet the personal-style condition of `prompts/thread_reply_format.md` (Full and
-    read-only turns).
+  - thread replies that meet the personal-style audience condition of `prompts/thread_reply_format.md` (Summons and
+    replies).
   For these messages, the personal style takes precedence over the general Writing Style defaults in `prompts/master.md`
   for each of:
   - the tone;

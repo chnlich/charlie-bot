@@ -18,7 +18,6 @@ use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::guard_agent_work;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::StoreResult;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_USER};
@@ -61,9 +60,6 @@ async fn fork_session(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &headers).await {
-    return refusal;
-  }
   let parent = match features.store.require_session(&session_id).await {
     Ok(parent) => parent,
     Err(error) => return store_error(error),
@@ -118,9 +114,6 @@ async fn elone_session(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &headers).await {
-    return refusal;
-  }
   let parent = match features.store.require_session(&session_id).await {
     Ok(parent) => parent,
     Err(error) => return store_error(error),
@@ -240,7 +233,7 @@ mod tests {
 
   use super::*;
   use crate::Handles;
-  use crate::test_support::{answer, feature_context, json_request, launched_agent_token};
+  use crate::test_support::{answer, feature_context, json_request};
 
   /// Records the session and input contents of every launched run. Each run is reported as `run-1`.
   #[derive(Default)]
@@ -355,50 +348,6 @@ mod tests {
     assert!(executor.launches.lock().expect("launch log").is_empty());
     let parent_after = features.store.require_session(&parent.id).await.expect("parent session");
     assert_eq!(parent_after.status, parent.status);
-  }
-
-  /// Fork and elone from a colleague-started run are refused with 403 and persist no successor.
-  #[tokio::test]
-  async fn fork_and_elone_refuse_a_colleague_run_with_403() {
-    let (home, handles) = crate::test_support::feature_context_refusing_agent_work();
-    let features = Arc::clone(&handles.features);
-    let parent = seed_parent(&features.store, "synthetic-backend").await;
-    let token = launched_agent_token(&home, &features, &parent.id, "parent-run");
-    let sessions_before = session_dir_names(&features);
-
-    for route in ["fork", "elone"] {
-      let (mut headers, body) = json_request(json!({"event_index": 0}));
-      headers.insert(
-        axum::http::header::AUTHORIZATION,
-        axum::http::HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
-      );
-      let response = match route {
-        "fork" => {
-          fork_session(
-            State(Arc::clone(&features)),
-            State(SessionRouteState(Arc::clone(&handles))),
-            AxumPath(parent.id.clone()),
-            headers,
-            body,
-          )
-          .await
-        }
-        _ => {
-          elone_session(
-            State(Arc::clone(&features)),
-            State(SessionRouteState(Arc::clone(&handles))),
-            AxumPath(parent.id.clone()),
-            headers,
-            body,
-          )
-          .await
-        }
-      };
-      let (status, detail) = answer(response).await;
-      assert_eq!(status, StatusCode::FORBIDDEN, "{route}");
-      assert_eq!(detail["detail"], "refused: synthetic colleague thread", "{route}");
-    }
-    assert_eq!(session_dir_names(&features), sessions_before, "a refused fork or elone persists no successor");
   }
 
   #[tokio::test]

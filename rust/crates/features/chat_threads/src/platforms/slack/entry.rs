@@ -15,7 +15,6 @@ use serde_json::Value;
 
 use crate::channel_service::ChannelService;
 use crate::listener::hook::ChannelListenerHook;
-use crate::platforms::slack::colleague::SlackWakeGate;
 use crate::platforms::slack::config::{self, SlackConfig};
 use crate::platforms::slack::driver::SlackDriver;
 use crate::platforms::slack::slack_client::SlackClient;
@@ -44,7 +43,6 @@ pub(crate) fn register_with_owner_dm(
   registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
   registry.draft_platform("slack", draft::platform_factory())?;
   registry.config_section(config::section())?;
-  registry.set_wake_gate(Arc::new(SlackWakeGate))?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: "slack",

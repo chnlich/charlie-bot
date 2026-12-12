@@ -48,8 +48,8 @@ impl TurnContribution for WebReplyTurnContribution {
     Ok(vec![RuleSegment { text, sources: vec![source], delivery: DELIVERY_FULL.to_string() }])
   }
 
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    meta.profile == TaskProfile::Manager
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(meta.profile == TaskProfile::Manager)
   }
 
   fn show_turn_notice<'a>(
@@ -286,9 +286,10 @@ mod tests {
     assert!(contribution.claims_turn_end_unread(&manager));
     assert!(contribution.claims_turn_end_unread(&thread));
     assert!(!contribution.claims_turn_end_unread(&worker));
-    assert!(contribution.applies_to_turn(&manager));
-    assert!(contribution.applies_to_turn(&thread));
-    assert!(!contribution.applies_to_turn(&worker));
+    let home = crate::test_support::Home::new();
+    assert!(contribution.applies_to_turn(&home.features, &manager).unwrap());
+    assert!(contribution.applies_to_turn(&home.features, &thread).unwrap());
+    assert!(!contribution.applies_to_turn(&home.features, &worker).unwrap());
   }
 
   #[test]

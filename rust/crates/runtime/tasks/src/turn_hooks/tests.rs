@@ -81,8 +81,8 @@ async fn answer(name: &str, input: &TurnInput) -> anyhow::Result<CheckResult> {
 struct AttachingTurns;
 
 impl TurnContribution for AttachingTurns {
-  fn applies_to_turn(&self, _meta: &SessionMetadata) -> bool {
-    true
+  fn applies_to_turn(&self, _features: &FeatureContext, _meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(true)
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {
@@ -558,8 +558,8 @@ async fn a_user_message_turn_notice_attaches_through_the_contribution_and_posts_
 struct ManagerChecks;
 
 impl TurnContribution for ManagerChecks {
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    meta.profile == charliebot_store::metadata::TaskProfile::Manager
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(meta.profile == charliebot_store::metadata::TaskProfile::Manager)
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {
@@ -580,8 +580,8 @@ impl TurnContribution for ManagerChecks {
 struct ThreadChecks;
 
 impl TurnContribution for ThreadChecks {
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    meta.extra("slack_origin").is_some_and(|origin| !origin.is_null())
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(meta.extra("slack_origin").is_some_and(|origin| !origin.is_null()))
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {

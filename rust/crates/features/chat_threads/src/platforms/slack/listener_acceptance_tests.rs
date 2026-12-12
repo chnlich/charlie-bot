@@ -7,17 +7,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::channel_harness::read_points;
+use crate::driver::ChannelDriver;
 use crate::listener::arrival::{self, home_of};
 use crate::listener::attach;
 use crate::listener::reply;
+use crate::listener::turn::is_read_only;
+use crate::platforms::slack::driver::SlackDriver;
 use crate::thread_base::{ThreadAdapter, ThreadDetail};
 use crate::thread_entry;
+use crate::turn_contribution::ChannelTurn;
 use axum::http::StatusCode;
-use charliebot_core::run_token::RunTokenClaims;
 use charliebot_core::test_support::LogCapture;
-use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::refuse_colleague_work;
+use charliebot_services::Late;
+use charliebot_services::turn::TurnContribution;
 use charliebot_store::listener_files::{self, ListenerFile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::{Value, json};
 
 use crate::platforms::slack::listener_intake::{catch_up_session, handle_message};
@@ -383,17 +387,13 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
     .expect("the post is stored");
   assert_eq!(stored_post[SLACK.name]["bot_id"], "B_ALERT", "the arrival stores the bot marker: {stored_post}");
   assert!(stored_post[SLACK.name].get("sender_user_id").is_none(), "{stored_post}");
-  // The run claims the post. A turn that is not read-only passes the gate that status set and delegate consult.
+  // The run claims the post: a turn whose inputs hold no other person's message is not read-only.
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input("s-alert", "run-alert", input_id);
-  let caller = CallerIdentity::Agent {
-    claims: RunTokenClaims {
-      session_id: "s-alert".to_string(),
-      run_id: "run-alert".to_string(),
-      agent: "synthetic".to_string(),
-    },
-  };
-  assert!(refuse_colleague_work(&home.features, &caller).await.is_none(), "a bot-started full turn is admitted");
+  assert!(
+    !is_read_only(&home.features, "s-alert", "run-alert").await.unwrap(),
+    "a bot-started full turn is not read-only"
+  );
 }
 
 /// A bot's top-level post in `C_TEST`, as Socket Mode delivers it: it names the bot, not a person.
@@ -534,7 +534,7 @@ async fn a_follow_up_at_in_a_listened_thread_stores_its_mention_ts_and_a_plain_r
     .to_value();
   assert_eq!(stored_mention["slack"]["listener_arrival"].as_str(), Some("mention"));
   assert_eq!(stored_mention["slack"]["mention_ts"].as_str(), Some(mention_ts.as_str()), "a follow-up @ is a summons");
-  assert_eq!(stored_mention["slack"]["sender_role"].as_str(), Some("operator"), "the roster verdict travels with it");
+  assert_eq!(stored_mention["slack"]["sender_role"].as_str(), Some("operator"), "the sender's role travels with it");
   let stored_reply = arrival::stored_arrival(&home.features, &SLACK, "s-thread", &plain)
     .expect("the chat log reads")
     .expect("the reply is stored")
@@ -543,12 +543,12 @@ async fn a_follow_up_at_in_a_listened_thread_stores_its_mention_ts_and_a_plain_r
 }
 
 #[tokio::test]
-async fn an_at_from_a_sender_off_the_roster_in_an_ungated_thread_lands_with_the_other_role() {
+async fn an_at_from_another_person_in_a_thread_the_session_took_lands_with_the_other_role() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   home.plain_session("s-thread").await;
   let thread_ts = recent_ts(1);
-  // The session took this thread without its own `@`, so its listener is not roster-gated: the sender's `@` lands.
+  // The session took this thread without its own `@`: the other person's `@` lands like any message.
   listen_thread(&home, "s-thread", &thread_ts, None).await;
   let mention_ts = recent_ts(2);
   let mention = json!({
@@ -576,42 +576,6 @@ fn bot_thread_reply(ts: &str, thread_ts: &str, text: &str, metadata: Option<Valu
     event["metadata"] = metadata;
   }
   event
-}
-
-#[tokio::test]
-async fn a_bot_post_in_a_roster_gated_thread_is_no_roster_refusal_with_or_without_the_session_record() {
-  let home = Home::new();
-  let api = FakeApi::start(&[]).await;
-  let thread_ts = recent_ts(1);
-  let opening = json!({
-    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": thread_ts, "text": "<@U_BOT> open",
-  });
-  let session = handle_app_mention(&opening, Some(TEAM), &home.handles, Arc::clone(&api.client))
-    .await
-    .unwrap()
-    .expect("the operator's @ opens the session that gates the thread");
-  let (old_post, marked_post, stranger_post) = (recent_ts(2), recent_ts(3), recent_ts(4));
-  let old_bot = bot_thread_reply(&old_post, &thread_ts, "reply before the record", None);
-  let marked_bot = bot_thread_reply(
-    &marked_post,
-    &thread_ts,
-    "reply with the record",
-    Some(json!({"event_type": "charliebot_post", "event_payload": {"key": "reply#1", "session_id": session}})),
-  );
-  let stranger = json!({
-    "type": "message", "channel": CHANNEL, "user": "U_OTHER", "ts": stranger_post, "thread_ts": thread_ts,
-    "text": "not on the roster",
-  });
-
-  let capture = LogCapture::default();
-  let _guard = capture.install();
-  for event in [&old_bot, &marked_bot, &stranger] {
-    handle_message(event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
-  }
-
-  let lines = decision_lines(&capture);
-  assert_eq!(lines.len(), 1, "only the stranger is refused for its sender: {lines:?}");
-  assert!(lines[0].contains("sender_not_on_roster") && lines[0].contains(&stranger_post), "{}", lines[0]);
 }
 
 #[tokio::test]
@@ -914,4 +878,44 @@ async fn an_archived_channel_logs_each_arrival_it_refuses_and_its_catch_up_keeps
   assert_eq!(refused.len(), 2, "each arrival is one line: {refused:?}");
   assert!(capture.text().contains("slack_follow_skipped_archived"), "the catch-up batch line stays");
   assert!(!home.stored("s-channel").contains("first while archived"), "an archived session stores nothing");
+}
+
+#[tokio::test]
+async fn a_whole_channel_or_thread_listener_gets_its_contract_part_and_turn_end_checks() {
+  let home = Home::new();
+  listen_channel(&home, "s-channel", None).await;
+  listen_thread(&home, "s-thread", OLD_ROOT, None).await;
+  let cfg = home.features.config.get().expect("the config loads");
+  let handles = Late::default();
+  handles.set(Arc::clone(&home.handles));
+  let turn = ChannelTurn::<SlackDriver>::new(handles.clone());
+
+  let channel = SessionMetadata::new("s-channel", "Slack #synthetic-room", TaskProfile::Manager);
+  let part =
+    SlackDriver::contract_part(&channel, &cfg).expect("the contract reads").expect("a channel listener gets one");
+  assert!(part.contains("本频道：channel `C_TEST`"), "{part}");
+  assert!(part.contains("--thread <ts>"), "{part}");
+  assert!(turn.applies_to_turn(&home.features, &channel).expect("the turn check reads"));
+
+  let thread = SessionMetadata::new("s-thread", "Slack thread", TaskProfile::Manager);
+  let part =
+    SlackDriver::contract_part(&thread, &cfg).expect("the contract reads").expect("a thread listener gets one");
+  assert!(part.contains("本线程：channel `C_TEST`"), "{part}");
+  assert!(turn.applies_to_turn(&home.features, &thread).expect("the turn check reads"));
+}
+
+#[tokio::test]
+async fn an_attached_place_reads_the_thread_speakers_only_when_the_member_list_lacks_mpim_read() {
+  let home = Home::new();
+  listen_thread(&home, "s-thread", OLD_ROOT, None).await;
+  let api = FakeApi::start(&[]).await;
+  let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
+  let address = json!({"channel_id": CHANNEL, "thread_ts": OLD_ROOT});
+  api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": "1700000000.000200", "text": "hi"})]);
+
+  api.set_members_error(json!({"ok": false, "error": "missing_scope", "needed": "channels:read,mpim:read"}));
+  assert!(adapter.operator_present(&address).await.expect("the fallback reads the thread"));
+
+  api.set_members_error(json!({"ok": false, "error": "channel_not_found"}));
+  adapter.operator_present(&address).await.expect_err("another Slack error fails loud");
 }

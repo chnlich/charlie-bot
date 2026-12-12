@@ -14,7 +14,7 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_services::colleague_gate::guard_agent_work;
+use charliebot_services::caller;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceTree;
 use charliebot_services::task_errors::task_http_error;
@@ -112,7 +112,7 @@ async fn start_improve_loop(State(tasks): State<Arc<TaskRuntime>>, request: axum
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(features, &parts.headers).await {
+  if let Err(refusal) = caller::resolve_caller(&parts.headers, features) {
     return refusal;
   }
   let ValidatedJson(req) = match ValidatedJson::<ImproveRequest>::from_json(json) {
@@ -317,45 +317,16 @@ mod tests {
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
       .expect("credentials file");
-    let mut hooks = RuntimeHooks::new();
-    hooks.set_colleague_gate(Arc::new(RefuseAgentWork)).expect("the colleague gate registers once");
-    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     (home, charliebot_tasks::test_support::task_runtime_over(features))
   }
 
-  /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides the entry.
-  struct RefuseAgentWork;
-
-  impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
-    fn run_read_only<'a>(
-      &'a self,
-      _features: &'a charliebot_services::FeatureContext,
-      _session_id: &'a str,
-      _run_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-      Box::pin(async { false })
-    }
-
-    fn refuse_agent_work<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _caller: &'a charliebot_services::caller_identity::CallerIdentity,
-    ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
-      Box::pin(async { Some("refused: synthetic colleague thread") })
-    }
-  }
-
   #[tokio::test]
-  async fn improve_start_refuses_a_colleague_run_with_403() {
+  async fn improve_start_refuses_a_run_token_whose_run_is_unknown_with_401() {
     let (_home, tasks) = caller_context();
-    let features = Arc::clone(&tasks.features);
-    let run_path = features.store.run_metadata_path("synthetic-caller", "caller-run");
-    std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-    let run = serde_json::json!({"id": "caller-run", "session_id": "synthetic-caller", "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
-    std::fs::write(&run_path, run.to_string()).expect("launched run record");
     let claims = charliebot_core::run_token::RunTokenClaims {
       session_id: "synthetic-caller".to_string(),
-      run_id: "caller-run".to_string(),
+      run_id: "no-such-run".to_string(),
       agent: "synthetic".to_string(),
     };
     let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
@@ -369,10 +340,7 @@ mod tests {
 
     let response = start_improve_loop(axum::extract::State(Arc::clone(&tasks)), request).await;
 
-    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the refusal body reads");
-    let refusal: serde_json::Value = serde_json::from_slice(&bytes).expect("the refusal body is JSON");
-    assert_eq!(refusal["detail"], "refused: synthetic colleague thread");
+    assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
   }
 
   /// The factory the test registry never calls: the loop start only reads the config.

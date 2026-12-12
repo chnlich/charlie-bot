@@ -78,6 +78,7 @@ use charliebot_store::listener_files;
 use crate::listener::arrival;
 use crate::listener::reply;
 use crate::listener::sender_role::SenderRole;
+use crate::listener::session_place::listens_to_place;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
@@ -467,14 +468,14 @@ pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &s
   spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move { adapter.remove_ack(&block).await });
 }
 
-/// The thread's eligible messages above `read_point`. None passes all (`unread_messages`).
+/// The thread's messages above `read_point`. None passes all (`unread_messages`).
 pub async fn unread_messages(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
   config: &CharlieBotConfig,
   read_point: Option<&str>,
 ) -> anyhow::Result<Vec<ThreadMessage>> {
-  let messages = adapter.read_eligible(origin, config).await?;
+  let messages = adapter.read_thread(origin, config).await?;
   let Some(read_point) = read_point else {
     return Ok(messages);
   };
@@ -549,8 +550,8 @@ pub async fn require_thread_session(
 
 /// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
 /// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link, and the
-/// gate's refusals of `reply::judge_reply`: 403 an answered message from outside the roster, 412 unread messages in the
-/// thread, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is recorded on the session and
+/// gate's refusals of `reply::judge_reply`: 412 unread messages in the thread, 403 `operator_absent`, 409
+/// `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is recorded on the session and
 /// posts nothing. 502 also when a chunk exhausted its retries (nothing is persisted then).
 pub async fn post_reply(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -954,9 +955,18 @@ pub async fn audit_failed_turn(
   }
   Ok(true)
 }
-/// Whether a turn of `meta`'s session is a thread turn of `platform`: the session is bound to the platform's thread.
-pub fn thread_applies_to_turn(meta: &SessionMetadata, platform: &ThreadPlatform) -> bool {
-  origin_of(meta, platform).is_some()
+/// Whether a turn of `meta`'s session is a thread turn of `platform`: the session is bound to a thread of the
+/// platform, by its stored origin or by a listener file that names a place of it.
+pub fn thread_applies_to_turn(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  platform: &ThreadPlatform,
+) -> anyhow::Result<bool> {
+  if origin_of(meta, platform).is_some() {
+    return Ok(true);
+  }
+  let config = features.config.get()?;
+  listens_to_place(&config.charliebot_home, platform.name, &meta.id)
 }
 
 /// The content a summon event stores: the inbound message's text, or the platform's summon line when the message carries
@@ -1187,7 +1197,7 @@ async fn route_thread_session(
     return Ok((unrouted_backend(&cfg), None));
   }
 
-  let messages = adapter.read_eligible(origin, &cfg).await.map_err(ThreadReplyError::failure)?;
+  let messages = adapter.read_thread(origin, &cfg).await.map_err(ThreadReplyError::failure)?;
   let text = messages
     .iter()
     .map(|message| match message.user.as_deref() {
@@ -1230,7 +1240,7 @@ fn unrouted_backend(cfg: &CharlieBotConfig) -> Option<String> {
   }
 }
 
-/// Read eligible thread messages after the session's read point and before `mention_id`, oldest first.
+/// Read thread messages after the session's read point and before `mention_id`, oldest first.
 async fn summon_backlog(
   adapter: &dyn ThreadAdapter,
   features: &FeatureContext,
@@ -1245,7 +1255,7 @@ async fn summon_backlog(
     .await?
     .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let messages = adapter.read_eligible(origin, &config).await.map_err(ThreadReplyError::failure)?;
+  let messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
   let read_point = arrival::read_point(features, platform, origin)?;
   Ok(unread_before_mention(&messages, read_point.as_deref(), mention_id, platform.id_key))
 }

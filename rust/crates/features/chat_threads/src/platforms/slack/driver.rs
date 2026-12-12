@@ -13,12 +13,13 @@ use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
 use crate::listener::arrival::listened_origin;
+use crate::listener::session_place::whole_channel_id;
 use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::listener_platform;
 use crate::platforms::slack::metadata::{SlackOrigin, slack_origin};
 use crate::platforms::slack::slack_listener;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
-use crate::platforms::slack::thread_contract::{SLACK, thread_contract_part};
+use crate::platforms::slack::thread_contract::{SLACK, channel_contract_part, thread_contract_part};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Slack driver, the one value the shared engine is parameterized over for Slack.
@@ -47,7 +48,10 @@ impl ChannelDriver for SlackDriver {
   }
 
   fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
-    Ok(answered_thread(meta, cfg)?.map(|origin| thread_contract_part(&origin)))
+    if let Some(origin) = answered_thread(meta, cfg)? {
+      return Ok(Some(thread_contract_part(&origin)));
+    }
+    Ok(whole_channel_id(&cfg.charliebot_home, &SLACK, &meta.id)?.map(|channel_id| channel_contract_part(&channel_id)))
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
@@ -138,11 +142,11 @@ mod gate_tests {
     let (_dir, complete_credentials) = credentials("slack:\n  bot_token: bot\n  app_token: app\n");
     assert!(!configured_settings(&SlackConfig::default(), &complete_credentials));
     assert!(!configured_settings(
-      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], colleague_user_ids: Vec::new() },
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()] },
       &credentials("slack:\n  bot_token: bot\n").1,
     ));
     assert!(configured_settings(
-      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], colleague_user_ids: Vec::new() },
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()] },
       &complete_credentials,
     ));
   }

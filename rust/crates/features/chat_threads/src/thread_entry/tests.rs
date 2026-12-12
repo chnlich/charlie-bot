@@ -622,7 +622,7 @@ fn router_command(directory: &TempDir, body: &str, arguments: &[&str]) -> Vec<St
   command
 }
 
-/// The fakechat adapter over an in-memory thread: posts and acks record, and `read_eligible` returns `thread`.
+/// The fakechat adapter over an in-memory thread: posts and acks record, and `read_thread` returns `thread`.
 struct FakeAdapter {
   platform: &'static ThreadPlatform,
   posts: Mutex<Vec<(Value, String, String)>>,
@@ -631,6 +631,8 @@ struct FakeAdapter {
   refuse_posts: bool,
   /// Set to make every thread read fail, as the platform refuses it.
   fail_reads: Mutex<bool>,
+  /// Set when the operator is not present in the place.
+  operator_absent: Mutex<bool>,
   acks: Mutex<Vec<Value>>,
   removed: Mutex<Vec<Value>>,
   thread: Mutex<Vec<ThreadMessage>>,
@@ -639,6 +641,10 @@ struct FakeAdapter {
 impl FakeAdapter {
   fn with_thread(messages: &[(&str, &str)]) -> Arc<Self> {
     Self::with_thread_yield_before_post(messages, false)
+  }
+
+  fn set_operator_absent(&self) {
+    *self.operator_absent.lock().expect("the flag lock is never poisoned") = true;
   }
 
   /// An adapter whose every post fails: the platform refuses each write.
@@ -650,6 +656,7 @@ impl FakeAdapter {
       yield_before_post: false,
       refuse_posts: true,
       fail_reads: Mutex::new(false),
+      operator_absent: Mutex::new(false),
       acks: Mutex::new(Vec::new()),
       removed: Mutex::new(Vec::new()),
       thread: Mutex::new(Vec::new()),
@@ -669,6 +676,7 @@ impl FakeAdapter {
       yield_before_post,
       refuse_posts: false,
       fail_reads: Mutex::new(false),
+      operator_absent: Mutex::new(false),
       acks: Mutex::new(Vec::new()),
       removed: Mutex::new(Vec::new()),
       thread: Mutex::new(Vec::new()),
@@ -682,7 +690,6 @@ impl FakeAdapter {
         created_at: None,
         metadata: None,
         bot_id: None,
-        eligible: true,
       })
       .collect();
     Arc::new(adapter)
@@ -692,6 +699,11 @@ impl FakeAdapter {
 impl ThreadAdapter for FakeAdapter {
   fn platform(&self) -> &ThreadPlatform {
     self.platform
+  }
+
+  fn operator_present<'a>(&'a self, _address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    let absent = *self.operator_absent.lock().expect("the flag lock is never poisoned");
+    Box::pin(async move { Ok(!absent) })
   }
 
   fn post<'a>(
@@ -984,23 +996,14 @@ fn lost_summons_reports_only_the_unreceived_unmarked() {
 fn unread_after_orders_ids_by_the_platform_key() {
   struct Message {
     id: &'static str,
-    human: bool,
   }
-  let messages = [
-    Message { id: "98", human: true },
-    Message { id: "99", human: true },
-    Message { id: "100", human: true },
-    Message { id: "101", human: false },
-  ];
+  let messages = [Message { id: "98" }, Message { id: "99" }, Message { id: "100" }];
   let ids = |read_point: Option<&str>| {
-    unread_after(&messages, |m| m.human, |m| m.id, read_point, IdOrdering::Snowflake)
-      .into_iter()
-      .map(|m| m.id)
-      .collect::<Vec<_>>()
+    unread_after(&messages, |m| m.id, read_point, IdOrdering::Snowflake).into_iter().map(|m| m.id).collect::<Vec<_>>()
   };
   // Integer order: "100" sorts above the "99" read point (the string sort would not).
   assert_eq!(ids(Some("99")), ["100"]);
-  // A None read point passes every eligible message. The ineligible one still drops.
+  // A None read point passes every message.
   assert_eq!(ids(None), ["98", "99", "100"]);
   assert!(ids(Some("100")).is_empty());
 }
@@ -1589,8 +1592,8 @@ fn thread_100() -> Value {
   json!({"channel_id": "c1", "thread_ts": "100"})
 }
 
-/// A message of the fake thread from `user`, which the roster admits (`eligible`) or not.
-fn roster_message(id: &str, user: &str, eligible: bool) -> ThreadMessage {
+/// A message of the fake thread from `user`.
+fn thread_message(id: &str, user: &str) -> ThreadMessage {
   ThreadMessage {
     id: id.to_string(),
     user: Some(user.to_string()),
@@ -1598,7 +1601,6 @@ fn roster_message(id: &str, user: &str, eligible: bool) -> ThreadMessage {
     created_at: None,
     metadata: None,
     bot_id: None,
-    eligible,
   }
 }
 
@@ -1621,58 +1623,52 @@ async fn summoned_thread(home: &Home, summoner: &str, messages: Vec<ThreadMessag
   adapter
 }
 
-/// A reply to a roster member's summon posts even when a person outside the roster started the thread.
+/// A reply to a summon posts while the operator is present in the place, even when another person started the thread.
 #[tokio::test]
-async fn a_reply_to_a_roster_members_summon_in_an_outsiders_thread_posts() {
+async fn a_reply_to_a_summon_in_a_thread_an_outsider_started_posts() {
   let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "member",
-    vec![roster_message("100", "outsider", false), roster_message("200", "member", true)],
-  )
-  .await;
+  let adapter =
+    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
-    .expect("the reply to the roster member's summon posts");
+    .expect("the reply to the summon posts");
 
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
 }
 
-/// A reply to an outsider's summon is refused 403 with the session-page text, and no reply reaches the platform, even
-/// when a roster member started the thread.
+/// A reply is refused 403 `operator_absent` with the session-page text when the operator is not present in the place,
+/// and no reply reaches the platform.
 #[tokio::test]
-async fn a_reply_to_an_outsiders_summon_is_refused_and_posts_nothing() {
+async fn a_reply_is_refused_as_operator_absent_and_posts_nothing() {
   let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "outsider",
-    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
-  )
-  .await;
+  let adapter =
+    summoned_thread(&home, "outsider", vec![thread_message("100", "member"), thread_message("200", "outsider")]).await;
+  adapter.set_operator_absent();
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
-    .expect_err("a reply to an outsider's summon is refused");
+    .expect_err("a reply with the operator absent is refused");
 
   assert_eq!(error.status, StatusCode::FORBIDDEN);
+  assert!(error.to_string().contains("operator_absent"), "{error}");
   assert!(error.to_string().contains("write the answer on the session page"), "{error}");
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
-/// A bot's post the session took after an outsider's summon does not stand in for the answered message: the newest
-/// message a person sent is the outsider's summon, so the reply is refused.
+/// A bot post the session stored after a summon is a message like any other to the reply's judgment: the thread holds
+/// it unread, so the reply is refused 412 before any answered-message check.
 #[tokio::test]
-async fn a_bot_post_after_an_outsiders_summon_is_not_the_answered_message() {
+async fn a_bot_post_the_session_took_after_a_summon_is_judged_like_any_message() {
   let home = Home::new();
   let adapter = summoned_thread(
     &home,
     "outsider",
     vec![
-      roster_message("100", "member", true),
-      roster_message("200", "outsider", false),
+      thread_message("100", "member"),
+      thread_message("200", "outsider"),
       ThreadMessage {
         id: "300".to_string(),
         user: None,
@@ -1680,7 +1676,6 @@ async fn a_bot_post_after_an_outsiders_summon_is_not_the_answered_message() {
         created_at: None,
         metadata: None,
         bot_id: Some("B1".to_string()),
-        eligible: false,
       },
     ],
   )
@@ -1696,44 +1691,18 @@ async fn a_bot_post_after_an_outsiders_summon_is_not_the_answered_message() {
 
   let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
-    .expect_err("the outsider's summon is the answered message");
+    .expect_err("the unread bot post holds the reply");
 
-  assert_eq!(error.status, StatusCode::FORBIDDEN);
+  assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
 }
 
-/// In a whole-channel listener, `--thread` names the answered message: naming an outsider's message is refused.
-#[tokio::test]
-async fn a_whole_channel_reply_naming_an_outsiders_message_is_refused() {
-  let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "member",
-    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
-  )
-  .await;
-  home.listen_channel("s1", &thread_100()).await;
-  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-
-  let error =
-    post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
-      .await
-      .expect_err("a reply naming an outsider's message is refused");
-
-  assert_eq!(error.status, StatusCode::FORBIDDEN);
-  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
-}
-
-/// In a whole-channel listener, `--thread` naming a roster member's message posts even inside a thread an outsider
+/// In a whole-channel listener, `--thread` naming a message posts while the operator is present, even inside a thread an outsider
 /// started: the thread's root is not the answered message.
 #[tokio::test]
-async fn a_whole_channel_reply_naming_a_roster_members_message_in_an_outsiders_thread_posts() {
+async fn a_whole_channel_reply_naming_a_message_in_a_thread_an_outsider_started_posts() {
   let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "member",
-    vec![roster_message("100", "outsider", false), roster_message("200", "member", true)],
-  )
-  .await;
+  let adapter =
+    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
   home.listen_channel("s1", &thread_100()).await;
   // The session has read thread `200` up to the message it names, so the outsider's root is not new to it.
   arrival::advance_read_point(&home.features, &FAKECHAT, &json!({"channel_id": "c1", "thread_ts": "200"}), "s1", "200")
@@ -1743,9 +1712,32 @@ async fn a_whole_channel_reply_naming_a_roster_members_message_in_an_outsiders_t
 
   post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
     .await
-    .expect("the reply naming the roster member's message posts");
+    .expect("the reply naming the message posts");
 
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
+}
+
+/// A whole-channel reply is refused when no operator is present, even when it names an otherwise readable message.
+#[tokio::test]
+async fn a_whole_channel_reply_is_refused_when_the_operator_is_absent() {
+  let home = Home::new();
+  let adapter =
+    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
+  home.listen_channel("s1", &thread_100()).await;
+  arrival::advance_read_point(&home.features, &FAKECHAT, &json!({"channel_id": "c1", "thread_ts": "200"}), "s1", "200")
+    .await
+    .expect("the read point of the named thread advances");
+  adapter.set_operator_absent();
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+
+  let error =
+    post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
+      .await
+      .expect_err("a whole-channel reply without the operator is refused");
+
+  assert_eq!(error.status, StatusCode::FORBIDDEN);
+  assert!(error.to_string().contains("operator_absent"), "{error}");
+  assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
 /// Whether the record is the reply gate's refusal of a reply to a fakechat summon: its request id names the summon.
@@ -1780,7 +1772,7 @@ fn summon_id(home: &Home) -> String {
 #[tokio::test]
 async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_name() {
   let home = Home::new();
-  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let adapter = summoned_thread(&home, "member", vec![thread_message("100", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
@@ -1801,12 +1793,8 @@ async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_n
 #[tokio::test]
 async fn a_reply_whose_thread_read_fails_is_refused_by_name_and_posts_nothing() {
   let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "member",
-    vec![roster_message("100", "member", true), roster_message("200", "member", true)],
-  )
-  .await;
+  let adapter =
+    summoned_thread(&home, "member", vec![thread_message("100", "member"), thread_message("200", "member")]).await;
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
@@ -1827,7 +1815,7 @@ async fn a_reply_whose_thread_read_fails_is_refused_by_name_and_posts_nothing() 
 #[tokio::test]
 async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   let home = Home::new();
-  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let adapter = summoned_thread(&home, "member", vec![thread_message("100", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
@@ -1857,7 +1845,7 @@ async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
 #[tokio::test]
 async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   let home = Home::new();
-  let adapter = summoned_thread(&home, "member", vec![roster_message("100", "member", true)]).await;
+  let adapter = summoned_thread(&home, "member", vec![thread_message("100", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
@@ -1890,11 +1878,11 @@ async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   assert!(adapter.posts.lock().unwrap().is_empty(), "no notice reaches the thread");
 }
 
-/// A session that stored no message a person sent from the thread has no answered message. The gate reads the thread
-/// first, so a failed read refuses the reply by its read, and a readable thread that holds nothing to read first refuses
-/// it by name: nothing is let through on the missing message.
+/// A session that stored no message from the thread answers the thread root. The gate reads the thread first, so a failed
+/// read refuses the reply by its read, and a readable thread that lacks the root refuses it by name: nothing is let
+/// through on the missing message.
 #[tokio::test]
-async fn a_session_that_stored_no_person_message_reads_the_thread_and_refuses_by_name() {
+async fn a_session_that_stored_no_message_answers_the_thread_root_and_refuses_it_when_unread() {
   let home = Home::new();
   home.thread_session("s1", thread_100()).await;
   let adapter = FakeAdapter::with_thread(&[]);
@@ -1913,7 +1901,7 @@ async fn a_session_that_stored_no_person_message_reads_the_thread_and_refuses_by
   assert_eq!(refused.status, StatusCode::CONFLICT);
   let ThreadDetail::Structured(detail) = &refused.detail else { panic!("the refusal names its code: {refused}") };
   assert_eq!(detail["error"], "answered_message_missing");
-  assert!(detail["message"].as_str().is_some_and(|message| message.contains("stored no message")), "{refused}");
+  assert!(detail["message"].as_str().is_some_and(|message| message.contains("is not in the thread read")), "{refused}");
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
@@ -1922,7 +1910,7 @@ async fn a_session_that_stored_no_person_message_reads_the_thread_and_refuses_by
 #[tokio::test]
 async fn an_unread_message_is_refused_before_a_missing_answered_message() {
   let home = Home::new();
-  let adapter = summoned_thread(&home, "member", vec![roster_message("300", "member", true)]).await;
+  let adapter = summoned_thread(&home, "member", vec![thread_message("300", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
@@ -1933,21 +1921,18 @@ async fn an_unread_message_is_refused_before_a_missing_answered_message() {
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
-/// A reply refused as off-roster (403) gets no thread notice either: the turn's second miss passes, and the session's
-/// record of the refusal is the turn's outcome.
+/// A reply refused as operator-absent (403) gets no thread notice either: the turn's second miss passes, and the
+/// session's record of the refusal is the turn's outcome.
 #[tokio::test]
-async fn a_turn_whose_reply_was_refused_as_off_roster_posts_no_notice() {
+async fn a_turn_whose_reply_was_refused_as_operator_absent_posts_no_notice() {
   let home = Home::new();
-  let adapter = summoned_thread(
-    &home,
-    "outsider",
-    vec![roster_message("100", "member", true), roster_message("200", "outsider", false)],
-  )
-  .await;
+  let adapter =
+    summoned_thread(&home, "outsider", vec![thread_message("100", "member"), thread_message("200", "outsider")]).await;
+  adapter.set_operator_absent();
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let refused = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
     .await
-    .expect_err("a reply to an outsider's summon is refused");
+    .expect_err("a reply with the operator absent is refused");
   assert_eq!(refused.status, StatusCode::FORBIDDEN);
   let mut turn = home.events("s1");
   let summon = turn
@@ -1960,7 +1945,7 @@ async fn a_turn_whose_reply_was_refused_as_off_roster_posts_no_notice() {
 
   assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(turn, 0)).unwrap(), CheckResult::Pass);
   assert!(adapter.posts.lock().unwrap().is_empty(), "the turn posts no notice into the thread");
-  assert_eq!(named_refusals(&home, "refused").len(), 1, "the refusal is on the session");
+  assert_eq!(named_refusals(&home, crate::listener::reply::OPERATOR_ABSENT).len(), 1, "the refusal is on the session");
 }
 
 /// Boot backfill reports an unreceived summon while leaving finished turns to the turn-end hook checkpoint.
@@ -2204,7 +2189,7 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
 
 /// The sequence that lost a follow-up: the session is archived, an unmentioned follow-up is skipped, then a bare
 /// mention reopens the session. The round input carries the follow-up, and the read point moves to the mention.
-/// The backlog holds the eligible messages strictly between the read point and the mention, under each platform's id
+/// The backlog holds the messages strictly between the read point and the mention, under each platform's id
 /// ordering. Messages at or below the read point and above the mention stay out.
 #[tokio::test]
 async fn summon_backlog_takes_the_messages_between_the_read_point_and_the_mention_on_each_id_order() {
@@ -2754,7 +2739,6 @@ fn fake_message(id: &str, text: &str) -> ThreadMessage {
     created_at: None,
     metadata: None,
     bot_id: None,
-    eligible: true,
   }
 }
 

@@ -12,7 +12,6 @@ use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
   TransportKind,
 };
-use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_services::hooks::HostRowReaders;
@@ -51,12 +50,6 @@ fn auto_pool(members: &[&str]) -> PoolConfig {
     members: members.iter().map(|id| PoolMember { backend: id.to_string() }).collect(),
     visible: true,
   }
-}
-
-/// The task objects over a cron home whose hooks hold `gate` as the colleague gate.
-pub fn feature_context_with_colleague_gate(gate: Arc<dyn ColleagueGate>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  let entries = [("synthetic", "synthetic", Mapping::new())];
-  feature_context_at(&entries, None, &[], repo_root(), Some(gate))
 }
 
 pub fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
@@ -154,12 +147,12 @@ fn feature_context_with_entries(
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
 ) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  feature_context_at(entries, auto, login_hosts, repo_root(), None)
+  feature_context_at(entries, auto, login_hosts, repo_root())
 }
 
 /// A feature context whose repo root is `repo`, for a test that reads templates from a checkout of its own.
 pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  feature_context_at(&[("synthetic", "synthetic", Mapping::new())], None, &[], repo.to_path_buf(), None)
+  feature_context_at(&[("synthetic", "synthetic", Mapping::new())], None, &[], repo.to_path_buf())
 }
 
 fn feature_context_at(
@@ -167,7 +160,6 @@ fn feature_context_at(
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
   repo: PathBuf,
-  colleague_gate: Option<Arc<dyn ColleagueGate>>,
 ) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary cron home");
   std::fs::create_dir_all(home.path().join("sessions")).expect("session directory provisions");
@@ -188,9 +180,6 @@ fn feature_context_at(
   registry
     .install_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
     .expect("backend pool registration");
-  if let Some(gate) = colleague_gate {
-    registry.set_colleague_gate(gate).expect("the colleague gate registers once");
-  }
   let registry = Arc::new(registry);
   let mut cfg = registry.load_config(home.path()).expect("default config loads");
   cfg.paths.worktree_dir = home.path().join("worktrees").display().to_string();

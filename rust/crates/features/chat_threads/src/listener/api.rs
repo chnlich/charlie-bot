@@ -1,9 +1,7 @@
 //! The listener routes: `PUT /api/sessions/{id}/listener` attaches a place to the session, and `DELETE` on the same path
 //! removes the session's listener.
 //!
-//! An agent may attach only to its own session, and the turn rule refuses an agent's work in a read-only run, one whose
-//! inputs are not all the operator's and whose thread holds a message the operator did not send (`guard_agent_work`).
-//! The operator's web requests pass both checks.
+//! An agent may listen only for its own session; the operator's web requests name any session.
 
 use std::sync::Arc;
 
@@ -17,7 +15,6 @@ use charliebot_compat::responses;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::guard_agent_work;
 use charliebot_session_api::{Handles, SessionRouteState};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -74,7 +71,7 @@ async fn delete_listener(
   answer(attach::remove(&route.0, &session_id).await)
 }
 
-/// The 403 for an agent caller that names another session, or for a read-only run. None when the request may proceed.
+/// The 403 for an agent caller that names another session. None when the request may proceed.
 async fn refuse_other_session(features: &FeatureContext, headers: &HeaderMap, session_id: &str) -> Option<Response> {
   let caller = match caller::resolve_caller(headers, features) {
     Ok(caller) => caller,
@@ -86,7 +83,7 @@ async fn refuse_other_session(features: &FeatureContext, headers: &HeaderMap, se
       &json!({"detail": "an agent may listen only for its own session"}),
     ));
   }
-  guard_agent_work(features, headers).await
+  None
 }
 
 /// Whether the caller is an agent run of a session other than `session_id`. The operator names any session.
@@ -107,10 +104,16 @@ fn answer(result: Result<Value, ThreadReplyError>) -> Response {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::run_token::RunTokenClaims;
-  use charliebot_services::caller_identity::CallerIdentity;
+  use std::sync::Arc;
 
-  use super::names_other_session;
+  use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+  use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
+  use charliebot_services::caller_identity::CallerIdentity;
+  use charliebot_services::{RuntimeHooks, test_home};
+
+  use super::{names_other_session, refuse_other_session};
+
+  const ACCESS_KEY: &str = "synthetic-access-key";
 
   fn agent(session_id: &str) -> CallerIdentity {
     CallerIdentity::Agent {
@@ -123,5 +126,31 @@ mod tests {
     assert!(!names_other_session(&agent("s1"), "s1"));
     assert!(names_other_session(&agent("s1"), "s2"));
     assert!(!names_other_session(&CallerIdentity::Operator { session_id: None }, "s2"));
+  }
+
+  #[tokio::test]
+  async fn a_run_token_for_one_session_is_refused_a_listener_write_for_another() {
+    let home = tempfile::tempdir().expect("temporary home");
+    std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+      .expect("credentials file");
+    let features = test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    let run_path = features.store.run_metadata_path("s1", "run-1");
+    std::fs::create_dir_all(run_path.parent().expect("a run directory has a parent")).expect("the run directory");
+    std::fs::write(
+      &run_path,
+      serde_json::json!({"id": "run-1", "session_id": "s1", "kind": "manager_turn", "pid": 424242, "pid_start": "1"})
+        .to_string(),
+    )
+    .expect("the run record");
+    let claims =
+      RunTokenClaims { session_id: "s1".to_string(), run_id: "run-1".to_string(), agent: "synthetic".to_string() };
+    let token = sign_run_token(&claims, ACCESS_KEY).expect("run token");
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).expect("header value"));
+
+    let refusal =
+      refuse_other_session(&features, &headers, "s2").await.expect("a write for another session is refused");
+    assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
+    assert!(refuse_other_session(&features, &headers, "s1").await.is_none(), "the run's own session is admitted");
   }
 }

@@ -59,7 +59,6 @@ impl RuntimeHooks {
     RuntimeHooks {
       page_packages: Vec::new(),
       colleague_gate: None,
-      wake_gate: None,
       routers: Vec::new(),
       websocket_routes: HookTable::new("websocket route"),
       services: HookTable::new("service"),

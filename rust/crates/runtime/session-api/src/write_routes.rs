@@ -22,7 +22,6 @@ use charliebot_core::metadata_slot::MetadataFile;
 use charliebot_core::{event_types, text_repr};
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{
@@ -235,11 +234,6 @@ async fn create(
   json: Option<Value>,
 ) -> Result<SessionMetadata, Response> {
   let (fields, slot_values) = create_fields(features, json)?;
-  if fields.task_parent_id.is_some()
-    && let Some(refusal) = refuse_colleague_work(features, caller).await
-  {
-    return Err(refusal);
-  }
   let cfg = config(features)?;
   let v2 =
     fields.request_id.is_some() || fields.task_parent_id.is_some() || fields.profile.is_some() || fields.task.is_some();

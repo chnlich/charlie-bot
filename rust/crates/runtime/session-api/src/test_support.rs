@@ -21,7 +21,6 @@ use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_CONFIG_DIR_ENV, Env,
   LaunchArgs, ResumeStyle,
 };
-use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::listener::ListenerPlatform;
 use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
@@ -292,7 +291,7 @@ impl GatedHome {
 }
 
 pub(crate) fn feature_context() -> (GatedHome, Arc<Handles>) {
-  feature_context_gated(None)
+  feature_context_with(SHARED_CONFIG, false, false, None)
 }
 
 /// The shared fixture with the listener platform `name` registered on its hooks, for the tests that read a listener
@@ -301,12 +300,7 @@ pub(crate) fn feature_context_with_listener(
   name: &'static str,
   platform: Arc<dyn ListenerPlatform>,
 ) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(SHARED_CONFIG, false, false, None, Some((name, platform)))
-}
-
-/// The shared fixture with `gate` registered as the colleague gate, for the tests that refuse agent work.
-pub(crate) fn feature_context_with_gate(gate: Arc<dyn ColleagueGate>) -> (GatedHome, Arc<Handles>) {
-  feature_context_gated(Some(gate))
+  feature_context_with(SHARED_CONFIG, false, false, Some((name, platform)))
 }
 
 /// The config of the shared fixture: two synthetic backends, with `synthetic-a` the new-session default.
@@ -319,30 +313,25 @@ const SHARED_CONFIG: &str = concat!(
   "    new_session: synthetic-a\n",
 );
 
-fn feature_context_gated(gate: Option<Arc<dyn ColleagueGate>>) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(SHARED_CONFIG, false, false, gate, None)
-}
-
 /// A test home whose `config.yaml` is `config_body`, for the tests that need a section the shared fixture leaves out.
 pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, false, None, None)
+  feature_context_with(config_body, false, false, None)
 }
 
 /// A test home with the runtime task slots registered, for the create-validation cases.
 pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, true, None, None)
+  feature_context_with(config_body, false, true, None)
 }
 
 /// The pool session fixture: `config_body` plus the production `pool_member` slot that `model_pool` registers.
 pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, true, false, None, None)
+  feature_context_with(config_body, true, false, None)
 }
 
 fn feature_context_with(
   config_body: &str,
   auto_backend: bool,
   task_slots: bool,
-  gate: Option<Arc<dyn ColleagueGate>>,
   listener: Option<(&'static str, Arc<dyn ListenerPlatform>)>,
 ) -> (GatedHome, Arc<Handles>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
@@ -351,9 +340,6 @@ fn feature_context_with(
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
   std::fs::write(home.path().join("config.yaml"), config_body).expect("backend config file");
   let mut hooks = RuntimeHooks::new();
-  if let Some(gate) = gate {
-    hooks.set_colleague_gate(gate).expect("the colleague gate registers once");
-  }
   if let Some((name, platform)) = listener {
     hooks.listener_platform(name, platform).expect("the listener platform registers once");
   }
@@ -373,17 +359,6 @@ fn feature_context_with(
   }
   let features = test_home::features_over(home.path(), Arc::new(hooks));
   (GatedHome::hold(home, permit), handles_over(features))
-}
-
-/// A test home whose hooks refuse every agent caller's work request, so the route guard alone decides an entry.
-pub(crate) fn feature_context_refusing_agent_work() -> (GatedHome, Arc<Handles>) {
-  feature_context_with(
-    "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n  calls:\n    new_session: synthetic-a\n",
-    false,
-    false,
-    Some(Arc::new(RefuseAgentWork)),
-    None,
-  )
 }
 
 /// The handles over a recovery stack's task objects, for the route tests that drive a stack. The stack's completion
@@ -443,28 +418,6 @@ pub(crate) async fn answer(response: Response) -> (StatusCode, Value) {
 
 /// The access key the run-token tests sign with and write into the home's credentials.
 pub(crate) const ACCESS_KEY: &str = "synthetic-access-key";
-
-/// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
-pub(crate) struct RefuseAgentWork;
-
-impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
-  fn run_read_only<'a>(
-    &'a self,
-    _features: &'a charliebot_services::FeatureContext,
-    _session_id: &'a str,
-    _run_id: &'a str,
-  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-    Box::pin(async { false })
-  }
-
-  fn refuse_agent_work<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _caller: &'a charliebot_services::caller_identity::CallerIdentity,
-  ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
-    Box::pin(async { Some("refused: synthetic colleague thread") })
-  }
-}
 
 /// Writes the access key into the home's credentials, launches run `run_id` of `session_id`, and returns the run token
 /// an agent sends for that run.

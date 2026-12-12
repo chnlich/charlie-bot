@@ -565,8 +565,18 @@ pub const DELIVERY_INDEX: &str = "index";
 
 impl RuntimeHooks {
   /// The contributions whose turn-end checks apply to a turn of `meta`'s session, in registration order.
-  pub fn turn_contributions_for(&self, meta: &SessionMetadata) -> Vec<Arc<dyn TurnContribution>> {
-    self.turn_contributions.values().filter(|contribution| contribution.applies_to_turn(meta)).map(Arc::clone).collect()
+  pub fn turn_contributions_for(
+    &self,
+    features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<Vec<Arc<dyn TurnContribution>>> {
+    let mut applying = Vec::new();
+    for contribution in self.turn_contributions.values() {
+      if contribution.applies_to_turn(features, meta)? {
+        applying.push(Arc::clone(contribution));
+      }
+    }
+    Ok(applying)
   }
 
   /// Whether some registered contribution answers the turn-end check `name`.

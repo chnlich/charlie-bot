@@ -6,7 +6,7 @@
 //! channel's; a top-level message of a channel is keyed by its own id, which is the id of the thread a reply to it would
 //! start. A thread's id is the id of the message that started it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::listener::arrival;
@@ -15,7 +15,6 @@ use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::place::split_key;
-use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
@@ -25,7 +24,6 @@ use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
-use crate::platforms::discord::config::DiscordConfig;
 use crate::platforms::discord::discord_client::{DiscordClient, Message, is_thread_kind};
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::platforms::discord::thread_contract::DISCORD;
@@ -33,18 +31,9 @@ use crate::platforms::discord::thread_contract::DISCORD;
 /// The message types a listened place takes: a default message and a reply (Discord's `type` 0 and 19).
 const NEW_MESSAGE_KINDS: [i64; 2] = [0, 19];
 
-/// Whether a message counts for the thread: a human's plain message or reply, from an account in `allowed_users`
-/// (`eligible_message`). The listener intake and the readback apply the same rule.
-pub fn eligible_message(message: &Message, allowed_users: &BTreeMap<String, String>) -> bool {
-  !message.author.bot
-    && message.webhook_id.is_none()
-    && matches!(message.kind, Some(0 | 19))
-    && allowed_users.contains_key(&message.author.id)
-}
-
 /// The message as the listener reads it: its id, its author, its text, and the bot or webhook marker a bot post carries.
-/// `eligible` is the roster's view of the author. A channel message's read is the same shape as a gateway message's.
-pub fn thread_message(message: &Message, eligible: bool) -> ThreadMessage {
+/// A channel message's read is the same shape as a gateway message's.
+pub fn thread_message(message: &Message) -> ThreadMessage {
   ThreadMessage {
     id: message.id.clone(),
     user: Some(message.author.id.clone()),
@@ -52,12 +41,11 @@ pub fn thread_message(message: &Message, eligible: bool) -> ThreadMessage {
     created_at: Some(message.timestamp.clone()),
     metadata: None,
     bot_id: (message.author.bot || message.webhook_id.is_some()).then(|| message.author.id.clone()),
-    eligible,
   }
 }
 
 /// Whether a message carries one of the types a listened place takes.
-fn is_new_message(message: &Message) -> bool {
+pub(crate) fn is_new_message(message: &Message) -> bool {
   message.kind.is_some_and(|kind| NEW_MESSAGE_KINDS.contains(&kind))
 }
 
@@ -91,9 +79,9 @@ async fn origin_of_message(
 
 /// The message of a gateway `MESSAGE_CREATE` payload as the listener reads it. The payload's nonce, when the post carried
 /// one, is kept under `metadata.nonce`: it is the key a reply's own-post record is found by (`own_post_session`).
-fn gateway_message(value: &Value, eligible: bool) -> anyhow::Result<ThreadMessage> {
+fn gateway_message(value: &Value) -> anyhow::Result<ThreadMessage> {
   let message: Message = serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
-  let mut thread = thread_message(&message, eligible);
+  let mut thread = thread_message(&message);
   if let Some(nonce) = value.get("nonce").and_then(Value::as_str) {
     thread.metadata = Some(json!({"nonce": nonce}));
   }
@@ -123,22 +111,14 @@ pub async fn accept_gateway_message(
     return Ok(None);
   }
   let origin = origin_of_message(client, guild_id, channel_id, &message.id).await?;
-  let config = features.config.get()?;
-  let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-  let eligible = eligible_message(&message, allowed_users);
-  let thread = gateway_message(value, eligible)?;
+  let thread = gateway_message(value)?;
   if !mentioned {
     return Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?);
   }
   let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
     return Ok(None);
   };
-  let gated = backfill::gated_target(features, &DISCORD, &target, &origin).await?;
-  if gated && !eligible {
-    backfill::log_roster_refusal(adapter.as_ref(), &target, &thread).await?;
-    return Ok(None);
-  }
-  mention::take_mention(adapter, handles, &target, &origin, &thread, SenderRole::of(eligible, eligible)).await?;
+  mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
   Ok(Some(target.session_id))
 }
 
@@ -206,8 +186,6 @@ async fn catch_up_channel(
   let parts = split_key(key, 2)
     .ok_or_else(|| ThreadReplyError::failure(format!("the Discord channel listener key {key} names no channel")))?;
   let (guild_id, channel_id) = (parts[0], parts[1]);
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
   let window_start = catch_up::window_start(clock::now_millis());
   let top_point = file.read_points.get("").cloned();
   let floor_millis = catch_up::floor_millis(&DISCORD, file, window_start);
@@ -225,8 +203,7 @@ async fn catch_up_channel(
         (THREAD_ID): post.id,
         (CHANNEL_ID): channel_id,
       });
-      let eligible = eligible_message(post, allowed_users);
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post, eligible)).await?.is_some() {
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)).await?.is_some() {
         landed += 1;
       }
     }
@@ -247,4 +224,35 @@ async fn catch_up_channel(
   })
   .await?;
   Ok(landed + threads_landed)
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::is_new_message;
+  use crate::platforms::discord::discord_client::Message;
+
+  #[test]
+  fn a_listened_thread_takes_only_default_messages_and_replies() {
+    for kind in [0, 19] {
+      let message: Message = serde_json::from_value(json!({
+        "id": "900000000000000001",
+        "author": {"id": "700000000000000001", "username": "tester"},
+        "timestamp": "2026-12-11T00:00:00Z",
+        "type": kind,
+      }))
+      .unwrap();
+      assert!(is_new_message(&message), "message type {kind}");
+    }
+
+    let message: Message = serde_json::from_value(json!({
+      "id": "900000000000000002",
+      "author": {"id": "700000000000000001", "username": "tester"},
+      "timestamp": "2026-12-11T00:00:00Z",
+      "type": 7,
+    }))
+    .unwrap();
+    assert!(!is_new_message(&message));
+  }
 }

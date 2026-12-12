@@ -150,6 +150,17 @@ impl FakeDiscord {
       ("GET", ["", "api", "v10", "users", "@me"]) => Reply::json(200, self.user.clone()),
       ("GET", ["", "api", "v10", "applications", "@me"]) => Reply::json(200, self.application.clone()),
       ("GET", ["", "api", "v10", "users", "@me", "guilds"]) => Reply::json(200, self.guilds.clone()),
+      // The guild's owner is a synthetic user, and every user is a member whose `@everyone` role grants VIEW_CHANNEL
+      // (1 << 10), so the operator is present in each channel the fake serves.
+      ("GET", ["", "api", "v10", "guilds", guild]) => {
+        Reply::json(200, json!({"id": *guild, "owner_id": "synthetic-owner"}))
+      }
+      ("GET", ["", "api", "v10", "guilds", guild, "roles"]) => {
+        Reply::json(200, json!([{"id": *guild, "permissions": "1024"}]))
+      }
+      ("GET", ["", "api", "v10", "guilds", _, "members", user]) => {
+        Reply::json(200, json!({"user": {"id": *user}, "roles": []}))
+      }
       ("GET", ["", "api", "v10", "channels", channel]) => self.channel_objects.get(*channel).map_or_else(
         || Reply::json(404, json!({"code": 10003, "message": "Unknown Channel"})),
         |value| Reply::json(200, value.clone()),

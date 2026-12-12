@@ -1,8 +1,7 @@
-//! Every agent-work route in the composed server asks the colleague gate before it starts or queues work.
+//! The trigger registration and the session summary agree on the pending trigger count. The routes the CLI calls
+//! register triggers, and the session detail route counts them.
 
 use std::fs;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
@@ -10,8 +9,6 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
-use charliebot_core::run_token::{self, RunTokenClaims};
-use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::{Value, json};
@@ -24,7 +21,6 @@ use charliebot_wiring::LateObjects;
 use tower::ServiceExt;
 
 const ACCESS_KEY: &str = "synthetic-access-key";
-const REFUSAL: &str = "refused: synthetic colleague thread";
 
 const ROUTE_PACKAGES: &[(&str, SubsetRegister)] = &[
   ("runtime.session_api", |hooks, late| charliebot_session_api::register(hooks, &late.handles)),
@@ -49,7 +45,6 @@ impl Server {
     let late = LateObjects::default();
     let mut registry = RuntimeHooks::new();
     install(&mut registry, &late, ROUTE_PACKAGES);
-    registry.set_colleague_gate(Arc::new(RefuseAgentWork)).expect("the colleague gate installs");
     let features = test_home::features_over(home.path(), Arc::new(registry));
     fill_late(&features, &late);
 
@@ -89,77 +84,6 @@ impl Server {
       .routers()
       .iter()
       .fold(Router::new(), |router, route| router.merge((route.build)(&self.features)))
-  }
-}
-
-struct RefuseAgentWork;
-
-impl ColleagueGate for RefuseAgentWork {
-  fn run_read_only<'a>(
-    &'a self,
-    _features: &'a charliebot_services::FeatureContext,
-    _session_id: &'a str,
-    _run_id: &'a str,
-  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-    Box::pin(async { false })
-  }
-
-  fn refuse_agent_work<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    caller: &'a charliebot_services::caller_identity::CallerIdentity,
-  ) -> Pin<Box<dyn Future<Output = Option<&'static str>> + Send + 'a>> {
-    Box::pin(async move {
-      matches!(caller, charliebot_services::caller_identity::CallerIdentity::Agent { .. }).then_some(REFUSAL)
-    })
-  }
-}
-
-#[tokio::test]
-async fn one_test_refuses_every_agent_work_entry_with_403() {
-  let server = Server::new();
-  let token = run_token::sign_run_token(
-    &RunTokenClaims {
-      session_id: "slack-thread".to_string(),
-      run_id: "synthetic-run".to_string(),
-      agent: "synthetic-agent".to_string(),
-    },
-    ACCESS_KEY,
-  )
-  .expect("the agent token signs");
-  let app = server.app();
-  let cases = [
-    (Method::POST, "/api/chat/slack-thread/message", r#"{"content":"synthetic"}"#),
-    (Method::POST, "/api/sessions/slack-thread/retry", r#"{"request_id":"retry","run_id":"synthetic-run"}"#),
-    (Method::POST, "/api/internal/session-message", r#"{"target_session_id":"target","content":"synthetic"}"#),
-    (
-      Method::POST,
-      "/api/internal/delegate",
-      r#"{"session_id":"slack-thread","description":"synthetic work","task_type":"script-run"}"#,
-    ),
-    (Method::POST, "/api/cron/tasks", "{}"),
-    (Method::PUT, "/api/cron/tasks/synthetic-update", "{}"),
-    (Method::POST, "/api/cron/tasks/synthetic-run/run", "{}"),
-    (Method::POST, "/api/internal/improve", "{}"),
-    (Method::POST, "/api/internal/schedule-trigger", "{}"),
-    (Method::POST, "/api/sessions/", r#"{"request_id":"child","task_parent_id":"slack-thread","profile":"manager"}"#),
-    (Method::POST, "/api/sessions/slack-thread/fork", r#"{"event_index":0}"#),
-    (Method::POST, "/api/sessions/slack-thread/elone", r#"{"event_index":0}"#),
-  ];
-
-  for (method, path, body) in cases {
-    let request = Request::builder()
-      .method(&method)
-      .uri(path)
-      .header(header::AUTHORIZATION, format!("Bearer {token}"))
-      .header(header::CONTENT_TYPE, "application/json")
-      .body(Body::from(body.to_string()))
-      .expect("the request builds");
-    let response = app.clone().oneshot(request).await.expect("the router handles the request");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the refusal body reads");
-    let refusal: Value = serde_json::from_slice(&bytes).expect("the refusal body is JSON");
-    assert_eq!(refusal["detail"], REFUSAL, "{method} {path}");
   }
 }
 

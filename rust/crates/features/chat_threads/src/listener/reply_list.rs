@@ -2,8 +2,7 @@
 //! holds a message the session takes and has not read. This module decides those messages, and which of them an ack
 //! has released, so the 412 list, the ack's accepted ids and a read's unread flags all follow one rule.
 //!
-//! The rule has three parts: the intake judgment (`takes`, with the colleague admission of a roster-gated thread) picks
-//! the messages; the read bound drops those at or below the session's read point; the acked ids drop the messages an ack
+//! The rule has three parts: the intake judgment (`takes`) picks the messages; the read bound drops those at or below the session's read point; the acked ids drop the messages an ack
 //! has released. A stored input that no round has claimed waits in the list until an ack names its id.
 
 use std::collections::HashSet;
@@ -18,7 +17,7 @@ use charliebot_store::reply_order;
 use serde_json::{Value, json};
 
 use crate::listener::arrival::{self, SENDER_USER_ID, Target, id_after};
-use crate::listener::backfill::{roster_gated, takes};
+use crate::listener::backfill::takes;
 use crate::thread_base::{MESSAGE_IDS, ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
@@ -56,8 +55,6 @@ pub async fn judge(
   let session_id = meta.id.as_str();
   let thread_id = (platform.listener.thread_of)(origin)
     .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
-  let stored = stored_origin(meta, platform);
-  let gated = roster_gated(platform, stored, origin);
   let acked = acked_ids(features, platform, session_id)?;
   let acked_point = acked_read_point(features, platform, session_id, &thread_id)?;
   let (recorded, channel_floor) = match listener {
@@ -82,10 +79,7 @@ pub async fn judge(
   let mut known = HashSet::new();
   let mut listed: Vec<(String, Value)> = Vec::new();
   for message in messages {
-    if !takes(adapter.as_ref(), gated, session_id, message).await? {
-      continue;
-    }
-    if gated && !adapter.admits(origin, message, session_id).await? {
+    if !takes(adapter.as_ref(), session_id, message).await? {
       continue;
     }
     known.insert(message.id.clone());
@@ -159,10 +153,6 @@ pub async fn read_unread_ids(
 }
 
 /// The origin a session stored at its creation, when it holds one.
-pub fn stored_origin<'a>(meta: &'a SessionMetadata, platform: &ThreadPlatform) -> Option<&'a Value> {
-  meta.extra(platform.origin_field).filter(|origin| !origin.is_null())
-}
-
 /// The 412 entry of one message: its id under the platform's id label, its author and a preview of its text.
 fn message_view(platform: &ThreadPlatform, id: &str, user: Option<&str>, text: &str) -> Value {
   json!({
@@ -244,8 +234,8 @@ pub fn stored_message_id<E: ThreadEventData>(platform: &ThreadPlatform, event: &
   block.get("message_id").or_else(|| block.get(platform.mention_key)).and_then(Value::as_str).map(str::to_string)
 }
 
-/// The newest message id the session has stored from the thread.
-fn newest_stored_in_thread(
+/// The newest message id the session has stored from the thread, a bot's post included.
+pub fn newest_stored_in_thread(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   meta: &SessionMetadata,

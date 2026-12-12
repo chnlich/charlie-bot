@@ -13,7 +13,6 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_core::event_types;
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_services::hooks::FeatureContext;
 use serde_json::{Map, Value, json};
 
@@ -83,9 +82,6 @@ async fn create_task(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = refuse_colleague_work(&features, &caller).await {
-    return refusal;
-  }
   let ValidatedJson(create) = match ValidatedJson::<config::CreateBody>::from_json(json) {
     Ok(create) => create,
     Err(response) => return *response,
@@ -167,9 +163,6 @@ async fn update_task(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = refuse_colleague_work(&features, &caller).await {
-    return refusal;
-  }
   let ValidatedJson(update) = match ValidatedJson::<config::UpdateBody>::from_json(json) {
     Ok(update) => update,
     Err(response) => return *response,
@@ -247,15 +240,7 @@ async fn delete_task(State(features): State<Arc<FeatureContext>>, Path(name): Pa
   }
 }
 
-async fn run_task(
-  State(features): State<Arc<FeatureContext>>,
-  State(route): State<CronRouteState>,
-  caller: CallerIdentity,
-  Path(name): Path<String>,
-) -> Response {
-  if let Some(refusal) = refuse_colleague_work(&features, &caller).await {
-    return refusal;
-  }
+async fn run_task(State(route): State<CronRouteState>, _caller: CallerIdentity, Path(name): Path<String>) -> Response {
   match scheduler::run_task_now(&route.0, &name).await {
     Ok(result) => responses::fast_json(
       StatusCode::ACCEPTED,

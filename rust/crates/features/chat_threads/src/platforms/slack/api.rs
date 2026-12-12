@@ -211,13 +211,14 @@ mod tests {
       detail["new_messages"],
       json!([
         {"ts": "1700000000.000110", "user": "U_ALLOWED", "text_preview": "first follow up"},
+        {"ts": "1700000000.000115", "user": "U_ALLOWED", "text_preview": "bot noise"},
+        {"ts": "1700000000.000120", "user": "U_OTHER", "text_preview": "lurker"},
         {"ts": "1700000000.000130", "user": "U_ALLOWED", "text_preview": "second follow up"}
       ])
     );
     assert!(api.posts().is_empty());
 
-    // The live messages land in the session, the roster's two and no others; the reply then waits for a round to claim
-    // them.
+    // The live messages land in the session, each one the listener takes; the reply then waits for a round to claim them.
     for message in &thread {
       let mut event = message.clone();
       event["channel"] = json!("C_TEST");
@@ -238,6 +239,8 @@ mod tests {
       detail["new_messages"],
       json!([
         {"ts": "1700000000.000110", "user": "U_ALLOWED", "text_preview": "first follow up"},
+        {"ts": "1700000000.000115", "user": "U_ALLOWED", "text_preview": "bot noise"},
+        {"ts": "1700000000.000120", "user": "U_OTHER", "text_preview": "lurker"},
         {"ts": "1700000000.000130", "user": "U_ALLOWED", "text_preview": "second follow up"}
       ])
     );
@@ -246,11 +249,12 @@ mod tests {
 
   const THREAD: &str = "1700000000.000100";
   const FIRST: &str = "1700000000.000110";
+  const BOT_NOISE: &str = "1700000000.000115";
   const LURKER: &str = "1700000000.000120";
   const SECOND: &str = "1700000000.000130";
 
-  /// A listened Slack thread whose messages a reply is refused for: two follow-ups from the roster, a bot's post, and a
-  /// lurker's message the roster does not take.
+  /// A listened Slack thread whose messages a reply is refused for: two follow-ups, a bot's post, and a lurker's message,
+  /// each one the listener takes.
   async fn stale_thread(home: &Home) -> (String, FakeApi, Arc<dyn ThreadAdapter>) {
     let session = home.thread_session("synthetic-slack-session", THREAD).await;
     home.listen_thread(&session.id, THREAD, Some("1700000000.000050")).await;
@@ -281,10 +285,11 @@ mod tests {
     assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
     assert!(api.posts().is_empty());
 
-    let readback = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, SECOND]))
-      .await
-      .expect("the listed ids ack");
-    assert_eq!(readback, json!({"acked": 2, "read_point_ts": SECOND}));
+    let readback =
+      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
+        .await
+        .expect("the listed ids ack");
+    assert_eq!(readback, json!({"acked": 4, "read_point_ts": SECOND}));
 
     let resent = execute_reply(handles, &adapter, &session_id, "the answer").await.expect("the resend posts");
     assert_eq!(resent["posted"], json!(true));
@@ -299,10 +304,11 @@ mod tests {
     let missing = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[SECOND])).await.unwrap_err();
     assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(missing.to_string().contains(FIRST), "{missing}");
-    let readback = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, SECOND]))
-      .await
-      .expect("a batch of listed ids acks in one call");
-    assert_eq!(readback["acked"], json!(2));
+    let readback =
+      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
+        .await
+        .expect("a batch of listed ids acks in one call");
+    assert_eq!(readback["acked"], json!(4));
   }
 
   #[tokio::test]
@@ -321,38 +327,18 @@ mod tests {
     let home = Home::new();
     let (session_id, _api, adapter) = stale_thread(&home).await;
     let handles = &home.handles;
-    thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, SECOND])).await.unwrap();
+    thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
+      .await
+      .unwrap();
     let acks = |home: &Home| home.events(&session_id).into_iter().filter(|event| event["type"] == "slack_ack").count();
     let before = acks(&home);
-    let again = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, SECOND]))
-      .await
-      .expect("a repeated ack succeeds");
-    assert_eq!(again, json!({"acked": 2, "read_point_ts": SECOND}));
+    let again =
+      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
+        .await
+        .expect("a repeated ack succeeds");
+    assert_eq!(again, json!({"acked": 4, "read_point_ts": SECOND}));
     assert_eq!(acks(&home), before);
     assert_eq!(home.read_point(THREAD), Some(SECOND.to_string()));
-  }
-
-  #[tokio::test]
-  async fn a_colleague_message_that_fails_admission_is_not_listed_and_does_not_block() {
-    let home = Home::new();
-    let session = home.thread_session("synthetic-slack-session", THREAD).await;
-    home.listen_thread(&session.id, THREAD, Some("1700000000.000050")).await;
-    home.store_summon(&session.id, THREAD, "1700000000.000050", "U_ALLOWED").await;
-    let api = FakeApi::start(&[]).await;
-    // No operator is a member of the channel, so no colleague message is admitted.
-    api.set_member_pages(&[&["U_OTHER"]]);
-    api.set_thread_messages(vec![
-      json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "summon"}),
-      json!({"user": "U_COLLEAGUE", "ts": FIRST, "text": "colleague question"}),
-    ]);
-    let adapter: Arc<dyn ThreadAdapter> =
-      Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-    execute_reply(&home.handles, &adapter, &session.id, "the answer")
-      .await
-      .expect("an unadmitted colleague message does not refuse the reply");
-    let unknown =
-      thread_entry::ack_messages(&adapter, &home.handles, &session.id, None, &ids(&[FIRST])).await.unwrap_err();
-    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
   }
 
   #[tokio::test]

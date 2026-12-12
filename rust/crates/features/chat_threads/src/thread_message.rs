@@ -88,21 +88,16 @@ pub struct ThreadMessage {
   pub created_at: Option<String>,
   pub metadata: Option<Value>,
   pub bot_id: Option<String>,
-  pub eligible: bool,
 }
 
-/// The eligible messages whose id sorts strictly above `read_point` under `id_key`. A None `read_point` passes every
-/// eligible message (`unread_after`).
+/// The messages whose id sorts strictly above `read_point` under `id_key`. A None `read_point` passes every message
+/// (`unread_after`).
 pub fn unread_after<'a, T>(
   messages: &'a [T],
-  eligible: impl Fn(&T) -> bool,
   message_id: impl Fn(&T) -> &str,
   read_point: Option<&str>,
   id_key: IdOrdering,
 ) -> Vec<&'a T> {
   let floor = read_point.map(|read_point| id_key.key(read_point));
-  messages
-    .iter()
-    .filter(|message| eligible(message) && floor.is_none_or(|floor| id_key.key(message_id(message)) > floor))
-    .collect()
+  messages.iter().filter(|message| floor.is_none_or(|floor| id_key.key(message_id(message)) > floor)).collect()
 }

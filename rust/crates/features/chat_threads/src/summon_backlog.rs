@@ -1,21 +1,21 @@
 //! The thread messages a summon carries into its round. A mention moves the session's read point to its own id, so
-//! each human message between the old read point and the mention must reach the round input first. Otherwise the
-//! read point passes a message that no session has read.
+//! each message between the old read point and the mention must reach the round input first. Otherwise the read point
+//! passes a message that no session has read.
 
 use crate::thread_message::{IdOrdering, ThreadMessage, unread_after};
 
 /// The round input's lead line, which names the backlog it introduces.
 const BACKLOG_LEAD: &str = "Thread messages posted before this mention that no session had read:";
 
-/// Eligible thread messages after the session's read point and before `mention_id`, oldest first. Without a read point,
-/// every eligible message before the mention is returned.
+/// Thread messages after the session's read point and before `mention_id`, oldest first. Without a read point, every
+/// message before the mention is returned.
 pub fn unread_before_mention(
   messages: &[ThreadMessage],
   read_point: Option<&str>,
   mention_id: &str,
   id_ordering: IdOrdering,
 ) -> Vec<ThreadMessage> {
-  unread_after(messages, |message| message.eligible, |message| message.id.as_str(), read_point, id_ordering)
+  unread_after(messages, |message| message.id.as_str(), read_point, id_ordering)
     .into_iter()
     .filter(|message| id_ordering.key(&message.id) < id_ordering.key(mention_id))
     .cloned()

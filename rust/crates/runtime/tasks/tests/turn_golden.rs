@@ -291,8 +291,8 @@ fn registry() -> Arc<RuntimeHooks> {
 struct GateCheck;
 
 impl TurnContribution for GateCheck {
-  fn applies_to_turn(&self, meta: &SessionMetadata) -> bool {
-    meta.extra("gate_check").is_some()
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(meta.extra("gate_check").is_some())
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {

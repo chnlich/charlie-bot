@@ -3,7 +3,6 @@
 
 use super::contracts::*;
 use crate::account_usage::AccountProvider;
-use crate::caller_identity::CallerIdentity;
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
 use crate::host_row::{Finding, HostLoginRow, RowState};
@@ -60,34 +59,15 @@ impl FeatureContext {
   }
 }
 
-/// The turn rule. Both methods run on every request and decide it.
+/// The turn rule: whether a run is read-only. It decides each run from the run's own inputs.
 pub trait ColleagueGate: Send + Sync {
-  /// The refusal detail when `caller`'s request to start, queue or schedule agent work must be refused, or None when
-  /// the request may proceed. An operator caller always proceeds.
-  fn refuse_agent_work<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    caller: &'a CallerIdentity,
-  ) -> BoxFuture<'a, Option<&'static str>>;
-
-  /// Whether run `run_id` of `session_id` is read-only: the run's requests to start, queue or schedule agent work are
-  /// refused. This is the predicate `refuse_agent_work` applies to the run's own claims, read for the run as a whole, so
-  /// a turn-end check and a refused request decide the same run the same way.
+  /// Whether run `run_id` of `session_id` is read-only: its current inputs carry a chat message from a person other than
+  /// the operator. A read-only run is refused no request; its prompt carries the read-only rule.
   fn run_read_only<'a>(
     &'a self,
     features: &'a FeatureContext,
     session_id: &'a str,
     run_id: &'a str,
-  ) -> BoxFuture<'a, bool>;
-}
-
-/// A platform's wake admission: whether a wake of `session_id` by the trigger `label` may start a run.
-pub trait WakeGate: Send + Sync {
-  fn admits_wake<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    session_id: &'a str,
-    label: &'a str,
   ) -> BoxFuture<'a, bool>;
 }
 
@@ -97,8 +77,6 @@ pub struct RuntimeHooks {
   pub(crate) page_packages: Vec<&'static str>,
   /// The one colleague gate, which a chat platform's crate registers through the wiring; absent means no gate.
   pub(crate) colleague_gate: Option<Arc<dyn ColleagueGate>>,
-  /// The one wake gate; absent means every wake may start a run.
-  pub(crate) wake_gate: Option<Arc<dyn WakeGate>>,
   pub(crate) routers: Vec<RouterRegistration>,
   pub(crate) websocket_routes: HookTable<WebSocketHandler>,
   pub(crate) services: HookTable<Arc<dyn Service>>,
@@ -194,7 +172,6 @@ impl RuntimeHooks {
     Ok(())
   }
 
-  /// The wake gate the wiring installs. A second installation fails.
   /// The REST base a platform's clients call in place of its production base. A second value for one platform fails.
   pub fn set_api_base_override(&mut self, platform: &'static str, base: String) -> Result<(), HookError> {
     self.api_base_overrides.insert(platform, base)
@@ -205,22 +182,9 @@ impl RuntimeHooks {
     self.api_base_overrides.get(platform).map(String::as_str)
   }
 
-  pub fn set_wake_gate(&mut self, gate: Arc<dyn WakeGate>) -> Result<(), HookError> {
-    if self.wake_gate.is_some() {
-      return Err(HookError("the wake gate is already installed".to_string()));
-    }
-    self.wake_gate = Some(gate);
-    Ok(())
-  }
-
   /// The installed colleague gate, if any.
   pub fn colleague_gate(&self) -> Option<Arc<dyn ColleagueGate>> {
     self.colleague_gate.clone()
-  }
-
-  /// The installed wake gate, if any.
-  pub fn wake_gate(&self) -> Option<Arc<dyn WakeGate>> {
-    self.wake_gate.clone()
   }
 
   /// Runs one package's registration, then lists the package's page part after the earlier packages'. The wiring runs
@@ -725,9 +689,10 @@ pub trait TurnContribution: Send + Sync {
 
   /// Whether this contribution's turn-end checks and failed-turn handling apply to a turn of `meta`'s session. Several
   /// contributions can apply to one session (a Manager bound to a thread gets the web checks and the thread's reply
-  /// check); each check runs on the applicable contribution that names it. The answer reads only the stored metadata.
-  fn applies_to_turn(&self, _meta: &SessionMetadata) -> bool {
-    false
+  /// check); each check runs on the applicable contribution that names it. The answer reads the stored metadata and the
+  /// session's listener files.
+  fn applies_to_turn(&self, _features: &FeatureContext, _meta: &SessionMetadata) -> anyhow::Result<bool> {
+    Ok(false)
   }
 
   /// Attaches a turn-end check's notice, which the check passed with, to a message of the turn `turn` in the session

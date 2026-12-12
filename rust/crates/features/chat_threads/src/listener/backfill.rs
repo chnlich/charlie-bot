@@ -13,11 +13,8 @@ use serde_json::Value;
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::clock;
-use crate::listener::policy::USE_SUMMON_ROSTER_GATE;
 use crate::listener::skip_log::{self, Refusal};
-use crate::thread_base::{
-  ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger, follow_wake_label,
-};
+use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger};
 use crate::thread_message::ThreadMessage;
 
 /// A thread is caught up when its newest message is no older than this many milliseconds (7 days).
@@ -34,79 +31,33 @@ pub fn in_window(platform: &ThreadPlatform, messages: &[ThreadMessage], now_mill
     .is_some_and(|newest| newest >= now_millis - BACKFILL_WINDOW_MILLIS)
 }
 
-/// Whether the listener takes `message` for its session. In a thread that an `@` opened, the roster decides (fork 1,
-/// one switch point). Every other new message the listener takes, except the session's own posts, which the bot's
-/// identity also marks when they predate the session record.
+/// Whether the listener takes `message` for its session: every new message, except the session's own posts, which the
+/// bot's identity also marks when they predate the session record.
 pub async fn takes(
   adapter: &dyn ThreadAdapter,
-  roster_gated: bool,
   session_id: &str,
   message: &ThreadMessage,
 ) -> Result<bool, ThreadReplyError> {
-  if roster_gated {
-    return Ok(message.eligible);
-  }
   Ok(!arrival::is_own_post(adapter, session_id, message).await?)
 }
 
-/// Whether the session's listener of this thread is gated by the roster: the thread is the one the session's `@`
-/// opened, and fork 1 keeps the roster for it (`USE_SUMMON_ROSTER_GATE`).
-pub fn roster_gated(platform: &ThreadPlatform, origin_of_session: Option<&Value>, origin: &Value) -> bool {
-  USE_SUMMON_ROSTER_GATE
-    && origin_of_session.is_some_and(|stored| (platform.listener.key_of)(stored) == (platform.listener.key_of)(origin))
-}
-
-/// Whether the listener `target` names gates its messages by the roster for `origin`: only a thread listener whose
-/// session took that thread from its `@` (`roster_gated`).
-pub async fn gated_target(
-  features: &FeatureContext,
-  platform: &ThreadPlatform,
-  target: &Target,
-  origin: &Value,
-) -> Result<bool, ThreadReplyError> {
-  if !target.thread {
-    return Ok(false);
-  }
-  let meta = features.store.get_session(&target.session_id).await?.ok_or_else(|| {
-    ThreadReplyError::failure(format!("the listener names session {} which is missing", target.session_id))
-  })?;
-  Ok(roster_gated(platform, meta.extra(platform.origin_field), origin))
-}
-
-/// Log why the listener of `target` refuses `message` for its sender: a roster-gated thread admits the roster's messages
-/// only. A post the bot wrote is no refusal of a sender, so it is not logged: a session's own post, another session's
-/// post, and a post by the bot's identity that predates the session record.
-pub async fn log_roster_refusal(
-  adapter: &dyn ThreadAdapter,
-  target: &Target,
-  message: &ThreadMessage,
-) -> Result<(), ThreadReplyError> {
-  if adapter.own_post_session(message)?.is_some() || adapter.is_bot_post(message).await? {
-    return Ok(());
-  }
-  skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SenderNotOnRoster);
-  Ok(())
-}
-
-/// Land one message into its target when the listener takes it: the take rule passes, and the session takes inbound (an
-/// archived session takes nothing). Returns the appended event, or None when nothing was stored.
+/// Land one message into its target when the listener takes it, and the session takes inbound (an archived session takes
+/// nothing). Returns the appended event, or None when nothing was stored.
 pub async fn land_taken(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   target: &Target,
   origin: &Value,
   message: &ThreadMessage,
-  gated: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
-  if !takes(adapter.as_ref(), gated, &target.session_id, message).await? {
-    log_roster_refusal(adapter.as_ref(), target, message).await?;
+  if !takes(adapter.as_ref(), &target.session_id, message).await? {
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
     skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SessionArchived);
     return Ok(None);
   }
-  arrival::land(adapter, features, target, origin, message, None).await
+  arrival::land(adapter, features, target, origin, message, false).await
 }
 
 /// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
@@ -124,8 +75,7 @@ pub async fn accept_arrival(
   let Some(target) = arrival::resolve(features, platform, origin)? else {
     return Ok(None);
   };
-  let gated = gated_target(features, platform, &target, origin).await?;
-  if land_taken(adapter, features, &target, origin, message, gated).await?.is_none() {
+  if land_taken(adapter, features, &target, origin, message).await?.is_none() {
     return Ok(None);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
@@ -150,8 +100,7 @@ pub async fn catch_up_thread(
 
 /// Catch the thread `origin` names up into the listener `target` names: read the thread, land the messages above its
 /// read point that the listener takes, and arm the session's wake at the batch they form. Returns the count of messages
-/// landed. An archived session, a thread outside the window, and a gated thread whose wake the colleague gate refuses
-/// land nothing.
+/// landed. An archived session and a thread outside the window land nothing.
 pub async fn catch_up_target(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -174,7 +123,6 @@ pub async fn catch_up_target(
     return Ok(0);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  let gated = target.thread && roster_gated(platform, meta.extra(platform.origin_field), origin);
   let read_point = arrival::read_point_of(features, platform, target)?;
   let mut unread = Vec::new();
   for message in messages {
@@ -182,20 +130,11 @@ pub async fn catch_up_target(
     if !above {
       continue;
     }
-    if takes(adapter.as_ref(), gated, session_id, &message).await? {
+    if takes(adapter.as_ref(), session_id, &message).await? {
       unread.push(message);
-    } else {
-      log_roster_refusal(adapter.as_ref(), target, &message).await?;
     }
   }
   if unread.is_empty() {
-    return Ok(0);
-  }
-  if gated
-    && !charliebot_services::colleague_gate::admits_wake(features, session_id, &follow_wake_label(platform)).await
-  {
-    let event = format!("{}_follow_backfill_not_admitted", platform.name);
-    tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(0);
   }
   if !archive_policy::record_inbound(features, session_id).await? {
@@ -223,7 +162,7 @@ pub async fn land_all(
 ) -> Result<usize, ThreadReplyError> {
   let mut landed = 0;
   for message in messages {
-    if arrival::land(adapter, features, target, origin, message, None).await?.is_some() {
+    if arrival::land(adapter, features, target, origin, message, false).await?.is_some() {
       landed += 1;
     }
   }

@@ -5,6 +5,7 @@
 //! the current time (`recent_millis`); an old topic's composite is a fixed 2023 time, which the window does not reach.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::channel_harness::read_points;
@@ -12,14 +13,12 @@ use crate::listener::arrival::home_of;
 use crate::listener::attach::attach;
 use crate::listener::own_post;
 use crate::listener::reply::stored_message_id;
+use crate::listener::turn::is_read_only;
 use crate::thread_base::ThreadAdapter;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_compat::http_client;
-use charliebot_core::run_token::RunTokenClaims;
 use charliebot_core::test_support::LogCapture;
-use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::refuse_colleague_work;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -27,10 +26,16 @@ use tower::ServiceExt;
 
 use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
 use crate::platforms::feishu::client::FeishuClient;
+use crate::platforms::feishu::driver::FeishuDriver;
 use crate::platforms::feishu::event::{self, RECEIVE_EVENT};
 use crate::platforms::feishu::listener_intake::{backfill_on_connect, route_inbound};
 use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
 use crate::platforms::feishu::thread_contract::FEISHU;
+use crate::turn_contribution::ChannelTurn;
+use charliebot_core::RepoRoot;
+use charliebot_services::Late;
+use charliebot_services::turn::TurnContribution;
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 
 const TENANT: &str = "tk_synthetic";
 const CHAT: &str = "oc_synthetic_room";
@@ -132,11 +137,40 @@ async fn listen_group(home: &Home, session_id: &str, read_point: Option<&str>) {
 }
 
 /// Writes the listener file of the topic `root` for `session_id`, with its read point when given, as an attach writes it.
-/// The session opened no `@` in the topic, so its roster does not gate the topic's messages.
+/// The session opened no `@` in the topic, so the topic's messages are taken as they arrive.
 async fn listen_topic(home: &Home, session_id: &str, root: &str, read_point: Option<&str>) {
   home.plain_session(session_id).await;
   let key = format!("{GROUP_KEY}-{root}");
   home.listen(&FEISHU, &key, session_id, "Feishu topic", read_points(root, read_point)).await;
+}
+
+#[tokio::test]
+async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
+  let home = Home::new();
+  listen_group(&home, "s-group", None).await;
+  listen_topic(&home, "s-topic", OLD_ROOT, None).await;
+  let config = home.features.config.get().expect("the config loads");
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate is under the checkout");
+  let repo = RepoRoot::new(Some(repo_root.to_path_buf().into_os_string())).expect("the checkout root is valid");
+  let turn = ChannelTurn::<FeishuDriver>::new(Late::default());
+
+  let group = SessionMetadata::new("s-group", "Feishu release room", TaskProfile::Manager);
+  let group_segments = turn
+    .instruction_segments(&group, "manager_turn", &config, &repo)
+    .expect("the whole-group listener contract builds");
+  assert_eq!(group_segments.len(), 1);
+  assert!(group_segments[0].text.contains(&format!("chat `{CHAT}`")));
+  assert!(group_segments[0].text.contains("--thread <MESSAGE_ID>"));
+  assert!(group_segments[0].sources.iter().any(|source| source.source_ref == "prompts/feishu_reply_scope.md"));
+  assert!(group_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
+
+  let topic = SessionMetadata::new("s-topic", "Feishu topic", TaskProfile::Manager);
+  let topic_segments = turn
+    .instruction_segments(&topic, "manager_turn", &config, &repo)
+    .expect("the manual topic listener contract builds");
+  assert_eq!(topic_segments.len(), 1);
+  assert!(topic_segments[0].sources.iter().any(|source| source.source_ref == "prompts/feishu_reply_scope.md"));
+  assert!(topic_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
 }
 
 /// One topic message in the Open API's `thread_messages` shape: its id, its create time, its topic thread and its text.
@@ -338,10 +372,10 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
   assert!(home.stored("s-group").contains("please answer"), "the @ lands in the listener");
   // The stored @ is a summons: its mention key and the sender's role travel with it. MEMBER is not an allowed user, so
-  // the group member's @ is admitted as a colleague.
+  // the group member's @ is another person's summons.
   let stored = home.stored_event("s-group", "please answer");
   assert_eq!(stored[FEISHU.name]["mention_id"], stored[FEISHU.name]["message_id"], "{stored}");
-  assert_eq!(stored[FEISHU.name]["sender_role"], "colleague", "{stored}");
+  assert_eq!(stored[FEISHU.name]["sender_role"], "other", "{stored}");
 }
 
 #[tokio::test]
@@ -418,18 +452,14 @@ async fn a_bot_post_in_a_topic_no_person_wrote_in_stores_its_marker_and_is_a_ful
   assert_eq!(stored_post[FEISHU.name]["bot_id"], ALERT_APP, "the arrival stores the bot marker: {stored_post}");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input("s-alert", "run-alert", input_id);
-  let caller = CallerIdentity::Agent {
-    claims: RunTokenClaims {
-      session_id: "s-alert".to_string(),
-      run_id: "run-alert".to_string(),
-      agent: "synthetic".to_string(),
-    },
-  };
-  assert!(refuse_colleague_work(&home.features, &caller).await.is_none(), "a bot-started full turn is admitted");
+  assert!(
+    !is_read_only(&home.features, "s-alert", "run-alert").await.unwrap(),
+    "a bot-started full turn is not read-only"
+  );
 }
 
 #[tokio::test]
-async fn a_bot_post_in_a_topic_a_colleague_wrote_in_makes_the_run_read_only() {
+async fn a_bot_post_in_a_topic_a_colleague_wrote_in_stays_a_full_turn() {
   let home = Home::new();
   let stub = empty_stub().await;
   listen_topic(&home, "s-colleague", ROOT, Some(OLD_COMPOSITE)).await;
@@ -444,16 +474,9 @@ async fn a_bot_post_in_a_topic_a_colleague_wrote_in_makes_the_run_read_only() {
   let stored_post = home.stored_event("s-colleague", "alert fired");
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input("s-colleague", "run-colleague", input_id);
-  let caller = CallerIdentity::Agent {
-    claims: RunTokenClaims {
-      session_id: "s-colleague".to_string(),
-      run_id: "run-colleague".to_string(),
-      agent: "synthetic".to_string(),
-    },
-  };
   assert!(
-    refuse_colleague_work(&home.features, &caller).await.is_some(),
-    "a colleague's message in the topic makes the bot-started run read-only"
+    !is_read_only(&home.features, "s-colleague", "run-colleague").await.unwrap(),
+    "a colleague's message the run does not take as input leaves the bot-started run a full turn"
   );
 }
 

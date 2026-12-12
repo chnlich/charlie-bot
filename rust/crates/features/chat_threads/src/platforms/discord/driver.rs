@@ -12,7 +12,7 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
-use crate::listener::arrival::listened_origin;
+use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::{DiscordConfig, NAME};
 use crate::platforms::discord::discord_listener::{
@@ -21,7 +21,7 @@ use crate::platforms::discord::discord_listener::{
 use crate::platforms::discord::listener_intake;
 use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
-use crate::platforms::discord::thread_contract::{DISCORD, thread_contract_part};
+use crate::platforms::discord::thread_contract::{DISCORD, channel_contract_part, thread_contract_part};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Discord driver, the one value the shared engine is parameterized over for Discord.
@@ -50,9 +50,13 @@ impl ChannelDriver for DiscordDriver {
   }
 
   fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
-    let answers =
-      discord_origin(meta)?.is_some() || listened_origin(&DISCORD, &cfg.charliebot_home, &meta.id)?.is_some();
-    Ok(answers.then(thread_contract_part))
+    if discord_origin(meta)?.is_some() {
+      return Ok(Some(thread_contract_part()));
+    }
+    if let Some(channel_id) = whole_channel_id(&cfg.charliebot_home, &DISCORD, &meta.id)? {
+      return Ok(Some(channel_contract_part(&channel_id)));
+    }
+    Ok(listens_to_place(&cfg.charliebot_home, DISCORD.name, &meta.id)?.then(thread_contract_part))
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {

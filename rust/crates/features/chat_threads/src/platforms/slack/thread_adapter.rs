@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::listener::policy::is_new_message_subtype;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
@@ -12,10 +13,10 @@ use charliebot_services::FeatureContext;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use crate::platforms::slack::colleague::{colleague_admitted, sent_by};
+use crate::platforms::slack::colleague::speaks_to_operator;
 use crate::platforms::slack::config::SlackConfig;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
-use crate::platforms::slack::slack_client::{SlackClient, TEXT, THREAD_TS, USER};
+use crate::platforms::slack::slack_client::{MemberCheck, SlackClient, TEXT, THREAD_TS, USER};
 use crate::platforms::slack::thread_contract::SLACK;
 
 /// The reaction that marks a summon as acknowledged.
@@ -125,7 +126,6 @@ impl ThreadAdapter for SlackThreadAdapter {
               created_at: None,
               metadata: message.get("metadata").cloned(),
               bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
-              eligible: false,
             })
           })
           .collect::<Result<Vec<_>>>()?,
@@ -164,16 +164,16 @@ impl ThreadAdapter for SlackThreadAdapter {
   fn read_thread<'a>(
     &'a self,
     origin: &'a Value,
-    config: &'a CharlieBotConfig,
+    _config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
       let messages = self
         .client()?
         .get_thread_replies(object_text(origin, "channel_id"), object_text(origin, STORED_THREAD_TS))
         .await?;
-      let slack_config = config.section::<SlackConfig>("slack");
       messages
         .iter()
+        .filter(|message| is_new_message_subtype(message.get("subtype").and_then(Value::as_str)))
         .map(|message| -> Result<ThreadMessage> {
           let id = message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string();
           let user = message.get(USER).and_then(Value::as_str).map(str::to_string);
@@ -189,41 +189,29 @@ impl ThreadAdapter for SlackThreadAdapter {
             created_at: None,
             metadata: message.get("metadata").cloned(),
             bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
-            eligible: sent_by(message, &slack_config.allowed_user_ids)
-              || sent_by(message, &slack_config.colleague_user_ids),
           })
         })
         .collect()
     })
   }
 
-  fn admits<'a>(
-    &'a self,
-    origin: &'a Value,
-    message: &'a ThreadMessage,
-    session_id: &'a str,
-  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     Box::pin(async move {
       let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
-      let slack_config = config.section::<SlackConfig>("slack");
-      let Some(sender) =
-        message.user.as_deref().filter(|sender| slack_config.colleague_user_ids.iter().any(|id| id == sender))
-      else {
-        return Ok(true);
-      };
+      let operators = &config.section::<SlackConfig>("slack").allowed_user_ids;
       let client = self.client().map_err(ThreadReplyError::failure)?;
-      Ok(
-        colleague_admitted(
-          &self.features,
-          &client,
-          slack_config,
-          object_text(origin, "channel_id"),
-          object_text(origin, STORED_THREAD_TS),
-          sender,
-          Some(session_id),
-        )
-        .await,
-      )
+      let channel = object_text(address, "channel_id");
+      match client.channel_has_member_status(channel, operators).await.map_err(ThreadReplyError::failure)? {
+        MemberCheck::Member => Ok(true),
+        MemberCheck::NotMember => Ok(false),
+        // Without `mpim:read` the member list of a multi-person group is unreadable: the operator's own messages and
+        // mentions in the thread stand in for it until the scope is granted.
+        MemberCheck::MissingMpimScope => {
+          let thread_ts = object_text(address, STORED_THREAD_TS);
+          let messages = client.get_thread_replies(channel, thread_ts).await.map_err(ThreadReplyError::failure)?;
+          Ok(messages.iter().any(|message| speaks_to_operator(message, operators)))
+        }
+      }
     })
   }
 

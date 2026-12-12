@@ -585,3 +585,44 @@ fn recorded_prompt_hash(blocks: &Value) -> String {
   let payload = json!({"blocks": blocks});
   sha256_hex(&json_dumps(&payload, &HASH_STYLE))
 }
+
+/// Rewrites the fixture from the Rust rendering of the matrix. A rendering names its temp home and its checkout, which the
+/// fixture reads as `$TMPROOT` and `$REPO`; the hash and count of each case are read as placeholders that the comparison
+/// computes from the materialized text. Run it after a prompt edit:
+/// `cargo test -p charliebot-tasks --test prompt_snapshot_golden -- --ignored regenerate_fixture`.
+#[test]
+#[ignore = "integration"]
+fn regenerate_fixture() {
+  let cases = matrix();
+  let prepared: Vec<Prepared> = cases.iter().map(prepare).collect();
+  let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prompt_snapshot_golden.json");
+  let mut fixture: Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();
+  let checkout = RepoRoot::new(Some(repo_root().into_os_string())).expect("repo root is valid");
+  let checkout_root = repo_root().to_string_lossy().into_owned();
+  let registry = registry();
+  let mut results = Vec::new();
+  let mut damaged = None;
+  for (case, prepared) in cases.iter().zip(&prepared) {
+    let (rendered, snapshot) = rust_case(case, prepared.home.path(), &registry, &checkout);
+    let home = prepared.home.path().to_string_lossy().into_owned();
+    let text = json_dumps(&rendered, &DEFAULT_STYLE).replace(&home, "$TMPROOT").replace(&checkout_root, "$REPO");
+    let mut case_value: Value = serde_json::from_str(&text).unwrap();
+    if case.name == DAMAGED_CASE {
+      let hash = snapshot.prompt_hash();
+      damaged = Some((hash, snapshot));
+    }
+    if let Some(blocks) = case_value.pointer_mut("/snapshot/blocks").and_then(Value::as_array_mut) {
+      for block in blocks {
+        block["body_ref"] = json!("$BODY_REF");
+      }
+    }
+    case_value["snapshot"]["prompt_hash"] = json!("$PROMPT_HASH");
+    case_value["snapshot"]["char_count"] = json!("$CHAR_COUNT");
+    results.push(case_value);
+  }
+  let (damaged_hash, damaged) = damaged.expect("the damaged case is in the matrix");
+  let from_json = json_dumps(&damaged_errors(&damaged), &DEFAULT_STYLE).replace(&damaged_hash, "$DAMAGED_HASH");
+  fixture["expected"] =
+    json!({"cases": results, "from_json_errors": serde_json::from_str::<Value>(&from_json).unwrap()});
+  fs::write(&fixture_path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").expect("the fixture writes");
+}

@@ -164,7 +164,7 @@ pub struct StartedThread {
   pub last_message_id: Option<String>,
 }
 
-/// A channel or thread object of the REST API.
+/// A channel or thread object of the REST API. `permission_overwrites` is empty for a thread, which takes its parent's.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Channel {
   pub id: String,
@@ -174,6 +174,39 @@ pub struct Channel {
   pub name: Option<String>,
   #[serde(default)]
   pub parent_id: Option<String>,
+  #[serde(default)]
+  pub permission_overwrites: Vec<Overwrite>,
+}
+
+/// A channel permission overwrite. `kind` is 0 for a role and 1 for a member; `allow` and `deny` are decimal bitfields.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Overwrite {
+  pub id: String,
+  #[serde(rename = "type")]
+  pub kind: i64,
+  pub allow: String,
+  pub deny: String,
+}
+
+/// A guild object as `GET /guilds/{id}` answers it: its id, which is the id of its `@everyone` role, and its owner.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GuildDetail {
+  pub id: String,
+  pub owner_id: String,
+}
+
+/// A role of a guild, with its permission bitfield as Discord writes it, a decimal string.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Role {
+  pub id: String,
+  pub permissions: String,
+}
+
+/// A guild member: the ids of the roles it holds.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GuildMember {
+  #[serde(default)]
+  pub roles: Vec<String>,
 }
 
 /// The bot's application, whose flags carry the message-content intent.
@@ -298,6 +331,24 @@ impl DiscordClient {
   /// GET /channels/{channel_id}: the channel object.
   pub async fn get_channel(&self, channel_id: &str) -> anyhow::Result<Channel> {
     let body = self.request_body(Method::GET, &format!("/channels/{channel_id}"), None, &[]).await?;
+    Ok(serde_json::from_value(body)?)
+  }
+
+  /// GET /guilds/{guild_id}: the guild's id and owner.
+  pub async fn get_guild(&self, guild_id: &str) -> anyhow::Result<GuildDetail> {
+    let body = self.request_body(Method::GET, &format!("/guilds/{guild_id}"), None, &[]).await?;
+    Ok(serde_json::from_value(body)?)
+  }
+
+  /// GET /guilds/{guild_id}/roles: every role of the guild, its `@everyone` role included.
+  pub async fn get_guild_roles(&self, guild_id: &str) -> anyhow::Result<Vec<Role>> {
+    let body = self.request_body(Method::GET, &format!("/guilds/{guild_id}/roles"), None, &[]).await?;
+    Ok(serde_json::from_value(body)?)
+  }
+
+  /// GET /guilds/{guild_id}/members/{user_id}: the member. A user who is not in the guild answers 404 with code 10007.
+  pub async fn get_guild_member(&self, guild_id: &str, user_id: &str) -> anyhow::Result<GuildMember> {
+    let body = self.request_body(Method::GET, &format!("/guilds/{guild_id}/members/{user_id}"), None, &[]).await?;
     Ok(serde_json::from_value(body)?)
   }
 

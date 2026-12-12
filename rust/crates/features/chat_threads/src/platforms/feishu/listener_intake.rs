@@ -14,9 +14,7 @@ use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::place::split_key;
-use crate::listener::sender_role::SenderRole;
 use crate::listener::skip_log::{self, Refusal};
-use crate::platforms::feishu::owners::is_operator;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::Context;
@@ -35,7 +33,7 @@ use crate::platforms::feishu::owners;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 /// The message of a gateway event as the listener reads it: its composite id, its sender (a person, or a bot's app), and
-/// the text it shows. Every person of a group is eligible, as the group's summon rule already reads it.
+/// the text it shows.
 fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
   Ok(ThreadMessage {
     id: composite_id(&message.create_time, &message.message_id),
@@ -46,7 +44,6 @@ fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
       json!({(MESSAGE_ID): message.message_id, (CHAT_ID): message.chat_id, (THREAD_ID): message.thread_id}),
     ),
     bot_id: message.bot.then(|| message.sender_id.clone()),
-    eligible: !message.bot,
   })
 }
 
@@ -118,9 +115,7 @@ pub async fn accept_mention(
     return Ok(None);
   };
   let thread = gateway_thread_message(message)?;
-  // Feishu admits every member of a group that has an owner, so the sender is admitted; the operator is the allowed user.
-  let role = SenderRole::of(is_operator(&handles.features, &message.sender_id)?, true);
-  mention::take_mention(adapter, handles, &target, &origin, &thread, role).await?;
+  mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
   Ok(Some(target.session_id))
 }
 
@@ -272,7 +267,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_gateway_bot_post_is_marked_by_its_app_and_is_not_eligible_as_a_person() {
+  fn a_gateway_bot_post_is_marked_by_its_app_and_names_no_person() {
     let message = Message {
       tenant_key: "tk_synthetic".into(),
       chat_id: "oc_synthetic".into(),
@@ -288,7 +283,6 @@ mod tests {
     let thread = gateway_thread_message(&message).unwrap();
     assert_eq!(thread.bot_id.as_deref(), Some("cli_synthetic_alert"));
     assert_eq!(thread.user, None);
-    assert!(!thread.eligible);
     assert_eq!(thread.id, "1700000000000-om_bot");
   }
 }

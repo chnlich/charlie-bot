@@ -1,5 +1,5 @@
-//! An `@` in a listened place: the mention lands in the listening session like any message, and a roster member's
-//! mention starts the session's round at once. No new session opens, and the reply goes to the mention's own thread.
+//! An `@` in a listened place: the mention lands in the listening session like any message, and a person's mention
+//! starts the session's round at once. No new session opens, and the reply goes to the mention's own thread.
 
 use std::sync::Arc;
 
@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target};
-use crate::listener::sender_role::SenderRole;
 use crate::thread_base::{
   ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger,
   cancel_armed_follow_triggers,
@@ -19,17 +18,15 @@ use crate::thread_entry::{self, spawn_logged};
 use crate::thread_message::ThreadMessage;
 
 /// Take one `@` into the listening session of `target`. An archived session reopens first, as an `@` reopens a session
-/// that a summon opened. A roster member's mention (`role` admitted) cancels the batch that is armed and starts a round
-/// now, after the mention's `eyes` reaction; any other sender's mention joins the batch like the messages around it. The
-/// stored mention names the sender's role. Returns the mention's stored event, or None when the session took nothing (a
-/// duplicate).
+/// that a summon opened. A person's mention cancels the batch that is armed and starts a round now, after the mention's
+/// `eyes` reaction; a bot's mention joins the batch like the messages around it. The stored mention names the sender's
+/// role. Returns the mention's stored event, or None when the session took nothing (a duplicate).
 pub async fn take_mention(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
   origin: &Value,
   mention: &ThreadMessage,
-  role: SenderRole,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
@@ -45,13 +42,13 @@ pub async fn take_mention(
     if !archive_policy::record_inbound(features, session_id).await? {
       return Ok(None);
     }
-    arrival::land(adapter, features, target, origin, mention, Some(role)).await?
+    arrival::land(adapter, features, target, origin, mention, true).await?
   };
   let Some(stored) = stored else {
     return Ok(None);
   };
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  if !role.admitted() {
+  if mention.bot_id.is_some() {
     arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
     return Ok(Some(stored));
   }

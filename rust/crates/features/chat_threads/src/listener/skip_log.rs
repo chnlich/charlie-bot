@@ -17,8 +17,6 @@ pub enum Refusal {
   NotNewMessage,
   /// The channel and thread match a listened place, but the message's workspace is not that place's.
   WorkspaceMismatch,
-  /// The sender is outside the roster that the thread's `@` opened, or a bot's post in such a thread.
-  SenderNotOnRoster,
   /// The listening session is archived, so it takes no input.
   SessionArchived,
   /// The listener file moved away or changed its session while the message was being stored.
@@ -33,7 +31,6 @@ impl Refusal {
     match self {
       Refusal::NotNewMessage => "not_new_message",
       Refusal::WorkspaceMismatch => "workspace_mismatch",
-      Refusal::SenderNotOnRoster => "sender_not_on_roster",
       Refusal::SessionArchived => "session_archived",
       Refusal::ListenerMoved => event_types::LISTENER_MOVED,
       Refusal::UnknownSender => "unknown_sender",
@@ -116,7 +113,6 @@ mod tests {
     let cases = [
       (Refusal::NotNewMessage, "not_new_message"),
       (Refusal::WorkspaceMismatch, "workspace_mismatch"),
-      (Refusal::SenderNotOnRoster, "sender_not_on_roster"),
       (Refusal::SessionArchived, "session_archived"),
       (Refusal::ListenerMoved, "listener_moved"),
       (Refusal::UnknownSender, "unknown_sender"),
@@ -161,7 +157,6 @@ mod tests {
 
   refusal_line_test!(a_not_new_message_writes_its_refusal_line, Refusal::NotNewMessage);
   refusal_line_test!(a_workspace_mismatch_writes_its_refusal_line, Refusal::WorkspaceMismatch);
-  refusal_line_test!(a_roster_refusal_writes_its_refusal_line, Refusal::SenderNotOnRoster);
   refusal_line_test!(an_archived_session_writes_its_refusal_line, Refusal::SessionArchived);
   refusal_line_test!(a_moved_listener_writes_its_refusal_line, Refusal::ListenerMoved);
   refusal_line_test!(an_unknown_sender_writes_its_refusal_line, Refusal::UnknownSender);

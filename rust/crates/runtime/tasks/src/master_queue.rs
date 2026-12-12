@@ -550,7 +550,9 @@ impl MasterQueue {
     // The turn is over, failed or not. Each contribution settles it while the turn's inputs are still
     // the events after the last master_done (`after_turn_end`).
     let turn_metadata = item.session_metadata();
-    for contribution in item.callbacks.features.hooks.turn_contributions_for(&turn_metadata) {
+    for contribution in
+      item.callbacks.features.hooks.turn_contributions_for(&item.callbacks.features, &turn_metadata)?
+    {
       if let Err(error) = contribution.after_turn_end(&item.callbacks.features, session_id).await {
         tracing::error!(
           target: "charliebot_tasks",
@@ -603,7 +605,7 @@ impl MasterQueue {
     }
     if turn_hooks::skips_checkpoint(&result.finish_extras) {
       let metadata = item.session_metadata();
-      for contribution in item.callbacks.features.hooks.turn_contributions_for(&metadata) {
+      for contribution in item.callbacks.features.hooks.turn_contributions_for(&item.callbacks.features, &metadata)? {
         if let Err(error) =
           contribution.after_failed_turn(&item.callbacks.features, session_id, &failed_turn_event).await
         {

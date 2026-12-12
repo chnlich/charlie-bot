@@ -175,28 +175,10 @@ pub trait ThreadAdapter: Send + Sync {
     self.read_thread(origin, config)
   }
 
-  /// The thread's eligible messages, in platform order.
-  fn read_eligible<'a>(
-    &'a self,
-    origin: &'a Value,
-    config: &'a CharlieBotConfig,
-  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
-    Box::pin(async move {
-      Ok(self.read_thread(origin, config).await?.into_iter().filter(|message| message.eligible).collect())
-    })
-  }
-
-  /// Whether the platform admits `message`, a message the intake judgment takes in a roster-gated thread, as the input of
-  /// `session_id`: a platform's own admission beyond the roster (Slack's colleague check). The default admits it.
-  fn admits<'a>(
-    &'a self,
-    origin: &'a Value,
-    message: &'a ThreadMessage,
-    session_id: &'a str,
-  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
-    let _ = (origin, message, session_id);
-    Box::pin(async { Ok(true) })
-  }
+  /// Whether the operator is present in the place `address` names (the platform's full address of the thread or channel,
+  /// from `address_of`): the operator can see the place under the platform's scope contract. A failed platform read is
+  /// an error, so the caller refuses by name instead of taking absence for presence.
+  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>>;
 
   /// The address object `post` accepts for the thread `origin` names.
   fn address_of(&self, origin: &Value) -> Value;

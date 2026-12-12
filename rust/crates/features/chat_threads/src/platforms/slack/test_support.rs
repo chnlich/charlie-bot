@@ -65,7 +65,7 @@ impl Home {
 
   fn build(api_base: Option<String>) -> Self {
     Self(ChannelHome::new(HomeSpec {
-      config: "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n  colleague_user_ids:\n    - U_COLLEAGUE\n"
+      config: "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n"
         .to_string(),
       credentials: Some("slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n".to_string()),
       package: "features.slack",
@@ -167,6 +167,8 @@ impl FakeApi {
   pub(crate) async fn start(plans: &[SocketPlan]) -> Self {
     let state = Arc::new(FakeState::default());
     state.plans.lock().expect("the test socket plan is never poisoned").extend(plans.iter().copied());
+    // The configured operator is a member of every channel the fake serves, unless a test sets the members.
+    *state.member_pages.lock().expect("the fake member pages are never poisoned") = vec![vec!["U_ALLOWED".to_string()]];
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("the local Slack fake binds");
     let address = listener.local_addr().expect("the local Slack fake has an address");
     let api_base = format!("http://{address}/api/");
@@ -251,11 +253,6 @@ impl FakeApi {
   pub(crate) fn set_replies_error(&self, error: Value) {
     *self.state.replies_error.lock().expect("the replies error slot is never poisoned") = Some(error);
     self.state.replies_error_on_call.store(0, Ordering::SeqCst);
-  }
-
-  pub(crate) fn set_replies_error_on_call(&self, call: usize, error: Value) {
-    *self.state.replies_error.lock().expect("the replies error slot is never poisoned") = Some(error);
-    self.state.replies_error_on_call.store(call, Ordering::SeqCst);
   }
 
   pub(crate) fn calls(&self) -> Vec<(String, String, Value)> {

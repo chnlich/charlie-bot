@@ -642,6 +642,7 @@ async fn read_under_a_held_channel_refuses_its_own_thread_and_creates_no_second_
 #[tokio::test]
 async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
@@ -694,6 +695,7 @@ async fn reply_refuses_412_while_unread() {
 #[tokio::test]
 async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[Msg::new(1, "earlier")]);
   let session_id = make_session(&home, None).await;
   crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(5)), "summon-run")
@@ -711,6 +713,7 @@ async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
 #[tokio::test]
 async fn reply_posts_after_reading_the_unread_thread() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "unread follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
@@ -746,6 +749,7 @@ async fn a_reply_rejects_a_null_thread_target() {
 #[tokio::test]
 async fn a_channel_listener_replies_in_a_missing_message_thread() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let session_id = home.plain_session("channel-listener").await.id;
   let root = snowflake(10);
   let root_message = json!({

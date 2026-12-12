@@ -14,7 +14,6 @@ use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_services::colleague_gate::{guard_agent_work, refuse_colleague_work};
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
@@ -337,9 +336,6 @@ async fn delegate_task(State(runtime): State<Arc<TaskRuntime>>, request: axum::h
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  if let Some(refusal) = refuse_colleague_work(&features, &caller_identity).await {
-    return refusal;
-  }
   let session_meta = match features.store.get_session(&request.session_id).await {
     Ok(Some(meta)) => meta,
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
@@ -815,9 +811,6 @@ async fn send_message(
     Ok(false) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(response) => return *response,
   }
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
-    return refusal;
-  }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
@@ -925,9 +918,6 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
-    return refusal;
-  }
   let ValidatedJson(request) = match ValidatedJson::<session_relay::SessionMessageRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
@@ -1087,9 +1077,6 @@ async fn retry_run(
     Ok(true) => {}
     Ok(false) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(response) => return *response,
-  }
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
-    return refusal;
   }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
@@ -1570,58 +1557,6 @@ mod tests {
     drop(guard);
     features.store.record_launch(session_id, run_id, 424242, "12345").await.unwrap();
     run_token::sign_run_token(&claims, "synthetic-access-key").unwrap()
-  }
-
-  /// A colleague gate that refuses every agent caller's work request, so the route guard alone decides each entry.
-  struct RefuseAgentWork;
-
-  impl charliebot_services::hooks::ColleagueGate for RefuseAgentWork {
-    fn run_read_only<'a>(
-      &'a self,
-      _features: &'a charliebot_services::FeatureContext,
-      _session_id: &'a str,
-      _run_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-      Box::pin(async { false })
-    }
-
-    fn refuse_agent_work<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _caller: &'a charliebot_services::caller_identity::CallerIdentity,
-    ) -> BoxFuture<'a, Option<&'static str>> {
-      Box::pin(async { Some("refused: synthetic colleague thread") })
-    }
-  }
-
-  #[tokio::test]
-  async fn agent_work_entries_refuse_a_colleague_run_with_403() {
-    let mut hooks = RuntimeHooks::new();
-    hooks.set_colleague_gate(Arc::new(RefuseAgentWork)).expect("the colleague gate registers once");
-    let (_home, tasks) = feature_context(hooks);
-    let features = &tasks.features;
-    create_upload_session(features, "synthetic-sender").await;
-    create_upload_session(features, "synthetic-target").await;
-    let token = register_agent_run(features, "synthetic-sender", "synthetic-run").await;
-    let router = routes(&tasks);
-    let auth = format!("Bearer {token}");
-    let cases = [
-      ("/api/chat/synthetic-sender/message", r#"{"content":"synthetic"}"#),
-      ("/api/sessions/synthetic-sender/retry", r#"{"request_id":"synthetic-retry","run_id":"synthetic-run"}"#),
-      ("/api/internal/session-message", r#"{"target_session_id":"synthetic-target","content":"synthetic"}"#),
-      (
-        "/api/internal/delegate",
-        r#"{"session_id":"synthetic-sender","description":"synthetic task","task_type":"script-run"}"#,
-      ),
-    ];
-    for (path, body) in cases {
-      let response =
-        send_body(&router, Method::POST, path, body.as_bytes().to_vec(), Some("application/json"), Some(&auth)).await;
-      assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
-      let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the refusal body reads");
-      let refusal: Value = serde_json::from_slice(&bytes).expect("the refusal body is JSON");
-      assert_eq!(refusal["detail"], "refused: synthetic colleague thread", "{path}");
-    }
   }
 
   #[tokio::test]

@@ -755,6 +755,7 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
   // The retry delay is the code's own. The small value stands in for the production [1 s, 4 s].
   let _retry_delays = crate::test_support::keyed_post_retry_delays_for_test([Duration::ZERO; 2]);
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   home.fake().accepted_post_failures_remaining = 1;
   let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
@@ -773,6 +774,7 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
 #[tokio::test]
 async fn test_existing_bot_content_blocks_a_post_without_nonce_deduplication() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let text = "the reply already present in the thread";
   home.fake().channels.insert(
@@ -784,6 +786,7 @@ async fn test_existing_bot_content_blocks_a_post_without_nonce_deduplication() {
         "channel_id": THREAD,
         "content": text,
         "author": {"id": BOT_USER, "username": "synthetic-bot", "bot": true},
+        "type": 0,
         "timestamp": "2099-01-01T00:00:00Z",
       }),
     ],
@@ -917,7 +920,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
 }
 
 #[tokio::test]
-async fn test_read_eligible_pages_two_calls_and_drops_bots() {
+async fn test_read_thread_pages_two_calls_and_keeps_bot_messages() {
   let home = Home::new(true).await;
   let humans: Vec<Value> =
     (0..101).map(|index| thread_message(&format!("500000000000000{index:03}"), ALLOWED_USER, false, "human")).collect();
@@ -931,9 +934,9 @@ async fn test_read_eligible_pages_two_calls_and_drops_bots() {
     (*discord_client(&home)).clone(),
   );
   let config = home.features.config.get().unwrap();
-  let eligible = adapter.read_eligible(&origin(THREAD), &config).await.unwrap();
-  assert_eq!(eligible.len(), 101);
-  assert!(eligible.iter().all(|message| message.user.as_deref() == Some(ALLOWED_USER)));
+  let messages = adapter.read_thread(&origin(THREAD), &config).await.unwrap();
+  assert_eq!(messages.len(), 102);
+  assert_eq!(messages.iter().filter(|message| message.bot_id.is_some()).count(), 1);
   {
     let fake = home.fake();
     let calls = &fake.calls;
@@ -981,6 +984,7 @@ async fn summoned_discord_session(home: &Home) -> String {
 #[tokio::test]
 async fn test_post_reply_posts_a_published_url_byte_identical() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let text = "see https://example.test/Ab3dEf6hIj8kLm1nOp2q/page.html for details";
   let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
@@ -992,6 +996,7 @@ async fn test_post_reply_posts_a_published_url_byte_identical() {
 #[tokio::test]
 async fn test_post_reply_names_an_application_route_link_for_the_operator() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let port = home.features.config.get().unwrap().server.port;
   let url = format!("http://127.0.0.1:{port}/diff");
@@ -1063,14 +1068,16 @@ async fn test_applies_to_turn_claims_only_a_discord_thread_session() {
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert!(
     crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
-      .applies_to_turn(&meta)
+      .applies_to_turn(&home.features, &meta)
+      .unwrap()
   );
 
   let plain = home.plain_session("plain-session").await.id;
   let plain_meta = home.features.store.get_session(&plain).await.unwrap().unwrap();
   assert!(
     !crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
-      .applies_to_turn(&plain_meta)
+      .applies_to_turn(&home.features, &plain_meta)
+      .unwrap()
   );
 }
 

@@ -14,7 +14,6 @@ use charliebot_compat::routing::post_only;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::colleague_gate::guard_agent_work;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
@@ -56,7 +55,7 @@ pub(super) async fn schedule_trigger(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
+  if let Err(refusal) = caller::resolve_caller(&parts.headers, &features) {
     return refusal;
   }
   let ValidatedJson(request) = match ValidatedJson::<ScheduleTriggerRequest>::from_json(json) {

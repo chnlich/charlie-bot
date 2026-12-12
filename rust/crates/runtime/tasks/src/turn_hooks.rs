@@ -295,7 +295,7 @@ pub(crate) async fn checkpoint(
   has_conversation: bool,
 ) -> anyhow::Result<Checkpoint> {
   let log = read_log(features, session_id)?;
-  let contributions = features.hooks.turn_contributions_for(meta);
+  let contributions = features.hooks.turn_contributions_for(features, meta)?;
   // A worker's run resumes through its own process follow, and its continuation writes its output to the run's events,
   // not the session's log. So a worker turn has no pending block to replay.
   if meta.profile != TaskProfile::Worker

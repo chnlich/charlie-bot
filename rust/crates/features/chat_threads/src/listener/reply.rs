@@ -5,8 +5,8 @@
 //! that listens to no place answers the thread its `@` summoned it from. The gate reads the thread the reply goes to
 //! and refuses the reply while it cannot judge it. Every refusal is recorded on the session and posts nothing into the
 //! thread, so the turn-end check gives the turn no notice for it (`refused_reply`). The refusals are checked in this
-//! order: 502 when the read fails, 403 for an answered message from outside the roster, 412 while the thread holds a
-//! message the session has not read, and 409 when the answered message is not in the read.
+//! order: 502 when the read fails, 412 while the thread holds a message the session has not read, 403 when the operator
+//! is not present in the place, and 409 when the answered message is not in the read.
 
 use std::sync::Arc;
 
@@ -20,8 +20,8 @@ use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
 
-use crate::listener::arrival::{self, BOT_ID, Target};
-use crate::listener::reply_list::{self};
+use crate::listener::arrival::{self, Target};
+use crate::listener::reply_list::{self, newest_stored_in_thread};
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
@@ -38,9 +38,10 @@ pub struct ReplyTarget {
   pub listener: Option<Target>,
 }
 
-/// The named refusal (409) of a reply whose answered message the gate's read does not hold, or that the session never
-/// stored a person's message to name.
+/// The named refusal (409) of a reply whose answered message the gate's read does not hold.
 pub const ANSWERED_MESSAGE_MISSING: &str = "answered_message_missing";
+/// The 403 detail of a reply whose operator is not present in the place the reply goes to.
+pub const OPERATOR_ABSENT: &str = "operator_absent";
 /// The named refusal (502) of a reply whose gate read of the thread fails.
 pub const THREAD_READ_FAILED: &str = "thread_read_failed";
 
@@ -147,20 +148,20 @@ fn reject_other_thread(named: Option<&str>, answered: &str, platform: &ThreadPla
   }
 }
 
-/// The message a reply answers, by the rule of `prompts/thread_reply_format.md` (Summons and replies): the `--thread`
-/// message when the session listens to a whole channel, otherwise the newest message a person sent that the session
-/// stored from the thread. None when the session stored no such message, and then the reply has no answered message.
+/// The message a reply answers: the `--thread` message when the session listens to a whole channel, otherwise the newest
+/// message the session stored from the thread, a bot's post included. A thread the session stored no message from
+/// answers its root.
 fn answered_message_id(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   meta: &SessionMetadata,
   reply: &ReplyTarget,
   thread_id: &str,
-) -> Result<Option<String>, ThreadReplyError> {
+) -> Result<String, ThreadReplyError> {
   if reply.listener.as_ref().is_some_and(|listener| !listener.thread) {
-    return Ok(Some(thread_id.to_string()));
+    return Ok(thread_id.to_string());
   }
-  newest_person_stored_in_thread(features, platform, meta, thread_id)
+  Ok(newest_stored_in_thread(features, platform, meta, thread_id)?.unwrap_or_else(|| thread_id.to_string()))
 }
 
 /// The thread id of a reply target's origin.
@@ -195,10 +196,10 @@ pub async fn judge_reply(
   Ok(messages)
 }
 
-/// Judges a reply on the thread it goes to, and refuses it while the judgment cannot pass. A reply whose answered message
-/// a person outside the roster sent is refused (403), and the answer goes on the session page. The thread must then hold
-/// no message the session would take and has not read (412 `stale_thread`, so the session reads it first). Only then does
-/// the answered message have to be in the read (409 `answered_message_missing`). The judgment is `reply_list::judge`.
+/// Judges a reply on the thread it goes to, and refuses it while the judgment cannot pass. The thread must hold no message
+/// the session would take and has not read (412 `stale_thread`, so the session reads it first). The operator must then be
+/// present in the place (403 `operator_absent`), and the answered message must be in the read (409
+/// `answered_message_missing`). The judgment is `reply_list::judge`.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -211,23 +212,6 @@ pub async fn assert_fresh(
   let platform = adapter.platform();
   let thread_id = thread_id_of(platform, &reply.origin)?;
   let (meta, _) = session_and_origin(features, platform, session_id).await?;
-  let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
-  let answered_message = answered
-    .as_deref()
-    .and_then(|id| messages.iter().find(|message| platform.id_key.bare(&message.id) == platform.id_key.bare(id)));
-  if let Some(message) = answered_message
-    && message.user.is_some()
-    && message.bot_id.is_none()
-    && !message.eligible
-  {
-    let text = format!(
-      "refused: the {} message {} that this thread answers is from a person outside the roster; \
-       write the answer on the session page",
-      platform.display_name, message.id
-    );
-    record_refusal(features, platform, session_id, summon, &text).await?;
-    return Err(ThreadReplyError::refused(StatusCode::FORBIDDEN, text));
-  }
   let judgment = reply_list::judge(adapter, handles, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
   if !judgment.listed.is_empty() {
     let count = judgment.listed.len();
@@ -243,18 +227,20 @@ pub async fn assert_fresh(
       detail: ThreadDetail::Structured(Value::Object(detail)),
     });
   }
-  if answered_message.is_some() {
+  if !adapter.operator_present(&adapter.address_of(&reply.origin)).await? {
+    let message = format!(
+      "the {} operator is not present in this place; write the answer on the session page",
+      platform.display_name
+    );
+    record_refusal(features, platform, session_id, summon, &format!("{OPERATOR_ABSENT}: {message}")).await?;
+    return Err(named_refusal(OPERATOR_ABSENT, StatusCode::FORBIDDEN, &message));
+  }
+  let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
+  if messages.iter().any(|message| platform.id_key.bare(&message.id) == platform.id_key.bare(&answered)) {
     return Ok(());
   }
-  let message = match answered.as_deref() {
-    Some(answered) => {
-      format!("the {} message {answered} that this thread answers is not in the thread read", platform.display_name)
-    }
-    None => format!(
-      "the session stored no message a person sent in this {} thread, so the message the reply answers is unknown",
-      platform.display_name
-    ),
-  };
+  let message =
+    format!("the {} message {answered} that this thread answers is not in the thread read", platform.display_name);
   record_refusal(features, platform, session_id, summon, &format!("{ANSWERED_MESSAGE_MISSING}: {message}")).await?;
   Err(named_refusal(ANSWERED_MESSAGE_MISSING, StatusCode::CONFLICT, &message))
 }
@@ -291,19 +277,4 @@ pub fn refused_reply<E: ThreadEventData>(platform: &ThreadPlatform, events: &[E]
   events
     .iter()
     .any(|event| event.event_value().get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id.as_str()))
-}
-
-/// The newest message a person sent that the session stored from the thread. A bot's post the session took does not
-/// count: it is a bot's, whatever the thread holds after it.
-fn newest_person_stored_in_thread(
-  features: &FeatureContext,
-  platform: &ThreadPlatform,
-  meta: &SessionMetadata,
-  thread_id: &str,
-) -> Result<Option<String>, ThreadReplyError> {
-  let events = features.store.load_all_facts_view_sync(&meta.id)?;
-  let person_events =
-    events.iter().filter(|event| event.event_value().get(platform.name).and_then(|block| block.get(BOT_ID)).is_none());
-  let ids = person_events.filter_map(|event| stored_message_id(platform, event, thread_id));
-  Ok(ids.max_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b))))
 }

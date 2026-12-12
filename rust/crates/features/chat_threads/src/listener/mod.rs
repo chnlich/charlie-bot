@@ -18,5 +18,6 @@ pub mod policy;
 pub mod reply;
 pub mod reply_list;
 pub mod sender_role;
+pub mod session_place;
 pub mod skip_log;
 pub mod turn;

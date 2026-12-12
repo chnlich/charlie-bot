@@ -258,9 +258,20 @@ impl SlackClient {
     }
   }
 
-  /// Whether one of `ids` is a member of `channel`. The member pages are read in cursor order until one is found or
-  /// the pages end (`conversations.members`).
+  /// Whether one of `ids` is a member of `channel`. A missing `mpim:read` scope fails the read, as any other Slack error
+  /// does.
   pub(crate) async fn channel_has_member(&self, channel: &str, ids: &[String]) -> Result<bool> {
+    match self.channel_has_member_status(channel, ids).await? {
+      MemberCheck::Member => Ok(true),
+      MemberCheck::NotMember => Ok(false),
+      MemberCheck::MissingMpimScope => bail!("{CONVERSATIONS_MEMBERS} failed: missing_scope, needed mpim:read"),
+    }
+  }
+
+  /// The membership verdict of `channel` for `ids`. The member pages are read in cursor order until one is found or the
+  /// pages end (`conversations.members`). A failed page reports `MissingMpimScope` only when Slack names the missing
+  /// `mpim:read` scope; any other failure is an error.
+  pub(crate) async fn channel_has_member_status(&self, channel: &str, ids: &[String]) -> Result<MemberCheck> {
     let mut cursor = None;
     loop {
       let mut url = Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
@@ -272,13 +283,19 @@ impl SlackClient {
         }
       }
       let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
-      let payload = checked_payload(response, CONVERSATIONS_MEMBERS).await?;
+      let payload = response_json(response).await?;
+      if !payload.get("ok").is_some_and(text_repr::is_truthy) {
+        if lacks_mpim_read(&payload) {
+          return Ok(MemberCheck::MissingMpimScope);
+        }
+        bail!("{CONVERSATIONS_MEMBERS} failed: {}", text_repr::value_str(&payload));
+      }
       let members = payload
         .get("members")
         .and_then(Value::as_array)
         .context(format!("{CONVERSATIONS_MEMBERS} response has no members list"))?;
       if members.iter().filter_map(Value::as_str).any(|member| ids.iter().any(|id| id == member)) {
-        return Ok(true);
+        return Ok(MemberCheck::Member);
       }
       cursor = payload
         .pointer("/response_metadata/next_cursor")
@@ -286,7 +303,7 @@ impl SlackClient {
         .filter(|cursor| !cursor.is_empty())
         .map(str::to_string);
       if cursor.is_none() {
-        return Ok(false);
+        return Ok(MemberCheck::NotMember);
       }
     }
   }
@@ -394,6 +411,25 @@ impl SlackClient {
   }
 }
 
+/// The verdict of a channel's member check: one of the listed ids is a member, none is, or the token lacks the scope that
+/// a multi-person group's member list needs (`mpim:read`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberCheck {
+  Member,
+  NotMember,
+  MissingMpimScope,
+}
+
+/// Whether a failed Slack payload names the missing `mpim:read` scope: `error` is `missing_scope` and the comma-separated
+/// `needed` list names `mpim:read`.
+fn lacks_mpim_read(payload: &Value) -> bool {
+  payload.get("error").and_then(Value::as_str) == Some("missing_scope")
+    && payload
+      .get("needed")
+      .and_then(Value::as_str)
+      .is_some_and(|needed| needed.split(',').any(|scope| scope.trim() == "mpim:read"))
+}
+
 async fn checked_payload(response: Response, method: &str) -> Result<Value> {
   let payload = response_json(response).await?;
   if !payload.get("ok").is_some_and(text_repr::is_truthy) {
@@ -422,5 +458,20 @@ mod tests {
       calls.iter().find(|(m, p, _)| m == "POST" && p == "/api/chat.postMessage").expect("postMessage called");
     assert_eq!(post_call.2["channel"], "U_TEST_USER");
     assert_eq!(post_call.2["text"], "Approval needed");
+  }
+}
+
+#[cfg(test)]
+mod mpim_scope_tests {
+  use serde_json::json;
+
+  use super::lacks_mpim_read;
+
+  #[test]
+  fn only_a_missing_mpim_read_scope_in_the_needed_list_falls_back() {
+    assert!(lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read,mpim:read"})));
+    assert!(lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read, mpim:read"})));
+    assert!(!lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read"})));
+    assert!(!lacks_mpim_read(&json!({"ok": false, "error": "channel_not_found"})));
   }
 }

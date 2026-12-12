@@ -149,18 +149,6 @@ pub fn listened_origin(platform: &ThreadPlatform, home: &Path, session_id: &str)
   Ok((platform.listener.origin_of_key)(&key))
 }
 
-/// Whether the session listens to the thread `origin` names.
-pub fn listened_by(
-  features: &FeatureContext,
-  platform: &ThreadPlatform,
-  origin: &Value,
-  session_id: &str,
-) -> Result<bool, ThreadReplyError> {
-  let (key, _) = thread_place(platform, origin)?;
-  let file = listener_files::read_listener(&home_of(features)?, platform.name, &key)?;
-  Ok(file.is_some_and(|file| file.session_id == session_id))
-}
-
 /// Move the read point of the thread `origin` names to `to`, inside the listener file that holds the thread for
 /// `session_id`, when `to` is newer (the ack's write). Returns whether a listener of `session_id` holds the thread. When
 /// none does, nothing is written: an ack never creates a listener file, and a thread whose file another session holds

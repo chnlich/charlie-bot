@@ -36,6 +36,7 @@ use crate::transport::follow;
 use crate::transport::identity::{self, ProcessIdentity};
 use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
+use crate::transport::run_gate;
 use crate::transport::spawn::{self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail};
 use charliebot_services::child_env::AgentBaseEnvironment;
 
@@ -49,6 +50,11 @@ pub const DEFAULT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const FINAL_STDOUT_LOG_NAME: &str = charliebot_store::run_records::STDOUT_LOG_NAME;
 const DIAGNOSTIC_CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Build the shared shell command that gates a child until its spawn callback completes.
+fn gate_spawn_command(program: OsString, args: Vec<OsString>) -> (OsString, Vec<OsString>) {
+  run_gate::gate_spawn_command(program, args)
+}
 
 /// Callback invoked after the child identity is pinned and before tail-follow begins.
 pub type OnSpawnFn = Arc<dyn Fn(ProcessIdentity) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
@@ -256,10 +262,7 @@ impl AgentRunner {
     let original_program = command.first().context("backend command is empty")?.clone();
     let (program, args): (OsString, Vec<OsString>) =
       if request.child_waits_for_spawn_callback && transport != TransportKind::FinalStdout {
-        let mut args =
-          vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), original_program.into()];
-        args.extend(command.iter().skip(1).cloned().map(Into::into));
-        ("/bin/sh".into(), args)
+        gate_spawn_command(original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
       } else {
         (original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
       };
@@ -497,10 +500,7 @@ impl AgentRunner {
       }
     };
     if request.child_waits_for_spawn_callback {
-      let mut gated = vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), program];
-      gated.extend(args);
-      program = "/bin/sh".into();
-      args = gated;
+      (program, args) = gate_spawn_command(program, args);
     }
     let spec = SpawnSpec::new(
       program,
@@ -602,10 +602,7 @@ impl AgentRunner {
       watchdog::new_final_stdout_watch(&self.backend, self.launch.resume_session_id.as_deref(), log_dir, &request.cwd)
         .await?;
     if request.child_waits_for_spawn_callback {
-      let mut args = vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), spec.program];
-      args.extend(spec.args);
-      spec.program = "/bin/sh".into();
-      spec.args = args;
+      (spec.program, spec.args) = gate_spawn_command(spec.program, spec.args);
     }
     let gated = request.child_waits_for_spawn_callback;
     let stdin_mode = if stdin_prompt.is_some() { RawStdin::Piped } else { RawStdin::Null };

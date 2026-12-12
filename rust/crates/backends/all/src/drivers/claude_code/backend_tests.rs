@@ -435,6 +435,7 @@ fn headless_environment_forwards_host_settings_and_pins_defaults() {
   assert_eq!(result["BASH_MAX_TIMEOUT_MS"], "900000");
   assert_eq!(result["API_TIMEOUT_MS"], "600000");
   assert_eq!(result["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
+  assert_eq!(result["DISABLE_AUTOUPDATER"], "1");
   assert_eq!(result["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"], "1");
   assert_eq!(result[claude_launch::AUTO_COMPACT_WINDOW_ENV], "300000");
   assert_eq!(result["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "0.7");
@@ -448,6 +449,7 @@ fn one_shot_environment_carries_the_request_variables_of_every_launch() {
   let env = one_shot_env_from(None, &Env::from([("PATH".to_string(), "/synthetic/bin".to_string())])).unwrap();
   assert_eq!(env["API_TIMEOUT_MS"], "600000");
   assert_eq!(env["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
+  assert_eq!(env["DISABLE_AUTOUPDATER"], "1");
   assert_eq!(env["PATH"], "/synthetic/bin");
 }
 

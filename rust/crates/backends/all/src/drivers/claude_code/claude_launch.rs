@@ -15,6 +15,9 @@ pub const THINKING_DISPLAY_UPDATES_ENV: &str = "CLAUDE_CODE_THINKING_DISPLAY_UPD
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 pub const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const SIMPLE_SYSTEM_PROMPT_ENV: &str = "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT";
+/// Claude Code's background self-update check. A headless run must not run `npm install -g` while it works: the
+/// install retires the `claude` binary for a few seconds, and a run that starts then finds no program.
+pub const DISABLE_AUTOUPDATER_ENV: &str = "DISABLE_AUTOUPDATER";
 pub const AUTO_COMPACT_DEFAULT: u64 = 433_000;
 pub const COMPACT_OUTPUT_RESERVE: u64 = 20_000;
 pub const COMPACT_CONTEXT_RESERVE: u64 = 13_000;
@@ -276,6 +279,7 @@ pub fn insert_request_env(env: &mut Env) {
   // Keep at 1: a streamed call that breaks mid-reply must end the call with an error. Without it, Claude Code
   // re-sends the request as a non-streamed call, which hides the break.
   env.insert("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK".to_string(), "1".to_string());
+  env.insert(DISABLE_AUTOUPDATER_ENV.to_string(), "1".to_string());
 }
 
 /// Build the Claude headless environment from the server snapshot, the run kind and the option's `context_window`. The

@@ -1,0 +1,97 @@
+{
+ "argv": [
+  "web",
+  "status",
+  "set",
+  "--file",
+  "{root}/status.json",
+  "--session",
+  "abc"
+ ],
+ "cwd": "{root}",
+ "env": {
+  "PATH": "{root}/bin",
+  "HOME": "{root}/user",
+  "CHARLIEBOT_REPO_ROOT": "{repo}"
+ },
+ "files": {
+  "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
+  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'No. The item hands its review to the parent.' 'OWNERSHIP: item 1: the next step after its wait belongs to the parent session.'\n",
+  "status.json": "{\"remaining\": [\"Hand the review to the parent\"]}"
+ },
+ "responses": [
+  {
+   "status": 200,
+   "body": {
+    "unread": [],
+    "remaining": ["Hand the review to the parent"],
+    "previous_remaining": ["Milestone"],
+    "turn_text": "[2026-01-01T00:00:00] user: a milestone was reached\n[2026-01-01T00:00:01] agent: done"
+   }
+  },
+  {
+   "status": 200,
+   "body": {
+    "web_status": {"waiting": []},
+    "descendants": [],
+    "children": [],
+    "derived_waiting": []
+   }
+  },
+  {
+   "status": 200,
+   "body": {
+    "remaining_sha256": "digest"
+   }
+  }
+ ],
+ "expect": {
+  "stdout": "Remaining:\nBackend: claude-light\nNo. The item hands its review to the parent.\nOWNERSHIP: item 1: the next step after its wait belongs to the parent session.\n\nFAIL Remaining: item 1: the next step after its wait belongs to the parent session.\nWrite each Remaining item from now on by the ownership rule in prompts/web_reply.md.\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+  "stderr": "",
+  "exit": 3,
+  "requests": [
+   {
+    "method": "POST",
+    "path": "/api/internal/web/status/unread",
+    "query": "",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "session_id": "abc",
+     "text": "{\"remaining\": [\"Hand the review to the parent\"]}"
+    }
+   },
+   {
+    "method": "GET",
+    "path": "/api/internal/web/status",
+    "query": "session_id=abc",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": null
+    },
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/api/internal/web/cold-read-check",
+    "query": "",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "session_id": "abc",
+     "name": "remaining",
+     "text": "{\"remaining\":[\"Hand the review to the parent\"],\"previous_remaining\":[\"Milestone\"]}",
+     "backend": "claude-light",
+     "answer": "No. The item hands its review to the parent.\nOWNERSHIP: item 1: the next step after its wait belongs to the parent session."
+    }
+   }
+  ]
+ }
+}

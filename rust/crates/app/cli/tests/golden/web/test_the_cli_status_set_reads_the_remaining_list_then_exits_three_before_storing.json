@@ -16,7 +16,7 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'Yes. The list shows the change.'\n",
+  "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'Yes. The list shows the change.' 'OWNERSHIP: none'\n",
   "status.json": "{\"remaining\": [\"Milestone revised\"]}"
  },
  "responses": [
@@ -46,7 +46,7 @@
   }
  ],
  "expect": {
-  "stdout": "Remaining:\nBackend: claude-light\nYes. The list shows the change.\n\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+  "stdout": "Remaining:\nBackend: claude-light\nYes. The list shows the change.\nOWNERSHIP: none\n\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
   "stderr": "",
   "exit": 3,
   "requests": [
@@ -89,7 +89,7 @@
      "name": "remaining",
      "text": "{\"remaining\":[\"Milestone revised\"],\"previous_remaining\":[\"Milestone\"]}",
      "backend": "claude-light",
-     "answer": "Yes. The list shows the change."
+     "answer": "Yes. The list shows the change.\nOWNERSHIP: none"
     }
    }
   ]

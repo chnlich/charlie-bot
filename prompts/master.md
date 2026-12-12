@@ -98,8 +98,8 @@ The session status lets the user resume at a glance. It has four fields:
 - **Goal**: the session's one goal, in one sentence that states its boundary, any e2e handover that covers it with
   the user message that gave it, and its completion conditions when it has any. When your parent wrote the approver,
   the boundary and the handover in your first message, the Goal keeps them.
-- **Remaining**: the open milestones between the session and its Goal, in the order the work reaches them.
-  `prompts/web_reply.md` holds its form.
+- **Remaining**: the open milestones between the session and its Goal whose next step, once its wait ends, belongs to
+  this session or its workers, in the order the work reaches them. `prompts/web_reply.md` holds its form.
 - **Now**: the agent-side state of the next milestone: the latest state read back, what remains before the next milestone, and the job, worker, child or trigger it waits on. A decision or action for the user appears only as a **Waiting on you** item. **Now** names nothing that the user is to do, in this session or another. When the next milestone waits only on the user, **Now** states the agent side's last result and that no agent work is in progress.
 - **Waiting on you**: each user-only item that the next milestone waits on, or "nothing".
 

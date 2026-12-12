@@ -36,6 +36,7 @@ use crate::cold_read_record;
 use crate::now_claim;
 use crate::now_read::{self, NowRead, NowReading};
 use crate::opening_gate;
+use crate::remaining_rounds;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
@@ -272,6 +273,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     None => NowReading::default(),
   };
   let mut ask_holds = Vec::new();
+  let mut remaining_holds = Vec::new();
   if !unread.is_empty() {
     let (system_prompt, questions) = cold_read::row(cold_read::ASK)
       .expect("the ask row is registered")
@@ -360,7 +362,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
     }
     if let Some(remaining_list) = &remaining {
-      post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
+      remaining_holds = post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
     }
     if remaining.is_some() {
       println!("Kept Waiting on you and Remaining:\nBackend: {backend}\n{answer}\n");
@@ -390,14 +392,14 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       std::process::exit(1);
     };
     let answer = probe.answer.expect("a successful remaining probe has the answering backend's response");
-    post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
+    remaining_holds = post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
     println!("Remaining:\nBackend: {backend}\n{answer}\n");
   }
 
   for finding in &now_reading.findings {
     println!("{}", finding.refusal_line());
   }
-  for hold in &ask_holds {
+  for hold in ask_holds.iter().chain(&remaining_holds) {
     println!("{hold}");
   }
   let claims_have_source = now_claim::check_claims(&session_id, &now_reading.claims)?;
@@ -417,14 +419,15 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
 }
 
 /// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
-/// the probe read, so the stored record shows what the answer judged.
+/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the ownership
+/// findings that the read holds.
 fn post_remaining_check(
   session_id: &str,
   backend: &str,
   answer: &str,
   remaining: &[Value],
   previous: &Option<Vec<Value>>,
-) -> Result<(), CliExit> {
+) -> Result<Vec<String>, CliExit> {
   let text = cold_read_record::remaining_read_text(remaining, previous.as_deref());
   let check = ColdReadCheck {
     session_id,
@@ -436,7 +439,7 @@ fn post_remaining_check(
     answer: Some(answer),
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  Ok(())
+  Ok(remaining_rounds::hold_lines(&remaining_rounds::ownership_findings(answer).map_err(anyhow_exit)?))
 }
 
 /// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate

@@ -34,6 +34,7 @@ use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
 use crate::remaining_reminder;
+use crate::remaining_rounds;
 use crate::reply;
 pub use crate::reply::WebReplyError;
 use crate::reply_history;
@@ -156,6 +157,9 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   if let Some(items) = &patch.waiting {
     waiting_id::refuse_duplicate_items(items)?;
     waiting_kind::refuse_non_user_only(items)?;
+  }
+  if let Some(items) = &patch.remaining {
+    remaining_rounds::refuse_long_items(items)?;
   }
   Ok(patch)
 }
@@ -359,38 +363,23 @@ fn settle_items(items: &[WaitingItem], stored: &[WaitingItem], turn: &[Value]) -
   settle
 }
 
-/// Whether a `remaining` record was written in `turn` after `since`: the turn's last input, or anywhere in the turn
-/// for a turn with no input event. The gate keys on the record's presence, not on the list it read, so a list the
-/// agent revised after the read still stores on the next set without a second read.
-fn remaining_checked_since(turn: &[Value], since: Option<UtcDateTime>) -> bool {
-  turn.iter().any(|event| {
-    cold_read_record::cold_read_record_name(event) == Some(cold_read::REMAINING)
-      && match since {
-        Some(since) => {
-          let written = event["timestamp"].as_str().and_then(|text| UtcDateTime::parse(text).ok());
-          written.is_some_and(|written| written > since)
-        }
-        None => true,
-      }
-  })
-}
-
 /// The Remaining cold read one set needs: the prospective list, and the stored list when the set replaced it, a
 /// clear to an empty list included. A turn with an input reads a non-empty prospective list; a set that changes the
-/// list reads it whatever the turn holds. Neither read runs again while a record follows the turn's last input.
+/// list reads it whatever the turn holds. The rounds of `remaining_rounds` decide whether the list's content is read.
 struct RemainingRead {
   prospective: Vec<String>,
   previous: Option<Vec<String>>,
 }
 
-/// The Remaining read the set needs, or `None` when no record is missing.
+/// The Remaining read the set needs, or `None` when the list's content needs no read.
 fn remaining_read(patch: &StatusPatch, stored_remaining: &[String], turn: &[Value]) -> Option<RemainingRead> {
   let since = session_turn::last_input_at(turn);
   let changed = patch.remaining.as_ref().is_some_and(|next| *next != stored_remaining);
   let prospective = patch.remaining.clone().unwrap_or_else(|| stored_remaining.to_vec());
+  let previous = changed.then(|| stored_remaining.to_vec());
   let needed = (since.is_some() && !prospective.is_empty()) || changed;
-  if needed && !remaining_checked_since(turn, since) {
-    Some(RemainingRead { previous: changed.then(|| stored_remaining.to_vec()), prospective })
+  if needed && remaining_rounds::needs_read(turn, since, &prospective, previous.as_deref()) {
+    Some(RemainingRead { prospective, previous })
   } else {
     None
   }
@@ -498,8 +487,8 @@ pub async fn record_item_check(
   Ok(json!({ITEM_SHA256: digest}))
 }
 
-/// Record one cold read of the Remaining list. The read's `text` names the lists the probe read; a blank answer
-/// records nothing.
+/// Record one cold read of the Remaining list. The read's `text` names the lists the probe read, and its `OWNERSHIP:`
+/// findings are recorded with it. A blank answer records nothing; an answer with no `OWNERSHIP:` line is refused.
 pub async fn record_remaining_check(
   features: &FeatureContext,
   session_id: &str,
@@ -512,6 +501,7 @@ pub async fn record_remaining_check(
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "the cold-read answer is blank".to_string()));
   }
   let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
+  let findings = remaining_rounds::ownership_findings(answer).map_err(WebReplyError::Failed)?;
   cold_read_record::record(
     features,
     session_id,
@@ -521,7 +511,7 @@ pub async fn record_remaining_check(
       answer: Some(answer),
       digest_field: REMAINING_SHA256,
       digest: &digest,
-      findings: None,
+      findings: Some(&findings),
       run: None,
       link: None,
     },

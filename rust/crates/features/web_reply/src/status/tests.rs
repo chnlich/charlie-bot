@@ -11,6 +11,7 @@ use super::confirmation::SUBTREE_NOTICE_TYPE;
 use super::*;
 use crate::sidebar::WebReplySidebar;
 use crate::test_support::{Home, set_derived_waiting};
+use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::sidebar::SidebarContribution;
 use charliebot_store::metadata::TaskApprover;
@@ -253,16 +254,13 @@ async fn set_echo(home: &Home, session_id: &str, text: &str) -> bool {
 async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  // A set that changes Remaining reads it first; the record, not the list's digest, is what lets the retry store,
-  // so a list the agent revised after the read stores as revised.
+  // A set that changes Remaining reads its list first; the read of that list's content lets the retry store it.
   let changed = set_status(&home.features, &sid, r#"{"goal": "Ship", "remaining": ["Build", "Read back"]}"#)
     .await
     .expect_err("the first list needs its cold read");
   let refusal = detail(changed);
   assert!(refusal.contains("Remaining needs a cold read of this turn's record"), "{refusal}");
-  record_remaining_check(&home.features, &sid, r#"{"remaining": []}"#, "synthetic-haiku", "Yes.")
-    .await
-    .expect("the remaining read records");
+  pass_read(&home, &sid, &["Build", "Read back"], Some(&[])).await;
   set_status(&home.features, &sid, r#"{"goal": "Ship", "remaining": ["Build", "Read back"]}"#)
     .await
     .expect("the read list stores");
@@ -270,6 +268,7 @@ async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out(
   let goal_only = set_status(&home.features, &sid, r#"{"goal": "Ship it"}"#).await.expect("the goal stores");
   assert_eq!(goal_only["remaining"], json!(["Build", "Read back"]), "a set that leaves the list out keeps it");
 
+  pass_read(&home, &sid, &["Read back"], Some(&["Build", "Read back"])).await;
   set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#).await.expect("the list replaces");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Read back"]));
   assert_eq!(status_events(&home, &sid).last().expect("an event")["web_status_changed"], json!(["remaining"]));
@@ -278,6 +277,7 @@ async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out(
   set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#).await.expect("the unchanged list stores");
   assert_eq!(status_events(&home, &sid).last().expect("an event")["web_status_changed"], json!(["remaining"]));
 
+  pass_read(&home, &sid, &[], Some(&["Read back"])).await;
   set_status(&home.features, &sid, r#"{"remaining": []}"#).await.expect("the empty list stores");
   assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
 }
@@ -304,9 +304,7 @@ async fn remaining_missing_echoes_false_without_a_goal_with_remaining_after_a_cl
   assert!(!set_echo(&home, &no_goal, r#"{"now": "Running"}"#).await, "no Goal");
 
   let filled = home.manager("filled", None).await;
-  record_remaining_check(&home.features, &filled, r#"{"remaining": []}"#, "synthetic-haiku", "Yes.")
-    .await
-    .expect("the remaining read records");
+  pass_read(&home, &filled, &["Build"], Some(&[])).await;
   assert!(!set_echo(&home, &filled, r#"{"goal": "Ship", "remaining": ["Build"]}"#).await, "a non-empty Remaining");
   let confirmed = confirm_status(&home.features, &filled).await.expect("the confirm records");
   assert_eq!(confirmed["remaining_missing"], json!(false), "confirm echoes the same rule");
@@ -343,9 +341,7 @@ async fn an_operator_thread_stores_all_four_status_fields_without_a_refusal() {
     )
     .await;
   check_waiting_item(&home, &thread, "Pick a layout").await;
-  record_remaining_check(&home.features, &thread, r#"{"remaining": []}"#, "synthetic-haiku", "Yes.")
-    .await
-    .expect("the remaining read records");
+  pass_read(&home, &thread, &["Build"], Some(&[])).await;
   let text = json!({
     "goal": "Ship",
     "remaining": ["Build"],
@@ -2156,8 +2152,38 @@ async fn the_turn_record_and_the_settle_list_stay_out_of_every_browser_route() {
   }
 }
 
-/// Appends one `remaining` cold-read record with `timestamp`, as the CLI's cold-read-check call writes one.
-async fn append_remaining_record(home: &Home, session_id: &str, timestamp: &str) {
+/// The answer of a passing Remaining read: its milestone answer, and an ownership line that names no item.
+const PASSING_READ: &str = "Yes.\nOWNERSHIP: none";
+
+/// The text a Remaining read records for `list` against `previous`, as the CLI sends it.
+fn read_text(list: &[&str], previous: Option<&[&str]>) -> String {
+  let values = |items: &[&str]| -> Vec<Value> { items.iter().map(|item| json!(item)).collect() };
+  cold_read_record::remaining_read_text(&values(list), previous.map(values).as_deref())
+}
+
+/// The text that the CLI records for the read the unread answer asks for.
+fn read_text_of(unread: &Value) -> String {
+  let list: Vec<Value> = unread["remaining"].as_array().cloned().unwrap_or_default();
+  let previous: Option<Vec<Value>> = unread.get("previous_remaining").and_then(Value::as_array).cloned();
+  cold_read_record::remaining_read_text(&list, previous.as_deref())
+}
+
+/// Records a passing Remaining read of `list` against `previous`.
+async fn pass_read(home: &Home, session_id: &str, list: &[&str], previous: Option<&[&str]>) {
+  record_remaining_check(&home.features, session_id, &read_text(list, previous), "synthetic-haiku", PASSING_READ)
+    .await
+    .expect("the remaining read records");
+}
+
+/// Appends one `remaining` cold-read record of `list` against `previous` with `timestamp`, as the CLI's cold-read-check
+/// call writes one.
+async fn append_remaining_record(
+  home: &Home,
+  session_id: &str,
+  list: &[&str],
+  previous: Option<&[&str]>,
+  timestamp: &str,
+) {
   home
     .append(
       session_id,
@@ -2165,9 +2191,10 @@ async fn append_remaining_record(home: &Home, session_id: &str, timestamp: &str)
         "type": COLD_READ_CHECK,
         "name": cold_read::REMAINING,
         "content": "Cold read of the Remaining list",
-        REMAINING_SHA256: "digest",
+        REMAINING_SHA256: sha256_bytes_hex(read_text(list, previous).as_bytes()),
         "backend": "synthetic-haiku",
-        "answer": "Yes.",
+        "answer": PASSING_READ,
+        "findings": [],
         "timestamp": timestamp,
       }),
     )
@@ -2227,14 +2254,14 @@ async fn a_partial_set_on_an_input_turn_with_stored_remaining_reads_remaining_un
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
   assert!(status_events(&home, &sid).is_empty(), "the refusal stores nothing");
 
-  append_remaining_record(&home, &sid, "2026-01-01T00:00:11Z").await;
+  append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:11Z").await;
   let stored_status =
     set_status(&home.features, &sid, &json!({"now": "Running"}).to_string()).await.expect("the recorded read stores");
   assert_eq!(without_echoes(&stored_status)["remaining"], json!(["Land the list"]));
 }
 
 #[tokio::test]
-async fn a_remaining_change_on_a_turn_without_input_reads_once_and_stores_a_revised_list() {
+async fn a_revised_remaining_list_reads_its_own_content_before_it_stores() {
   let home = Home::new();
   let sid = home.manager("remaining-change", None).await;
 
@@ -2249,12 +2276,22 @@ async fn a_remaining_change_on_a_turn_without_input_reads_once_and_stores_a_revi
     .expect_err("the changed list refuses until the read records");
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
 
-  append_remaining_record(&home, &sid, "2026-01-01T00:00:01Z").await;
-  set_status(&home.features, &sid, &json!({"remaining": ["Revised milestone"]}).to_string())
+  append_remaining_record(&home, &sid, &["Land the list"], Some(&[]), "2026-01-01T00:00:01Z").await;
+  set_status(&home.features, &sid, &json!({"remaining": ["Land the list"]}).to_string())
     .await
-    .expect("the record, not the list's digest, stores the revised list");
+    .expect("the recorded read stores its list");
+
+  let revised = json!({"remaining": ["Revised milestone"]}).to_string();
+  let unread = unread_waiting(&home.features, &sid, &revised).await.expect("the revised list is read");
+  assert_eq!(unread["remaining"], json!(["Revised milestone"]));
+  assert_eq!(unread["previous_remaining"], json!(["Land the list"]));
+  let error = set_status(&home.features, &sid, &revised).await.expect_err("the revised list refuses until it is read");
+  assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
+
+  append_remaining_record(&home, &sid, &["Revised milestone"], Some(&["Land the list"]), "2026-01-01T00:00:02Z").await;
+  set_status(&home.features, &sid, &revised).await.expect("the recorded read stores the revised list");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Revised milestone"]));
-  assert_eq!(remaining_checks(&home, &sid).len(), 1, "the revised list runs no second read");
+  assert_eq!(remaining_checks(&home, &sid).len(), 2, "each list content runs its own read");
 }
 
 #[tokio::test]
@@ -2285,9 +2322,96 @@ async fn clearing_a_non_empty_remaining_reads_it_once_before_it_stores() {
     .expect_err("the clear refuses until the read records");
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
 
-  append_remaining_record(&home, &sid, "2026-01-01T00:00:01Z").await;
+  append_remaining_record(&home, &sid, &[], Some(&["Land the list"]), "2026-01-01T00:00:01Z").await;
   set_status(&home.features, &sid, &json!({"remaining": []}).to_string()).await.expect("the clear stores");
   assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
+}
+
+#[tokio::test]
+async fn an_item_handed_to_another_session_is_held_twice_then_stored_on_the_third_submission() {
+  let home = Home::new();
+  let sid = home.manager("handed", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let list = ["Hand the review to the parent", "Land the list"];
+  let text = json!({"remaining": list}).to_string();
+  let finding = "item 1: the next step after its wait belongs to the parent session.";
+  let hold = format!("No.\nOWNERSHIP: {finding}");
+
+  for _ in 0..2 {
+    let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+    assert_eq!(unread["remaining"], json!(list), "the submission reads the list");
+    record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", &hold)
+      .await
+      .expect("the held read records");
+    let lines = remaining_rounds::hold_lines(&remaining_rounds::ownership_findings(&hold).expect("the answer parses"));
+    assert_eq!(lines[0], format!("FAIL Remaining: {finding}"));
+  }
+
+  let unread = unread_waiting(&home.features, &sid, &text).await.expect("the third submission answers");
+  assert!(unread.get("remaining").is_none(), "the third submission reads nothing: {unread}");
+  set_status(&home.features, &sid, &text).await.expect("the third submission stores the list");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+  let findings: Vec<Value> = remaining_checks(&home, &sid).iter().map(|check| check["findings"].clone()).collect();
+  assert_eq!(findings, [json!([finding]), json!([finding])], "both held reads keep their findings");
+}
+
+#[tokio::test]
+async fn an_item_that_waits_on_ci_with_this_session_acting_next_stores() {
+  let home = Home::new();
+  let sid = home.manager("ci-wait", None).await;
+  let list = ["Wait for the landing's CI run, then read the trial back"];
+  let text = json!({"remaining": list}).to_string();
+  let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+  record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", PASSING_READ)
+    .await
+    .expect("the read records");
+
+  set_status(&home.features, &sid, &text).await.expect("an item whose next step is this session's stores");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+}
+
+#[tokio::test]
+async fn the_last_item_that_waits_on_the_users_review_stores() {
+  let home = Home::new();
+  let sid = home.manager("user-review", None).await;
+  let list = ["Land the list", "Review the delivered landing with the user"];
+  pass_read(&home, &sid, &list, Some(&[])).await;
+
+  set_status(&home.features, &sid, &json!({"remaining": list}).to_string()).await.expect("the last item stores");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+}
+
+#[tokio::test]
+async fn a_remaining_item_of_401_characters_is_refused_before_any_read() {
+  let home = Home::new();
+  let sid = home.manager("long-item", None).await;
+  let text = json!({"remaining": ["Land the list", "x".repeat(401)]}).to_string();
+
+  let refusal = detail(unread_waiting(&home.features, &sid, &text).await.expect_err("the length check refuses"));
+  assert!(refusal.contains("Remaining item 2 has 401 characters; the limit is 400"), "{refusal}");
+  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set refuses too"));
+  assert!(refusal.contains("Remaining item 2 has 401 characters"), "{refusal}");
+  assert!(remaining_checks(&home, &sid).is_empty(), "no read runs before the refusal");
+}
+
+#[tokio::test]
+async fn a_later_set_in_the_turn_that_keeps_a_list_stored_this_turn_needs_no_second_read() {
+  let home = Home::new();
+  let sid = home.manager("stored-this-turn", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let list = ["Land the list", "Second"];
+  let text = json!({"remaining": list}).to_string();
+  let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+  record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", PASSING_READ)
+    .await
+    .expect("the read records");
+  set_status(&home.features, &sid, &text).await.expect("the read list stores");
+
+  set_status(&home.features, &sid, &json!({"now": "Reading back"}).to_string())
+    .await
+    .expect("a set that leaves the stored list unchanged stores in the same turn");
+  assert_eq!(remaining_checks(&home, &sid).len(), 1, "the list stored this turn runs no second read");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
 }
 
 #[tokio::test]
@@ -2295,7 +2419,7 @@ async fn a_mid_turn_input_re_arms_the_remaining_read() {
   let home = Home::new();
   let sid = home.manager("remaining-rearm", None).await;
   a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
-  append_remaining_record(&home, &sid, "2026-01-01T00:00:11Z").await;
+  append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:11Z").await;
   set_status(&home.features, &sid, &json!({"now": "Running"}).to_string()).await.expect("the read set stores");
 
   // A further input mid-turn re-arms the read: the recorded read of the first input no longer covers the turn.
@@ -2393,7 +2517,7 @@ async fn a_kept_item_and_the_remaining_list_refuse_together_and_store_after_one_
   assert!(refusal.contains("Remaining needs a cold read of this turn's record"), "{refusal}");
 
   append_settle_record(&home, &sid, &item, "2026-01-01T00:00:11Z").await;
-  append_remaining_record(&home, &sid, "2026-01-01T00:00:12Z").await;
+  append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:12Z").await;
   // The agent removes the settled item and leaves Remaining as it stood: the recorded read stores the set without
   // a second probe.
   set_status(&home.features, &sid, &json!({"waiting": []}).to_string()).await.expect("the set stores");

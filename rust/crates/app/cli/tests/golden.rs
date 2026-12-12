@@ -526,6 +526,7 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_the_cli_status_set_resubmits_after_an_unnumbered_none_answer_and_stores",
   "test_the_cli_status_set_reads_the_kept_items_then_exits_three_before_storing",
   "test_the_cli_status_set_reads_the_remaining_list_then_exits_three_before_storing",
+  "test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_with_exit_three",
   "test_the_cli_status_set_reads_the_kept_items_and_the_remaining_list_in_one_probe_then_exits_three",
   "test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item",
   "test_the_cli_status_confirm_posts_the_session_and_prints_the_stored_status",

@@ -1,0 +1,243 @@
+//! The two gates of a Remaining list: the length cap of each item, and the ownership rounds of the list.
+//!
+//! An item of a status set's `remaining` list is at most `MAX_ITEM_CHARS` Unicode scalar values long. A set that holds a
+//! longer item stores nothing, and the check runs before any cold read, so no round overrides it.
+//!
+//! The Remaining cold read answers one `OWNERSHIP:` line for each item that fails the ownership boundary, or one
+//! `OWNERSHIP: none` line. Rounds count per submitted list content: a read records the digest of the list it judged
+//! (`cold_read_record::remaining_read_text`), and the reads of one digest after the turn's last input decide the next
+//! submission. The first and second reads may hold the list. The third submission stores it, and the findings of the
+//! reads stay on their records, as the findings of an ask read do.
+
+use axum::http::StatusCode;
+use charliebot_core::event_types::WEB_STATUS;
+use charliebot_core::text_repr::sha256_bytes_hex;
+use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::{cold_read, session_turn};
+use serde_json::{Value, json};
+
+use crate::cold_read_record::{cold_read_record_name, remaining_read_text};
+use crate::reply::WebReplyError;
+use crate::status_record::REMAINING_SHA256;
+
+/// The longest item of a Remaining list, in Unicode scalar values.
+pub(crate) const MAX_ITEM_CHARS: usize = 400;
+
+/// The label of the answer line that names an item failing the ownership boundary, or `none`.
+const OWNERSHIP_LABEL: &str = "OWNERSHIP:";
+
+/// Refuse a list whose item is longer than `MAX_ITEM_CHARS`, naming each such item by its number and length.
+pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
+  let refusals: Vec<String> = items
+    .iter()
+    .enumerate()
+    .map(|(index, item)| (index + 1, item.chars().count()))
+    .filter(|(_, length)| *length > MAX_ITEM_CHARS)
+    .map(|(number, length)| format!("- Remaining item {number} has {length} characters; the limit is {MAX_ITEM_CHARS}"))
+    .collect();
+  if refusals.is_empty() {
+    return Ok(());
+  }
+  Err(WebReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!(
+      "Status set refused; nothing was stored:\n{}\nA batch of items belongs in a file in the session directory, and \
+       one item names the batch and links the file.",
+      refusals.join("\n")
+    ),
+  ))
+}
+
+/// The findings of a Remaining cold read's ownership answer: the text after each `OWNERSHIP:` line that names a failing
+/// item, in answer order. An answer with no such line, a line with no text, or a `none` line beside a finding is refused.
+pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
+  let values: Vec<String> = answer.lines().filter_map(ownership_value).collect();
+  anyhow::ensure!(
+    !values.is_empty(),
+    "the Remaining cold-read answer has no `{OWNERSHIP_LABEL}` line; the answer:\n{answer}"
+  );
+  anyhow::ensure!(
+    values.iter().all(|value| !value.is_empty()),
+    "an `{OWNERSHIP_LABEL}` line of the Remaining cold-read answer has no text; the answer:\n{answer}"
+  );
+  let findings: Vec<String> = values.iter().filter(|value| !is_none(value)).cloned().collect();
+  anyhow::ensure!(
+    findings.is_empty() || findings.len() == values.len(),
+    "the `{OWNERSHIP_LABEL}` lines of the Remaining cold-read answer say both none and a finding; the answer:\n{answer}"
+  );
+  Ok(findings)
+}
+
+/// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped.
+fn ownership_value(line: &str) -> Option<String> {
+  let body = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
+  let rest = body.strip_prefix(OWNERSHIP_LABEL)?;
+  Some(rest.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`')).to_string())
+}
+
+/// Whether an ownership value says none: the word `none`, with any final full stop.
+fn is_none(value: &str) -> bool {
+  value.trim_end_matches(['.', '。']).trim().eq_ignore_ascii_case("none")
+}
+
+/// The refusal lines of a read that holds the list: each finding, then the instruction to follow the ownership rule in
+/// the Remaining lists written from now on. Empty when the read holds nothing.
+pub(crate) fn hold_lines(findings: &[String]) -> Vec<String> {
+  if findings.is_empty() {
+    return Vec::new();
+  }
+  let mut lines: Vec<String> = findings.iter().map(|finding| format!("FAIL Remaining: {finding}")).collect();
+  lines.push("Write each Remaining item from now on by the ownership rule in prompts/web_reply.md.".to_string());
+  lines
+}
+
+/// Whether the next submission of `list` reads it cold. `previous` is the stored list that the set replaced, when it
+/// did. The first submission of a content reads it; a submission after one read that holds reads it again; a
+/// submission after two reads, or after one read that passes, stores it. The reads count since `since`, the turn's
+/// last input. A set that leaves a list unchanged needs no read of a list this turn already stored.
+pub(crate) fn needs_read(
+  turn: &[Value],
+  since: Option<UtcDateTime>,
+  list: &[String],
+  previous: Option<&[String]>,
+) -> bool {
+  if previous.is_none() && stored_this_turn(turn, list) {
+    return false;
+  }
+  let digest = read_digest(list, previous);
+  match reads_of(turn, since, &digest).as_slice() {
+    [] => true,
+    [only] => !only.is_empty(),
+    _ => false,
+  }
+}
+
+/// The digest that a Remaining read of `list` carries: the SHA-256 of the text the read records for the list and the
+/// list it replaced.
+fn read_digest(list: &[String], previous: Option<&[String]>) -> String {
+  let values = |list: &[String]| -> Vec<Value> { list.iter().map(|item| json!(item)).collect() };
+  let previous = previous.map(values);
+  sha256_bytes_hex(remaining_read_text(&values(list), previous.as_deref()).as_bytes())
+}
+
+/// The findings of each Remaining read of `digest` written after `since`, oldest first. A read that holds nothing gives
+/// an empty list.
+fn reads_of(turn: &[Value], since: Option<UtcDateTime>, digest: &str) -> Vec<Vec<String>> {
+  turn
+    .iter()
+    .filter(|event| cold_read_record_name(*event) == Some(cold_read::REMAINING))
+    .filter(|event| event[REMAINING_SHA256].as_str() == Some(digest))
+    .filter(|event| written_after(event, since))
+    .map(|event| {
+      event["findings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+    })
+    .collect()
+}
+
+/// Whether this turn stored `list` as the Remaining list after its last input, in the turn's event order. A store
+/// judged the list it stored: a list that changed needed the read of its change, and a list that stayed needed its own
+/// rounds before it stored.
+fn stored_this_turn(turn: &[Value], list: &[String]) -> bool {
+  let list = json!(list);
+  let start = session_turn::last_received_index(turn).unwrap_or(0);
+  turn[start..].iter().any(|event| event["type"] == WEB_STATUS && event[WEB_STATUS]["remaining"] == list)
+}
+
+/// Whether a record was written after `since`, the turn's last input. Every record counts when the turn has no input.
+fn written_after(event: &Value, since: Option<UtcDateTime>) -> bool {
+  match since {
+    Some(since) => {
+      event["timestamp"].as_str().and_then(|text| UtcDateTime::parse(text).ok()).is_some_and(|written| written > since)
+    }
+    None => true,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use charliebot_core::event_types::COLD_READ_CHECK;
+
+  use super::*;
+
+  fn list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+  }
+
+  /// A Remaining read record of `items` that found `findings`, written at `timestamp`.
+  fn read(items: &[&str], findings: &[&str], timestamp: &str) -> Value {
+    json!({
+      "type": COLD_READ_CHECK,
+      "name": cold_read::REMAINING,
+      "timestamp": timestamp,
+      (REMAINING_SHA256): read_digest(&list(items), None),
+      "findings": findings,
+    })
+  }
+
+  #[test]
+  fn an_item_of_four_hundred_characters_passes_and_one_of_four_hundred_and_one_is_refused() {
+    let at_limit = "字".repeat(MAX_ITEM_CHARS);
+    assert!(refuse_long_items(&[at_limit]).is_ok());
+
+    let over = "字".repeat(MAX_ITEM_CHARS + 1);
+    let error = refuse_long_items(&["short".to_string(), over]).expect_err("the long item is refused");
+    let WebReplyError::Refused { detail, .. } = error else { panic!("a length refusal is a refusal") };
+    assert!(detail.contains("Remaining item 2 has 401 characters; the limit is 400"), "{detail}");
+    assert!(!detail.contains("item 1 "), "{detail}");
+  }
+
+  #[test]
+  fn an_ownership_answer_with_none_finds_nothing() {
+    assert_eq!(ownership_findings("Yes.\nOWNERSHIP: none").unwrap(), Vec::<String>::new());
+    assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** none。").unwrap(), Vec::<String>::new());
+  }
+
+  #[test]
+  fn an_ownership_answer_names_each_failing_item_with_its_reason() {
+    let answer = "No.\nOWNERSHIP: item 2: the next step belongs to the parent session.\nOWNERSHIP: item 4: waits on the user only.";
+
+    assert_eq!(
+      ownership_findings(answer).unwrap(),
+      ["item 2: the next step belongs to the parent session.", "item 4: waits on the user only."]
+    );
+  }
+
+  #[test]
+  fn an_ownership_answer_without_a_line_or_with_a_conflict_is_refused() {
+    assert!(ownership_findings("Yes.").is_err());
+    assert!(ownership_findings("Yes.\nOWNERSHIP: none\nOWNERSHIP: item 1: the parent takes it.").is_err());
+    assert!(ownership_findings("Yes.\nOWNERSHIP:").is_err());
+  }
+
+  #[test]
+  fn a_failing_read_reads_the_list_again_and_the_third_submission_stores() {
+    let items = list(&["Hand the review to the parent"]);
+    let hold = "item 1: the next step belongs to the parent session.";
+    let mut turn: Vec<Value> = Vec::new();
+    let since = UtcDateTime::parse("2026-01-01T00:00:00Z").ok();
+
+    assert!(needs_read(&turn, since, &items, None), "the first submission reads");
+    turn.push(read(&["Hand the review to the parent"], &[hold], "2026-01-01T00:00:01Z"));
+    assert!(needs_read(&turn, since, &items, None), "the second submission reads again");
+    turn.push(read(&["Hand the review to the parent"], &[hold], "2026-01-01T00:00:02Z"));
+    assert!(!needs_read(&turn, since, &items, None), "the third submission stores");
+  }
+
+  #[test]
+  fn a_passing_read_stores_and_a_revised_list_starts_its_own_rounds() {
+    let items = list(&["Land the list"]);
+    let since = UtcDateTime::parse("2026-01-01T00:00:00Z").ok();
+    let turn = vec![read(&["Land the list"], &[], "2026-01-01T00:00:01Z")];
+
+    assert!(!needs_read(&turn, since, &items, None));
+    assert!(needs_read(&turn, since, &list(&["Revised milestone"]), None), "a new content reads its own round");
+  }
+
+  #[test]
+  fn the_hold_lines_name_each_finding_and_the_rule_for_later_lists() {
+    assert!(hold_lines(&[]).is_empty());
+    let lines = hold_lines(&["item 3: waits on the user only.".to_string()]);
+    assert_eq!(lines[0], "FAIL Remaining: item 3: waits on the user only.");
+    assert!(lines[1].contains("prompts/web_reply.md"), "{lines:?}");
+  }
+}

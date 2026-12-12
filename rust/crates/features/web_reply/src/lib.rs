@@ -21,6 +21,7 @@ pub mod pending_wake;
 mod pending_wake_timing;
 mod plan_links;
 pub mod remaining_reminder;
+mod remaining_rounds;
 mod reply;
 mod reply_history;
 mod reply_rounds;
@@ -192,7 +193,7 @@ mod tests {
           "name": "remaining",
           "text": "{\"remaining\": [\"Land the list\"]}",
           "backend": "haiku",
-          "answer": "Yes.",
+          "answer": "Yes.\nOWNERSHIP: none",
         })),
       )
       .await;
@@ -204,7 +205,7 @@ mod tests {
     assert_eq!(checks[0]["name"], "remaining");
     assert_eq!(checks[0]["content"], "Cold read of the Remaining list");
     assert_eq!(checks[0]["backend"], "haiku");
-    assert_eq!(checks[0]["answer"], "Yes.");
+    assert_eq!(checks[0]["answer"], "Yes.\nOWNERSHIP: none");
 
     // A remaining check reads the Remaining lists, so the waiting item and the findings stay out of its body.
     let (status, body) = home

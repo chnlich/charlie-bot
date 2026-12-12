@@ -65,6 +65,9 @@ pub enum RefusalRule {
   RequireRecordSinceInput,
   /// Findings refuse the command; nothing is recorded.
   RefuseOnFindings,
+  /// The ownership findings hold the submitted list for two reads per list content. The third submission of that
+  /// content stores it with the findings of its reads recorded.
+  HoldPerListRound,
 }
 
 /// One row of the cold-read registry: the check's name, its prompt pair under `prompts/cold_read.md`, and what a
@@ -112,7 +115,7 @@ pub const REGISTRY: [ColdReadRow; 8] = [
     name: REMAINING,
     system_section: REMAINING_SYSTEM_SECTION,
     questions_section: REMAINING_QUESTIONS_SECTION,
-    refusal: RefusalRule::RequireRecordSinceInput,
+    refusal: RefusalRule::HoldPerListRound,
   },
   ColdReadRow {
     name: NOW,
@@ -591,7 +594,7 @@ mod tests {
       (ASK, RefusalRule::RequireRecord),
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
-      (REMAINING, RefusalRule::RequireRecordSinceInput),
+      (REMAINING, RefusalRule::HoldPerListRound),
       (NOW, RefusalRule::RefuseOnFindings),
       (OPENING, RefusalRule::RefuseOnFindings),
     ];

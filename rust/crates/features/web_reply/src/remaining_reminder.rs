@@ -188,10 +188,12 @@ mod tests {
     list.iter().map(|item| json!(item)).collect()
   }
 
-  /// Records one Remaining cold read of `list`, against `previous` when the set changed the list, with `answer`.
+  /// Records one Remaining cold read of `list`, against `previous` when the set changed the list, with `answer` and the
+  /// ownership line that every read carries, which names no item.
   async fn read_remaining(home: &Home, session_id: &str, list: &[&str], previous: Option<&[&str]>, answer: &str) {
     let text = remaining_read_text(&values(list), previous.map(values).as_deref());
-    status::record_remaining_check(&home.features, session_id, &text, "synthetic-haiku", answer)
+    let answer = format!("{answer}\nOWNERSHIP: none");
+    status::record_remaining_check(&home.features, session_id, &text, "synthetic-haiku", &answer)
       .await
       .expect("the read records");
   }
@@ -216,7 +218,7 @@ mod tests {
     store_list(&home, &session, &[], &["Build"]).await;
     read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Milestone #5588 is missing.").await;
     let reminder = reminder_of(&home, &session).await.expect("a no answer reminds");
-    assert_eq!(reminder, format!("{REMINDER_OPENING}\nThe answer:\nNo. Milestone #5588 is missing."));
+    assert_eq!(reminder, format!("{REMINDER_OPENING}\nThe answer:\nNo. Milestone #5588 is missing.\nOWNERSHIP: none"));
   }
 
   #[tokio::test]
@@ -246,15 +248,13 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_no_answer_goes_silent_once_a_different_list_is_stored_after_it() {
+  async fn a_no_answer_goes_silent_once_a_different_list_is_read_and_stored_after_it() {
     let home = Home::new();
     let session = home.manager("replaced", None).await;
     store_list(&home, &session, &[], &["Build"]).await;
     read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.").await;
-    status::set_status(&home.features, &session, r#"{"goal": "Ship", "remaining": ["Build", "Test", "Deploy"]}"#)
-      .await
-      .expect("another list stores");
-    assert_eq!(reminder_of(&home, &session).await, None, "a list other than the judged one leaves no reminder");
+    store_list(&home, &session, &["Build"], &["Build", "Test", "Deploy"]).await;
+    assert_eq!(reminder_of(&home, &session).await, None, "the later list's own read answered yes");
   }
 
   #[tokio::test]

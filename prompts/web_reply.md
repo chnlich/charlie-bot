@@ -54,11 +54,16 @@ Remaining lists the open milestones between the session and its Goal.
 - While the task is open and no close request is pending, every manager session with a Goal holds at least one Remaining
   item. When a status command echoes `remaining_missing: true`, set `remaining` in the same turn.
 - Write each open milestone as one item, in the order the work reaches it. The last item is the Goal's completion
-  condition.
-- Each item names only open work, with its state and what it waits on: a job, a worker, a child session or the user. A
-  finished milestone may appear in an item only as the reason the item's open work waits. An item whose only open work is
-  a decision, action or review that a Waiting on you item already asks of the user stays out of Remaining, except the
-  last item.
+  condition. Each item is at most 400 characters.
+- An item stays in Remaining when its next step, once its wait ends, belongs to this session or its workers. An item may
+  wait on anything: a job, CI, a worker, a child session, the parent session or the user. An item whose next step after
+  its wait belongs to another session (a parent, a sibling or a child) leaves Remaining, and that session's own status
+  holds it. So a coordinating session lists its own steps, and each child's line lives in the child's own status.
+- An item whose only open work is a decision, action or review of the user stays out of Remaining, except the last item.
+- Each item names only open work, with its state and what it waits on. A finished milestone may appear in an item only as
+  the reason the item's open work waits.
+- A batch of fixes or tasks is not a milestone. Keep the batch's list in a file in the session directory, and write one
+  item for the batch that names the count and links the file.
 - Date an item only from a basis: a user deadline, a scheduled run or a dated prerequisite. Otherwise, state in the item
   that it has no date.
 - When this turn's events show a milestone change, set `remaining` again in this turn. A milestone change is one of these:
@@ -189,18 +194,21 @@ Remaining lists the open milestones between the session and its Goal.
   storing. When the file changes **Now**, it cold-reads the new **Now** text alone and prints each part that names
   something the user is to do. When the reader quotes such a part, the command stores nothing; rewrite **Now** as the
   Status Block of `prompts/master.md` defines it, then run the set again.
-- When this turn received an input and **Remaining** holds items, or the file changes **Remaining**, the command
-  cold-reads the list against this turn's record and prints the answer without storing. The answer is advice: when it
-  names a milestone change the list misses, update **Remaining** and run the set again.
+- When the file holds `remaining` and this turn received an input or the file changes **Remaining**, the command
+  cold-reads the list against this turn's record and the ownership rule of **Remaining**, and prints each answer without
+  storing. The milestone answer is advice: when it names a milestone change the list misses, update **Remaining** and run
+  the set again. The ownership answer holds the list: the command stores nothing, names each item that fails with its
+  reason, and asks you to write the later items by the rule. The third submission of the same list stores it after two
+  holds, with the findings on the record.
 - When an item's linked page fails a fork assertion of its genre, fix the page, then run the set again. The command takes
   the genre from the page's file-name prefix: plan, understanding, sitrep, debug, explain or waiting. A linked page whose
   name has no such prefix is refused as a Waiting on you link, as the decision-page rule above states.
 - Compare each restatement with your intent. When a part reads `NOT STATED`, reads `FOLDED`, reads `NO DEMO`, or differs
   from your intent, revise the item. When an item asks about a reversible step that Action Boundaries in
   `prompts/master.md` allow directly, remove the item, carry out the step, and state how to undo it in the web reply.
-- The command stores the status once the reader has read every item and the Remaining list as it stands and a changed
-  **Now** passes its cold read. It then prints the stored session status with `now_chars`, `now_over_budget` and
-  `remaining_missing`.
+- The command stores the status once the reader has read every item, no Remaining read is still due under the ownership
+  rounds, and a changed **Now** passes its cold read. It then prints the stored session status with `now_chars`,
+  `now_over_budget` and `remaining_missing`.
 - `charliebot web status confirm` records the confirmation and cold reads nothing. It refuses a stale stored plan link and
   names the newest file.
 - After a context reset, read the session status with `charliebot web status show`. It also prints the Waiting on you items

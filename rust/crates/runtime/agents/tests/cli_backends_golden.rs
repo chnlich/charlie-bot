@@ -512,7 +512,7 @@ fn anthropic_compatible_options_require_a_positive_window_and_endpoint_root() {
 
 #[test]
 fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
-  use charliebot_services::backend::{BackendTraits, ResumeStyle};
+  use charliebot_services::backend::{BackendTraits, ResumeStyle, ReviewImageReads};
   use charliebot_store::run_records::RunKind;
 
   let mut registry = RuntimeHooks::new();
@@ -530,6 +530,7 @@ fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      review_image_reads: ReviewImageReads::ReadTool { per_option: true },
     }
   );
   assert!(registration.lifecycle.is_some());

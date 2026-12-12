@@ -7,7 +7,7 @@ use charliebot_core::backend_types;
 use charliebot_core::config::ConfigSection;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::backend::{
-  BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
+  BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle, ReviewImageReads,
 };
 use charliebot_services::usage::{CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
@@ -61,6 +61,7 @@ pub fn register_with_state(
     TypeRegistration {
       type_name: backend_types::CC_CLAUDE,
       traits: BackendTraits {
+        review_image_reads: ReviewImageReads::ReadTool { per_option: false },
         restart_reattach: true,
         preassigned_session_id: true,
         manual_compact: true,

@@ -20,6 +20,7 @@ use serde_json::Value;
 use serde_yaml::Mapping;
 
 use super::*;
+use charliebot_agents::slot_selector::SelectionContext;
 
 /// A backend whose one-shot answers with `message` as an error; nothing starts a process.
 struct FailingBackend {
@@ -117,6 +118,7 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(FailingFactory),
@@ -133,6 +135,7 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(FailingFactory),
@@ -269,7 +272,8 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
     "the probe tries every member after a refusal"
   );
   assert!(probe.attempts.iter().all(|(_, error)| error.contains("Failed to authenticate")));
-  let state = pool.selector(&host.cfg).member_state_reason("alpha", UtcDateTime::now()).unwrap();
+  let state =
+    pool.selector(&host.cfg).member_state_reason("alpha", &SelectionContext::new(UtcDateTime::now())).unwrap();
   assert!(state.starts_with("access_refused"), "the refused member is recorded out: {state}");
   assert_eq!(probe.backend_id, None);
   assert_eq!(probe.answer, None);

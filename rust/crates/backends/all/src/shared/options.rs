@@ -5,14 +5,8 @@ use charliebot_core::config::EXTRA_BODY_KEY;
 use serde_json::{Map, Value as JsonValue};
 use serde_yaml::{Mapping, Value};
 
-/// A boolean field, read with `default` when the entry omits it. Any other value, null included, is refused.
-pub fn flag(fields: &Mapping, backend_type: &str, name: &str, default: bool) -> Result<bool, String> {
-  match fields.get(name) {
-    None => Ok(default),
-    Some(Value::Bool(value)) => Ok(*value),
-    Some(_) => Err(format!("{backend_type} option {name} must be a boolean")),
-  }
-}
+/// A boolean field, read with `default` when the entry omits it (`charliebot_services::option_model::flag`).
+pub use charliebot_services::option_model::flag;
 
 /// A string field that the entry must set. A string is the value, and an absent or non-string field is refused.
 pub fn required_text(fields: &Mapping, backend_type: &str, name: &str) -> Result<String, String> {

@@ -26,7 +26,9 @@ use charliebot_store::{PatchTask, TaskCaller, control_events};
 use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
-use recovery_support::{Stack, SyntheticRepo, script_option, synthetic_run, task_spec_markdown};
+use recovery_support::{
+  Stack, SyntheticRepo, script_option, script_option_without_image_reads, synthetic_run, task_spec_markdown,
+};
 use serde_json::{Value, json};
 
 const ACCESS_KEY: &str = "synthetic-access-key";
@@ -45,8 +47,10 @@ fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime
 
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
+  let mut hooks = RuntimeHooks::new();
+  recovery_support::register_scripted_backend(&mut hooks).unwrap();
   BackendPool::new(
-    std::sync::Arc::new(RuntimeHooks::new()),
+    std::sync::Arc::new(hooks),
     std::sync::Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
     Arc::new(RotationPositions::default()),
@@ -3007,5 +3011,118 @@ async fn continued_review_non_quota_failure_reports_failure_to_parent() -> anyho
     stack.run_events(&worker.id)?.into_iter().all(|event| event["type"] != event_types::QUOTA_FAILOVER),
     "a non-quota failure writes no failover event"
   );
+  Ok(())
+}
+
+/// The reviewer selection of `worker` with no tried or used backend, for the stack's target pool.
+fn select_review(
+  stack: &Stack,
+  pool: &BackendPool,
+  worker: &str,
+  tried: &[String],
+) -> anyhow::Result<review::ReviewerBackendDecision> {
+  review::select_reviewer_backend(
+    &stack.cfg,
+    &pool.selector(&stack.cfg),
+    review::ReviewScope {
+      route: None,
+      worker_backend: worker,
+      worker_model: Some("worker-model"),
+      tried_backends: tried,
+      used_backends: &HashSet::new(),
+    },
+  )
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn reviewer_takes_an_image_reader_from_the_target_pool_over_a_member_that_cannot_read() -> anyhow::Result<()> {
+  let stack = Stack::start_with(
+    vec![
+      script_option("reader", "exit 0"),
+      script_option_without_image_reads("blind", "exit 0"),
+      script_option("worker", "exit 0"),
+    ],
+    vec!["blind".to_string(), "reader".to_string()],
+  )
+  .await?;
+  let selection = select_review(&stack, &test_pool(), "worker", &[])?;
+  assert!(matches!(
+    selection,
+    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "reader"
+  ));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn reviewer_falls_back_to_a_worker_that_can_read_when_the_target_has_no_image_reader() -> anyhow::Result<()> {
+  let stack = Stack::start_with(
+    vec![script_option("worker", "exit 0"), script_option_without_image_reads("blind", "exit 0")],
+    vec!["blind".to_string()],
+  )
+  .await?;
+  let selection = select_review(&stack, &test_pool(), "worker", &[])?;
+  assert!(matches!(
+    selection,
+    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
+  ));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_none_is_left() -> anyhow::Result<()> {
+  let stack = Stack::start_with(
+    vec![
+      script_option("reader", "exit 0"),
+      script_option_without_image_reads("blind", "exit 0"),
+      script_option("worker", "exit 0"),
+    ],
+    vec!["blind".to_string(), "reader".to_string()],
+  )
+  .await?;
+  let pool = test_pool();
+  // The reader failed the review, so the retry falls through to the worker's backend, which can read.
+  let retry = select_review(&stack, &pool, "worker", &["reader".to_string()])?;
+  assert!(matches!(
+    retry,
+    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
+  ));
+
+  let stack = Stack::start_with(
+    vec![
+      script_option("reader", "exit 0"),
+      script_option_without_image_reads("blind", "exit 0"),
+      script_option_without_image_reads("blind_worker", "exit 0"),
+    ],
+    vec!["blind".to_string(), "reader".to_string()],
+  )
+  .await?;
+  let review::ReviewerBackendDecision::Unavailable { reason } =
+    select_review(&stack, &test_pool(), "blind_worker", &["reader".to_string()])?
+  else {
+    anyhow::bail!("a retry with no image reader left selected a backend");
+  };
+  assert!(reason.contains("- blind: 评审需要读图"), "{reason}");
+  assert!(reason.contains("- blind_worker: writer backend; 评审需要读图"), "{reason}");
+  assert!(reason.contains("- reader: failed reviewer"), "{reason}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member() -> anyhow::Result<()> {
+  let stack = Stack::start_with(
+    vec![script_option_without_image_reads("blind", "exit 0"), script_option_without_image_reads("worker", "exit 0")],
+    vec!["blind".to_string()],
+  )
+  .await?;
+  let review::ReviewerBackendDecision::Unavailable { reason } = select_review(&stack, &test_pool(), "worker", &[])?
+  else {
+    anyhow::bail!("a review with no image reader selected a backend");
+  };
+  assert!(reason.contains("- blind: 评审需要读图"), "{reason}");
+  assert!(reason.contains("- worker: writer backend; 评审需要读图"), "{reason}");
   Ok(())
 }

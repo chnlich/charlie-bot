@@ -339,11 +339,14 @@ impl Translate for IdentityTranslate {
   }
 }
 
-fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+/// Registers the scripted backend types. Their review runs read images unless an option sets
+/// `enable_review_image_reads: false` (`script_option_without_image_reads`).
+pub fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   for (type_name, resume_reloads_instructions) in [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false)] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
+        review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool { per_option: true },
         resume: ResumeStyle::CliFlag,
         restart_reattach: false,
         preassigned_session_id: false,
@@ -412,6 +415,16 @@ pub fn result_script(text: &str) -> String {
 }
 
 /// The synthetic option a node runs on: a `/bin/sh` script that prints nothing.
+/// A scripted option whose review runs cannot read images: its `enable_review_image_reads` is false.
+pub fn script_option_without_image_reads(id: &str, script: &str) -> BackendOption {
+  let mut option = script_option(id, script);
+  option.type_fields.insert(
+    YamlValue::String(charliebot_services::option_model::ENABLE_REVIEW_IMAGE_READS_KEY.to_string()),
+    YamlValue::Bool(false),
+  );
+  option
+}
+
 pub fn script_option(id: &str, script: &str) -> BackendOption {
   let mut type_fields = Mapping::new();
   type_fields.insert(YamlValue::String("script".to_string()), YamlValue::String(script.to_string()));

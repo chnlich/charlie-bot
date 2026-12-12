@@ -87,10 +87,27 @@ pub enum ResumeStyle {
   Unsupported,
 }
 
+/// How a backend type's review runs read an image, and which record format shows the read. The reviewer selection
+/// offers a review only to a type that reads images, and the screenshot check reads the record in the named format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewImageReads {
+  /// The type's review runs cannot read an image.
+  None,
+  /// The review runs read images with the `Read` tool. The raw event stream records each read as a `tool_use` named
+  /// `Read`, answered by a `tool_result` of the same id. `per_option` is true when the option's
+  /// `enable_review_image_reads` key can deny the reads; a type without that key always reads.
+  ReadTool { per_option: bool },
+  /// The review runs view images with `view_image`. The Codex session file of the run's thread records each view as
+  /// an `ImageView` item.
+  ViewImage,
+}
+
 /// The behaviors that runtime code reads by backend type (`backend_type_registration.BackendTraits`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackendTraits {
   pub resume: ResumeStyle,
+  /// How the type's review runs read images. See [`ReviewImageReads`].
+  pub review_image_reads: ReviewImageReads,
   /// True when a restarted server can follow the process of an interrupted run.
   pub restart_reattach: bool,
   /// True when the runtime chooses the session id of a task run before the process starts.

@@ -149,6 +149,13 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
         "PR of a queued merge: the command takes the turn its entry waits for and runs the merge command under it",
       ))
       .arg(
+        Arg::new("repo")
+          .long("repo")
+          .value_name("OWNER/REPO")
+          .requires("pr-merge")
+          .help("GitHub repository of the queued PR"),
+      )
+      .arg(
         Arg::new("merge-cmd")
           .long("merge-cmd")
           .value_name("CMD")
@@ -167,13 +174,22 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
     .ok_or_else(|| CliExit::error("land queue run needs --sha or --pr-merge"))?
     .parse()
     .map_err(|error| CliExit::error(format!("--pr-merge takes a PR number: {error}")))?;
+  let repo = matches.get_one::<String>("repo").ok_or_else(|| CliExit::error("--pr-merge needs --repo"))?;
   let merge_cmd =
     matches.get_one::<String>("merge-cmd").ok_or_else(|| CliExit::error("--pr-merge needs --merge-cmd"))?;
   refuse_caller(Some(&session_id))?;
   let owner = owner_of(session_id, &worktree)?;
   let site = Site { worktree };
   let code = runtime()?
-    .block_on(land_queue::merge::run_pr_merge_queued(&site, &owner, pr, merge_cmd, Cadence::PRODUCTION))
+    .block_on(land_queue::merge::run_pr_merge_queued(
+      &site,
+      &owner,
+      repo,
+      pr,
+      merge_cmd,
+      land_queue::merge::GitHubDraftState,
+      Cadence::PRODUCTION,
+    ))
     .map_err(|error| CliExit::error(format!("queued merge of PR {pr} failed: {error:#}")))?;
   if code != 0 {
     std::process::exit(code);
@@ -259,6 +275,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
       &site,
       owner.as_ref(),
       pr,
+      &repo,
       is_draft,
       head,
       merge_cmd,

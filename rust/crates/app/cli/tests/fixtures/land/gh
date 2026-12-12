@@ -73,6 +73,7 @@ declare -A option=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --draft)
+      option[draft]=true
       shift
       ;;
     --*)
@@ -136,7 +137,12 @@ case "$group $action" in
     echo OPEN >"$state_dir/prs/$number/state"
     printf '%s' "${option[title]}" >"$state_dir/prs/$number/title"
     printf '%s' "${option[body]}" >"$state_dir/prs/$number/body"
+    printf '%s' "${option[draft]:-false}" >"$state_dir/prs/$number/draft"
     printf 'https://github.test/pull/%s\n' "$number"
+    ;;
+  'pr ready')
+    number=${positional[0]}
+    printf 'false' >"$state_dir/prs/$number/draft"
     ;;
   'pr close')
     number=${positional[0]}

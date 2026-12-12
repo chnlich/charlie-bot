@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
@@ -433,6 +434,10 @@ impl Venue {
   /// Runs `charliebot` with *args* in the task worktree as the calling run, and returns the output. The call is not
   /// followed by a wake: a refused call registers none.
   fn run_as_caller(&self, args: &[&str]) -> std::process::Output {
+    self.caller_command(args).output().expect("charliebot runs")
+  }
+
+  fn caller_command(&self, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command
       .args(args)
@@ -447,7 +452,7 @@ impl Venue {
     if let Some(token) = &self.caller_token {
       command.env(RUN_TOKEN_ENV, token);
     }
-    command.output().expect("charliebot runs")
+    command
   }
 
   /// Runs the command the waiting landing registered, in the task worktree under the run's session id, as the trigger
@@ -503,7 +508,7 @@ impl Venue {
 
 #[test]
 #[ignore = "integration"]
-fn a_single_commit_supplies_the_draft_pr_title_and_body() {
+fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
   let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
 
   let (code, record) = venue.land();
@@ -517,6 +522,9 @@ fn a_single_commit_supplies_the_draft_pr_title_and_body() {
     .find(|call| call.starts_with("pr create "))
     .unwrap_or_else(|| panic!("the landing creates a PR: {calls}"));
   assert!(create.contains("--draft"), "the created PR is a draft: {create}");
+  assert_eq!(venue.pr_state(), "MERGED");
+  assert_eq!(fs::read_to_string(venue.gh_state.join("prs/1/draft")).expect("the PR draft state reads"), "false");
+  assert!(calls.lines().any(|call| call == "pr ready 1 --repo owner/repo"), "the PR is marked ready: {calls}");
 }
 
 #[test]
@@ -1295,7 +1303,17 @@ fn an_implement_work_run_cannot_run_a_queued_landing_or_a_queued_merge() {
   let outputs = [
     venue.run_as_caller(&["land", "queue", "run", "--sha", &head]),
     venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]),
-    venue.run_as_caller(&["land", "queue", "run", "--pr-merge", "1", "--merge-cmd", &merge_cmd]),
+    venue.run_as_caller(&[
+      "land",
+      "queue",
+      "run",
+      "--pr-merge",
+      "1",
+      "--repo",
+      "owner/repo",
+      "--merge-cmd",
+      &merge_cmd,
+    ]),
   ];
 
   for output in outputs {
@@ -1337,6 +1355,64 @@ fn a_pr_merge_of_a_draft_pr_is_refused_and_a_ready_pr_merges() {
 
   assert_eq!(merged.status.code(), Some(0), "the ready PR merges: {}", String::from_utf8_lossy(&merged.stderr));
   assert!(marker.exists(), "the merge command ran for the ready PR");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
+  let venue = Venue::new(false);
+  let head = venue.open_worker_pr();
+  venue.open_worker_pr();
+  let holder_started = venue.home.join("holder-started");
+  let release_holder = venue.home.join("release-holder");
+  let holder_finished = venue.home.join("holder-finished");
+  let holder_command = format!(
+    "touch {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 1000 ]; do i=$((i + 1)); sleep 0.01; done; [ -e {} ] || exit 1; touch {}",
+    holder_started.display(),
+    release_holder.display(),
+    release_holder.display(),
+    holder_finished.display()
+  );
+  let holder_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
+  let mut holder = venue.caller_command(&holder_args).spawn().expect("the holder command starts");
+  let started_by = Instant::now() + Duration::from_secs(10);
+  while !holder_started.exists() {
+    if let Some(status) = holder.try_wait().expect("the holder status reads") {
+      panic!("the turn holder exited before its command started: {status}");
+    }
+    assert!(Instant::now() < started_by, "the holder command starts under the turn");
+    std::thread::sleep(Duration::from_millis(10));
+  }
+
+  let queued_command = format!("touch {}", venue.home.join("draft-merge-ran").display());
+  let queued_args = ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
+  let queued = venue.run_as_caller(&queued_args);
+  assert_eq!(
+    queued.status.code(),
+    Some(75),
+    "the second PR waits for its turn: {}",
+    String::from_utf8_lossy(&queued.stderr)
+  );
+  fs::write(venue.gh_state.join("prs/2/draft"), "true").expect("the queued PR becomes a draft");
+  fs::write(&release_holder, "release").expect("the turn holder is released");
+  assert!(holder.wait().expect("the holder exits").success(), "the earlier merge command completes");
+
+  let wake = venue.run_wake();
+  assert_ne!(
+    wake.status.code(),
+    Some(0),
+    "the queued wake refuses the draft: {}",
+    String::from_utf8_lossy(&wake.stderr)
+  );
+  let stderr = String::from_utf8_lossy(&wake.stderr);
+  assert!(stderr.contains("PR 2 is a draft"), "the wake reports the current draft state: {stderr}");
+  assert!(holder_finished.exists(), "the earlier merge released its turn");
+  assert!(!venue.home.join("draft-merge-ran").exists(), "the queued merge command does not run");
+  assert_eq!(venue.pr_state(), "OPEN", "the draft PR stays open");
+  assert_eq!(venue.origin_land_queue_refs(), "", "the refused wake releases the queued entry");
+  let calls = venue.gh_calls();
+  let draft_reads = calls.lines().filter(|call| call.starts_with("pr view 2 ") && call.contains("isDraft")).count();
+  assert!(draft_reads >= 2, "the draft state is read at queue entry and wake: {calls}");
 }
 
 #[test]

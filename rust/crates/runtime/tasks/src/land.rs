@@ -66,7 +66,6 @@ use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
 use serde_json::Value;
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::git;
@@ -76,6 +75,7 @@ use crate::landing_worktree::{self, LandingWorktree};
 use crate::review_text;
 use crate::web_screenshots;
 
+mod already_landed;
 pub(crate) mod ci_gate;
 pub(crate) mod delivery;
 mod failure_key;
@@ -103,6 +103,7 @@ pub use record::{
 };
 use record::{superseded, write_queued_record};
 pub use shared::LandOptions;
+pub(crate) use shared::now_rfc3339;
 use shared::{
   GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
   remote_main_tip, resolve_pr_text, workflow_files_at,
@@ -882,6 +883,10 @@ impl LandRemote for GitHub {
     close_task_prs(ctx, published, sha).await
   }
 
+  async fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
+    shared::ready_pr_before_write(ctx, pr_url).await
+  }
+
   async fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
     squash::read_pr_text(&ctx.worktree, pr_url).await
   }
@@ -986,7 +991,7 @@ async fn queued_landing_in<R: LandRemote>(
     )
   })?;
   let pr = match prev.pr_url.as_deref() {
-    Some(url) => pr_number_of(url)?,
+    Some(url) => shared::pr_number_of(url)?,
     None => 0,
   };
   let gated = matches!(gate_applicability(&ctx.repo_path, &published).await?, GateApplicability::Applies);
@@ -1071,6 +1076,23 @@ async fn hold_and_publish<R: LandRemote>(
     // One read of main for the round: the rebase, the squash and the write's lease all name this sha, so the write
     // lands on the base the head was built on, and a main that moved since the read refuses the write.
     let tested_base = squash::pinned_base(&ctx.worktree, &published).await?;
+    let waiting = stopped_record(lane, round, STATE_WAITING);
+    if let Some(end) = already_landed::try_finish(
+      remote,
+      ctx,
+      claim,
+      waiting,
+      &tested_base,
+      lane.queued,
+      &published,
+      lane.gated,
+      lane.cadence,
+      record_sha,
+    )
+    .await?
+    {
+      return Ok(end);
+    }
     match rebase_onto_base(&ctx.worktree, &tested_base).await? {
       RebaseStep::Conflict => {
         abort_rebase(&ctx.worktree).await;
@@ -1145,6 +1167,10 @@ async fn hold_and_publish<R: LandRemote>(
       }
       StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
       StatusRoute::NoGithub => {}
+    }
+    if lane.gated {
+      let pr_url = lane.prev.pr_url.as_deref().context("gated landing has no pull request")?;
+      remote.ready_pr(ctx, pr_url).await?;
     }
     let landing_env = ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
     let publish = claim.publish_changes(&format!("refs/heads/{published}"), &tested_base, &round.sha);
@@ -1245,15 +1271,6 @@ async fn keep_turn_alive(
     return Ok(Some(QueueEnd::Superseded));
   }
   anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)
-}
-
-/// The pull request number a PR URL ends with.
-fn pr_number_of(url: &str) -> anyhow::Result<u64> {
-  url
-    .rsplit('/')
-    .next()
-    .and_then(|number| number.parse().ok())
-    .ok_or_else(|| anyhow::anyhow!("PR URL {url} does not end with a number"))
 }
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of
@@ -1416,10 +1433,6 @@ fn carried_pushed_at(prev: Option<&LandingRecord>, sha: &str, now: &str) -> Opti
     Some(record) => record.head_pushed_at.clone().or_else(|| Some(now.to_string())),
     None => Some(now.to_string()),
   }
-}
-
-pub(crate) fn now_rfc3339() -> String {
-  OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
 }
 
 async fn resolve_draft_pr_text(

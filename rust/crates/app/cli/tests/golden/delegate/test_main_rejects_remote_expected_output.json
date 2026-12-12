@@ -16,7 +16,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...); declare the local path that the result is fetched to, which the worker fetches before the run ends; each line must be one of: a bare absolute path or glob with no space that matches files, not directories; ref:refs/<ref on origin> with no space; or only - (none)\"}\n",
+    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...); declare the local path that the result is fetched to, which the worker fetches before the run ends; each line must be one of: a bare absolute path or glob with no space that matches files, not directories; ref:refs/heads/<branch> on origin with no space; or only - (none)\"}\n",
     "exit": 2,
     "requests": []
   }

@@ -5,6 +5,8 @@
 //! The parent module (`land_queue`) names nothing in this module. Its callers reach these items as
 //! `land_queue::merge::...`, so the module graph has no cycle.
 
+use std::future::Future;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -25,6 +27,20 @@ pub enum MergeGate {
   Queued,
 }
 
+/// Reads the PR state that the queued wake must verify after it takes the turn.
+pub trait DraftState {
+  fn is_draft(&self, worktree: &Path, repo: &str, pr: u64) -> impl Future<Output = anyhow::Result<bool>>;
+}
+
+/// GitHub's draft state reader for a queued PR merge.
+pub struct GitHubDraftState;
+
+impl DraftState for GitHubDraftState {
+  async fn is_draft(&self, worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<bool> {
+    super::pr_is_draft(worktree, repo, pr).await
+  }
+}
+
 /// Runs `merge_cmd` under the turn and releases the turn when the run ends: after the merge exits, and on each error
 /// that ends the run first, such as a merge that cannot start or a heartbeat that fails.
 async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
@@ -32,16 +48,16 @@ async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) ->
   claim.release_on_end(end).await
 }
 
-/// The pull request merge gate that `charliebot land queue pr-merge` calls. A draft PR is refused first, before the
-/// gate reads or takes the turn or queues a merge, as `github-post.sh pr-merge` refuses a draft before its call takes a
-/// turn. Under `TURN_ENV`, it verifies the turn the caller runs under. Otherwise it takes the turn when no holder and
-/// no waiting entry exists and runs `merge_cmd` under it; when the queue is busy it waits behind the entries,
-/// registering the queued command.
+/// The pull request merge gate that `charliebot land queue pr-merge` calls. A draft PR is refused before it queues or
+/// merges; a queued wake checks the draft state again after it takes the turn. Under `TURN_ENV`, it verifies the turn
+/// the caller runs under. Otherwise it takes the turn when no holder and no waiting entry exists and runs `merge_cmd`
+/// under it; when the queue is busy it waits behind the entries, registering the queued command.
 #[allow(clippy::too_many_arguments, reason = "each argument is one fact of the merge gate's call")]
 pub async fn pr_merge_gate(
   site: &Site,
   owner: Option<&Owner>,
   pr: u64,
+  repo: &str,
   is_draft: bool,
   head: &str,
   merge_cmd: Option<&str>,
@@ -49,9 +65,7 @@ pub async fn pr_merge_gate(
   cadence: Cadence,
   order_ms: u64,
 ) -> anyhow::Result<MergeGate> {
-  if is_draft {
-    anyhow::bail!("PR {pr} is a draft: mark it ready for review before it merges; nothing was merged");
-  }
+  refuse_draft(pr, is_draft)?;
   if let Some(holder) = turn_env {
     let view = site.read().await?;
     return match &view.turn {
@@ -94,25 +108,43 @@ pub async fn pr_merge_gate(
     Some((name, beat)) if !replaced => Claim::from_beat(site, &view, &name.refname(), beat),
     _ => Claim::enter(site, &EntryName::new(order_ms, pr, &key), head).await?,
   };
-  if let Err(error) = register_pr_merge_wake(owner, pr, merge_cmd).await {
+  if let Err(error) = register_pr_merge_wake(owner, pr, repo, merge_cmd).await {
     return claim.release_on_end(Err(error)).await;
   }
   Ok(MergeGate::Queued)
 }
 
 /// The queued command of a pull request merge: waits for its entry's turn, runs the merge command under it, releases.
-pub async fn run_pr_merge_queued(
+pub async fn run_pr_merge_queued<R: DraftState>(
   site: &Site,
   owner: &Owner,
+  repo: &str,
   pr: u64,
   merge_cmd: &str,
+  draft_state: R,
   cadence: Cadence,
 ) -> anyhow::Result<i32> {
   let mut claim = claim_of_entry(site, &owner.token()?, pr).await?;
   match wait_for_turn(&mut claim, cadence).await {
-    Ok(()) => run_under_turn(&mut claim, merge_cmd, cadence).await,
+    Ok(()) => {
+      let result = async {
+        let is_draft = draft_state.is_draft(&site.worktree, repo, pr).await?;
+        refuse_draft(pr, is_draft)?;
+        merge_while_held(&mut claim, merge_cmd, cadence).await
+      }
+      .await;
+      claim.release_on_end(result).await
+    }
     Err(error) => claim.release_on_end(Err(error)).await,
   }
+}
+
+/// Refuse one draft state for both the queue-entry call and its queued wake.
+fn refuse_draft(pr: u64, is_draft: bool) -> anyhow::Result<()> {
+  if is_draft {
+    anyhow::bail!("PR {pr} is a draft: mark it ready for review before it merges; nothing was merged");
+  }
+  Ok(())
 }
 
 /// The claim of the live waiting entry that the owner key `owner` holds for `pr`, which a queued command resumes.
@@ -213,10 +245,10 @@ async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) 
 }
 
 /// Registers the queued command of PR `pr` unless a wake for it is pending. The wake runs `merge_cmd` at the turn.
-async fn register_pr_merge_wake(owner: &Owner, pr: u64, merge_cmd: &str) -> anyhow::Result<()> {
+async fn register_pr_merge_wake(owner: &Owner, pr: u64, repo: &str, merge_cmd: &str) -> anyhow::Result<()> {
   let message = pr_merge_wake(pr);
   if !owner.pending().await?.iter().any(|wake| wake.message == message) {
-    owner.register(&message, &pr_merge_wake_cmd(pr, merge_cmd)).await?;
+    owner.register(&message, &pr_merge_wake_cmd(pr, repo, merge_cmd)).await?;
   }
   Ok(())
 }
@@ -251,10 +283,11 @@ mod tests {
   #[tokio::test]
   async fn a_draft_pr_is_refused_before_the_gate_reads_or_queues() {
     let site = Site { worktree: std::env::temp_dir().join("charliebot-no-queue-worktree-for-draft-test") };
-    let error = pr_merge_gate(&site, None, 7, true, "0123456789", Some("true"), None, Cadence::PRODUCTION, 1)
-      .await
-      .unwrap_err()
-      .to_string();
+    let error =
+      pr_merge_gate(&site, None, 7, "owner/repo", true, "0123456789", Some("true"), None, Cadence::PRODUCTION, 1)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("PR 7 is a draft"), "{error}");
     assert!(error.contains("nothing was merged"), "{error}");
   }

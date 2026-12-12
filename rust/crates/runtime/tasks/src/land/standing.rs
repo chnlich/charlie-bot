@@ -32,6 +32,17 @@ pub(crate) struct Standing {
   pub(crate) on_main: bool,
 }
 
+/// Require that the published base still contains a commit an earlier landing verified there.
+pub(crate) async fn require_main_commit(ctx: &TaskLanding, sha: &str) -> anyhow::Result<()> {
+  let published = review_text::review_published_branch(&ctx.base_branch).to_string();
+  let target = review_text::review_landing_target(&ctx.base_branch);
+  fetch_base(&ctx.repo_path, &published).await?;
+  if let Some(reason) = missing_from_main(&ctx.repo_path, &target, sha).await? {
+    anyhow::bail!("main does not hold the recorded commit {sha}: {reason}");
+  }
+  Ok(())
+}
+
 /// Settles `record` against main after a fetch of the base, and writes the record that main's state requires.
 /// `armed` is the local head of the task's current `land` call: a queued command that was armed under that sha
 /// observes the record too, since its record may name a commit that a squash or rebase gave the head.

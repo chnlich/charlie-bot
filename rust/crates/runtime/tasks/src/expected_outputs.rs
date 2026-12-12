@@ -16,7 +16,7 @@ use crate::delivery_mode::{self, Delivery};
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
   "a bare absolute path or glob with no space that matches files, not directories; ",
-  "ref:refs/<ref on origin> with no space; or only - (none)"
+  "ref:refs/heads/<branch> on origin with no space; or only - (none)"
 );
 
 /// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.
@@ -91,14 +91,12 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
       bail!(commit_id_refused(item));
     }
     if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
-      bail!(refused_line(item, "a git reference is ref:refs/<ref on origin>"));
+      bail!(refused_line(item, "a git reference is ref:refs/heads/<branch> on origin"));
     }
-    // origin never advertises a remote-tracking ref, so the close's ls-remote could never find one.
-    if reference.starts_with("refs/remotes/") {
+    if !reference.starts_with("refs/heads/") {
       bail!(refused_line(
         item,
-        "refs/remotes/ names a remote-tracking ref that origin never holds, so the close can never find it; write \
-         ref:refs/heads/<branch> for a branch on origin"
+        "only refs/heads/ names a branch that a landing can publish; write ref:refs/heads/<branch>"
       ));
     }
     return Ok(item.to_string());
@@ -744,17 +742,23 @@ mod tests {
     validate("## Expected Outputs\n- /synthetic/outside-worktree/report.md", Some("/synthetic/repo")).unwrap();
   }
 
-  /// A remote-tracking ref passes the dispatch rules but origin never holds it, so the close could never find it. The
-  /// refusal names the rule and the accepted forms; a ref that origin holds still passes.
+  /// Only branches can be landed, so every other valid Git namespace is refused at dispatch.
   #[test]
-  fn remote_tracking_refs_are_refused_at_dispatch_and_a_branch_ref_passes() {
-    for line in ["ref:refs/remotes/origin/main", "ref:refs/remotes/origin/feature"] {
+  fn non_branch_refs_are_refused_at_dispatch_and_a_branch_ref_passes() {
+    for line in [
+      "ref:refs/remotes/origin/main",
+      "ref:refs/tags/v1",
+      "ref:refs/notes/commits",
+      "ref:refs/pull/123/head",
+      "ref:refs/land-queue/turn",
+    ] {
       let error = validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{line}' is not an accepted form")), "{error}");
-      assert!(error.contains("refs/remotes/ names a remote-tracking ref"), "{error}");
+      assert!(error.contains("only refs/heads/ names a branch"), "{error}");
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
     }
     validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
+    validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo")).unwrap();
   }
 
   #[test]

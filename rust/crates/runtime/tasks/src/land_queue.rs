@@ -813,9 +813,10 @@ pub fn pr_merge_wake(pr: u64) -> String {
 }
 
 /// The command a pull request merge's queued wake runs: the merge command under the turn.
-pub fn pr_merge_wake_cmd(pr: u64, merge_cmd: &str) -> String {
+pub fn pr_merge_wake_cmd(pr: u64, repo: &str, merge_cmd: &str) -> String {
   format!(
-    "timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --pr-merge {pr} --merge-cmd {}",
+    "timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --pr-merge {pr} --repo {} --merge-cmd {}",
+    shell_word(repo),
     shell_word(merge_cmd)
   )
 }

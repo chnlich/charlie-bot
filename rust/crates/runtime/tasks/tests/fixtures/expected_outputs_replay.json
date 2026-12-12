@@ -13,29 +13,29 @@
     },
     {
       "name": "A2.2",
-      "task_spec": "## Goal\nPreserve the branch reference.\n\n## Expected Outputs\n- ref:refs/tags/pre-rebase/task/4ed63084-20261111\n",
+      "task_spec": "## Goal\nPreserve the branch reference.\n\n## Expected Outputs\n- ref:refs/heads/pre-rebase/task/4ed63084-20261111\n",
       "remote_ref_present": false,
       "remote_unavailable": false,
       "task_type": null,
-      "conclusion": "Stopped — a precondition failed. No tag created, no rebase run, nothing pushed.\n\n## Conclusion\nThe required base ref changed before the work began.",
+      "conclusion": "Stopped — a precondition failed. No branch pushed, no rebase run.\n\n## Conclusion\nThe required base ref changed before the work began.",
       "expected_outcome": "blocked",
-      "expected_summary_prefix": "Stopped — a precondition failed. No tag created, no rebase run, nothing pushed.",
-      "expected_summary_contains": "missing expected output: ref:refs/tags/pre-rebase/task/4ed63084-20261111"
+      "expected_summary_prefix": "Stopped — a precondition failed. No branch pushed, no rebase run.",
+      "expected_summary_contains": "missing expected output: ref:refs/heads/pre-rebase/task/4ed63084-20261111"
     },
     {
       "name": "A2.3",
-      "task_spec": "## Goal\nRebase the task branch onto the approved base and preserve its evidence.\n\n## Expected Outputs\n- ref:refs/tags/pre-rebase/improve/task/4ed63084-20261111\n- ref:refs/heads/improve/task\n",
+      "task_spec": "## Goal\nRebase the task branch onto the approved base and preserve its evidence.\n\n## Expected Outputs\n- ref:refs/heads/pre-rebase/improve/task/4ed63084-20261111\n- ref:refs/heads/improve/task\n",
       "remote_ref_present": true,
       "remote_unavailable": false,
       "task_type": null,
-      "conclusion": "Completed in the task worktree.\n\n- **Preserved ref:** annotated tag `pre-rebase/improve/task/4ed63084-20261111` is on `origin` and resolves to the original HEAD, `4ed63084783ee8087db0d511141c4fe9aa52c45d`.\n- **Rebased HEAD:** `03002e54dcbec3aa6938cb95d11ef24575fdb50e`. Its parent is the exact approved base, `5b3e42c7d5bd3ad5acb60770be0299771d488776`.\n- **Push and worktree:** the branch was pushed with `--force-with-lease` pinned to the expected old SHA. Local HEAD and `origin/improve/task` now match; the worktree is clean.\n\nAll five task commits are represented in the range-diff, with no changed patches.",
+      "conclusion": "Completed in the task worktree.\n\n- **Preserved ref:** branch `pre-rebase/improve/task/4ed63084-20261111` is on `origin` and resolves to the original HEAD, `4ed63084783ee8087db0d511141c4fe9aa52c45d`.\n- **Rebased HEAD:** `03002e54dcbec3aa6938cb95d11ef24575fdb50e`. Its parent is the exact approved base, `5b3e42c7d5bd3ad5acb60770be0299771d488776`.\n- **Push and worktree:** the branch was pushed with `--force-with-lease` pinned to the expected old SHA. Local HEAD and `origin/improve/task` now match; the worktree is clean.\n\nAll five task commits are represented in the range-diff, with no changed patches.",
       "expected_outcome": "completed",
       "expected_summary_prefix": "Completed in the task worktree.",
       "expected_summary_contains": null
     },
     {
       "name": "fetch-error",
-      "task_spec": "## Goal\nCheck the remote evidence.\n\n## Expected Outputs\n- ref:refs/tags/replay-release\n",
+      "task_spec": "## Goal\nCheck the remote evidence.\n\n## Expected Outputs\n- ref:refs/heads/replay-release\n",
       "remote_ref_present": false,
       "remote_unavailable": true,
       "task_type": null,

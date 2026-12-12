@@ -12,6 +12,8 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::ObservedRun;
 use super::junit::TestId;
@@ -170,9 +172,8 @@ impl TaskLanding {
   }
 }
 
-/// The GitHub reads of a queued landing: the CI runs of a commit, the failing tests of a job, and the close of a landed
-/// branch's PRs. The queued command takes its GitHub through this seam, so its queue protocol runs against a bare
-/// repository in tests.
+/// The GitHub calls of a queued landing: CI reads, task PR updates, and the close of a landed branch's PRs. The queued
+/// command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
   /// The check runs of `sha`, each joined to its workflow run; `None` while the primary rate limit is spent.
   fn observed_runs(
@@ -187,6 +188,8 @@ pub(crate) trait LandRemote {
     run: &ObservedRun,
   ) -> impl Future<Output = anyhow::Result<Option<Vec<TestId>>>>;
   fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> impl Future<Output = anyhow::Result<()>>;
+  /// Mark the landing PR ready before the main write when GitHub has it in draft.
+  fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<()>>;
   /// The title and body of a draft PR: the squash text of a queued head that holds several commits.
   fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<ResolvedPrText>>;
 }
@@ -203,6 +206,29 @@ pub(super) async fn gh_stdout(workdir: &Path, args: &[&str]) -> anyhow::Result<V
     anyhow::bail!("gh {} failed: {}", owned.join(" "), output.stderr.trim());
   }
   Ok(output.stdout)
+}
+
+pub(crate) fn now_rfc3339() -> String {
+  OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
+}
+
+/// The pull request number a PR URL ends with.
+pub(super) fn pr_number_of(url: &str) -> anyhow::Result<u64> {
+  url
+    .rsplit('/')
+    .next()
+    .and_then(|number| number.parse().ok())
+    .ok_or_else(|| anyhow::anyhow!("PR URL {url} does not end with a number"))
+}
+
+/// A main push can cause GitHub to merge the draft PR that the landing created. Mark it ready first so the merged PR
+/// records a ready review state.
+pub(super) async fn ready_pr_before_write(ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
+  let pr = pr_number_of(pr_url)?;
+  if land_queue::pr_is_draft(&ctx.worktree, &ctx.repo, pr).await? {
+    gh_stdout(&ctx.worktree, &["pr", "ready", &pr.to_string(), "--repo", &ctx.repo]).await?;
+  }
+  Ok(())
 }
 
 /// One commit's subject and body from the branch range used to derive a gated PR description.

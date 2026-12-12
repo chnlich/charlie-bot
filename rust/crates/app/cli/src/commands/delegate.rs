@@ -45,7 +45,7 @@ fn delegate_epilog() -> String {
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
-  Relative paths, paths with a space, and notes after a path are refused. Ref lines take no commit id (`= <sha>`,
+  Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
   `@<sha>`); `host:path` is refused.
   Refs are checked after fetching origin.
   ## Acceptance Tests - the observable results that show each target outcome holds.
@@ -54,13 +54,13 @@ fn delegate_epilog() -> String {
   ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch; the base
   moves only through the repository landing steps the spec names, or not at all.
 
-  The worker carries the base and worker rules; the spec does not restate them.
+  The worker carries base and worker rules; the spec does not restate them.
 
   --repo and --base-branch: give both, or omit both for a repo-less implement, quick-edit, or
   script-run task. verify forbids both. An implement naming a path in a checkout under
   paths.workspace_dirs must give both.
   --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
-  worktree as WorkDir for long-running processes; its branch is released at task end; 0 cleans up.
+  worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
   content. A finished child, or a reused id with another spec or backend, answers 409 and starts nothing: pass a new
   id. The `cron:` prefix belongs to scheduled rounds and is refused.

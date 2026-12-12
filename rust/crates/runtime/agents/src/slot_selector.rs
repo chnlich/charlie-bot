@@ -41,7 +41,7 @@ pub const REASON_UNMEASURED: &str = "unmeasured";
 pub const REASON_NO_IMAGE_READS: &str = "review_needs_image_reads";
 
 /// The reason an option gives when its review runs cannot read images and the selection requires that they can.
-pub const REVIEW_NEEDS_IMAGE_READS: &str = "评审需要读图";
+pub const REVIEW_NEEDS_IMAGE_READS: &str = "review requires image reads";
 
 /// What one selection reads: the moment, and which slots the caller leaves out or prefers.
 #[derive(Clone, Debug)]

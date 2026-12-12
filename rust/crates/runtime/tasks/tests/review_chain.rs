@@ -3104,8 +3104,8 @@ async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_n
   else {
     anyhow::bail!("a retry with no image reader left selected a backend");
   };
-  assert!(reason.contains("- blind: 评审需要读图"), "{reason}");
-  assert!(reason.contains("- blind_worker: writer backend; 评审需要读图"), "{reason}");
+  assert!(reason.contains("- blind: review requires image reads"), "{reason}");
+  assert!(reason.contains("- blind_worker: writer backend; review requires image reads"), "{reason}");
   assert!(reason.contains("- reader: failed reviewer"), "{reason}");
   Ok(())
 }
@@ -3122,8 +3122,8 @@ async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member(
   else {
     anyhow::bail!("a review with no image reader selected a backend");
   };
-  assert!(reason.contains("- blind: 评审需要读图"), "{reason}");
-  assert!(reason.contains("- worker: writer backend; 评审需要读图"), "{reason}");
+  assert!(reason.contains("- blind: review requires image reads"), "{reason}");
+  assert!(reason.contains("- worker: writer backend; review requires image reads"), "{reason}");
   Ok(())
 }
 

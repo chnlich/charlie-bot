@@ -7,9 +7,9 @@ use super::launch_decision::LaunchDecision;
 use super::launch_types::LaunchSettlement;
 use super::model::*;
 use super::support::*;
-use crate::handoff::{self};
-use crate::master_run;
-use crate::prompts::{self, PromptSnapshot, TaskPromptError};
+use crate::handoff::{self, HandoffNote};
+use crate::master_run::{TurnCancelled, TurnLetGo};
+use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
 use crate::session_anchors;
 use crate::spawner_backends;
 use crate::worker::{self};
@@ -21,7 +21,7 @@ use charliebot_services::hooks::ReattachHold;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
   self, OBSERVATION_EVENTS_REF, OBSERVATION_PROMPT_SNAPSHOT_REF, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
 };
@@ -128,9 +128,7 @@ impl TaskExecutionAdapter {
     };
     if meta.profile == TaskProfile::Manager {
       if let Err(error) = self.execute_manager_turn(&cfg, &meta, &run, &option, &snapshot).await {
-        if error.downcast_ref::<master_run::TurnLetGo>().is_some()
-          || error.downcast_ref::<master_run::TurnCancelled>().is_some()
-        {
+        if error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some() {
           return Err(error);
         }
         self.land_launch_failure(&meta, &run, &error, "RuntimeError").await;
@@ -138,9 +136,7 @@ impl TaskExecutionAdapter {
       }
     } else {
       if let Err(error) = self.execute_worker_run(&cfg, &meta, &run, &option, &snapshot, launch_prompt).await {
-        if error.downcast_ref::<master_run::TurnLetGo>().is_some()
-          || error.downcast_ref::<master_run::TurnCancelled>().is_some()
-        {
+        if error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some() {
           return Err(error);
         }
         self.land_launch_failure(&meta, &run, &error, launch_error_class(&error, "RuntimeError")).await;
@@ -188,8 +184,8 @@ impl TaskExecutionAdapter {
       let settlement = match result {
         Ok(settlement) => settlement,
         Err(error) => {
-          let shutdown_cancelled = error.downcast_ref::<master_run::TurnLetGo>().is_some()
-            || error.downcast_ref::<master_run::TurnCancelled>().is_some();
+          let shutdown_cancelled =
+            error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some();
           if !shutdown_cancelled {
             tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_execution_failed");
           }
@@ -305,7 +301,7 @@ impl TaskExecutionAdapter {
     &self,
     meta: &SessionMetadata,
     option: &BackendOption,
-    overlay_error: Option<&prompts::OverlayError>,
+    overlay_error: Option<&OverlayError>,
   ) -> StoreResult<()> {
     let reason = if overlay_error.is_some() { "unreadable" } else { "undeclared" };
     tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, backend = %option.id, reason, "task_overlay_inactive");
@@ -380,8 +376,8 @@ impl TaskExecutionAdapter {
     }
     match handoff::read_note(&run_dir) {
       Ok(None) => Ok(None),
-      Ok(Some(handoff::HandoffNote::Finished(note))) => Ok(Some(note)),
-      Ok(Some(handoff::HandoffNote::Pending(intent))) => {
+      Ok(Some(HandoffNote::Finished(note))) => Ok(Some(note)),
+      Ok(Some(HandoffNote::Pending(intent))) => {
         let epoch = self.features.store.prime_aggregator(&meta.id).await?;
         let (note, event) = self.record_turn_start_switch(meta, &run.id, &intent).await?;
         self.features.store.announce_appended_event(&meta.id, &event, epoch).await?;
@@ -534,7 +530,7 @@ impl TaskExecutionAdapter {
       ("type".to_string(), json!(event_types::ERROR)),
       ("message".to_string(), json!(error_text)),
       ("content".to_string(), json!(error_text)),
-      ("timestamp".to_string(), json!(charliebot_store::metadata::UtcDateTime::now().to_isoformat_text())),
+      ("timestamp".to_string(), json!(UtcDateTime::now().to_isoformat_text())),
     ]);
     if let Some(quota_exhausted) = quota_exhausted {
       event.insert(event_types::QUOTA_EXHAUSTED.to_string(), json!(quota_exhausted));
@@ -588,7 +584,7 @@ impl TaskExecutionAdapter {
             "source": "turn_launch",
             (event_types::RUN_ID): run_id,
             "content": format!("{outcome}: {reason}"),
-            "timestamp": charliebot_store::metadata::UtcDateTime::now().to_isoformat_text(),
+            "timestamp": UtcDateTime::now().to_isoformat_text(),
           }),
         )
         .await?

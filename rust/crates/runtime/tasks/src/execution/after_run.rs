@@ -4,13 +4,16 @@ use super::model::*;
 use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
+use crate::completion::{CompletionEvidence, LandingEvidence};
+use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
 use crate::page_read;
-use crate::review;
+use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use crate::spawner_backends;
 use crate::spawner_prompt;
+use crate::work_landing::WorkLanding;
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_pool;
+use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::slot_failure;
 use charliebot_core::config::CallClass;
 #[cfg(feature = "test-hooks")]
@@ -25,6 +28,7 @@ use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Whether a work run of the node other than `run` follows it: a retry registers after its attempt ends and starts
@@ -304,7 +308,7 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let page = &cold_spec(meta, &run.id)?.page_path;
     let config = self.features.config.get()?;
-    let Some(owner) = page_read::owning_session(&config.charliebot_home, std::path::Path::new(page))? else {
+    let Some(owner) = page_read::owning_session(&config.charliebot_home, Path::new(page))? else {
       return Ok(());
     };
     page_read::record_run(&self.features, &owner, page, &run.id, backend_id, answer).await
@@ -431,12 +435,12 @@ impl TaskExecutionAdapter {
       .as_ref()
       .and_then(|meta| meta.extra("route"))
       .filter(|value| !value.is_null())
-      .map(|value| serde_json::from_value::<backend_pool::BackendRoute>(value.clone()))
+      .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
       .transpose()?;
     let (backend, model, _tried) = match review::select_reviewer_backend(
       &cfg,
       &selector,
-      review::ReviewScope {
+      ReviewScope {
         route: route.as_ref(),
         worker_backend: work_run.backend.as_deref().unwrap_or_default(),
         worker_model: work_run.model.as_deref(),
@@ -444,8 +448,8 @@ impl TaskExecutionAdapter {
         used_backends: &used_backends,
       },
     )? {
-      review::ReviewerBackendDecision::Selected(selection) => selection,
-      review::ReviewerBackendDecision::Unavailable { reason } => {
+      ReviewerBackendDecision::Selected(selection) => selection,
+      ReviewerBackendDecision::Unavailable { reason } => {
         tracing::warn!(target: "charliebot_tasks", session_id, work_run = %work_run.id, "reviewer_backends_exhausted");
         return Ok(ReviewSpawnOutcome::NoReviewer(reason));
       }
@@ -549,10 +553,10 @@ impl TaskExecutionAdapter {
     result_refs.push(format!("review:{}", run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
       let session_dir = self.features.store.session_dir(session_id);
-      let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == crate::delivery_mode::Delivery::Branch;
-      let crate::work_landing::WorkLanding { delivered, on_main, reason } = if branch_only {
+      let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch;
+      let WorkLanding { delivered, on_main, reason } = if branch_only {
         let (landing, reason) = crate::branch_delivery::approved_branch(&work_run, &session_dir).await?;
-        crate::work_landing::WorkLanding { delivered: landing, on_main: None, reason }
+        WorkLanding { delivered: landing, on_main: None, reason }
       } else {
         crate::work_landing::landing_for_work(&work_run, &session_dir).await?
       };
@@ -615,15 +619,15 @@ impl TaskExecutionAdapter {
           _ => {}
         }
       }
-      crate::completion::CompletionEvidence {
+      CompletionEvidence {
         summary,
         result_refs,
         run_ids: vec![work_run.id.clone()],
         review_run_ids: vec![run.id.clone()],
-        landing: Some(crate::completion::LandingEvidence { branch, commit, repo_path: Some(repo_path) }),
+        landing: Some(LandingEvidence { branch, commit, repo_path: Some(repo_path) }),
       }
     } else {
-      crate::completion::CompletionEvidence {
+      CompletionEvidence {
         summary: format!(
           "work run {} delivered after review {} checked the reported paths against the acceptance tests",
           work_run.id, run.id

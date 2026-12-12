@@ -45,6 +45,7 @@ use page_compression::{PageCompressed, page_compressed};
 
 mod minified_inline_script;
 pub use minified_inline_script::{InlineJsLookup, InlineJsRow};
+mod minified_inline_style;
 mod page_compression;
 
 /// A zero-argument template global: the name and the value the call returns.
@@ -93,6 +94,9 @@ pub struct Templating {
   /// The build-time table's lookup when a `.js` template is served from it: `Some` when the engine was given a table
   /// and `USE_MINIFIED_INLINE_JS` read at startup leaves the form on.
   minify_inline_js: Option<InlineJsLookup>,
+  /// Whether the loader serves each `.css` template in its minified form, as `USE_MINIFIED_INLINE_CSS` reads at
+  /// startup leaves it on.
+  minify_inline_css: bool,
   /// Whether the unique-name check has passed once (it runs when the engine is first built).
   names_checked: AtomicBool,
   /// The cached `git_version()` value, computed at the first render that asks for it.
@@ -211,6 +215,7 @@ impl Templating {
       directories,
       loader,
       minify_inline_js: inline_js.filter(|_| minified_inline_script::enabled_from_env()),
+      minify_inline_css: minified_inline_style::enabled_from_env(),
       names_checked: AtomicBool::new(false),
       git_version: OnceLock::new(),
       asset_digest: Mutex::new(AssetDigestState::default()),
@@ -470,9 +475,11 @@ impl Templating {
     icons: Arc<Icons>,
   ) -> Result<Environment<'static>, RenderError> {
     let loader = jinja::file_system_loader(self.loader.clone());
-    // A page's `.js` includes take the build's minified text when the switch is on; every other template, and every
-    // `.js` include with the switch off, keeps its bytes as the file has them.
+    // A page's `.js` includes take the build's minified text when the switch is on, and its `.css` templates (its
+    // inlined stylesheets) take the minified stylesheet form when `USE_MINIFIED_INLINE_CSS` is on. Every other
+    // template, and every include with its switch off, keeps its bytes as the file has them.
     let minify_inline_js = self.minify_inline_js;
+    let minify_inline_css = self.minify_inline_css;
     let loader = move |name: &str| {
       let source = loader(name)?;
       let Some(text) = source else { return Ok(None) };
@@ -480,6 +487,7 @@ impl Templating {
         Some(lookup) if name.ends_with(".js") => minified_inline_script::served(lookup, name, &text)?,
         _ => text,
       };
+      let text = if minify_inline_css && name.ends_with(".css") { minified_inline_style::minify(&text) } else { text };
       Ok(Some(text))
     };
     let mut environment = jinja::environment(loader);

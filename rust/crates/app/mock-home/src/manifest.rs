@@ -9,9 +9,15 @@ use serde_json::Value;
 
 use crate::Language;
 use crate::Shape;
-use crate::declared_files::DeclaredFile;
 
 pub const MANIFEST_NAME: &str = "manifest.json";
+
+/// One file that a version 19 manifest declares: its path relative to the home root, and its size in bytes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredFile {
+  pub path: String,
+  pub bytes: u64,
+}
 
 /// One session's `metadata.json`, with the fields in the order the server's session list reads them.
 #[derive(Serialize)]

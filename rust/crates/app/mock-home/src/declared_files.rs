@@ -8,20 +8,12 @@ use std::fs;
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 
 use crate::DataVersion;
 use crate::bubble_and_pending;
 use crate::claude_credential::CREDENTIAL_PATH;
-use crate::manifest::Manifest;
+use crate::manifest::{DeclaredFile, Manifest};
 use crate::usage_ledger::LEDGER_FILE;
-
-/// One file that the manifest declares: its path relative to the home root, and its size in bytes.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct DeclaredFile {
-  pub path: String,
-  pub bytes: u64,
-}
 
 /// What a home's manifest declares: its files, and their total byte count when the version declares files.
 pub(crate) struct Declaration {

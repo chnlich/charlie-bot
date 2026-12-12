@@ -15,6 +15,7 @@
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env::VarError;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
@@ -23,7 +24,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
@@ -107,13 +109,13 @@ pub fn enabled_from_env() -> bool {
   enabled_from_value(std::env::var(USE_REMOTE_HELD_SESSION))
 }
 
-fn enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+fn enabled_from_value(value: Result<String, VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 
@@ -212,7 +214,7 @@ struct Watcher {
   id: u64,
   trigger_id: String,
   set: WaitSet,
-  tx: mpsc::UnboundedSender<HeldEnd>,
+  tx: UnboundedSender<HeldEnd>,
 }
 
 impl HeldSessions {
@@ -262,9 +264,9 @@ pub struct HeldWatch {
   state: Arc<StdMutex<State>>,
   id: u64,
   hosts: Vec<String>,
-  rx: mpsc::UnboundedReceiver<HeldEnd>,
+  rx: UnboundedReceiver<HeldEnd>,
   /// The watch keeps its own sender, so the channel stays open when no host registers the watch (the switch is off).
-  _tx: mpsc::UnboundedSender<HeldEnd>,
+  _tx: UnboundedSender<HeldEnd>,
 }
 
 impl HeldWatch {
@@ -335,7 +337,7 @@ fn refresh(shared: &Arc<StdMutex<State>>, state: &mut State, host: &str) {
     session.task.abort();
   }
   // Only a watch dropped after its runtime has stopped gets here, and then no session has a runtime left to run in.
-  let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+  let Ok(runtime) = Handle::try_current() else {
     return;
   };
   let trigger_ids = entry

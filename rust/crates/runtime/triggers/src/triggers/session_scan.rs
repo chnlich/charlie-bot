@@ -1,7 +1,9 @@
 //! The startup walk over each session's trigger files, which collects the pending triggers and logs slow reads.
 
-use std::io;
+use std::fs::DirEntry;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
@@ -16,7 +18,7 @@ use crate::trigger_index::{TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
 /// The log line of one session's trigger read that took [`SLOW_TRIGGER_RECOVERY_MS`] or more, or none for a fast one.
 /// One line per slow session: the time covers the session's trigger-file stat walk and trigger loads, the work a slow
 /// boot's trigger phase waits in.
-pub(super) fn log_slow_trigger_recovery(session_dir: &Path, recovered: u64, read_time: std::time::Duration) {
+pub(super) fn log_slow_trigger_recovery(session_dir: &Path, recovered: u64, read_time: Duration) {
   let elapsed_ms = read_time.as_millis() as u64;
   if elapsed_ms < SLOW_TRIGGER_RECOVERY_MS {
     return;
@@ -32,7 +34,7 @@ pub(super) fn read_session_triggers(sessions_dir: &Path, stop: &StartupStop, ind
   let none_read = |end| TriggerWalk { sessions: Vec::new(), index_rows: Vec::new(), end };
   let entries = match std::fs::read_dir(sessions_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return none_read(Ok(())),
+    Err(error) if error.kind() == ErrorKind::NotFound => return none_read(Ok(())),
     Err(error) => {
       let end = Err(error).with_context(|| format!("read {}", sessions_dir.display()));
       return none_read(end);
@@ -50,7 +52,7 @@ pub(super) fn read_session_triggers(sessions_dir: &Path, stop: &StartupStop, ind
       }
     }
   }
-  let read_one = |entry: &std::fs::DirEntry| read_one_session_triggers(entry, index);
+  let read_one = |entry: &DirEntry| read_one_session_triggers(entry, index);
   let Some(reads) = parallel_walk::map_until(&listed, &|| stop.is_cancelled(), read_one) else {
     return none_read(Ok(()));
   };
@@ -73,18 +75,18 @@ pub(super) fn read_session_triggers(sessions_dir: &Path, stop: &StartupStop, ind
 /// One session directory's trigger files, each with its load result. `None` names an entry that is not a directory
 /// or holds no triggers directory.
 pub(super) fn read_one_session_triggers(
-  entry: &std::fs::DirEntry,
+  entry: &DirEntry,
   index: &TriggerIndex,
 ) -> anyhow::Result<Option<SessionTriggers>> {
   if !entry.file_type()?.is_dir() {
     return Ok(None);
   }
-  let started = std::time::Instant::now();
+  let started = Instant::now();
   let session_id = entry.file_name().to_string_lossy().into_owned();
   let directory = layout::triggers_dir(&entry.path());
   let files = match trigger_files::iter_trigger_file_stats(&directory) {
     Ok(files) => files,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("scan {}", directory.display())),
   };
   let mut triggers = Vec::with_capacity(files.len());

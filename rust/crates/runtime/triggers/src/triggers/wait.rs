@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
@@ -12,6 +12,7 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use time::OffsetDateTime;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::task::JoinSet;
@@ -249,7 +250,7 @@ impl TriggerManager {
           for ((host, pid, target), outcome) in remaining_outcomes {
             if outcome.status == ProbeStatus::Dead {
               let (finish, end) =
-                self.remote_finish(&target, &trigger.id, &outcome, time::OffsetDateTime::now_utc()).await;
+                self.remote_finish(&target, &trigger.id, &outcome, OffsetDateTime::now_utc()).await;
               watch_failed |= finish.failed;
               finished.push(finish.label);
               remote_ends.push(end);
@@ -286,7 +287,7 @@ impl TriggerManager {
           let target = remaining[index].2.clone();
           let outcome = self.held_readback_pid(&target, &trigger.id).await;
           if outcome.status == ProbeStatus::Dead {
-            let (finish, end) = self.remote_finish(&target, &trigger.id, &outcome, time::OffsetDateTime::now_utc()).await;
+            let (finish, end) = self.remote_finish(&target, &trigger.id, &outcome, OffsetDateTime::now_utc()).await;
             watch_failed |= finish.failed;
             finished.push(finish.label);
             remote_ends.push(end);
@@ -504,7 +505,7 @@ impl TriggerManager {
             host,
             job_id,
             reading,
-            time::OffsetDateTime::now_utc(),
+            OffsetDateTime::now_utc(),
           ));
         }
       } else if let Some(reason) = reading.held_reason(job_id, state_key) {
@@ -529,7 +530,7 @@ impl TriggerManager {
     host: &str,
     job_id: i64,
     reading: &SacctReading,
-    seen_gone_at: time::OffsetDateTime,
+    seen_gone_at: OffsetDateTime,
   ) -> RemoteTargetEnd {
     let label = slurm_label(Some(host), job_id);
     let end_raw = reading.states.get(&job_id).and_then(|row| row.end_raw.as_deref());
@@ -557,7 +558,7 @@ impl TriggerManager {
     let noise = if self.timing.noise_max_seconds == 0 {
       0
     } else {
-      (std::time::SystemTime::now()
+      (SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time is after the Unix epoch")
         .subsec_nanos() as u64)

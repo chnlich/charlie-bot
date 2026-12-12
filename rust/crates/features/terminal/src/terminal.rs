@@ -49,10 +49,15 @@ pub(super) async fn ensure_terminal_session(grid: Grid) -> Result<(), String> {
 
 /// The attachment of the socket to the profile's terminal. An `Err` is an exception that escaped the handler after
 /// accept. The caller logs it and drops the socket.
-pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: Grid) -> Result<(), String> {
+pub(super) async fn run_terminal_attachment(
+  mut socket: WebSocket,
+  grid: Grid,
+) -> Result<(), String> {
   if let Err(error) = ensure_terminal_session(grid).await {
     tracing::error!(error = %error, "terminal_ensure_session_failed");
-    if let Err(send_error) = pty::send_json(&mut socket, &json!({"type": pty::PTY_EXIT, "error": error})).await {
+    if let Err(send_error) =
+      pty::send_json(&mut socket, &json!({"type": pty::PTY_EXIT, "error": error})).await
+    {
       tracing::debug!(error = %send_error, "terminal_ensure_error_send_failed");
     }
     return Ok(());
@@ -63,7 +68,9 @@ pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: Grid) -
     Ok(attachment) => attachment,
     Err(error) => {
       tracing::error!(error = %error, "terminal_pty_spawn_failed");
-      if let Err(send_error) = pty::send_json(&mut socket, &json!({"type": pty::PTY_EXIT, "error": error})).await {
+      if let Err(send_error) =
+        pty::send_json(&mut socket, &json!({"type": pty::PTY_EXIT, "error": error})).await
+      {
         tracing::debug!(error = %send_error, "terminal_spawn_error_send_failed");
       }
       return Ok(());
@@ -83,7 +90,9 @@ pub(super) async fn serve_attachment(socket: WebSocket, grid: Grid) {
   };
   match outcome {
     // The relay keeps the transport error as its text, so the peer's reset is recognised by that text.
-    Err(error) if error == "WebSocket protocol error: Connection reset without closing handshake" => {
+    Err(error)
+      if error == "WebSocket protocol error: Connection reset without closing handshake" =>
+    {
       tracing::debug!(error = %error, "terminal_peer_reset");
     }
     Err(error) => tracing::error!(error = %error, "{}", REQUEST_EXCEPTION_EVENT),

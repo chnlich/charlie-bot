@@ -12,7 +12,10 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.websocket("/ws/terminal", terminal_websocket)
 }
 
-fn terminal_websocket(_features: Arc<FeatureContext>, request: WebSocketRequest) -> BoxFuture<'static, Response> {
+fn terminal_websocket(
+  _features: Arc<FeatureContext>,
+  request: WebSocketRequest,
+) -> BoxFuture<'static, Response> {
   let grid = match Grid::from_query(&request.query) {
     Ok(grid) => grid,
     Err(error) => {

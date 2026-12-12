@@ -98,7 +98,9 @@ impl Drop for TmuxCleanup {
       .output()
     {
       Ok(output) if output.status.success() => {}
-      Ok(output) => eprintln!("tmux test cleanup failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
+      Ok(output) => {
+        eprintln!("tmux test cleanup failed: {}", String::from_utf8_lossy(&output.stderr).trim())
+      }
       Err(error) => eprintln!("tmux test cleanup failed: {error}"),
     }
   }
@@ -138,11 +140,17 @@ fn terminal_ids_follow_the_profile_home() {
   _env.set(home::CHARLIEBOT_HOME_ENV, Some(second_profile.as_os_str()));
   let second_profile_id = terminal::terminal_session_id().unwrap();
   assert_ne!(profile_id, second_profile_id);
-  assert_ne!(terminal::terminal_tmux_name(&profile_id), terminal::terminal_tmux_name(&second_profile_id));
+  assert_ne!(
+    terminal::terminal_tmux_name(&profile_id),
+    terminal::terminal_tmux_name(&second_profile_id)
+  );
   assert!(terminal::terminal_tmux_name(&second_profile_id).starts_with("charliebot-terminal-"));
 
   _env.set(home::CHARLIEBOT_HOME_ENV, Some(OsStr::new("~/debug-profile")));
-  assert_eq!(terminal::terminal_session_id().unwrap(), expected_terminal_id(&home_dir.join("debug-profile")));
+  assert_eq!(
+    terminal::terminal_session_id().unwrap(),
+    expected_terminal_id(&home_dir.join("debug-profile"))
+  );
   _env.set(home::CHARLIEBOT_HOME_ENV, Some(OsStr::new("~/.charliebot")));
   assert_eq!(terminal::terminal_session_id().unwrap(), "terminal");
   _env.set(home::CHARLIEBOT_HOME_ENV, Some(OsStr::new("relative-profile")));
@@ -173,7 +181,9 @@ fn tmux_environment_filters_session_identity_and_tmux_client_state() {
   let attach_env = pty::filtered_env(source, pty::TermEnv::Replace);
   assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("CHARLIEBOT_SESSION_ID")));
   assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("TMUX")));
-  assert!(attach_env.iter().any(|(key, value)| key == OsStr::new("TERM") && value == "xterm-256color"));
+  assert!(
+    attach_env.iter().any(|(key, value)| key == OsStr::new("TERM") && value == "xterm-256color")
+  );
 }
 
 /// The tmux shell is not an agent run: it inherits the operator's PATH, so `gh` resolves to the operator's gh, and it
@@ -199,8 +209,9 @@ fn the_terminal_shell_environment_resolves_the_operators_gh() {
   assert_eq!(vars[OsStr::new("GH_TOKEN")], OsStr::new("operator-token"));
   assert!(!vars.contains_key(OsStr::new(charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR)));
   assert!(!vars.contains_key(OsStr::new(charliebot_agents::gh_wrapper::TOKEN_COMMAND_VAR)));
-  let resolved =
-    std::env::split_paths(OsStr::new(&path)).map(|dir| dir.join("gh")).find(|candidate| candidate.is_file());
+  let resolved = std::env::split_paths(OsStr::new(&path))
+    .map(|dir| dir.join("gh"))
+    .find(|candidate| candidate.is_file());
   assert_eq!(resolved.as_deref(), Some(operator_gh.as_path()));
 }
 
@@ -221,9 +232,15 @@ exit 1
 
   let _env = ScopedEnv::new(&["PATH"]);
   _env.set("PATH", Some(fake_bin.as_os_str()));
-  let error = pty::start_tmux_session("synthetic-session", root.path(), &[], &["/bin/true"], pty::Grid::default())
-    .await
-    .unwrap_err();
+  let error = pty::start_tmux_session(
+    "synthetic-session",
+    root.path(),
+    &[],
+    &["/bin/true"],
+    pty::Grid::default(),
+  )
+  .await
+  .unwrap_err();
 
   assert_eq!(error, "tmux new-session failed for synthetic-session: synthetic tmux stderr line");
 }
@@ -250,17 +267,28 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   terminal::ensure_terminal_session(pty::Grid::default()).await.unwrap();
   terminal::ensure_terminal_session(pty::Grid::default()).await.unwrap();
 
-  let (code, sessions) = pty::run_tmux(&["list-sessions".into(), "-F".into(), "#{session_name}".into()]).await.unwrap();
+  let (code, sessions) =
+    pty::run_tmux(&["list-sessions".into(), "-F".into(), "#{session_name}".into()]).await.unwrap();
   assert_eq!(code, 0);
   assert_eq!(sessions.lines().collect::<Vec<_>>(), [session_name.as_str()]);
-  let (code, history) =
-    pty::run_tmux(&["show-option".into(), "-t".into(), session_name.clone(), "history-limit".into()]).await.unwrap();
+  let (code, history) = pty::run_tmux(&[
+    "show-option".into(),
+    "-t".into(),
+    session_name.clone(),
+    "history-limit".into(),
+  ])
+  .await
+  .unwrap();
   assert_eq!(code, 0);
   assert!(history.contains("50000"));
-  let (code, pane_env) =
-    pty::run_tmux(&["show-environment".into(), "-t".into(), session_name.clone(), "CHARLIEBOT_HOME".into()])
-      .await
-      .unwrap();
+  let (code, pane_env) = pty::run_tmux(&[
+    "show-environment".into(),
+    "-t".into(),
+    session_name.clone(),
+    "CHARLIEBOT_HOME".into(),
+  ])
+  .await
+  .unwrap();
   assert_eq!(code, 0);
   assert!(pane_env.contains(&format!("CHARLIEBOT_HOME={}", profile.display())));
   // The pane's process can change directory after tmux acknowledges new-session.
@@ -295,12 +323,15 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   let _server = AbortOnDrop(server);
   let stream = TcpStream::connect(address).await.unwrap();
   let (mut socket, _) =
-    tokio_tungstenite::client_async(format!("ws://{address}/ws?cols=100&rows=30"), stream).await.unwrap();
+    tokio_tungstenite::client_async(format!("ws://{address}/ws?cols=100&rows=30"), stream)
+      .await
+      .unwrap();
   send_command(&mut socket, "printf 'terminal-echo-%s\\n' \"$((6*7))\"\n").await;
   let output = receive_until(&mut socket, "terminal-echo-42").await;
   assert!(output.contains("terminal-echo-42"));
 
-  send_command(&mut socket, "tmux set-option status off; printf 'terminal-status-off-ready\\n'\n").await;
+  send_command(&mut socket, "tmux set-option status off; printf 'terminal-status-off-ready\\n'\n")
+    .await;
   let output = receive_until(&mut socket, "terminal-status-off-ready").await;
   assert!(output.contains("terminal-status-off-ready"));
 
@@ -322,7 +353,8 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   send_frame(&mut socket, json!({"type": "pty_input", "data": ""})).await;
   assert!(timeout(Duration::from_millis(100), socket.next()).await.is_err());
   send_frame(&mut socket, json!([])).await;
-  let message = timeout(Duration::from_secs(5), socket.next()).await.expect("non-object JSON ends the handler");
+  let message =
+    timeout(Duration::from_secs(5), socket.next()).await.expect("non-object JSON ends the handler");
   // The handler ends the transport without a close frame, so the client sees the reset rather than a Close message.
   assert!(
     matches!(message, Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)))),
@@ -341,7 +373,8 @@ impl Drop for AbortOnDrop {
 }
 
 async fn test_socket(upgrade: WebSocketUpgrade, uri: axum::http::Uri) -> axum::response::Response {
-  let grid = pty::Grid::from_query(uri.query().unwrap_or_default()).expect("the test query names a valid grid");
+  let grid = pty::Grid::from_query(uri.query().unwrap_or_default())
+    .expect("the test query names a valid grid");
   upgrade.on_upgrade(move |socket| terminal::serve_attachment(socket, grid))
 }
 
@@ -350,15 +383,16 @@ async fn send_frame(socket: &mut WebSocketStream<TcpStream>, value: Value) {
 }
 
 async fn send_command(socket: &mut WebSocketStream<TcpStream>, command: &str) {
-  send_frame(socket, json!({"type": "pty_input", "data": STANDARD.encode(command.as_bytes())})).await;
+  send_frame(socket, json!({"type": "pty_input", "data": STANDARD.encode(command.as_bytes())}))
+    .await;
 }
 
 async fn receive_until(socket: &mut WebSocketStream<TcpStream>, needle: &str) -> String {
   let mut output = String::new();
   loop {
-    let message = timeout(Duration::from_secs(5), socket.next())
-      .await
-      .unwrap_or_else(|_| panic!("PTY output arrives within five seconds; observed output: {output:?}"));
+    let message = timeout(Duration::from_secs(5), socket.next()).await.unwrap_or_else(|_| {
+      panic!("PTY output arrives within five seconds; observed output: {output:?}")
+    });
     let Some(Ok(Message::Text(text))) = message else {
       panic!("terminal WebSocket closed before output {needle:?}");
     };
@@ -375,7 +409,9 @@ async fn receive_until(socket: &mut WebSocketStream<TcpStream>, needle: &str) ->
 
 async fn receive_frame_until_exit(socket: &mut WebSocketStream<TcpStream>) -> bool {
   loop {
-    let message = timeout(Duration::from_secs(5), socket.next()).await.expect("PTY exit arrives within five seconds");
+    let message = timeout(Duration::from_secs(5), socket.next())
+      .await
+      .expect("PTY exit arrives within five seconds");
     let Some(Ok(Message::Text(text))) = message else {
       panic!("terminal WebSocket closed before its PTY exit frame");
     };
@@ -476,7 +512,9 @@ async fn connect_attachment() -> (WebSocketStream<TcpStream>, AbortOnDrop) {
   });
   let stream = TcpStream::connect(address).await.unwrap();
   let (socket, _) =
-    tokio_tungstenite::client_async(format!("ws://{address}/ws?cols=100&rows=30"), stream).await.unwrap();
+    tokio_tungstenite::client_async(format!("ws://{address}/ws?cols=100&rows=30"), stream)
+      .await
+      .unwrap();
   (socket, AbortOnDrop(server))
 }
 
@@ -492,8 +530,10 @@ async fn peer_reset_without_close_frame_is_logged_as_a_disconnect() {
   drop(socket);
 
   wait_for_event(&events, Level::DEBUG, "terminal_peer_reset").await;
-  let disconnects =
-    events.at(Level::INFO).into_iter().filter(|fields| message_of(fields) == "terminal_ws_disconnected");
+  let disconnects = events
+    .at(Level::INFO)
+    .into_iter()
+    .filter(|fields| message_of(fields) == "terminal_ws_disconnected");
   assert_eq!(disconnects.count(), 1, "the disconnect is logged at info level");
   assert!(
     events.at(Level::ERROR).is_empty(),

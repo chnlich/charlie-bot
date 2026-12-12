@@ -67,11 +67,15 @@ impl Grid {
 }
 
 fn query_cells(query: &str, name: &str) -> Result<Option<i128>, String> {
-  let value =
-    query.split('&').filter_map(|pair| pair.split_once('=')).rfind(|(key, _)| *key == name).map(|(_, value)| value);
+  let value = query
+    .split('&')
+    .filter_map(|pair| pair.split_once('='))
+    .rfind(|(key, _)| *key == name)
+    .map(|(_, value)| value);
   let Some(value) = value else { return Ok(None) };
-  let cells =
-    value.parse::<u16>().map_err(|_| format!("terminal {name} must be an integer in 1..=65535, got {value:?}"))?;
+  let cells = value
+    .parse::<u16>()
+    .map_err(|_| format!("terminal {name} must be an integer in 1..=65535, got {value:?}"))?;
   if cells == 0 {
     return Err(format!("terminal {name} must be positive, got 0"));
   }
@@ -105,7 +109,9 @@ pub(super) fn filtered_env(
   let mut env = source
     .into_iter()
     .filter(|(key, _)| {
-      key != OsStr::new(SESSION_ID_ENV) && key != OsStr::new("TMUX") && (!replace_term || key != OsStr::new("TERM"))
+      key != OsStr::new(SESSION_ID_ENV)
+        && key != OsStr::new("TMUX")
+        && (!replace_term || key != OsStr::new("TERM"))
     })
     .collect::<Vec<_>>();
   if replace_term {
@@ -174,7 +180,8 @@ pub(super) async fn run_tmux(args: &[String]) -> Result<(i32, String), String> {
 }
 
 pub(super) async fn tmux_session_exists(session_id: &str) -> Result<bool, String> {
-  let (code, _) = run_tmux(&["has-session".into(), "-t".into(), tmux_session_name(session_id)]).await?;
+  let (code, _) =
+    run_tmux(&["has-session".into(), "-t".into(), tmux_session_name(session_id)]).await?;
   Ok(code == 0)
 }
 
@@ -203,8 +210,14 @@ pub(super) async fn start_tmux_session(
   if code != 0 {
     return Err(format!("tmux new-session failed for {name}: {}", stderr.trim()));
   }
-  let _ = run_tmux(&["set-option".into(), "-t".into(), name.to_string(), "history-limit".into(), HISTORY_LIMIT.into()])
-    .await?;
+  let _ = run_tmux(&[
+    "set-option".into(),
+    "-t".into(),
+    name.to_string(),
+    "history-limit".into(),
+    HISTORY_LIMIT.into(),
+  ])
+  .await?;
   Ok(())
 }
 
@@ -240,11 +253,21 @@ impl PtyAttachment {
     .map_err(|error| error.to_string())?;
     let env = tmux_pty_env()
       .into_iter()
-      .map(|(key, value)| CString::new([key.as_os_str().as_bytes(), b"=", value.as_os_str().as_bytes()].concat()))
+      .map(|(key, value)| {
+        CString::new([key.as_os_str().as_bytes(), b"=", value.as_os_str().as_bytes()].concat())
+      })
       .collect::<Result<Vec<_>, _>>()
       .map_err(|error| error.to_string())?;
-    let argv_ptrs = argv.iter().map(|arg| arg.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
-    let env_ptrs = env.iter().map(|item| item.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
+    let argv_ptrs = argv
+      .iter()
+      .map(|arg| arg.as_ptr())
+      .chain(std::iter::once(std::ptr::null()))
+      .collect::<Vec<_>>();
+    let env_ptrs = env
+      .iter()
+      .map(|item| item.as_ptr())
+      .chain(std::iter::once(std::ptr::null()))
+      .collect::<Vec<_>>();
 
     let winsize = Winsize {
       ws_row: u16::try_from(grid.rows).map_err(|_| "terminal rows exceed 65535".to_string())?,
@@ -252,18 +275,25 @@ impl PtyAttachment {
       ws_xpixel: 0,
       ws_ypixel: 0,
     };
-    let mut attachment = PtyAttachment { session_id: session_id.to_string(), pid: None, fd: -1, closed: false };
+    let mut attachment =
+      PtyAttachment { session_id: session_id.to_string(), pid: None, fd: -1, closed: false };
     let exec_error = format!("tmux exec failed: '{}'\n", binary.display());
     let exec_error_bytes = exec_error.as_bytes();
     // SAFETY: `winsize` lives across the call, and `None` supplies no terminal attributes. The child arm limits its
     // pre-`execve` calls to async-signal-safe functions.
-    match unsafe { forkpty(&winsize, None::<&Termios>) }.map_err(|error| os_error(&io::Error::from(error), None))? {
+    match unsafe { forkpty(&winsize, None::<&Termios>) }
+      .map_err(|error| os_error(&io::Error::from(error), None))?
+    {
       ForkptyResult::Child => {
         // SAFETY: `path`, `argv_ptrs` and `env_ptrs` were built before the fork and live here. If `execve` fails, the
         // prebuilt message is written with async-signal-safe `write`, then the child ends with async-signal-safe `_exit`.
         unsafe {
           libc::execve(path.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
-          libc::write(libc::STDERR_FILENO, exec_error_bytes.as_ptr().cast(), exec_error_bytes.len());
+          libc::write(
+            libc::STDERR_FILENO,
+            exec_error_bytes.as_ptr().cast(),
+            exec_error_bytes.len(),
+          );
           libc::_exit(1);
         }
       }
@@ -276,7 +306,8 @@ impl PtyAttachment {
     // SAFETY: the parent arm set `attachment.fd` to the open PTY master from `forkpty`, and the borrow is used
     // only by the `fcntl` calls below, before this function returns.
     let fd = unsafe { BorrowedFd::borrow_raw(attachment.fd) };
-    let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(|error| os_error(&io::Error::from(error), None))?;
+    let flags =
+      fcntl(fd, FcntlArg::F_GETFL).map_err(|error| os_error(&io::Error::from(error), None))?;
     let flags = OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK;
     fcntl(fd, FcntlArg::F_SETFL(flags)).map_err(|error| os_error(&io::Error::from(error), None))?;
     let pid = attachment.pid.expect("the parent PTY holds its child pid");
@@ -312,7 +343,8 @@ impl PtyAttachment {
     let size = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: `self.fd` is the open PTY master: `spawn` sets it before the first call, and `resize` returns
     // while it is closed or negative. `size` lives across the call.
-    unsafe { pty_set_winsize(self.fd, &size) }.map_err(|error| ResizeFailure::Io(io::Error::from(error)))?;
+    unsafe { pty_set_winsize(self.fd, &size) }
+      .map_err(|error| ResizeFailure::Io(io::Error::from(error)))?;
     Ok(())
   }
 
@@ -373,16 +405,23 @@ impl AsRawFd for BorrowedRawFd {
   }
 }
 
-async fn pump_pty_to_channel(fd: RawFd, session_id: String, sender: UnboundedSender<PumpMessage>) -> io::Result<()> {
+async fn pump_pty_to_channel(
+  fd: RawFd,
+  session_id: String,
+  sender: UnboundedSender<PumpMessage>,
+) -> io::Result<()> {
   // SAFETY: the relay cancels and joins this pump before it closes the attachment's descriptor.
-  let pty = unsafe { AsyncFd::register(BorrowedRawFd(fd)) }.map_err(|error| io::Error::other(error.to_string()))?;
+  let pty = unsafe { AsyncFd::register(BorrowedRawFd(fd)) }
+    .map_err(|error| io::Error::other(error.to_string()))?;
   loop {
     let mut readable = pty.readable().await?;
     let result = readable.try_io(|registered| {
       let mut chunk = vec![0; PTY_READ_CHUNK];
       // SAFETY: `chunk` is a zeroed buffer of `chunk.len()` bytes, and `registered` wraps the descriptor that the
       // relay closes only after it aborts and joins this pump.
-      let count = unsafe { libc::read(registered.get_ref().as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len()) };
+      let count = unsafe {
+        libc::read(registered.get_ref().as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len())
+      };
       if count < 0 {
         return Err(io::Error::last_os_error());
       }
@@ -424,7 +463,10 @@ pub(super) async fn send_json(socket: &mut WebSocket, value: &Value) -> Result<(
 ///
 /// An `Err` returns without a close frame: the transport closes, no Close message is sent, and the client
 /// sees the connection end.
-pub(super) async fn run_pty_relay(mut socket: WebSocket, mut attachment: PtyAttachment) -> Result<(), String> {
+pub(super) async fn run_pty_relay(
+  mut socket: WebSocket,
+  mut attachment: PtyAttachment,
+) -> Result<(), String> {
   let (sender, mut receiver) = mpsc::unbounded_channel();
   let pump_fd = attachment.fd;
   let pump_session_id = attachment.session_id.clone();
@@ -487,9 +529,13 @@ pub(super) async fn run_pty_relay(mut socket: WebSocket, mut attachment: PtyAtta
   pump.abort();
   match pump.await {
     Ok(Ok(())) => {}
-    Ok(Err(error)) => tracing::debug!(session_id = %pump_session_id, error = %error, "tui_pump_task_exit"),
+    Ok(Err(error)) => {
+      tracing::debug!(session_id = %pump_session_id, error = %error, "tui_pump_task_exit")
+    }
     Err(error) if error.is_cancelled() => {}
-    Err(error) => tracing::debug!(session_id = %pump_session_id, error = %error, "tui_pump_task_exit"),
+    Err(error) => {
+      tracing::debug!(session_id = %pump_session_id, error = %error, "tui_pump_task_exit")
+    }
   }
   attachment.close().map_err(|error| error.to_string())?;
   match relay_error {
@@ -513,7 +559,9 @@ fn process_text_frame(raw: &str, attachment: &PtyAttachment, relay_error: &mut O
   match message.get("type").and_then(Value::as_str) {
     Some(PTY_INPUT) => match decode_input(message.get("data")) {
       Ok(chunk) => attachment.write(&chunk),
-      Err(error) => tracing::debug!(session_id = %attachment.session_id, error = %error, "tui_pty_input_decode_failed"),
+      Err(error) => {
+        tracing::debug!(session_id = %attachment.session_id, error = %error, "tui_pty_input_decode_failed")
+      }
     },
     Some(PTY_RESIZE) => {
       let cols = match parse_resize(message.get("cols"), INITIAL_COLS) {

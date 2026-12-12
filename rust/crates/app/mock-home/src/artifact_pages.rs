@@ -270,7 +270,8 @@ mod tests {
     }
     // The declared paths are relative to the home root, and none names a value of this host.
     let artifact = bubble_and_pending::artifact_path("session-privacy-a");
-    let declared = [usage_ledger::LEDGER_FILE, claude_credential::CREDENTIAL_PATH, artifact.as_str()];
+    let credential_file = claude_credential::credential_path();
+    let declared = [usage_ledger::LEDGER_FILE, credential_file.as_str(), artifact.as_str()];
     for path in declared {
       assert!(declared_files::is_under_home(path), "the declared path {path} is relative to the home root");
       if let Some(kind) = leaked(path, &values) {

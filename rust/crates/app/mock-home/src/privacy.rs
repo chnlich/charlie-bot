@@ -74,7 +74,7 @@ mod tests {
   use std::fs;
 
   use super::*;
-  use crate::claude_credential::CREDENTIAL_PATH;
+  use crate::claude_credential;
   use crate::generate::generate;
   use crate::{DataVersion, Language, Shape};
 
@@ -118,7 +118,9 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V19).unwrap();
-    let data: Value = serde_json::from_str(&fs::read_to_string(home.join(CREDENTIAL_PATH)).unwrap()).unwrap();
+    let credential = claude_credential::credential_path();
+    let text = fs::read_to_string(home.join(credential)).unwrap();
+    let data: Value = serde_json::from_str(&text).unwrap();
     for key in ["accessToken", "refreshToken"] {
       let token = data["claudeAiOauth"][key].as_str().unwrap();
       assert!(token.starts_with("synthetic-"), "the credential's {key} is not synthetic");

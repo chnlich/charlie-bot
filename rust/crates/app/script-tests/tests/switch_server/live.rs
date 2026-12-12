@@ -13,7 +13,7 @@ use std::time::Duration;
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
 
 use crate::drain_line;
-use crate::world::{CHROME_RECORDER_STUB, World, desktop_size, install_release, touch_size};
+use crate::world::{CHROME_RECORDER_STUB, ENDED_RUN_TOKEN, World, desktop_size, install_release, touch_size};
 
 /// The run of `body` in a shell that has sourced `scripts/live-capture.sh` for its functions, with the world's clone as
 /// the repository the stage reads.
@@ -231,6 +231,102 @@ fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
   assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
+/// The stage's directory of a switch's capture stage, which the tests below read.
+fn capture_stage_dir(world: &World) -> std::path::PathBuf {
+  world.root().join("logs/live-screenshots/switch_test")
+}
+
+/// A switch whose capture stage is pending exits 8, not 7: no commit failed, the new release keeps serving, and nothing
+/// is switched back. The judge waits for a live run.
+#[test]
+#[ignore = "integration"]
+fn test_a_pending_live_judge_exits_8_and_keeps_the_new_release_serving() {
+  let mut world = World::new();
+  world.seed_live_run("run-live", Some("claude-opus"));
+  world.record_outcome("run-live", "success");
+  let pid = world.live[0].id();
+
+  let run = world.switch_forward_with(pid, &drain_line("run-live"), ":", "return 8");
+
+  assert_eq!(run.code, 8, "{}", world.report(&run));
+  assert!(!world.root().join("restored").exists(), "the switch did not switch back: {}", world.report(&run));
+  assert!(run.stdout.contains("SWITCH COMPLETE, LIVE JUDGE PENDING"), "{}", world.report(&run));
+  assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
+}
+
+/// The stage of a run that has ended: the live server refuses the run's token at the judge's `backend resolve`.
+/// The View is still captured, but nothing is judged and no verdict is written. The stage exits 8 and leaves the
+/// pending record.
+#[test]
+#[ignore = "integration"]
+fn test_a_capture_under_an_ended_run_token_writes_captures_and_a_pending_record_and_exits_8() {
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"]);
+  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let (width, height) = desktop_size();
+
+  let (run, captures) = world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(ENDED_RUN_TOKEN));
+
+  assert_eq!(run.code, 8, "{}", world.report(&run));
+  assert_eq!(captures, vec![format!("/?session=5f1c0d2e {width}x{height}")], "{}", world.report(&run));
+  assert!(run.stdout.contains("the judge waits for a live run"), "{}", world.report(&run));
+  assert!(run.stdout.contains("live capture stage: judge pending a live run"), "{}", world.report(&run));
+  assert!(!run.stdout.contains("every View commit passed"), "{}", world.report(&run));
+  let stage = capture_stage_dir(&world);
+  assert!(!stage.join(&short).join("answer.txt").exists(), "a stage with no active run judges nothing");
+  assert!(stage.join("pending-judge.txt").is_file(), "{}", world.report(&run));
+}
+
+/// The pending record's command, run from a live run, captures again and judges each commit with the run's own token:
+/// it writes the verdict and removes the record.
+#[test]
+#[ignore = "integration"]
+fn test_the_pending_command_judges_in_a_live_run_and_removes_the_record() {
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"]);
+  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let (ended, _) = world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(ENDED_RUN_TOKEN));
+  assert_eq!(ended.code, 8, "{}", world.report(&ended));
+  let stage = capture_stage_dir(&world);
+  let record = stage.join("pending-judge.txt");
+
+  let run = world.run_pending_judge(&record, LIVE_RUN_TOKEN);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
+  let answer = fs::read_to_string(stage.join(&short).join("answer.txt")).expect("the judge's answer");
+  assert!(answer.contains("VERDICT /?session=5f1c0d2e shows"), "{answer}");
+  assert!(!record.exists(), "a judged stage removes its pending record: {}", world.report(&run));
+}
+
+/// A switch in a live run keeps today's behavior: its run token resolves the View, and the stage judges in line and
+/// exits 0 with no pending record.
+#[test]
+#[ignore = "integration"]
+fn test_a_capture_under_a_live_run_token_judges_in_line_and_exits_0() {
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"]);
+  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let (width, height) = desktop_size();
+
+  let (run, captures) = world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(LIVE_RUN_TOKEN));
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(captures, vec![format!("/?session=5f1c0d2e {width}x{height}")], "{}", world.report(&run));
+  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
+  let stage = capture_stage_dir(&world);
+  assert!(stage.join(&short).join("answer.txt").is_file(), "{}", world.report(&run));
+  assert!(!stage.join("pending-judge.txt").exists(), "{}", world.report(&run));
+}
+
+/// The run token of a live run: the stub release CLI resolves each View for it.
+const LIVE_RUN_TOKEN: &str = "live-run-token";
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
 /// The two window sizes the fake `screenshots sizes` reports in the judge test: the desktop size, then the touch size.
@@ -863,10 +959,6 @@ fn test_judge_all_views_shows_exits_0_and_logs_one_line_per_view() {
   assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
-/// The run token of a run that has finished. The stand-in server refuses it, and a switch that a trigger watch starts
-/// inherits it from the agent turn that registered the watch.
-const FINISHED_RUN_TOKEN: &str = "run-token-of-a-finished-run";
-
 /// One switch to a commit whose `/diff` View the judge shows, with `extra` added to the switch's environment. The judge
 /// answers only after its option resolves on the server, so a verdict in the log means the call got through.
 fn switch_judge_shows(extra: &[(&str, &str)]) {
@@ -888,12 +980,24 @@ fn switch_judge_shows(extra: &[(&str, &str)]) {
   assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
-/// The switch inherits a run token that the server refuses. The judge call must authenticate with the access key
-/// instead, so it still yields its verdict.
+/// The switch inherits the token of a run that has ended. The server refuses that token at the judge's
+/// `backend resolve`, so the judge waits for a live run: no judge runs under the access key here, and the switch
+/// exits 8.
 #[test]
 #[ignore = "integration"]
-fn test_judge_runs_on_the_access_key_when_the_switch_inherits_a_refused_run_token() {
-  switch_judge_shows(&[("CHARLIEBOT_RUN_TOKEN", FINISHED_RUN_TOKEN)]);
+fn test_a_switch_that_inherits_an_ended_run_token_leaves_its_judge_pending() {
+  let (world, pid) = setup_judge_world();
+  let (target, short) = commit_with_file_and_views(&world, "Show the diff on phones", &["/diff"]);
+  let judge_env = [
+    ("FAKE_JUDGE_STDOUT", "VERDICT /diff shows The diff viewer renders the commit's change.\n"),
+    ("CHARLIEBOT_RUN_TOKEN", ENDED_RUN_TOKEN),
+  ];
+
+  let run = world.switch_forward_live(&target, pid, &drain_line("run-live"), "/diff", &judge_env);
+
+  assert_eq!(run.code, 8, "{}", world.report(&run));
+  assert!(run.stdout.contains("SWITCH COMPLETE, LIVE JUDGE PENDING"), "{}", world.report(&run));
+  assert!(!run.stdout.contains(&format!("live view check: commit {short} view /diff shows")), "{}", world.report(&run));
 }
 
 /// A switch from a plain shell carries no run token, and its judge call runs on the access key the same way.

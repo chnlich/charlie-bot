@@ -36,7 +36,10 @@
 # 7 when a commit the switch moved across fails its live capture stage (`scripts/live-capture.sh`): a View line the live
 # server does not resolve, a capture that is not the app, a `judge` run failure, or a verdict that is not `shows`. The
 # new release keeps serving, nothing is switched back, and the log names each failed commit with its reason. Each other
-# commit keeps its captures and verdicts. Neither is a server fault.
+# commit keeps its captures and verdicts. Neither is a server fault. 8 when every commit's captures passed but the live
+# judge waits for a live run, because the switch runs under a run that has ended: the live server refuses that run's
+# token. The new release keeps serving, nothing is switched back, and the log names the command the waking run runs
+# (`pending-judge.txt` in the stage directory). A recorded run that died during the switch exits 4 instead.
 #
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
 # selected or the server stops. Check A (the prior switch accounted for every run): the prior switch is the newest
@@ -80,7 +83,9 @@
 # app (the access-key login page, for one), or a verdict other than `shows` fails that commit only, and the other
 # commits keep their captures and verdicts. The stage names each failed commit with its reason. The switch then keeps
 # the new release serving, switches nothing back, and exits 7. The captures stay under
-# CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/.
+# CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/. A switch under a run that has ended cannot judge
+# (the live server refuses the run's token): the stage keeps the captures, writes the pending record, and the switch
+# exits 8. The record's command finishes the judge from a live run (`scripts/live-capture.sh`, "pending command").
 #
 # The switch back is a switch to the previous release, run by that release's own scripts tree: the forward switch
 # restores any --config backup, exports the previous commit's tree and runs its `switch-server.sh rust <previous
@@ -1725,7 +1730,8 @@ post_ready_checks() {
 
 # live_capture_stage: capture and judge the View commits of OLD_SHA..TARGET_SHA against the new server. The stage is
 # `scripts/live-capture.sh`, which a rerun runs too, so the switch and a rerun share one code path. Its output goes to
-# this switch's log. It exits non-zero when a commit failed, and the caller keeps the new release serving.
+# this switch's log. It exits 7 when a commit failed and 8 when its judge waits for a live run; the caller keeps the new
+# release serving either way.
 live_capture_stage() {
   CHARLIEBOT_REPO_ROOT="$REPO_ROOT" CHARLIEBOT_HOME="$HOME_DIR" CHARLIEBOT_LOG_DIR="$LOG_DIR" \
     "$SCRIPT_DIR/live-capture.sh" --release "$RELEASE_DIR" --name "$(basename "${LOG%.log}")" "$OLD_SHA" "$TARGET_SHA"
@@ -1793,7 +1799,9 @@ switch_forward() {
   serving "$WANT" || die "the new server failed its readback"
   adopted || die "a live run was not adopted"
   post_ready_checks
-  if ! live_capture_stage; then
+  live_capture_stage
+  local capture_rc=$?
+  if [ "$capture_rc" -ne 0 ] && [ "$capture_rc" -ne 8 ]; then
     log "live capture stage failed; the new release keeps serving, nothing is switched back"
     exit 7
   fi
@@ -1802,6 +1810,10 @@ switch_forward() {
   if [ "$DIED_RUNS" -gt 0 ]; then
     log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head"
     exit 4
+  fi
+  if [ "$capture_rc" -eq 8 ]; then
+    log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head; the judge waits for a live run"
+    exit 8
   fi
   log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head"
   exit 0

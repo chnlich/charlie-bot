@@ -74,6 +74,25 @@ fn screenshots(args: &[OsString]) -> ! {
   exit(code)
 }
 
+/// `backend resolve --call <class>`: asks the server for the call's option with the caller's credential, as the real
+/// `backend resolve` does, so a refused run token fails here with the server's detail.
+fn backend_resolve(args: &[&str]) -> ! {
+  let Some(call) = flag_value(args, "--call") else {
+    eprintln!("charliebot backend resolve: expected --call");
+    exit(2);
+  };
+  match client::post(RESOLVE_PATH, json!({ "call": call }), None, &[]) {
+    Ok(resolved) => {
+      println!("{resolved}");
+      exit(0);
+    }
+    Err(failure) => {
+      eprintln!("{}", serde_json::to_string(&failure.body).expect("a JSON body"));
+      exit(failure.code);
+    }
+  }
+}
+
 /// `backend run --call <class> --task-file <path>`: refuses `--one-shot`, checks `backends.calls.judge` in
 /// `$CHARLIEBOT_HOME/config.yaml` when `FAKE_JUDGE_CHECK_CONFIG=1`, records invocation state when
 /// `FAKE_JUDGE_RECORD_DIR` is set, writes `events.ndjson` in the current directory, and returns the configured answer
@@ -84,6 +103,9 @@ fn backend(args: &[OsString]) -> ! {
     eprintln!("charliebot backend: non-UTF-8 arguments");
     exit(2);
   };
+  if args.first().copied() == Some("resolve") {
+    backend_resolve(&args[1..]);
+  }
   if args.first().copied() != Some("run") {
     eprintln!("charliebot: unknown backend command");
     exit(2);

@@ -705,10 +705,22 @@ switch_forward
   /// each capture as `<view> <width>x<height>` and writes its PNG, so no server or browser runs. Returns the stage's
   /// run and the captures in order.
   pub fn live_capture(&self, old: &str, target: &str, known_views: &str) -> (Run, Vec<String>) {
+    self.live_capture_as(old, target, known_views, None)
+  }
+
+  /// [`World::live_capture`] with `run_token` as the stage's `CHARLIEBOT_RUN_TOKEN`: the run the stage runs in. The
+  /// stub release CLI refuses [`ENDED_RUN_TOKEN`] at `backend resolve`, as the live server refuses an ended run there.
+  pub fn live_capture_as(
+    &self,
+    old: &str,
+    target: &str,
+    known_views: &str,
+    run_token: Option<&str>,
+  ) -> (Run, Vec<String>) {
     let release = self.prepare_release(known_views);
     let captured = self.root().join("captured");
     self.sandbox.stub("node", CAPTURE_NODE_STUB);
-    let run = self.run_capture_stage(&release, old, target, self.port);
+    let run = self.run_capture_stage(&release, old, target, self.port, run_token);
     let captures = if captured.exists() {
       fs::read_to_string(&captured).expect("the capture log").lines().map(str::to_string).collect()
     } else {
@@ -721,7 +733,7 @@ switch_forward
   /// Returns the stage's run.
   pub fn live_capture_against(&self, port: u16, old: &str, target: &str, known_views: &str) -> Run {
     let release = self.prepare_release(known_views);
-    self.run_capture_stage(&release, old, target, port)
+    self.run_capture_stage(&release, old, target, port, None)
   }
 
   /// The capture stage over the commits from `old` to `target`, on a release whose `charliebot` predates the
@@ -729,7 +741,7 @@ switch_forward
   pub fn live_capture_on_release_without_access_key(&self, old: &str, target: &str) -> Run {
     let release = self.prepare_release("");
     fs::write(release.join("predates-access-key"), "").expect("the marker of the release that predates the read");
-    self.run_capture_stage(&release, old, target, self.port)
+    self.run_capture_stage(&release, old, target, self.port, None)
   }
 
   /// The switch's export and capture of `target` over `old`, run as the switch runs them. The launcher
@@ -784,13 +796,17 @@ switch_forward
   }
 
   /// One run of `scripts/live-capture.sh` for the commits from `old` to `target`, against the server on `port`.
-  fn run_capture_stage(&self, release: &Path, old: &str, target: &str, port: u16) -> Run {
+  fn run_capture_stage(&self, release: &Path, old: &str, target: &str, port: u16, run_token: Option<&str>) -> Run {
     let mut env = self.env.clone();
     env.insert("CHARLIEBOT_REPO_ROOT".to_string(), self.clone.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".to_string(), self.root().join("logs").display().to_string());
     env.insert("CAPTURED".to_string(), self.root().join("captured").display().to_string());
     env.insert("PORT".to_string(), port.to_string());
     env.insert("KEY".to_string(), ACCESS_KEY.to_string());
+    match run_token {
+      Some(token) => env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), token.to_string()),
+      None => env.remove("CHARLIEBOT_RUN_TOKEN"),
+    };
     let mut command = harness::command("bash", &env);
     command
       .arg(harness::repo_root().join("scripts/live-capture.sh"))
@@ -799,6 +815,21 @@ switch_forward
       .args(["--name", "switch_test"])
       .arg(old)
       .arg(target);
+    harness::run(&mut command)
+  }
+
+  /// The pending record's command, run as a live run runs it: `bash -c` on the record's text, in the environment of a
+  /// run that holds `run_token`. The record names the stage's own log directory and clone, so the run reads and writes
+  /// the same stage directory as the switch did.
+  pub fn run_pending_judge(&self, record: &Path, run_token: &str) -> Run {
+    let text = fs::read_to_string(record).expect("the pending record");
+    let mut env = self.env.clone();
+    env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), run_token.to_string());
+    env.insert("CAPTURED".to_string(), self.root().join("captured").display().to_string());
+    env.insert("PORT".to_string(), self.port.to_string());
+    env.insert("KEY".to_string(), ACCESS_KEY.to_string());
+    let mut command = harness::command("bash", &env);
+    command.args(["-c", text.as_str()]);
     harness::run(&mut command)
   }
 
@@ -1545,6 +1576,10 @@ pub fn touch_size() -> (u32, u32) {
   (size.width, size.height)
 }
 
+/// The run token of a run that has ended. The live server refuses it at `backend resolve`, the judge's first call;
+/// [`CAPTURE_CLI_STUB`] refuses this exact value there.
+pub const ENDED_RUN_TOKEN: &str = "ended-run-token";
+
 /// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port from the
 /// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
 /// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names,
@@ -1570,6 +1605,14 @@ case "$1 $2" in
     esac
     echo "the View line \"$3\" must name a view on the live server" >&2
     exit 1 ;;
+  "backend resolve")
+    # The live server refuses an ended run's token at this call, the judge's first (ENDED_RUN_TOKEN), with the detail
+    # and the error shape the CLI prints for a server rejection.
+    if [ "${CHARLIEBOT_RUN_TOKEN:-}" = "ended-run-token" ]; then
+      echo '{"error": "run token does not reference an active run", "code": "server_error", "effect": "none"}' >&2
+      exit 1
+    fi
+    echo '{"option": {"id": "judge"}}' ;;
   "backend run")
     sed -n 's/^- View: //p' "$6" | while IFS= read -r view; do echo "VERDICT $view shows the page renders"; done ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;

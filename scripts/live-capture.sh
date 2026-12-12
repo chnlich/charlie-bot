@@ -22,6 +22,13 @@
 # every commit with a View line passed, and 2 on a usage error. It exits 1 when it cannot start, such as a missing
 # release or config. A capture that fails leaves no PNG; a failed commit's passing sizes stay on disk as captures only.
 #
+# The judge belongs to a live run. A stage whose run has ended (CHARLIEBOT_RUN_TOKEN names that run, and the live server
+# refuses the token) still captures each View at each size, but judges nothing and records no `not-visible` verdict.
+# It writes PENDING_FILE in STAGE_DIR: the command that a live run runs to finish the stage. The waking run runs
+# `bash -c "$(cat <STAGE_DIR>/pending-judge.txt)"`, which captures again and judges with the server as it answers then,
+# writes each verdict and removes the file. The stage exits 8 when that judge is the only open step, and 7 when a commit
+# also failed, as above.
+#
 # Each commit's captures and judge files stay in STAGE_DIR/<short sha>/: the PNG of each view at each size, `task.md`,
 # `answer.txt`, `judge.stderr` and `events.ndjson`.
 
@@ -33,6 +40,11 @@ REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
 LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
+
+# The record a stage whose run has ended leaves in STAGE_DIR: the command that a live run runs to judge its captures.
+PENDING_FILE=pending-judge.txt
+# The detail the live server gives a run token whose run has ended (`RUN_IDENTITY_UNKNOWN_DETAIL`, run_identity.rs).
+RUN_ENDED_DETAIL="run token does not reference an active run"
 
 usage() {
   echo "usage: live-capture.sh [--release DIR] [--name NAME] <old commit> <new commit>" >&2
@@ -47,6 +59,8 @@ die() {
 # The failures, one `<short sha><TAB><reason>` each, in the order they happened, and the short shas that failed.
 FAILURES=()
 FAILED_SHORTS=""
+# 1 once the run that started the stage has ended: the judge then waits for a live run (PENDING_FILE).
+JUDGE_PENDING=0
 
 # fail_commit SHORT REASON: the commit fails with REASON. Its other captures and verdicts stay in place.
 fail_commit() {
@@ -276,6 +290,34 @@ judge_commit() {
   check_live_view_verdicts "$short" "$views" "$dir/answer.txt"
 }
 
+# run_ended: whether the live server refuses CHARLIEBOT_RUN_TOKEN because its run has ended. The judge's first call,
+# `backend resolve`, is the call that names the refusal, so the probe makes that call with the token the judge would
+# send. Any other failure is left to the judge, which reports it. Without a run token there is no run to end.
+run_ended() {
+  local answer
+  [ -n "${CHARLIEBOT_RUN_TOKEN:-}" ] || return 1
+  answer="$(CHARLIEBOT_HOME="$HOME_DIR" "$BIN" backend resolve --call judge 2>&1)" && return 1
+  [[ "$answer" == *"$RUN_ENDED_DETAIL"* ]]
+}
+
+# write_pending_judge: the record of a stage whose run has ended, PENDING_FILE in STAGE_DIR. Its one command runs this
+# stage over the same commits from a live run, with that run's token; the stage logs the command for the waking run.
+# The command names the runtime clone's copy of this script, not SCRIPT_DIR: a switch runs from an export of the
+# target's scripts that the switch removes when it exits, while the clone keeps the target commit's script.
+write_pending_judge() {
+  local words=() command pending="$STAGE_DIR/$PENDING_FILE"
+  words=(env "CHARLIEBOT_HOME=$HOME_DIR" "CHARLIEBOT_LOG_DIR=$LOG_DIR" "CHARLIEBOT_REPO_ROOT=$REPO_ROOT"
+    "$REPO_ROOT/scripts/live-capture.sh" --release "$RELEASE_DIR" --name "$NAME" "$OLD_SHA" "$NEW_SHA")
+  printf -v command '%q ' "${words[@]}"
+  command="${command% }"
+  {
+    printf '# The live judge of this stage is pending: the run that started it has ended, and the server refuses it.\n'
+    printf '# Run the command below from a live run. It captures again, judges each commit and removes this file.\n'
+    printf '%s\n' "$command"
+  } > "$pending" || die "cannot write $pending"
+  log "live capture stage: the waking run runs this command, recorded in $pending: $command"
+}
+
 # The capture stage's flow. A sourced copy (the switch tests source this file for its functions) stops here.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
@@ -335,16 +377,27 @@ for sha in "${COMMITS[@]}"; do
   view_lines="$(commit_view_lines "$sha")" || die "cannot read View trailers from $sha"
   capture_commit "$(git -C "$REPO_ROOT" rev-parse --short "$sha")" "$view_lines"
 done
-for sha in "${COMMITS[@]}"; do
-  short="$(git -C "$REPO_ROOT" rev-parse --short "$sha")"
-  if commit_failed "$short"; then
-    log "live view check: commit $short not judged: a capture failed"
-    continue
-  fi
-  judge_commit "$sha" "$short" "$(commit_view_lines "$sha")"
-done
+if run_ended; then
+  log "live view check: the live server refuses the run token, so its run has ended; the judge waits for a live run"
+  write_pending_judge
+  JUDGE_PENDING=1
+else
+  rm -f "$STAGE_DIR/$PENDING_FILE"
+  for sha in "${COMMITS[@]}"; do
+    short="$(git -C "$REPO_ROOT" rev-parse --short "$sha")"
+    if commit_failed "$short"; then
+      log "live view check: commit $short not judged: a capture failed"
+      continue
+    fi
+    judge_commit "$sha" "$short" "$(commit_view_lines "$sha")"
+  done
+fi
 
 if [ "${#FAILURES[@]}" -eq 0 ]; then
+  if [ "$JUDGE_PENDING" = 1 ]; then
+    log "live capture stage: judge pending a live run: captures of ${#COMMITS[@]} View commit(s) are in $STAGE_DIR"
+    exit 8
+  fi
   log "live capture stage: every View commit passed (${#COMMITS[@]} commit(s)); captures in $STAGE_DIR"
   exit 0
 fi

@@ -54,8 +54,8 @@ const CONFIG: &str = "server:\n  public_url: https://charlie.example.test:18498\
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
 /// `FAKE_BUILD_HOME` set, the sweep and marker commands run against a local stand-in for the build
-/// host's `$HOME`. The sweep state therefore carries from one remote command to the next. The
-/// preflight and the git-commit command return success without state.
+/// host's `$HOME`. The sweep state therefore carries from one remote command to the next, and so do the commits that
+/// a base-relative run writes. The preflight and the non-base git-commit command return success without state.
 const FAKE_SSH: &str = r##"
 log="${FAKE_SSH_LOG:?}"
 printf '%s\n' "$*" >>"$log"
@@ -97,6 +97,11 @@ case "$last" in
     fi
     [[ -n "${FAKE_CHECK_FAIL:-}" ]] && exit 7
     [[ -n "${FAKE_CHECK_HANG:-}" ]] && exec sleep 30
+    ;;
+  *commit-tree*)
+    [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
+    HOME="$FAKE_BUILD_HOME" eval "$last"
+    exit $?
     ;;
   *update-ref*|*'missing build host tool'*) exit 0 ;;
   *)
@@ -2292,4 +2297,61 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_from_inside_its
     assert!(run.stderr.contains(&head), "the refusal names the tree's commit: {}", run.describe());
   }
   assert_eq!(ssh_log(&sandbox), "", "a refused run made a remote call");
+}
+
+/// The standard output of one git command in `dir`, without its trailing newline.
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+  let output = Command::new("git").current_dir(dir).args(args).output().expect("run git");
+  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git output is UTF-8").trim().to_string()
+}
+
+/// A run that names origin/main gives its build-host tree the caller's merge base with origin/main as origin/main, with
+/// the upload on top of it. The check's three-dot diff then starts where the caller's does. A run that names no
+/// origin/main keeps origin/main at HEAD.
+#[test]
+#[ignore = "integration"]
+fn a_run_that_names_origin_main_gives_its_build_tree_the_merge_base_as_the_base() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let project = committed_project(&sandbox, &[("file.txt", "content\n")]);
+  let merge_base = head_commit(&project);
+  git_stdout(&project, &["update-ref", "refs/remotes/origin/main", merge_base.as_str()]);
+  fs::write(project.join("file.txt"), "changed\n").expect("change the project file");
+  git_stdout(&project, &["commit", "-q", "-am", "change"]);
+  let base_tree_spec = format!("{merge_base}^{{tree}}");
+  let tree = base.join("trees/project");
+  let env = fake_build_home_env(&sandbox);
+
+  let run = run_runner(&env, &project, &["dev/check-key-file-growth.sh", "origin/main"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(
+    git_stdout(&tree, &["rev-parse", "origin/main^{tree}"]),
+    git_stdout(&project, &["rev-parse", base_tree_spec.as_str()]),
+    "origin/main on the build host is not the caller's merge base: {}",
+    run.describe()
+  );
+  assert_eq!(
+    git_stdout(&tree, &["rev-parse", "HEAD^"]),
+    git_stdout(&tree, &["rev-parse", "origin/main"]),
+    "the upload is not a child of the base: {}",
+    run.describe()
+  );
+
+  let logged_before = ssh_log(&sandbox).len();
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let logged_by_plain_run = &ssh_log(&sandbox)[logged_before..];
+  assert!(
+    logged_by_plain_run.contains("git update-ref refs/remotes/origin/main HEAD"),
+    "a run that names no origin/main did not point origin/main at HEAD: {}",
+    run.describe()
+  );
+  assert!(!logged_by_plain_run.contains("commit-tree"), "a run that names no origin/main took the base path");
 }

@@ -155,6 +155,11 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
 6. The remote preparation, before the command:
    - a synthetic git commit with an `origin/main` ref in the synced tree, refreshed after every
      upload, so tests that read git history pass;
+   - a run that names `origin/main` among its arguments (`base-commit.sh`): `origin/main` names the caller's merge base
+     with its `origin/main`, the upload is a commit on top of it, and the base tree's objects are sent to the tree once.
+     A base-relative check such as `dev/check-key-file-growth.sh origin/main` then diffs against the real base. The
+     caller's merge base must exist, or the run stops with exit 2. A run that names no `origin/main` keeps `origin/main`
+     at HEAD;
    - the caller's origin, in the synced repository's git config: `remote-run.originCommit` is the caller's HEAD
      commit and `remote-run.originTree` its tree id, both read from the caller's worktree at upload. A sync from a
      directory outside git, or from a worktree with no commit, clears both keys. The synthetic commit is not the

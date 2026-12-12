@@ -72,6 +72,7 @@ source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/closed-trees.sh"
 source "$SCRIPT_DIR/sweep.sh"
 source "$SCRIPT_DIR/module-checks.sh"
+source "$SCRIPT_DIR/base-commit.sh"
 
 tree_retention_days=${REMOTE_RUN_TREE_RETENTION_DAYS-3}
 if [[ ! "$tree_retention_days" =~ ^[1-9][0-9]*$ ]]; then
@@ -262,9 +263,22 @@ fi
 # refresh them after each upload so HEAD matches the uploaded files. A commit that finds nothing
 # to commit exits 1, which is fine. The same command records the caller's origin commit and its tree in the synced
 # repository's git config (remote_run_origin_command), so the bench host can name the commit this tree came from.
+# A run that names origin/main instead points origin/main at the caller's merge base with origin/main, with the upload
+# on top of it (base-commit.sh), so a base-relative check compares against the real base.
 remote_run_read_origin
 origin_command=$(remote_run_origin_command)
-remote_commit_command="cd \"$base/trees/$tree_name\" || exit 2; if [[ ! -e .git ]]; then git init -q -b main || exit 2; fi; git add -A || exit 2; git -c user.name=remote-run -c user.email=remote-run@localhost commit -q -m 'remote-run sync' || [[ \$? -eq 1 ]]; git update-ref refs/remotes/origin/main HEAD; $origin_command"
+base_relative=0
+if remote_run_names_origin_main "$@"; then
+  base_relative=1
+fi
+if (( base_relative )); then
+  remote_run_read_base_tree "$sync_root" || exit 2
+  remote_run_ship_base_tree "$sync_root" "$base/trees/$tree_name" "$REMOTE_RUN_BASE_TREE" || exit $?
+  remote_commit_command=$(remote_run_base_commit_command "$base/trees/$tree_name" "$REMOTE_RUN_BASE_TREE" \
+    "$origin_command")
+else
+  remote_commit_command="cd \"$base/trees/$tree_name\" || exit 2; if [[ ! -e .git ]]; then git init -q -b main || exit 2; fi; git add -A || exit 2; git -c user.name=remote-run -c user.email=remote-run@localhost commit -q -m 'remote-run sync' || [[ \$? -eq 1 ]]; git update-ref refs/remotes/origin/main HEAD; $origin_command"
+fi
 if remote_run_capture "$remote_commit_command"; then
   :
 else

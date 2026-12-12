@@ -287,7 +287,9 @@ impl Dispatcher {
     let mut claimed = HashSet::new();
     for run in run_records {
       let launched = run.pid.is_some() || facts.runs.terminal_outcome(&run.id)?.is_some();
-      if !launched && facts.runs.stop_requested(&run.id, None) {
+      // A run withheld for low disk keeps its inputs claimed: the parent re-dispatches them, and no later batch runs them.
+      let withheld = facts.runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
+      if !launched && !withheld && facts.runs.stop_requested(&run.id, None) {
         continue;
       }
       claimed.extend(run.input_event_ids);
@@ -965,6 +967,12 @@ async fn note_run_liveness_inner(store: &Store, session_id: &str, run: &RunRecor
     store.mark_run_busy(session_id, &run.id, started_at);
   }
   Ok(())
+}
+
+/// The stop-request id of a worker run withheld for low free disk. The withhold is durable: the run never launches
+/// again, even after the disk recovers, and the parent re-dispatches the work.
+pub fn launch_withheld_stop_request_id(run_id: &str) -> String {
+  format!("launch-withheld:{run_id}")
 }
 
 /// The task-tree blocker sentence for a non-empty pending batch.

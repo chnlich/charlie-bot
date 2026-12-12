@@ -984,12 +984,17 @@ async fn parent_report_enospc_retry_delivers_report_once() -> anyhow::Result<()>
   Ok(())
 }
 
-/// Below the disk threshold a worker-class run stays queued with one blocked report, while a manager turn still
-/// launches. A zero threshold skips the check and the queued worker launches.
+/// Below the disk threshold a worker-class run is stopped with one blocked report, while a manager turn still
+/// launches. Restoring disk headroom does not relaunch the stopped run; a fresh worker task can run.
 #[tokio::test]
 #[ignore = "integration"]
 async fn disk_headroom_precheck_withholds_worker_run_but_not_manager_turn() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
+  let scripts = Scripts::new(vec![
+    result_script("work done"),
+    result_script("report consumed"),
+    result_script("work done again"),
+    result_script("report consumed again"),
+  ]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
     vec![BACKEND_ID.to_string()],
@@ -1035,12 +1040,39 @@ async fn disk_headroom_precheck_withholds_worker_run_but_not_manager_turn() -> a
   assert_eq!(turns.len(), 1);
   assert_eq!(run_records::terminal_outcome(&stack.run_events(&manager.id)?, &turns[0])?, Some(RunOutcomeKind::Success));
 
-  // Threshold 0 skips the check, so the queued worker launches.
+  // The disk recovers. The withheld run was stopped durably, so neither a dispatch nor a boot starts it, and no second
+  // report lands.
+  let builds = scripts.builds().len();
   stack.set_min_free_disk_gib(0)?;
+  let stop_fact = stack.run_events(&worker.id)?.iter().any(|event| {
+    event["type"].as_str() == Some(event_types::RUN_STOP_REQUESTED) && event["run_id"].as_str() == Some(run_id.as_str())
+  });
+  assert!(stop_fact, "the withheld run carries a durable stop request");
   let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
-  let run_id = launched_run_id(&decision)?;
-  process_guard.track_run(&worker.id, &run_id).await?;
-  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  assert_eq!(decision["launch"], json!(false), "{decision}");
+  stack.boot().await?;
+  process_guard.track_all()?;
+  let withheld_run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the withheld run is recorded");
+  assert!(withheld_run.pid.is_none(), "the withheld run never launches");
+  assert_eq!(scripts.builds().len(), builds, "no backend call after the disk recovers");
+  assert_eq!(stack.child_reports(&manager.id)?.len(), 1, "one blocked report, never repeated");
+
+  // A later message starts a run for its own input only: the withheld input stays with the withheld run.
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "One more note.", "user", json!({})).await?;
+  let note_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  process_guard.track_run(&worker.id, &note_run_id).await?;
+  let withheld_input = withheld_run.input_event_ids.clone();
+  let note_run = stack.store().read_run_sync(&worker.id, &note_run_id)?.expect("the note run is recorded");
+  assert!(note_run.input_event_ids.iter().all(|id| !withheld_input.contains(id)), "{note_run:?}");
+  assert_eq!(stack.wait_terminal(&worker.id, &note_run_id).await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+
+  // The parent re-dispatches the work as a new task, which runs on the recovered disk.
+  let fresh = stack.node("w2", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work again", None))).await?;
+  stack.dispatch.admit_input(&fresh.id, event_types::USER, "Start the task again.", "user", json!({})).await?;
+  let fresh_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&fresh.id).await?)?;
+  process_guard.track_run(&fresh.id, &fresh_run_id).await?;
+  assert_eq!(stack.wait_terminal(&fresh.id, &fresh_run_id).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
   settle_node(&stack, &manager.id).await?;
   Ok(())

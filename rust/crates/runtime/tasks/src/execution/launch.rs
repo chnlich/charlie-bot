@@ -89,7 +89,7 @@ impl TaskExecutionAdapter {
     // A failed read or settle leaves the run queued with no fact, so it lands on the run as the launch failure.
     let withheld = match decision {
       Ok(LaunchDecision::Settled(settlement)) => return Ok(settlement),
-      Ok(LaunchDecision::Withheld { reason, settle_closed }) => Some((reason, settle_closed)),
+      Ok(LaunchDecision::Withheld { reason, stop_request }) => Some((reason, stop_request)),
       Ok(LaunchDecision::Launch) => None,
       Err(error) => {
         let error = anyhow::Error::from(error);
@@ -97,8 +97,8 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     };
-    if let Some((reason, settle_closed)) = withheld {
-      if let Err(error) = self.settle_withheld_run(&meta, &run, &reason, settle_closed).await {
+    if let Some((reason, stop_request)) = withheld {
+      if let Err(error) = self.settle_withheld_run(&meta, &run, &reason, stop_request.as_deref()).await {
         let error = anyhow::Error::from(error);
         self.land_launch_failure(&meta, &run, &error, "StoreError").await;
         return Err(error);
@@ -147,23 +147,22 @@ impl TaskExecutionAdapter {
     Ok(LaunchSettlement { outcome: Some(outcome), withheld: None })
   }
 
-  /// Record a withheld run's reason and, for a closed task, request the run's stop.
+  /// Persist a named stop before recording the withheld reason and waking the parent.
   pub(super) async fn settle_withheld_run(
     &self,
     meta: &SessionMetadata,
     run: &RunRecord,
     reason: &str,
-    settle_closed: bool,
+    stop_request: Option<&str>,
   ) -> StoreResult<()> {
     let session_id = meta.id.as_str();
-    self.record_launch_withheld(meta, run, reason).await?;
-    if settle_closed {
-      let stop_request = closed_task_stop_request_id(&run.id);
-      let stop = self.features.store.request_stop(session_id, &run.id, &stop_request).await?;
+    if let Some(stop_request) = stop_request {
+      let stop = self.features.store.request_stop(session_id, &run.id, stop_request).await?;
       if run.pid.is_none() || stop.outcome.is_some() {
         self.remove_idle_worktree_target(session_id, run).await;
       }
     }
+    self.record_launch_withheld(meta, run, reason).await?;
     Ok(())
   }
 

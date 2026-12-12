@@ -2179,7 +2179,11 @@ async fn recovery_spawns_no_review_behind_a_registered_unstarted_work_run() -> a
   assert_eq!(queued.pid, None);
   let events = stack.run_events(&worker.id)?;
   assert_eq!(run_records::terminal_outcome(&events, "run-work-queued")?, None);
-  assert!(!events.iter().any(|event| event["type"].as_str() == Some("run_stop_requested")));
+  // The withhold stops the run durably, so the boot pass starts no review behind it.
+  assert!(events.iter().any(|event| {
+    event["type"].as_str() == Some(event_types::RUN_STOP_REQUESTED)
+      && event["run_id"].as_str() == Some("run-work-queued")
+  }));
   Ok(())
 }
 

@@ -3,6 +3,8 @@
 //! can fail. The caller lands such a failure on the run as its launch failure, so the run never waits without a fact.
 
 use super::launch_types::LaunchSettlement;
+use super::model::closed_task_stop_request_id;
+use crate::dispatch::launch_withheld_stop_request_id;
 use charliebot_core::event_types;
 use charliebot_store::{Store, StoreResult};
 
@@ -10,8 +12,9 @@ use charliebot_store::{Store, StoreResult};
 pub(super) enum LaunchDecision {
   /// The run has a terminal outcome already, which the launch returns.
   Settled(LaunchSettlement),
-  /// The run is withheld for `reason`. `settle_closed` stops the run through the closed-task settlement.
-  Withheld { reason: String, settle_closed: bool },
+  /// The run is withheld for `reason`. `stop_request` stops the run durably under that request id, so it never
+  /// launches again; `None` leaves it queued.
+  Withheld { reason: String, stop_request: Option<String> },
   /// Nothing withholds the run, so it launches.
   Launch,
 }
@@ -28,10 +31,12 @@ pub(super) fn decide_launch(
   let facts = store.node_state(session_id)?;
   let state = facts.task_state()?;
   if state != "open" {
-    return Ok(withhold(session_id, run_id, format!("task {session_id} is {state}"), true));
+    let stop_request = closed_task_stop_request_id(run_id);
+    return Ok(withhold(session_id, run_id, format!("task {session_id} is {state}"), Some(stop_request)));
   }
   if let Some(reason) = store.closed_ancestor_blocker(session_id)? {
-    return Ok(withhold(session_id, run_id, reason, true));
+    let stop_request = closed_task_stop_request_id(run_id);
+    return Ok(withhold(session_id, run_id, reason, Some(stop_request)));
   }
   if let Some(outcome) = facts.runs.terminal_outcome(run_id)? {
     tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_refused_by_facts");
@@ -39,16 +44,17 @@ pub(super) fn decide_launch(
     return Ok(LaunchDecision::Settled(LaunchSettlement { outcome, withheld: None }));
   }
   if facts.runs.stop_requested(run_id, None) {
-    return Ok(withhold(session_id, run_id, format!("run {run_id} has a durable stop request"), false));
+    return Ok(withhold(session_id, run_id, format!("run {run_id} has a durable stop request"), None));
   }
   if worker_run && let Some(reason) = disk_headroom()? {
-    return Ok(withhold(session_id, run_id, reason, false));
+    let stop_request = launch_withheld_stop_request_id(run_id);
+    return Ok(withhold(session_id, run_id, reason, Some(stop_request)));
   }
   Ok(LaunchDecision::Launch)
 }
 
 /// Withhold a run, logging the withhold under the event name its history carries.
-fn withhold(session_id: &str, run_id: &str, reason: String, settle_closed: bool) -> LaunchDecision {
+fn withhold(session_id: &str, run_id: &str, reason: String, stop_request: Option<String>) -> LaunchDecision {
   tracing::info!(target: "charliebot_tasks", session_id, run_id, reason, "{}", event_types::RUN_LAUNCH_WITHHELD);
-  LaunchDecision::Withheld { reason, settle_closed }
+  LaunchDecision::Withheld { reason, stop_request }
 }

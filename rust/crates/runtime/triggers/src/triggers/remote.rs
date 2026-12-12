@@ -5,13 +5,14 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use time::OffsetDateTime;
 
 use super::fire_log::{end_reading_or_warn, seen_gone_only};
 use super::model::*;
 use super::probe::{
   exit_state_label, pid_readback_command, read_slurm_probe, remote_ssh_argv, run_probe_command, sh_word,
 };
-use crate::end_record::{self, EndSource, RemoteTargetEnd};
+use crate::end_record::{self, EndSource, ExitRead, PidProbeRead, RemoteTargetEnd};
 
 impl TriggerManager {
   pub(super) async fn ssh_probe_pid(
@@ -31,7 +32,7 @@ impl TriggerManager {
     trigger_id: &str,
     purpose: SshPurpose,
     remote: &str,
-    read: fn(&str) -> end_record::PidProbeRead,
+    read: fn(&str) -> PidProbeRead,
   ) -> PidProbeOutcome {
     let run = self.run_remote_ssh(&target.host, remote, trigger_id, purpose).await;
     let output = match run.result {
@@ -173,20 +174,16 @@ impl TriggerManager {
   /// One `--cmd` target's exit file read back over ssh: the exit code, the file's mtime as the launch's end
   /// instant, and the date line that measures the offset. A failure is logged and yields no reading. It never
   /// delays or blocks the fire.
-  pub(super) async fn remote_exit_read(
-    &self,
-    target: &RemotePid,
-    trigger_id: &str,
-  ) -> (end_record::ExitRead, Option<i128>) {
-    let failed = |read: end_record::ExitRead| (read, None);
+  pub(super) async fn remote_exit_read(&self, target: &RemotePid, trigger_id: &str) -> (ExitRead, Option<i128>) {
+    let failed = |read: ExitRead| (read, None);
     let Some(exit_file) = target.exit_file.as_deref() else {
-      return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
+      return failed(ExitRead { code: None, mtime_ns: None, now_ns: None });
     };
     let remote = match end_record::exit_read_command(exit_file) {
       Ok(remote) => remote,
       Err(error) => {
         tracing::debug!(target: TRIGGERS_LOG_TARGET, host = %target.host, error = %error, "ssh_exit_read_failed");
-        return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
+        return failed(ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
     };
     let run = self.run_remote_ssh(&target.host, &remote, trigger_id, SshPurpose::Readback).await;
@@ -199,11 +196,11 @@ impl TriggerManager {
           returncode = output.status.code().unwrap_or(-1),
           "ssh_exit_read_failed"
         );
-        return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
+        return failed(ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
       Err(error) => {
         tracing::debug!(target: TRIGGERS_LOG_TARGET, host = %target.host, error, "ssh_exit_read_failed");
-        return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
+        return failed(ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
     };
     (end_record::exit_read(&String::from_utf8_lossy(&output.stdout)), run.local_mid_ns)
@@ -218,7 +215,7 @@ impl TriggerManager {
     target: &RemotePid,
     trigger_id: &str,
     probe: &PidProbeOutcome,
-    seen_gone_at: time::OffsetDateTime,
+    seen_gone_at: OffsetDateTime,
   ) -> (Finish, RemoteTargetEnd) {
     let base = format!("{}:{}", target.host, target.pid);
     if target.exit_file.is_none() {

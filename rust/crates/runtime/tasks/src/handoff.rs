@@ -2,8 +2,9 @@
 //! four-part summary of the work the previous run did.
 //!
 //! The note is assembled once for every switch: a retry (a worker's, or a pool's mid-turn quota failover to its next
-//! member) and a manager turn that starts on the member its pool switched to. The paths are the guarantee: the summary
-//! is an addition that a failed assembly reports in the note and in the switch record without blocking the switch.
+//! member) and a manager turn that starts on a pool member its conversation did not run on. The paths are the
+//! guarantee: the summary is an addition that a failed assembly reports in the note and in the switch record without
+//! blocking the switch.
 //!
 //! A turn-start switch persists its note in the run's `handoff_note.md`. The file first holds the switch's
 //! `quota_failover` event as the pending intent, and the finished note replaces it before the event's summary is
@@ -54,8 +55,9 @@ const MAX_SUMMARY_PART_BYTES: usize = 8 * 1024;
 pub enum HandoffSource<'a> {
   /// A manager turn that failed mid-turn: the events the run wrote to the session's chat log.
   ManagerRun { run: &'a RunRecord },
-  /// A manager turn that starts on the member its pool switched to: the events the previous launched turn wrote to the
-  /// session's chat log.
+  /// A manager turn that starts on a pool member its conversation did not run on: the member the pool switched to, or
+  /// a recorded member that a config edit took out of the pool. The events are those the previous launched turn wrote
+  /// to the session's chat log.
   ManagerTurnStart { run: &'a RunRecord },
   /// A worker run: the run's own `events.jsonl`.
   WorkerRun { run: &'a RunRecord },

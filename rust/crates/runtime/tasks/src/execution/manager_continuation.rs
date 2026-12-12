@@ -4,27 +4,66 @@
 
 use std::fs;
 
-use anyhow::Context;
-use charliebot_core::config::BackendOption;
+use anyhow::{Context, anyhow};
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
+use charliebot_core::event_types;
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreResult;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::RunRecord;
 use serde_json::Value;
 
 use crate::prompts::{self, PromptSnapshot, SnapshotChange};
 use crate::session_anchors;
 
+/// The backend that produced the held conversation when a turn on `option` replaces it. `None` when no backend was
+/// recorded or the conversation is held on `option`'s backend.
+fn replaced_native_backend<'a>(meta: &'a SessionMetadata, option: &BackendOption) -> Option<&'a str> {
+  meta.native_backend.as_deref().filter(|backend| !backend.is_empty() && *backend != option.id)
+}
+
 /// Why a manager turn that holds a native conversation starts a fresh one: the backend changed, the model changed, or
 /// the instructions changed on a backend whose resumed conversation keeps its first instruction text.
 pub(super) fn reset_reason(meta: &SessionMetadata, option: &BackendOption) -> String {
-  let recorded_backend = meta.native_backend.as_deref().filter(|backend| !backend.is_empty());
-  if let Some(previous) = recorded_backend.filter(|backend| *backend != option.id) {
+  if let Some(previous) = replaced_native_backend(meta, option) {
     return session_anchors::backend_switch_reset_reason(previous, &option.id);
   }
   match meta.native_model.as_deref().filter(|model| !model.is_empty() && *model != option.model) {
     Some(previous) => session_anchors::model_switch_reset_reason(previous, &option.model),
     None => session_anchors::INSTRUCTIONS_RESET_REASON.to_string(),
   }
+}
+
+/// Whether the fresh conversation that a backend change starts carries the handoff summary of `previous`, the session's
+/// last manager turn that launched. The summary goes to a pool session whose recorded backend the turn replaces, unless
+/// a `backend_switched` event (a user switch) came after that turn started: such a switch keeps the plain reset note.
+pub(super) fn carries_handoff_summary(
+  features: &FeatureContext,
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+  option: &BackendOption,
+  previous: &RunRecord,
+) -> anyhow::Result<bool> {
+  if replaced_native_backend(meta, option).is_none() || cfg.backends.pool(&meta.backend).is_none() {
+    return Ok(false);
+  }
+  let started_at = previous.started_at.context("the previous manager turn has no start time")?;
+  for event in features.store.load_chat_events_sync(&meta.id)? {
+    if event.get("type").and_then(CompactValue::as_str) != Some(event_types::BACKEND_SWITCHED) {
+      continue;
+    }
+    let text = event
+      .get("timestamp")
+      .and_then(CompactValue::as_str)
+      .context("a backend_switched event has no string timestamp")?;
+    let switched_at =
+      UtcDateTime::parse(text).map_err(|error| anyhow!("a backend_switched timestamp is invalid: {error}"))?;
+    if switched_at > started_at {
+      return Ok(false);
+    }
+  }
+  Ok(true)
 }
 
 /// The note that opens a turn which continues its native conversation under changed instructions. It names the blocks

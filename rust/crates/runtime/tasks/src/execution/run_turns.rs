@@ -102,7 +102,21 @@ impl TaskExecutionAdapter {
       prompt = format!("{note}\n\n{prompt}");
     } else if fresh_native && wake_meta.cc_session_id.is_some() {
       let reason = manager_continuation::reset_reason(&wake_meta, option);
-      prompt = format!("{}\n\n{prompt}", session_anchors::manager_context_reset_note(&wake_meta.id, &reason));
+      let note = match previous_launched_manager_run(&self.features, &wake_meta.id, run_id)? {
+        Some(previous)
+          if manager_continuation::carries_handoff_summary(&self.features, cfg, &wake_meta, option, &previous)? =>
+        {
+          crate::handoff::handoff(
+            &self.features,
+            &wake_meta,
+            crate::handoff::HandoffSource::ManagerTurnStart { run: &previous },
+            &reason,
+          )?
+          .note
+        }
+        _ => session_anchors::manager_context_reset_note(&wake_meta.id, &reason),
+      };
+      prompt = format!("{note}\n\n{prompt}");
     } else if !fresh_native && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash) {
       // The conversation continues under changed instructions, so the turn's input names the change.
       let previous_run = previous_launched_manager_run(&self.features, &wake_meta.id, run_id);

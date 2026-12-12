@@ -1,8 +1,10 @@
-//! A manager's first turn after its managed instructions changed. On a backend that reloads instructions into a
-//! resumed conversation, the turn resumes the held conversation and its launch prompt opens with a note that names the
-//! changed blocks. On a backend that keeps its first instruction text, the turn starts a fresh conversation: the reset
-//! note opens the launch prompt with the reason and the orientation order, and names no Goal. The session's Goal lines
-//! sit at the end of the system prompt the run saves.
+//! A manager's first turn after its managed instructions changed, and after its backend changed. On a backend that
+//! reloads instructions into a resumed conversation, the turn resumes the held conversation and its launch prompt opens
+//! with a note that names the changed blocks. On a backend that keeps its first instruction text, the turn starts a
+//! fresh conversation: the reset note opens the launch prompt with the reason and the orientation order, and names no
+//! Goal. The session's Goal lines sit at the end of the system prompt the run saves. A pool session whose conversation
+//! ran on a backend the turn replaces starts a fresh conversation with the handoff summary of its previous turn, unless
+//! a user switch into the pool came after that turn.
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -11,8 +13,9 @@ use charliebot_core::event_types;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_tasks::session_anchors;
 use charliebot_tasks::test_support::recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, Scripts, Stack, result_script,
+  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, result_script,
 };
 use charliebot_web_reply::status::set_status;
 use serde_json::{Value, json};
@@ -39,12 +42,13 @@ fn manager_task() -> TaskSpec {
   }
 }
 
-/// Hold a native id recorded under `prompt_hash`, as a first turn whose backend named its conversation leaves it.
-fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str) -> anyhow::Result<()> {
+/// Hold a native id recorded under `prompt_hash` and produced by `native_backend`, as a first turn whose backend named
+/// its conversation leaves it.
+fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str, native_backend: &str) -> anyhow::Result<()> {
   let mut meta = stack.store().read_metadata_fresh(session_id)?.expect("the manager session is recorded");
   meta.cc_session_id = Some("native-old".to_string());
   meta.native_prompt_hash = Some(prompt_hash.to_string());
-  meta.native_backend = Some(BACKEND_ID.to_string());
+  meta.native_backend = Some(native_backend.to_string());
   meta.native_model = Some(format!("{BACKEND_ID}-model"));
   std::fs::write(
     stack.store().metadata_path(session_id),
@@ -109,7 +113,7 @@ async fn turns_around_a_goal_change(backend_type: &str) -> anyhow::Result<(Stack
   set_status(&stack.features, &manager.id, &json!({"goal": REVISED_GOAL}).to_string())
     .await
     .expect("the manager's status Goal is revised");
-  hold_native_anchor(&stack, &manager.id, &first_hash)?;
+  hold_native_anchor(&stack, &manager.id, &first_hash, BACKEND_ID)?;
   let (run_id, prompt) = run_turn(&stack, &manager.id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
   let saved = saved_prompt(&stack, &manager.id, &run_id)?;
@@ -164,5 +168,72 @@ async fn a_changed_own_goal_starts_a_fresh_conversation_on_a_backend_that_keeps_
   );
   let builds = scripts.builds();
   assert!(!builds[1].launch.extra_flags.iter().any(|flag| flag == "--resume"), "{:?}", builds[1].launch.extra_flags);
+  Ok(())
+}
+
+/// A manager on the pool `ROTATION_POOL_ID`, whose one member is the fixture's backend, after its first turn launched.
+/// Returns the stack, its scripted launches, the session id and the first turn's run id.
+async fn pool_manager_after_first_turn(backend_type: &str) -> anyhow::Result<(Stack, Scripts, String, String)> {
+  let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
+  let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
+  let stack =
+    Stack::start_with_package(vec![scripts.option(BACKEND_ID, backend_type)], vec![BACKEND_ID.to_string()], web_reply)
+      .await?;
+  stack.write_access_key()?;
+  let manager = stack.node_on("manager", None, TaskProfile::Manager, Some(manager_task()), ROTATION_POOL_ID).await?;
+  let (first_run, _) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
+  Ok((stack, scripts, manager.id, first_run))
+}
+
+/// A pool session whose recorded member is no longer a pool member starts a fresh conversation. Its first input opens
+/// with the handoff summary of the previous turn, which names that turn's directory.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pool_member_that_left_the_pool_hands_its_previous_turn_to_the_fresh_conversation() -> anyhow::Result<()> {
+  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+  hold_native_anchor(&stack, &manager_id, "held-hash", "retired-member")?;
+  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+
+  let previous_dir = stack.store().run_dir(&manager_id, &first_run);
+  assert!(prompt.contains(&previous_dir.display().to_string()), "the handoff names the previous turn: {prompt}");
+  assert!(prompt.ends_with("[User message]\ncontinue the work"), "{prompt}");
+  Ok(())
+}
+
+/// A pool session whose recorded native backend is an id that is now a pool id starts a fresh conversation with the
+/// handoff summary of its previous turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_native_backend_now_a_pool_id_hands_its_previous_turn_to_the_fresh_conversation() -> anyhow::Result<()> {
+  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+  hold_native_anchor(&stack, &manager_id, "held-hash", ROTATION_POOL_ID)?;
+  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+
+  let previous_dir = stack.store().run_dir(&manager_id, &first_run);
+  assert!(prompt.contains(&previous_dir.display().to_string()), "the handoff names the previous turn: {prompt}");
+  Ok(())
+}
+
+/// A user switch into the pool after the previous turn keeps the plain reset note: the fresh conversation's first input
+/// opens with the note the reset reason builds, and names no previous turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Result<()> {
+  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+  stack
+    .store()
+    .persist_and_broadcast(
+      &manager_id,
+      json!({"type": event_types::BACKEND_SWITCHED, "from": "retired-member", "to": ROTATION_POOL_ID}),
+    )
+    .await?;
+  hold_native_anchor(&stack, &manager_id, "held-hash", "retired-member")?;
+  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+
+  let reason = session_anchors::backend_switch_reset_reason("retired-member", BACKEND_ID);
+  let plain = session_anchors::manager_context_reset_note(&manager_id, &reason);
+  assert!(prompt.starts_with(&format!("{plain}\n\n")), "{prompt}");
+  let previous_dir = stack.store().run_dir(&manager_id, &first_run);
+  assert!(!prompt.contains(&previous_dir.display().to_string()), "{prompt}");
   Ok(())
 }

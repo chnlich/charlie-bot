@@ -38,7 +38,8 @@ impl Search {
       true => "none".to_string(),
       false => self.queries.join(", "),
     };
-    let mut lines = vec![self.answer.clone(), format!("Search queries: {queries}"), "Sources:".to_string()];
+    let mut lines =
+      vec![self.answer.clone(), format!("Search queries: {queries}"), "Sources:".to_string()];
     let indexed_sources = self.sources.iter().enumerate();
     for (index, source) in indexed_sources {
       let mut line = format!("[{}] {} — {}", index + 1, source.title, source.url);
@@ -68,7 +69,9 @@ pub async fn search(
     .get(credential, API_KEY_FIELD)
     .filter(|value| value.is_truthy())
     .map(|value| value.value_str())
-    .ok_or_else(|| format!("web search is not configured: credentials.yaml has no {credential}.api_key"))?;
+    .ok_or_else(|| {
+      format!("web search is not configured: credentials.yaml has no {credential}.api_key")
+    })?;
   let url = format!("{}/models/{}:generateContent", endpoint.trim_end_matches('/'), option.model);
   let payload = json!({
     "contents": [{"role": "user", "parts": [{"text": query}]}],
@@ -83,12 +86,16 @@ pub async fn search(
     .await
     .map_err(|error| format!("the Google search request failed: {error}"))?;
   let status = response.status();
-  let body = response.bytes().await.map_err(|error| format!("reading the Google search answer failed: {error}"))?;
+  let body = response
+    .bytes()
+    .await
+    .map_err(|error| format!("reading the Google search answer failed: {error}"))?;
   if status != StatusCode::OK {
     return Err(format!("Google search failed with HTTP {}: {}", status.as_u16(), excerpt(&body)));
   }
-  let document: Value = serde_json::from_slice(&body)
-    .map_err(|error| format!("the Google search answer is not JSON: {error}: {}", excerpt(&body)))?;
+  let document: Value = serde_json::from_slice(&body).map_err(|error| {
+    format!("the Google search answer is not JSON: {error}: {}", excerpt(&body))
+  })?;
   let candidate = document
     .get("candidates")
     .and_then(Value::as_array)
@@ -97,7 +104,13 @@ pub async fn search(
   let answer = candidate
     .pointer("/content/parts")
     .and_then(Value::as_array)
-    .map(|parts| parts.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""))
+    .map(|parts| {
+      parts
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("")
+    })
     .unwrap_or_default();
   let grounding = candidate.get("groundingMetadata");
   let queries = grounding

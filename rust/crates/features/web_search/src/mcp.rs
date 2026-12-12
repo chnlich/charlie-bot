@@ -33,18 +33,36 @@ pub async fn post(State(server): State<WebSearch>, body: Body) -> Response {
   let body = match to_bytes(body, MAX_BODY_BYTES).await {
     Ok(body) => body,
     Err(error) => {
-      return json(&error_response(Value::Null, PARSE_ERROR, format!("the request body is unreadable: {error}")));
+      return json(&error_response(
+        Value::Null,
+        PARSE_ERROR,
+        format!("the request body is unreadable: {error}"),
+      ));
     }
   };
   let request: Value = match serde_json::from_slice(&body) {
     Ok(request) => request,
-    Err(error) => return json(&error_response(Value::Null, PARSE_ERROR, format!("the request is not JSON: {error}"))),
+    Err(error) => {
+      return json(&error_response(
+        Value::Null,
+        PARSE_ERROR,
+        format!("the request is not JSON: {error}"),
+      ));
+    }
   };
   let Some(object) = request.as_object() else {
-    return json(&error_response(Value::Null, INVALID_REQUEST, "the request must be an object".to_string()));
+    return json(&error_response(
+      Value::Null,
+      INVALID_REQUEST,
+      "the request must be an object".to_string(),
+    ));
   };
   let Some(method) = object.get("method").and_then(Value::as_str) else {
-    return json(&error_response(Value::Null, INVALID_REQUEST, "the request has no method".to_string()));
+    return json(&error_response(
+      Value::Null,
+      INVALID_REQUEST,
+      "the request has no method".to_string(),
+    ));
   };
   let Some(id) = object.get("id").cloned() else {
     // JSON-RPC answers no notification, so a notification gets an empty 202.
@@ -66,8 +84,10 @@ pub async fn post(State(server): State<WebSearch>, body: Body) -> Response {
 
 /// The initialization result, echoing the client's protocol version when it names one.
 fn initialize(params: Option<&Value>) -> Value {
-  let version =
-    params.and_then(|params| params.get("protocolVersion")).and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION);
+  let version = params
+    .and_then(|params| params.get("protocolVersion"))
+    .and_then(Value::as_str)
+    .unwrap_or(PROTOCOL_VERSION);
   json!({
     "protocolVersion": version,
     "capabilities": {"tools": {}},
@@ -92,14 +112,22 @@ async fn call_tool(server: WebSearch, params: Option<&Value>) -> Value {
   if name != TOOL_NAME {
     return tool_result(format!("unknown tool: {name}"), ToolOutcome::Failure);
   }
-  let query =
-    params.and_then(|params| params.pointer("/arguments/query")).and_then(Value::as_str).map(str::trim).unwrap_or("");
+  let query = params
+    .and_then(|params| params.pointer("/arguments/query"))
+    .and_then(Value::as_str)
+    .map(str::trim)
+    .unwrap_or("");
   if query.is_empty() {
-    return tool_result("the web_search tool needs a non-empty query argument".to_string(), ToolOutcome::Failure);
+    return tool_result(
+      "the web_search tool needs a non-empty query argument".to_string(),
+      ToolOutcome::Failure,
+    );
   }
   let config = match server.config.get() {
     Ok(config) => config,
-    Err(error) => return tool_result(format!("reading config.yaml failed: {error}"), ToolOutcome::Failure),
+    Err(error) => {
+      return tool_result(format!("reading config.yaml failed: {error}"), ToolOutcome::Failure);
+    }
   };
   let Some(option) = config.backends.call_option(CallClass::WebSearch) else {
     return tool_result(
@@ -113,7 +141,12 @@ async fn call_tool(server: WebSearch, params: Option<&Value>) -> Value {
   };
   let credentials = match server.credentials.get() {
     Ok(credentials) => credentials,
-    Err(error) => return tool_result(format!("reading credentials.yaml failed: {error}"), ToolOutcome::Failure),
+    Err(error) => {
+      return tool_result(
+        format!("reading credentials.yaml failed: {error}"),
+        ToolOutcome::Failure,
+      );
+    }
   };
   let client = match server.client() {
     Ok(client) => client,

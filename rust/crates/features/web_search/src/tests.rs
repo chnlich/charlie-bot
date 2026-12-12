@@ -84,7 +84,11 @@ async fn generate(
     return (StatusCode::OK, axum::Json(json!({"candidates": []}))).into_response();
   }
   if query.contains("refused") {
-    return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "synthetic refusal"}}))).into_response();
+    return (
+      StatusCode::BAD_REQUEST,
+      axum::Json(json!({"error": {"message": "synthetic refusal"}})),
+    )
+      .into_response();
   }
   let answer = json!({"candidates": [{
     "content": {"parts": [{"text": "Pixi v0.83.0 is the latest release."}]},
@@ -100,7 +104,8 @@ async fn generate(
 }
 
 async fn resolved_redirect() -> Response {
-  (StatusCode::FOUND, [(header::LOCATION, "https://pixi.prefix.dev/latest/install/")]).into_response()
+  (StatusCode::FOUND, [(header::LOCATION, "https://pixi.prefix.dev/latest/install/")])
+    .into_response()
 }
 
 async fn no_location() -> Response {
@@ -131,7 +136,10 @@ fn app(credentials: Arc<HotReload<Credentials>>, fake: &FakeGoogle) -> Router {
 }
 
 /// The endpoint over `config` and `credentials`, with the test client.
-fn router(config: Arc<HotReload<CharlieBotConfig>>, credentials: Arc<HotReload<Credentials>>) -> Router {
+fn router(
+  config: Arc<HotReload<CharlieBotConfig>>,
+  credentials: Arc<HotReload<Credentials>>,
+) -> Router {
   // reqwest is built with `rustls-no-provider`, and the production client supplies its provider through
   // `charliebot_compat::http_client`. This bare client installs the process provider instead.
   let _ = rustls::crypto::ring::default_provider().install_default();
@@ -150,8 +158,11 @@ fn router(config: Arc<HotReload<CharlieBotConfig>>, credentials: Arc<HotReload<C
 fn config(yaml: &str) -> Arc<HotReload<CharlieBotConfig>> {
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(home.path().join("config.yaml"), yaml).expect("the config file");
-  let schema =
-    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["cc-openai-compatible"] };
+  let schema = ConfigSchema {
+    sections: Vec::new(),
+    legacy_keys: Vec::new(),
+    backend_types: vec!["cc-openai-compatible"],
+  };
   let loaded = load_config(home.path(), &schema).expect("the test config loads");
   Arc::new(HotReload::new(
     home.path().join("config.yaml"),
@@ -212,7 +223,8 @@ async fn initialize_and_ping_answer_the_mcp_handshake() {
 async fn tools_list_names_the_web_search_tool() {
   let (_home, credentials) = credentials(CREDENTIALS);
   let fake = start_fake_google().await;
-  let (status, body) = rpc(app(credentials, &fake), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+  let (status, body) =
+    rpc(app(credentials, &fake), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
   assert_eq!(status, StatusCode::OK);
   let tools = body["result"]["tools"].as_array().expect("the answer lists tools");
   assert_eq!(tools.len(), 1);
@@ -335,7 +347,8 @@ async fn a_notification_is_accepted_with_an_empty_answer() {
   let (_home, credentials) = credentials(CREDENTIALS);
   let fake = start_fake_google().await;
   let (status, body) =
-    rpc(app(credentials, &fake), json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    rpc(app(credentials, &fake), json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+      .await;
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(body, Value::Null);
 }

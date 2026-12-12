@@ -21,7 +21,10 @@ pub struct WebSearch {
 }
 
 impl WebSearch {
-  pub(crate) fn new(config: Arc<HotReload<CharlieBotConfig>>, credentials: Arc<HotReload<Credentials>>) -> Self {
+  pub(crate) fn new(
+    config: Arc<HotReload<CharlieBotConfig>>,
+    credentials: Arc<HotReload<Credentials>>,
+  ) -> Self {
     Self { config, credentials, client: None }
   }
 
@@ -34,7 +37,8 @@ impl WebSearch {
   pub(crate) fn client(&self) -> Result<Client, String> {
     match &self.client {
       Some(client) => Ok(client.clone()),
-      None => http_client::shared_client().map_err(|error| format!("the web search HTTP client failed: {error}")),
+      None => http_client::shared_client()
+        .map_err(|error| format!("the web search HTTP client failed: {error}")),
     }
   }
 }

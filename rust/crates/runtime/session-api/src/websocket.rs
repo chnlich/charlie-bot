@@ -12,6 +12,7 @@ use charliebot_store::streaming::{
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time;
@@ -309,11 +310,7 @@ fn draft_stream_frame(draft: &Value) -> Value {
   frame
 }
 
-async fn send_catchup_frames(
-  sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-  frames: &[Value],
-  session_id: &str,
-) -> usize {
+async fn send_catchup_frames(sender: &mut SplitSink<WebSocket, Message>, frames: &[Value], session_id: &str) -> usize {
   let mut sent = 0;
   for frame in frames {
     let text = serde_json::to_string(frame).expect("JSON values serialize to WebSocket text");
@@ -406,7 +403,7 @@ fn uptime_ms(features: &FeatureContext) -> u64 {
 async fn handle_subscribe(
   features: &FeatureContext,
   store: &Arc<Store>,
-  sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+  sender: &mut SplitSink<WebSocket, Message>,
   state: &mut SessionSocketState,
   request: SubscribeRequest,
 ) -> bool {
@@ -498,10 +495,7 @@ async fn handle_subscribe(
 /// The answer to one refused subscribe request, leaving the socket's subscription untouched. A malformed
 /// frame whose subscription number did not parse answers `null` there, because no number it named
 /// can be trusted.
-async fn send_subscribe_error(
-  sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-  subscription: Option<u64>,
-) -> bool {
+async fn send_subscribe_error(sender: &mut SplitSink<WebSocket, Message>, subscription: Option<u64>) -> bool {
   let error = json!({"type": "error", "subscription": subscription});
   if let Err(send_error) = sender.send(Message::Text(error.to_string().into())).await {
     tracing::info!(reason = %send_error, "session_ws_closed");
@@ -520,8 +514,8 @@ struct SessionSocketState {
 
 async fn keepalive(
   features: &FeatureContext,
-  sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-  receiver: &mut futures_util::stream::SplitStream<WebSocket>,
+  sender: &mut SplitSink<WebSocket, Message>,
+  receiver: &mut SplitStream<WebSocket>,
   store: &Arc<Store>,
   state: &mut SessionSocketState,
   sidebar_subscription: &mut Subscription,
@@ -621,7 +615,7 @@ fn covered_by_replay(frame: &str, replayed_through: Option<usize>) -> bool {
 }
 
 async fn close_with_code(
-  sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+  sender: &mut SplitSink<WebSocket, Message>,
   code: u16,
   reason: &str,
 ) -> Result<(), axum::Error> {

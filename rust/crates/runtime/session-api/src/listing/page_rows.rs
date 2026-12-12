@@ -2,7 +2,7 @@
 //! routes send. The whole listing and the compact listing both render through this module, so it is the leaf they
 //! share rather than either of them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -18,6 +18,7 @@ use charliebot_store::metadata::{
 use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD};
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::sidebar::DerivedSidebarMap;
 
@@ -408,7 +409,7 @@ pub(crate) struct PageFirstScreen {
   /// Indices into the page's rows of the rows the first screen paints, in listing order.
   pub(super) kept: Vec<usize>,
   /// The row count of each group's trees, keyed by the group key (the empty string for the keyless bucket).
-  pub(super) counts: std::collections::BTreeMap<String, usize>,
+  pub(super) counts: BTreeMap<String, usize>,
   /// Whether the page leaves rows out, which the sidebar reads as "Show all fetches the rest".
   pub(super) partial: bool,
 }
@@ -457,9 +458,9 @@ pub(super) struct FirstScreenShape {
   /// Each row's root, or `None` for a row no root reaches.
   root_of: Vec<Option<u32>>,
   /// The root rows of each group, in listing order.
-  group_roots: std::collections::BTreeMap<String, Vec<u32>>,
+  group_roots: BTreeMap<String, Vec<u32>>,
   /// The row count of each group's trees.
-  counts: std::collections::BTreeMap<String, usize>,
+  counts: BTreeMap<String, usize>,
   /// Whether each row's root carries a schedule task. Only a root's entry is read.
   has_task: Vec<bool>,
 }
@@ -506,7 +507,7 @@ impl FirstScreenShape {
       }
       root_sizes.insert(root, size);
     }
-    let mut group_roots: std::collections::BTreeMap<String, Vec<u32>> = std::collections::BTreeMap::new();
+    let mut group_roots: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for &root in &roots {
       group_roots.entry(group[root as usize].to_string()).or_default().push(root);
     }
@@ -661,7 +662,7 @@ fn write_id_cells(text: &mut String, rows: &[Arc<PageRowText>]) {
 /// `Uuid::parse_str` also accepts uppercase, simple, braced and URN spellings, and decoding those would hand the page
 /// a different id string.
 fn canonical_uuid(id: &str) -> Option<[u8; 16]> {
-  match uuid::Uuid::parse_str(id) {
+  match Uuid::parse_str(id) {
     Ok(uuid) if uuid.to_string() == id => Some(*uuid.as_bytes()),
     Ok(_) | Err(_) => None,
   }

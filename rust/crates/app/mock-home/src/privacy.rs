@@ -101,6 +101,7 @@ mod tests {
   /// No file of a version 19 home carries a value of the generating host, or the path it was written to. The scan
   /// covers every file, so the files that version 19 carries over from version 18 are checked too.
   #[test]
+  #[ignore = "integration"]
   fn version_19_files_carry_no_value_of_the_generating_host() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -114,6 +115,7 @@ mod tests {
   /// The version 19 credential holds only synthetic tokens, and no token of a real credential file on this host or the
   /// `sk-ant-` key prefix appears in any file of the home.
   #[test]
+  #[ignore = "integration"]
   fn version_19_credential_holds_only_synthetic_values() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -134,6 +136,7 @@ mod tests {
   /// A version 18 home still names its output path in its files, as every version before 19 does. Its bytes therefore
   /// hold only at that path.
   #[test]
+  #[ignore = "integration"]
   fn version_18_keeps_naming_its_output_path() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

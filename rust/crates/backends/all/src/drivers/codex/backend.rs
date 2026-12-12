@@ -779,7 +779,6 @@ mod tests {
   #[tokio::test]
   async fn one_shot_sends_a_200_kib_prompt_on_stdin() {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
     let root = tempfile::tempdir().unwrap();
@@ -788,8 +787,7 @@ mod tests {
     fs::create_dir_all(&wrapper_dir).unwrap();
     fs::create_dir_all(&local_bin).unwrap();
     let gh = wrapper_dir.join("gh");
-    fs::write(&gh, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&gh, "#!/bin/sh\n");
     let recorded_argv = root.path().join("argv");
     let recorded_stdin = root.path().join("stdin");
     let codex = root.path().join("codex");
@@ -802,8 +800,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
       recorded_argv.display(),
       recorded_stdin.display()
     );
-    fs::write(&codex, script).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&codex, script);
     let base_env = Env::from([
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
@@ -827,7 +824,6 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
   #[tokio::test]
   async fn one_shot_keeps_the_gh_wrapper_first_on_path() {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
     let wrapper_dir = root.path().join("wrapper");
@@ -836,8 +832,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     fs::create_dir_all(&local_bin).unwrap();
     for dir in [&wrapper_dir, &local_bin] {
       let gh = dir.join("gh");
-      fs::write(&gh, "#!/bin/sh\n").unwrap();
-      fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+      charliebot_shell_harness::write_executable(&gh, "#!/bin/sh\n");
     }
     let recorded_path = root.path().join("child-path");
     let codex = root.path().join("codex");
@@ -850,8 +845,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
 "#,
       recorded_path.display()
     );
-    fs::write(&codex, script).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&codex, script);
     let base_env = Env::from([
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper_dir.join("gh").display().to_string()),
@@ -871,7 +865,6 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
   #[tokio::test]
   async fn one_shot_answers_through_the_hook_trust_item_notices() {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
     let wrapper_dir = root.path().join("wrapper");
@@ -879,8 +872,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     fs::create_dir_all(&wrapper_dir).unwrap();
     fs::create_dir_all(&local_bin).unwrap();
     let gh = wrapper_dir.join("gh");
-    fs::write(&gh, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&gh, "#!/bin/sh\n");
     let codex = root.path().join("codex");
     let notice =
       "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
@@ -893,8 +885,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"item_1","type":"error","
 printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_message","text":"ok"}}}}'
 "#
     );
-    fs::write(&codex, script).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&codex, script);
     let base_env = Env::from([
       ("PATH".to_string(), format!("{}:/usr/bin:/bin", wrapper_dir.display())),
       (gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),

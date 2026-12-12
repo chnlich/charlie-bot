@@ -724,12 +724,10 @@ impl Stack {
   /// The agent base environment the server builds with `agent_environment`: `path` follows the checkout's `gh` wrapper
   /// and ssh guard, and the agent CLI is a stub under `home`.
   fn agent_base_env(home: &Path, checkout: &Path, path: &str) -> anyhow::Result<Env> {
-    use std::os::unix::fs::PermissionsExt;
     let server_bin_dir = home.join("release");
     std::fs::create_dir_all(&server_bin_dir)?;
     let cli = server_bin_dir.join("charliebot");
-    std::fs::write(&cli, "#!/bin/sh\n")?;
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    charliebot_shell_harness::write_executable(&cli, "#!/bin/sh\n");
     let inherited = Env::from([("PATH".to_string(), path.to_string())]);
     let base = charliebot_agents::agent_environment::agent_environment(
       &inherited,

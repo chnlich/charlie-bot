@@ -93,7 +93,6 @@ fn stderr_tail(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
 
   use super::*;
 
@@ -102,8 +101,7 @@ mod tests {
     let root = tempfile::tempdir().expect("a temporary checkout");
     let runner = root.path().join(RUNNER);
     fs::create_dir_all(runner.parent().expect("the runner has a directory")).expect("the runner directory");
-    fs::write(&runner, script).expect("the runner stub");
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("an executable runner stub");
+    charliebot_shell_harness::write_executable(&runner, script);
     root
   }
 

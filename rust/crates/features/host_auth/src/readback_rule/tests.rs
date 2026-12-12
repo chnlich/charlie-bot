@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::config::BrowserLoginConfig;
@@ -200,7 +199,7 @@ fn a_runtime_ssh_check_uses_the_readback_home_and_working_directory() {
   fs::write(ssh_config.join("allow"), "").expect("the HOME marker exists");
   fs::write(cwd.join("allow"), "").expect("the working-directory marker exists");
   let ssh = bin.join("ssh");
-  fs::write(
+  charliebot_shell_harness::write_executable(
     &ssh,
     r#"#!/bin/sh
 if [ -f "$HOME/.ssh/allow" ] && [ -f "allow" ]; then
@@ -209,9 +208,7 @@ else
   echo 'batchmode no'
 fi
 "#,
-  )
-  .expect("the fake SSH command is written");
-  fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).expect("the fake SSH command is executable");
+  );
   let home = home.to_string_lossy().into_owned();
   let env = [("HOME".to_string(), home), ("PATH".to_string(), "/usr/bin:/bin".to_string())];
 

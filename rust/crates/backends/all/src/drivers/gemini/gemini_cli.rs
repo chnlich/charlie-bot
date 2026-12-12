@@ -135,7 +135,6 @@ mod tests {
   fn a_200_kib_prompt_reaches_the_child_on_stdin_unchanged() {
     use std::fs;
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
     const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
@@ -143,8 +142,10 @@ mod tests {
     let argv_file = root.path().join("argv");
     let prompt_file = root.path().join("prompt");
     let stub = root.path().join("gemini");
-    fs::write(&stub, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_CAPTURE\"\ncat > \"$PROMPT_CAPTURE\"\n").unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(
+      &stub,
+      "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_CAPTURE\"\ncat > \"$PROMPT_CAPTURE\"\n",
+    );
     let backend = GeminiBackend::from_launch(stub.display().to_string(), "gemini-test-model", LaunchArgs::default());
     let prompt = "\u{fc}".repeat(100 * 1024);
     let argv = CliDriver::command(&backend, &prompt, None).unwrap();

@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -203,15 +202,12 @@ impl Venue {
 
     let stub_bin = root.path().join("stub-bin");
     fs::create_dir(&stub_bin).expect("the stub directory is created");
-    fs::write(stub_bin.join("gh"), GH_STUB).expect("the gh stand-in is written");
-    fs::set_permissions(stub_bin.join("gh"), fs::Permissions::from_mode(0o755)).expect("the gh stand-in is executable");
+    charliebot_shell_harness::write_executable(&stub_bin.join("gh"), GH_STUB);
     let trigger_log = root.path().join("trigger-log");
     let charliebot_stub = TRIGGER_STUB
       .replace("TRIGGER_LOG", &trigger_log.display().to_string())
       .replace("BUILT_BINARY", env!("CARGO_BIN_EXE_charliebot"));
-    fs::write(stub_bin.join("charliebot"), charliebot_stub).expect("the charliebot stand-in is written");
-    fs::set_permissions(stub_bin.join("charliebot"), fs::Permissions::from_mode(0o755))
-      .expect("the charliebot stand-in is executable");
+    charliebot_shell_harness::write_executable(&stub_bin.join("charliebot"), charliebot_stub);
     let gh_state = root.path().join("gh-state");
     fs::create_dir(&gh_state).expect("the gh state directory is created");
 
@@ -1217,8 +1213,7 @@ fn a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message() {
     "done",
   ]
   .join("\n");
-  fs::write(&hook, script).expect("the pre-push hook is written");
-  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+  charliebot_shell_harness::write_executable(&hook, script);
 
   let output = venue.land_output();
 

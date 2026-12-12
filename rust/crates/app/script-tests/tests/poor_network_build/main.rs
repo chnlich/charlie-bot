@@ -9,7 +9,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, write_executable};
 use sha2::{Digest as _, Sha256};
 
 /// The stand-in cargo: it logs the target directory and the arguments, then writes the release binaries into the target
@@ -396,20 +396,13 @@ fn refusal_args(case: &Case, extra: &[&str]) -> Vec<String> {
   args
 }
 
-/// Writes an executable file, as a build leaves a server binary or its CLI.
-fn write_executable(path: &Path, text: &str) {
-  use std::os::unix::fs::PermissionsExt;
-  fs::write(path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-  fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the executable bit");
-}
-
 /// The directory of a prebuilt side: its server binary, with the charliebot and mock-home that the build leaves beside
 /// it. Returns the server binary.
 fn prebuilt_side(case: &Case) -> PathBuf {
   let dir = case.sandbox.dir("prebuilt");
   let binary = dir.join("charliebot-server");
   write_executable(&binary, "#!/bin/sh\nexit 0\n");
-  write_executable(&dir.join("charliebot"), &cli_fixture(true));
+  write_executable(&dir.join("charliebot"), cli_fixture(true));
   write_executable(&dir.join("mock-home"), MOCK_HOME);
   binary
 }

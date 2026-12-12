@@ -160,7 +160,6 @@ pub async fn end_check(login: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
   use std::time::Duration;
 
@@ -196,8 +195,7 @@ mod tests {
   /// An executable shell script under `dir` with `body`, and its path.
   fn script(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).expect("the script writes");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the script becomes executable");
+    charliebot_shell_harness::write_executable(&path, format!("#!/bin/sh\n{body}"));
     path.to_str().expect("the temp path is UTF-8").to_string()
   }
 

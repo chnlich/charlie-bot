@@ -1,16 +1,10 @@
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+
+use charliebot_shell_harness::write_executable;
 
 use super::*;
 
 mod gate;
-
-fn write_executable(path: &Path, body: &str) {
-  fs::write(path, body).unwrap();
-  let mut permissions = fs::metadata(path).unwrap().permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(path, permissions).unwrap();
-}
 
 /// The wrapper script of this checkout, as the tests run it for real.
 fn script() -> PathBuf {
@@ -159,7 +153,7 @@ impl Stubs {
     let token_record = root.path().join("token.record");
     write_executable(
       &bin.join("gh"),
-      &format!(
+      format!(
         r#"#!/bin/sh
 if [ "$1 $2 $3 $4 $5 $6" = 'repo view --json nameWithOwner -q .nameWithOwner' ]; then
   printf '%s\n' "${{CWD_REPO-stub-owner/stub-repo}}"
@@ -192,7 +186,7 @@ printf 'token:%s\n' "${{GH_TOKEN-}}" >> '{record}'
     );
     write_executable(
       &stub_git.join("git"),
-      &format!(
+      format!(
         r#"#!/bin/sh
 if [ "$1" = diff ]; then
   cat '{changed}'
@@ -206,7 +200,7 @@ exec '{real_git}' "$@"
     );
     write_executable(
       &bin.join("charliebot"),
-      &format!(
+      format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> '{record}'
 [ -z "${{SCREENSHOTS_OUT-}}" ] || printf '%s\n' "$SCREENSHOTS_OUT"
@@ -217,7 +211,7 @@ exit ${{SCREENSHOTS_EXIT:-0}}
     );
     write_executable(
       &bin.join("token-cmd"),
-      &format!(
+      format!(
         r#"#!/bin/sh
 for a in "$@"; do
   printf 'argv:%s\n' "$a" >> '{token_record}'
@@ -702,7 +696,7 @@ fn a_graphql_mutation_without_a_checkout_is_refused() {
   let token_record = root.path().join("token.record");
   write_executable(
     &bin.join("gh"),
-    &format!(
+    format!(
       r#"#!/bin/sh
 if [ "$1 $2" = 'repo view' ]; then
   exit 4
@@ -716,7 +710,7 @@ done
   );
   write_executable(
     &bin.join("token-cmd"),
-    &format!(
+    format!(
       r#"#!/bin/sh
 for a in "$@"; do
   printf 'argv:%s\n' "$a" >> '{token_record}'

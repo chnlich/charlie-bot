@@ -8,13 +8,14 @@ publish.workspace = true
 [features]
 # The fake cgroup hierarchy this crate's tests share with the Devin backend's tests. Off by default; only the
 # dev-dependencies turn it on, so a production build compiles none of it.
-test-support = ["cgfs/test-utils"]
+test-support = ["cgfs/test-utils", "dep:charliebot-shell-harness"]
 
 [dependencies]
 anyhow.workspace = true
 cgfs.workspace = true
 charliebot-core.workspace = true
 charliebot-services.workspace = true
+charliebot-shell-harness = { workspace = true, optional = true }
 charliebot-store.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

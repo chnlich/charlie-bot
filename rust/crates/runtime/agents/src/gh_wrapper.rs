@@ -119,14 +119,10 @@ fn is_same_file(found: &Path, wrapper: &Path) -> bool {
 /// script itself names the checkout's wrapper through [`dir_under`] instead.
 #[cfg(any(test, feature = "test-support"))]
 pub fn stub_environment(base: &Path, path: &str) -> Env {
-  use std::os::unix::fs::PermissionsExt;
   let wrapper_dir = base.join("gh-wrapper");
   fs::create_dir_all(&wrapper_dir).expect("the stub wrapper directory creates");
   let wrapper = script_path(&wrapper_dir);
-  fs::write(&wrapper, "#!/bin/sh\n").expect("the stub wrapper script writes");
-  let mut permissions = fs::metadata(&wrapper).expect("the stub wrapper script exists").permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&wrapper, permissions).expect("the stub wrapper script becomes executable");
+  charliebot_shell_harness::write_executable(&wrapper, "#!/bin/sh\n");
   Env::from([
     ("PATH".to_string(), format!("{}:{path}", wrapper_dir.display())),
     (WRAPPER_PATH_VAR.to_string(), wrapper.display().to_string()),

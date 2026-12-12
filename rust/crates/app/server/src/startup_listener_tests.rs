@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,8 +50,7 @@ fn agent_cli_stub_dir(home: &Path) -> PathBuf {
   let dir = home.join("bin");
   fs::create_dir_all(&dir).expect("the stub directory is created");
   let stub = dir.join("charliebot");
-  fs::write(&stub, "#!/bin/sh\nexit 1\n").expect("the stub is written");
-  fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+  charliebot_shell_harness::write_executable(&stub, "#!/bin/sh\nexit 1\n");
   dir
 }
 

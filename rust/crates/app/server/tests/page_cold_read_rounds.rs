@@ -8,7 +8,6 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -110,11 +109,7 @@ fn write_fake_codex(bin: &Path) {
   .join("\n");
   let event = json!({"type": "item.completed", "item": {"type": "agent_message", "text": answer}}).to_string();
   let codex = bin.join("codex");
-  fs::write(&codex, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{event}'\n"))
-    .expect("the fake codex is written");
-  let mut permissions = fs::metadata(&codex).expect("the fake codex metadata is read").permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&codex, permissions).expect("the fake codex is executable");
+  charliebot_shell_harness::write_executable(&codex, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{event}'\n"));
 }
 
 /// The foreground check of `page` in the worker's session, through the built CLI.

@@ -1,9 +1,9 @@
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+use crate::api::write_executable;
 use crate::repo_root;
 
 const PRE_RECEIVE: &str = include_str!("pre_receive_leak_scan.sh");
@@ -26,8 +26,7 @@ pub fn install_pre_receive_leak_scan(origin: &Path, scratch: &Path) -> io::Resul
   let hooks = origin.join("hooks");
   fs::create_dir_all(&hooks)?;
   let hook = hooks.join("pre-receive");
-  fs::write(&hook, PRE_RECEIVE)?;
-  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+  write_executable(&hook, PRE_RECEIVE);
 
   let scanner = repo_root().join("dev/check-skills-host-leak.sh");
   let config = [

@@ -1,6 +1,7 @@
 use std::fs;
 
 use charliebot_services::backend::{FinalStdoutOutcome, RemoteLaunch};
+use charliebot_shell_harness::write_executable;
 use serde_json::json;
 
 mod gated_final_stdout;
@@ -805,11 +806,7 @@ fn test_request(prompt: String, cwd: PathBuf, values: Env, cgroup_base: PathBuf)
     let wrapper_dir = cgroup_base.parent().expect("the cgroup base has a parent").join("gh-wrapper-stub");
     fs::create_dir_all(&wrapper_dir).unwrap();
     let wrapper = wrapper_dir.join("gh");
-    fs::write(&wrapper, "#!/bin/sh\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    write_executable(&wrapper, "#!/bin/sh\n");
     let path = values.remove("PATH").unwrap_or_else(|| "/bin:/usr/bin".to_string());
     values.insert("PATH".to_string(), format!("{}:{path}", wrapper_dir.display()));
     values.insert(crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper.display().to_string());
@@ -830,11 +827,7 @@ fn gh_stub_dir(root: &Path, name: &str) -> PathBuf {
   let directory = root.join(name);
   fs::create_dir(&directory).unwrap();
   let script = directory.join("gh");
-  fs::write(&script, "#!/bin/sh\n").unwrap();
-  use std::os::unix::fs::PermissionsExt;
-  let mut permissions = fs::metadata(&script).unwrap().permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&script, permissions).unwrap();
+  write_executable(&script, "#!/bin/sh\n");
   directory
 }
 
@@ -964,19 +957,13 @@ async fn a_spawn_whose_path_resolves_the_wrapper_starts() {
 /// is its arguments, and the host is in its environment. The stub launcher records what it received, then runs it.
 #[tokio::test]
 async fn a_round_on_another_host_starts_through_the_improve_launcher() {
-  use std::os::unix::fs::PermissionsExt;
-
   let root = tempfile::tempdir().unwrap();
   let launcher = root.path().join("remote-launch.sh");
   let record = root.path().join("record.txt");
-  fs::write(
+  write_executable(
     &launcher,
     format!("#!/bin/sh\nprintf '%s\\n' \"$IMPROVE_REMOTE_HOST\" \"$@\" > '{}'\nexec \"$@\"\n", record.display()),
-  )
-  .unwrap();
-  let mut permissions = fs::metadata(&launcher).unwrap().permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&launcher, permissions).unwrap();
+  );
   let backend: Box<dyn AgentBackend> = Box::new(ShellBackend::new("printf 'ran\\n'"));
   let runner = AgentRunner::new(
     "shell",

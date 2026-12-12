@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use charliebot_shell_harness::write_executable;
 use charliebot_store::{layout, run_records};
 
 use super::ci_gate::ObservedRun;
@@ -211,12 +212,10 @@ async fn a_branch_moved_on_origin_after_the_fetch_still_refuses_the_push() {
   // The race: the other push lands after this push advertised the remote refs and before its update
   // transaction, so the fetched tip the lease names is no longer the remote tip.
   let hook = repo.join(".git/hooks/pre-push");
-  fs::write(
+  write_executable(
     &hook,
     format!("#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE\ngit -C '{}' push -q origin task1\n", other.display()),
-  )
-  .expect("the pre-push hook is written");
-  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+  );
 
   git_ok(&repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
   let error = push_task_branch(&landing_ctx(&repo, "task1"), "task1").await.expect_err("the other push stands");
@@ -317,11 +316,9 @@ async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
 
 /// Writes the base's pre-land check, `dev/check-pre-land.sh`, with `body` in the checkout of `repo`, and commits it.
 fn pre_land_script(repo: &Path, body: &str) {
-  use std::os::unix::fs::PermissionsExt as _;
   let path = repo.join(super::pre_land::PRE_LAND_CHECK);
   fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
-  fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("the check is written");
-  fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the check is executable");
+  write_executable(&path, format!("#!/usr/bin/env bash\n{body}\n"));
   git_ok(repo, &["add", "."]);
   git_ok(
     repo,
@@ -1056,7 +1053,6 @@ async fn a_corrupt_gz_blob_refuses_the_check() {
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::os::unix::fs::PermissionsExt;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1403,10 +1399,7 @@ exit 0
     log = log.display(),
     triggers = triggers.display()
   );
-  fs::write(&program, script).expect("the stub program is written");
-  let mut permissions = fs::metadata(&program).expect("the stub program exists").permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&program, permissions).expect("the stub program is executable");
+  write_executable(&program, script);
   let owner =
     land_queue::Owner { session_id: session_id.to_string(), session_dir, worktree: worktree.to_path_buf(), program };
   (owner, log)
@@ -1500,10 +1493,7 @@ printf '%s\n' "$input" | '{scanner}'
     scanner = scanner.display()
   );
   let hook = origin.join("hooks/pre-receive");
-  fs::write(&hook, script).expect("the declining hook is written");
-  let mut permissions = fs::metadata(&hook).expect("the declining hook exists").permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(&hook, permissions).expect("the declining hook is executable");
+  write_executable(&hook, script);
   log
 }
 
@@ -3693,8 +3683,7 @@ fn install_main_mover(repo: &Path, outside: &Path, log: &Path, flag: Option<&Pat
     log.display()
   );
   let hook = repo.join(".git/hooks/pre-push");
-  fs::write(&hook, script).expect("the pre-push hook is written");
-  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+  write_executable(&hook, script);
 }
 
 #[tokio::test]

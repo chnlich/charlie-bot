@@ -1649,11 +1649,10 @@ fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: Review
   // `charliebot`, as the commit's `charliebot` link is in use, so the review runs a copy of the fake under that name.
   let review_dir = world.sandbox.dir(&format!("review-bin-{launch_id}"));
   let review_charliebot = review_dir.join("charliebot");
-  fs::copy(
-    world.remote_home.join("improve/runner/bin").join(format!("charliebot-{}", world.commit)),
+  charliebot_shell_harness::copy_file(
+    &world.remote_home.join("improve/runner/bin").join(format!("charliebot-{}", world.commit)),
     &review_charliebot,
-  )
-  .expect("the review's charliebot");
+  );
   let file = |name: &str| world.sandbox.root().join(format!("{name}-{launch_id}"));
   let pid_file = file("review-pid");
   let release = file("review-release");

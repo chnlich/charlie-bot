@@ -96,17 +96,13 @@ async fn stopping_waits_for_an_active_handler_to_finish() {
 /// exit status and the runner's stderr.
 #[tokio::test]
 async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_status() {
-  use std::os::unix::fs::PermissionsExt;
-
   let repo = tempfile::tempdir().expect("a temporary checkout");
   let runner = repo.path().join("dev/remote-run/run.sh");
   std::fs::create_dir_all(runner.parent().expect("the runner has a directory")).expect("the runner directory");
-  std::fs::write(
+  charliebot_shell_harness::write_executable(
     &runner,
     "#!/usr/bin/env bash\necho 'remote-run: The connectivity check to build-host failed (exit 7).' >&2\nexit 87\n",
-  )
-  .expect("the runner stub");
-  std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).expect("an executable runner stub");
+  );
   let (home, tasks) = feature_context_with_repo_root(repo.path());
   let features = Arc::clone(&tasks.features);
   let task_path = write_task(

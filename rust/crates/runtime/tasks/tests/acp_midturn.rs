@@ -6,7 +6,6 @@ mod process_guard;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +29,7 @@ use charliebot_services::FeatureContext;
 use charliebot_services::backend::{Env, LaunchArgs};
 use charliebot_services::templating::Templating;
 use charliebot_services::{Late, RuntimeHooks, RuntimeServices, StartupStop};
+use charliebot_shell_harness::write_executable;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
@@ -180,8 +180,7 @@ impl AcpStack {
   async fn start(home: Arc<TempDir>, bin_dir: PathBuf, script: &str) -> anyhow::Result<Self> {
     fs::create_dir_all(&bin_dir)?;
     let agy_path = bin_dir.join("agy");
-    fs::write(&agy_path, script)?;
-    fs::set_permissions(&agy_path, fs::Permissions::from_mode(0o755))?;
+    write_executable(&agy_path, script);
     Self::assemble(home, bin_dir).await
   }
 
@@ -223,8 +222,7 @@ impl AcpStack {
     let server_bin_dir = home.path().join("release");
     fs::create_dir_all(&server_bin_dir)?;
     let cli = server_bin_dir.join("charliebot");
-    fs::write(&cli, "#!/bin/sh\n")?;
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755))?;
+    write_executable(&cli, "#!/bin/sh\n");
     let base_env = agent_environment(
       &Env::from([("PATH".to_string(), format!("{}:/usr/bin:/bin", bin_dir.display()))]),
       &server_bin_dir,
@@ -678,7 +676,7 @@ async fn acp_handshake_refusal_fails_promptly_and_stops_process() -> anyhow::Res
   let bin = root.path().join("bin");
   fs::create_dir_all(&bin)?;
   let agy = bin.join("agy");
-  fs::write(
+  write_executable(
     &agy,
     r#"#!/bin/sh
 while IFS= read -r line; do
@@ -694,8 +692,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-  )?;
-  fs::set_permissions(&agy, fs::Permissions::from_mode(0o755))?;
+  );
   let mut registry = RuntimeHooks::new();
   let host = CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
   TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));

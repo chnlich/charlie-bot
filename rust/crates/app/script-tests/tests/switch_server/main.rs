@@ -550,8 +550,7 @@ echo "probe: the export holds scripts/ and the target-tree files"
 /// clone goes back to its old commit, as `commit_agent_gh_wrapper` leaves it.
 fn commit_export_probe(world: &World) -> String {
   let script = world.clone.join("scripts/switch-server.sh");
-  fs::write(&script, EXPORT_PROBE).expect("the probe switch script");
-  fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("the probe's mode");
+  charliebot_shell_harness::write_executable(&script, EXPORT_PROBE);
   world.git(&world.clone, &["commit", "-q", "-a", "-m", "probe the exported tree"]);
   let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
   world.git(&world.clone, &["checkout", "-q", world.old_sha.as_str()]);
@@ -923,8 +922,7 @@ const AGENT_GH_WRAPPER: &str = "rust/crates/runtime/agents/gh_wrapper/gh";
 fn commit_agent_gh_wrapper(world: &World) -> String {
   let wrapper = world.clone.join(AGENT_GH_WRAPPER);
   fs::create_dir_all(wrapper.parent().expect("a parent")).expect("the wrapper directory");
-  fs::write(&wrapper, "#!/usr/bin/env bash\nexit 0\n").expect("the wrapper");
-  fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("the wrapper's mode");
+  charliebot_shell_harness::write_executable(&wrapper, "#!/usr/bin/env bash\nexit 0\n");
   world.git(&world.clone, &["add", "rust"]);
   world.git(&world.clone, &["commit", "-q", "-m", "add the agent gh wrapper"]);
   let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);

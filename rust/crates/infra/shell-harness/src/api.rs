@@ -276,7 +276,8 @@ pub fn memtotal_percent_bytes(percent: u64) -> u64 {
 mod tests {
   use super::*;
   use std::panic::AssertUnwindSafe;
-  use std::sync::mpsc;
+  use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+  use std::sync::{Arc, mpsc};
   use std::time::Instant;
 
   /// libtest runs each test on a thread named for it, and `spawn`'s parent-death signal relies on that. The kernel
@@ -284,6 +285,38 @@ mod tests {
   #[test]
   fn a_test_runs_on_a_thread_named_for_it() {
     assert_eq!(thread::current().name(), Some("api::tests::a_test_runs_on_a_thread_named_for_it"));
+  }
+
+  /// A fork copies every write descriptor its process holds, and the copy stays open until the forked child execs. A
+  /// file the process writes and then runs fails to start while such a copy is open (ETXTBSY), so `write_executable`
+  /// holds no write descriptor on the file it returns. Every run here starts while other threads fork.
+  #[ignore = "integration"]
+  #[test]
+  fn an_executable_written_while_other_threads_fork_starts_at_once() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let stop = Arc::new(AtomicBool::new(false));
+    let forkers: Vec<_> = (0..4)
+      .map(|_| {
+        let stop = stop.clone();
+        thread::spawn(move || {
+          while !stop.load(AtomicOrdering::Relaxed) {
+            let _ = Command::new("true").status();
+          }
+        })
+      })
+      .collect();
+    for index in 0..200 {
+      let program = root.path().join(format!("program-{index}"));
+      write_executable(&program, "#!/bin/sh\nexit 0\n");
+      let status = Command::new(&program)
+        .status()
+        .unwrap_or_else(|error| panic!("start {}: {error}", program.display()));
+      assert!(status.success(), "{}: {status}", program.display());
+    }
+    stop.store(true, AtomicOrdering::Relaxed);
+    for forker in forkers {
+      forker.join().expect("the forking thread ends");
+    }
   }
 
   #[ignore = "integration"]

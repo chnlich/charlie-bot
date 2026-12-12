@@ -35,6 +35,7 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::templating::Templating;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_services::{RuntimeServices, StartupStop};
+use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records;
 use charliebot_store::{
@@ -367,14 +368,8 @@ fn devin_option() -> BackendOption {
 }
 
 fn stage_fake_devin(bin_dir: &Path) -> anyhow::Result<()> {
-  use std::os::unix::fs::PermissionsExt;
-
   std::fs::create_dir_all(bin_dir)?;
-  let binary = bin_dir.join("devin");
-  std::fs::write(&binary, FAKE_DEVIN)?;
-  let mut permissions = std::fs::metadata(&binary)?.permissions();
-  permissions.set_mode(0o755);
-  std::fs::set_permissions(binary, permissions)?;
+  write_executable(&bin_dir.join("devin"), FAKE_DEVIN);
   Ok(())
 }
 

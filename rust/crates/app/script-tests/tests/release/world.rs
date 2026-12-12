@@ -303,8 +303,7 @@ fn install_artifacts(artifact: &Path) {
   let mut checksums = String::new();
   for (name, contents) in binaries {
     let binary = artifact.join(name);
-    fs::write(&binary, contents).expect("an artifact binary");
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("the artifact binary mode");
+    charliebot_shell_harness::write_executable(&binary, contents);
     checksums.push_str(&format!("{}  {name}\n", sha256_hex(&binary)));
   }
   fs::write(artifact.join("sha256sums.txt"), checksums).expect("the artifact checksums");

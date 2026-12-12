@@ -16,13 +16,11 @@ pub(crate) fn which(command: &str, search_path: Option<&str>) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
 
   use super::which;
 
   fn executable(path: &std::path::Path) {
-    fs::write(path, "#!/bin/sh\n").expect("the file writes");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the mode sets");
+    charliebot_shell_harness::write_executable(path, "#!/bin/sh\n");
   }
 
   #[test]

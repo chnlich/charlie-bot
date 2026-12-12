@@ -128,10 +128,11 @@ pub(crate) fn push_rejection_kind(stderr: &str) -> PushRejection {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
   use std::process::Command;
   use std::time::Duration;
+
+  use charliebot_shell_harness::write_executable;
 
   use super::{TRANSPORT_ATTEMPTS, push_task_branch, retry_dead_transport};
 
@@ -199,8 +200,7 @@ mod tests {
   }
 
   fn hook(path: &Path, script: &str) {
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, script);
   }
 
   #[tokio::test]

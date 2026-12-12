@@ -1909,8 +1909,10 @@ fn test_trial_serve_stops_with_the_cause_when_the_usage_ledger_copy_fails() {
   let tree_root = world.tree_root();
   let stub = world.release.join("mock-home");
   fs::remove_file(&stub).expect("the mock-home link is removed");
-  fs::write(&stub, "#!/bin/sh\nprintf 'stub cause: the ledger is unreadable\\n' >&2\nexit 1\n").expect("the stub");
-  fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+  charliebot_shell_harness::write_executable(
+    &stub,
+    "#!/bin/sh\nprintf 'stub cause: the ledger is unreadable\\n' >&2\nexit 1\n",
+  );
 
   let run = world.serve(tree_root, &seed, &["sh", "-c", "printf 'COMMAND_RAN\\n'"]);
 
@@ -3593,8 +3595,7 @@ exit 1
     calls_log.display()
   );
   let cli = side.join("charliebot");
-  fs::write(&cli, script).expect("the old CLI");
-  fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("the old CLI is executable");
+  charliebot_shell_harness::write_executable(&cli, script);
   fs::write(side.join("charliebot-server.source-commit"), format!("{}\n", world.commit))
     .expect("the side's commit record");
   let marker = world.sandbox.root().join("command-ran");

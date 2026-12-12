@@ -367,15 +367,12 @@ impl LoopHarness {
 /// keyed round starts through that launcher, so without the stub the harness would run the real one and reach the
 /// improve host.
 fn install_local_improve_launcher(stack: &Stack) -> anyhow::Result<()> {
-  use std::os::unix::fs::PermissionsExt;
-
   let checkout = Arc::clone(&stack.features.services.repo_root);
   let dev = checkout.path().join("dev");
   std::fs::remove_file(&dev)?;
   std::fs::create_dir_all(dev.join("improve"))?;
   let launcher = dev.join("improve/remote-launch.sh");
-  std::fs::write(&launcher, "#!/bin/sh\nexec \"$@\"\n")?;
-  std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))?;
+  charliebot_shell_harness::write_executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
   Ok(())
 }
 

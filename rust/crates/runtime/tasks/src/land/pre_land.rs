@@ -145,10 +145,11 @@ fn timed_out() -> anyhow::Error {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::PathBuf;
   use std::process::Command as StdCommand;
   use std::time::Instant;
+
+  use charliebot_shell_harness::write_executable;
 
   use super::*;
 
@@ -168,8 +169,7 @@ mod tests {
       match body {
         Some(body) => {
           fs::create_dir_all(path.parent().expect("the check has a directory")).expect("the dev directory is created");
-          fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("the check is written");
-          fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the check is executable");
+          write_executable(&path, format!("#!/usr/bin/env bash\n{body}\n"));
         }
         None => {
           if path.exists() {

@@ -1,13 +1,13 @@
 //! The caller check of a web page landing: only the task's review run lands a web page change, with its own token.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::RuntimeHooks;
+use charliebot_shell_harness::write_executable;
 use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::{layout, run_records};
 
@@ -79,13 +79,6 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
   String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn write_script(path: &Path, body: &str) {
-  fs::write(path, body).unwrap();
-  let mut permissions = fs::metadata(path).unwrap().permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(path, permissions).unwrap();
-}
-
 /// The queued push hands git the landing record in its environment: the push hook reads CHARLIEBOT_SCREENSHOTS_LANDING
 /// from the process git runs in.
 #[tokio::test]
@@ -100,9 +93,9 @@ async fn the_queued_push_gives_the_push_hook_the_landing_record() {
   git_in(&work, &["add", "seed.txt"]);
   git_in(&work, &["commit", "-q", "-m", "seed"]);
   let seen = root.path().join("hook-landing.txt");
-  write_script(
+  write_executable(
     &work.join(".git/hooks/pre-push"),
-    &format!("#!/bin/sh\nprintf '%s' \"$CHARLIEBOT_SCREENSHOTS_LANDING\" > '{}'\n", seen.display()),
+    format!("#!/bin/sh\nprintf '%s' \"$CHARLIEBOT_SCREENSHOTS_LANDING\" > '{}'\n", seen.display()),
   );
   let head = git_in(&work, &["rev-parse", "HEAD"]);
 
@@ -131,12 +124,12 @@ fn the_screenshots_status_is_written_with_no_gh_on_path() {
   let refusing = root.path().join("refusing-gh");
   fs::create_dir(&refusing).unwrap();
   let gh_calls = root.path().join("gh-calls.txt");
-  write_script(
+  write_executable(
     &refusing.join("gh"),
-    &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n", gh_calls.display()),
+    format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n", gh_calls.display()),
   );
   let token_command = root.path().join("token-command");
-  write_script(&token_command, "#!/bin/sh\nprintf 'synthetic-token\\n'\n");
+  write_executable(&token_command, "#!/bin/sh\nprintf 'synthetic-token\\n'\n");
   let sha = "c".repeat(40);
   let (base, request) =
     status_post::serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -183,7 +176,7 @@ async fn screenshots_status_child() {
 /// A stand-in token command that prints `token` on stdout and exits `status`. Returns its path.
 fn token_script(root: &Path, name: &str, status: i32, token: &str) -> String {
   let path = root.join(name);
-  write_script(&path, &format!("#!/bin/sh\nprintf '%s\\n' '{token}'\nexit {status}\n"));
+  write_executable(&path, format!("#!/bin/sh\nprintf '%s\\n' '{token}'\nexit {status}\n"));
   path.display().to_string()
 }
 
@@ -232,7 +225,7 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
   let root = tempfile::tempdir().unwrap();
   let host_ran = root.path().join("host-ran");
   let host = root.path().join("host-token");
-  write_script(&host, &format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()));
+  write_executable(&host, format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()));
   let commands = TokenCommands {
     app: token_script(root.path(), "app-token", 1, "synthetic-app-token"),
     host: Some(host.display().to_string()),

@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -203,7 +203,7 @@ impl World {
 }
 
 fn write_cli(path: &Path) {
-  fs::write(
+  charliebot_shell_harness::write_executable(
     path,
     r#"#!/bin/sh
 if [ "$1 $2 $3" = 'config get server' ]; then
@@ -216,9 +216,7 @@ else
   exit 1
 fi
 "#,
-  )
-  .expect("write the fake release CLI");
-  fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make the fake CLI executable");
+  );
 }
 
 fn token(session_id: &str, run_id: &str, agent: &str) -> String {

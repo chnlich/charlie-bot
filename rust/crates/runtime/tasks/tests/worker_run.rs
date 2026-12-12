@@ -33,6 +33,7 @@ use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
@@ -3988,13 +3989,8 @@ fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_ser
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.
 fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
-  use std::os::unix::fs::PermissionsExt;
   std::fs::create_dir_all(dir)?;
-  let binary = dir.join("devin");
-  std::fs::write(&binary, FAKE_DEVIN)?;
-  let mut permissions = std::fs::metadata(&binary)?.permissions();
-  permissions.set_mode(0o755);
-  std::fs::set_permissions(binary, permissions)?;
+  write_executable(&dir.join("devin"), FAKE_DEVIN);
   Ok(())
 }
 

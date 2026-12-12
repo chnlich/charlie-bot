@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -787,8 +787,7 @@ switch_forward
     let release = self.root().join("release");
     fs::create_dir_all(&release).expect("the release directory");
     let cli = release.join("charliebot");
-    fs::write(&cli, CAPTURE_CLI_STUB).expect("the capture CLI stub");
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("the capture CLI stub is executable");
+    charliebot_shell_harness::write_executable(&cli, CAPTURE_CLI_STUB);
     fs::write(release.join("known-views.txt"), known_views).expect("the known views");
     let (width, height) = desktop_size();
     fs::write(release.join("screenshot-sizes.txt"), format!("{width}x{height}\n")).expect("the sizes the stub reports");

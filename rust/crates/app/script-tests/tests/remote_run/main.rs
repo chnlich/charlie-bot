@@ -1331,7 +1331,7 @@ fn a_process_executable_inside_an_old_tree_keeps_it() {
   let root = sandbox.dir("owner-root");
   let (tree, env) = install_sweep_tree(&sandbox, "exe-tree", &owner_record("host-a", &root));
   let executable = tree.join("sleeper");
-  fs::copy("/bin/sleep", &executable).expect("copy a process executable into the tree");
+  charliebot_shell_harness::copy_file(std::path::Path::new("/bin/sleep"), &executable);
   set_tree_old(&tree);
   let mut process = Command::new("/bin/bash")
     .arg("-c")

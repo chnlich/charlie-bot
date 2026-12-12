@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -35,8 +34,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 fn write_executable(path: &Path, text: &str) {
   fs::create_dir_all(path.parent().expect("a hook has a parent directory")).expect("the hook directory is created");
-  fs::write(path, text).expect("the hook is written");
-  fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+  charliebot_shell_harness::write_executable(path, text);
 }
 
 fn stderr(output: &Output) -> String {

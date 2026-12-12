@@ -107,6 +107,12 @@ without `--scope`) expands its command's `${...}` forms as systemd does, unless 
 `--expand-environment=no`. The switch tests in `crates/app/script-tests/tests/switch_server/` show the full pattern,
 including the stand-in servers that the release roots copy.
 
+A test that writes an executable and then runs it writes it with `harness::write_executable(path, body)`, or copies a
+built program with `harness::copy_file(from, to)`. It does not write the file with `fs::write` or `fs::copy` and then set
+its mode. A fork copies the write descriptors its process holds, and a copy held open for writing makes the run fail
+with ETXTBSY when another test thread forks. Both helpers write the file in a `cp` child, so the test process never
+holds a write descriptor on it.
+
 Every test removes its temporary roots when it ends, whether it passed, failed or panicked. A root is a `TempRoot`
 (a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. A sandbox root is
 named `charliebot-script-<pid>.<start tick>.<random>`: the name carries its owner, set by the one call that makes the

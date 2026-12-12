@@ -97,7 +97,6 @@ pub async fn end(name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::Path;
   use std::time::Duration;
 
@@ -111,8 +110,7 @@ mod tests {
   /// A login whose command records its pid and then prints no link, so its probe runs until something ends it.
   fn silent_login(dir: &Path, name: &str) -> BrowserLoginConfig {
     let script = dir.join(format!("{name}-login"));
-    fs::write(&script, "#!/bin/sh\necho $$ > \"$0.root\"\nsleep 600\n").expect("the stub writes");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("the stub becomes executable");
+    charliebot_shell_harness::write_executable(&script, "#!/bin/sh\necho $$ > \"$0.root\"\nsleep 600\n");
     BrowserLoginConfig {
       name: name.to_string(),
       label: name.to_string(),

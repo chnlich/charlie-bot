@@ -1176,7 +1176,6 @@ fn record_child(core: &Arc<Mutex<AttemptCore>>, pid: Option<u32>) {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::Path;
   use std::time::Duration;
 
@@ -1252,8 +1251,7 @@ mod tests {
 
   fn write_script(home: &Path, name: &str, body: &str) -> String {
     let path = home.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).expect("the stub script writes");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the stub becomes executable");
+    charliebot_shell_harness::write_executable(&path, format!("#!/bin/sh\n{body}"));
     path.to_str().expect("the temp path is UTF-8").to_string()
   }
 

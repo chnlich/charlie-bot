@@ -193,7 +193,7 @@ fn adopt_real_scripts(world: &mut World, rev: &str) -> String {
   let release = world.releases.join(&sha);
   install_release(&world.releases, &sha);
   if rev == E2FE661EA {
-    fs::copy(release.join("charliebot"), release.join("charliebot-real")).unwrap();
+    charliebot_shell_harness::copy_file(&release.join("charliebot"), &release.join("charliebot-real"));
     replace_charliebot(&release, TWO_LINE_HELPER);
   }
   fs::remove_file(world.releases.join("current")).unwrap();

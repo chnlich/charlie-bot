@@ -2,9 +2,10 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use charliebot_shell_harness::write_executable;
 
 /// The guard options the script prepends, in the order it passes them.
 const GUARD_OPTIONS: [&str; 6] = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
@@ -44,8 +45,7 @@ fn guarded_path(guard: &Path, stub: Option<&Path>) -> String {
 fn write_stub(directory: &Path, record: &Path) {
   fs::create_dir_all(directory).unwrap();
   let script = directory.join("ssh");
-  fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", record.display())).unwrap();
-  fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+  write_executable(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", record.display()));
 }
 
 #[test]

@@ -45,6 +45,7 @@ use charliebot_services::backend::{
   LaunchWatch, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::hooks::FeatureContext;
+use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskSpec, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -1378,13 +1379,8 @@ fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.
 fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
-  use std::os::unix::fs::PermissionsExt;
   fs::create_dir_all(dir)?;
-  let binary = dir.join("devin");
-  fs::write(&binary, FAKE_DEVIN)?;
-  let mut permissions = fs::metadata(&binary)?.permissions();
-  permissions.set_mode(0o755);
-  fs::set_permissions(binary, permissions)?;
+  write_executable(&dir.join("devin"), FAKE_DEVIN);
   Ok(())
 }
 

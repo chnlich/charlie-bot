@@ -20,6 +20,7 @@ use clap::{Arg, ArgAction, Command};
 use tokio::runtime::Builder;
 
 use super::caller_run_token::caller_run_token;
+use super::land_ended_run::refuse_ended_run;
 
 const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
      clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
@@ -111,6 +112,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(task)?;
   let home = charliebot_home_or_exit()?;
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if let Some(token) = options.caller_run_token.as_deref() {
+    refuse_ended_run(&registry, &home, token)?;
+  }
   let runtime = Builder::new_current_thread()
     .enable_all()
     .build()

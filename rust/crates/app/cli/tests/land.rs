@@ -3,12 +3,14 @@
 //! leaves on the task branch.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -398,6 +400,25 @@ impl Venue {
     self.act_as(TASK_RUN);
   }
 
+  /// Appends the `run_finished` fact of *run_id* to the task session's chat events, as the server writes it when the run
+  /// ends. The run record keeps no `ended_at`, so the fact alone marks the run ended.
+  fn record_run_finished(&self, run_id: &str) {
+    let fact = json!({
+      "id": format!("finished-{run_id}"),
+      "type": "run_finished",
+      "run_id": run_id,
+      "outcome": "success",
+      "input_event_ids": [],
+    });
+    let events = layout::chat_events_path(&self.home.join("sessions").join(TASK_SESSION));
+    let mut log = fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&events)
+      .expect("the task session's chat events open for append");
+    writeln!(log, "{fact}").expect("the run_finished fact is appended");
+  }
+
   /// Makes the calls that follow run as *run_id* of the task. The token is signed with the access key the credentials
   /// hold, as the server signs a run's token.
   fn act_as(&mut self, run_id: &str) {
@@ -576,6 +597,23 @@ fn several_commits_land_with_explicit_title_and_body_file() {
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
   assert_eq!(venue.pr_text(), ("Routing change".to_string(), "Both commits make one routing change.\n".to_string()));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_ended_run_token_is_refused_before_any_write() {
+  let mut venue = Venue::new(true);
+  venue.work_run();
+  venue.record_run_finished(TASK_RUN);
+  let main_tip = venue.origin_tip("main");
+
+  let output = venue.land_output();
+
+  assert_eq!(output.status.code(), Some(1), "stdout: {}", String::from_utf8_lossy(&output.stdout));
+  let body: Value = serde_json::from_slice(&output.stderr).expect("the refusal is one JSON object on stderr");
+  assert_eq!(body["error"], RUN_IDENTITY_UNKNOWN_DETAIL, "body: {body}");
+  assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()), "the refusal carries the hint: {body}");
+  venue.assert_nothing_landed(&main_tip);
 }
 
 #[test]

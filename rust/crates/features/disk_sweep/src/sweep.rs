@@ -879,6 +879,7 @@ async fn apply_worktree_removal(
   let run_id = run.id.clone();
   let owner_session_id = run.session_id.clone();
   let worktree_root = roots.worktree_root.clone();
+  let run_dir = layout::runs_dir(&roots.sessions_root.join(&run.session_id)).join(&run.id);
   let branch_name = branch_name.to_string();
   let handle = Handle::current();
   let log_fields = Map::from_iter([
@@ -896,6 +897,7 @@ async fn apply_worktree_removal(
         branch_name: &branch_name,
         owner_id: &run_id,
         worktree_parent: &worktree_root,
+        run_dir: &run_dir,
         log_fields: &log_fields,
         label: "Disk sweep worktree",
         fail_event: "disk_sweep_remove_failed",

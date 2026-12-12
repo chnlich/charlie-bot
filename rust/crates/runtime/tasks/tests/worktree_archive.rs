@@ -1,0 +1,154 @@
+//! Tests of the worktree archive that runs before a task worktree is removed.
+//!
+//! Each test builds a real repository and a real `git worktree` in a temporary directory, writes untracked, ignored and
+//! cache files into it, and removes it through `git_worktree_remove`. The over-cap case uses a sparse file, so no
+//! gigabytes are written.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use charliebot_core::test_support::LogCapture;
+use charliebot_tasks::git::{git_worktree_dir_name, git_worktree_remove};
+
+const BRANCH: &str = "charliebot/task-archive";
+const CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn git(dir: &Path, args: &[&str]) {
+  let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git is installed");
+  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+struct Fixture {
+  _tmp: tempfile::TempDir,
+  repo: PathBuf,
+  worktrees: PathBuf,
+  wt: PathBuf,
+  run_dir: PathBuf,
+}
+
+/// A repository with one tracked commit, its `.gitignore`, and a task worktree on `BRANCH`. The run directory exists,
+/// as it does for a real run.
+fn fixture() -> Fixture {
+  let tmp = tempfile::tempdir().expect("temporary directory is available");
+  let repo = tmp.path().join("repo");
+  let worktrees = tmp.path().join("worktrees");
+  let run_dir = tmp.path().join("sessions/s1/data/runs/r1");
+  fs::create_dir_all(&repo).unwrap();
+  fs::create_dir_all(&worktrees).unwrap();
+  fs::create_dir_all(&run_dir).unwrap();
+  git(&repo, &["init", "-q", "-b", "main"]);
+  git(&repo, &["config", "user.name", "Test"]);
+  git(&repo, &["config", "user.email", "test@example.test"]);
+  fs::write(repo.join(".gitignore"), ".venv/\n.uv-cache/\n.pixi-cache/\nbuild/\ntarget/\n").unwrap();
+  fs::write(repo.join("tracked.txt"), "tracked\n").unwrap();
+  git(&repo, &["add", "."]);
+  git(&repo, &["commit", "-q", "-m", "init"]);
+  let wt = worktrees.join(git_worktree_dir_name(BRANCH));
+  git(&repo, &["worktree", "add", "-q", "-b", BRANCH, &wt.display().to_string()]);
+  Fixture { _tmp: tmp, repo, worktrees, wt, run_dir }
+}
+
+async fn remove(f: &Fixture) -> anyhow::Result<bool> {
+  git_worktree_remove(
+    &f.repo.display().to_string(),
+    &f.wt,
+    "thread-archive",
+    &f.worktrees,
+    &git_worktree_dir_name(BRANCH),
+    &f.run_dir,
+  )
+  .await
+}
+
+fn write(path: &Path, content: &str) {
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(path, content).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_archives_untracked_and_ignored_files_but_not_caches() {
+  let f = fixture();
+  write(&f.wt.join(".lane_round/judgment.md"), "judgment\n");
+  write(&f.wt.join("scratch/notes.txt"), "notes\n");
+  write(&f.wt.join("scratch/target"), "user file, not a cache directory\n");
+  write(&f.wt.join("build/out.txt"), "build output\n");
+  write(&f.wt.join(".venv/evidence-dir/result.txt"), "evidence\n");
+  write(&f.wt.join(".venv/lib/python3/site.py"), "installed\n");
+  write(&f.wt.join(".uv-cache/cache.bin"), "cache\n");
+  write(&f.wt.join("target/debug/bin"), "binary\n");
+  std::os::unix::fs::symlink("no-such-target", f.wt.join("scratch/dangling-link")).unwrap();
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  assert!(!f.wt.exists(), "the worktree is removed");
+  let archive = f.run_dir.join("worktree_archive");
+  assert_eq!(fs::read_to_string(archive.join(".lane_round/judgment.md")).unwrap(), "judgment\n");
+  assert_eq!(fs::read_to_string(archive.join("scratch/notes.txt")).unwrap(), "notes\n");
+  assert_eq!(fs::read_to_string(archive.join("scratch/target")).unwrap(), "user file, not a cache directory\n");
+  assert_eq!(fs::read_to_string(archive.join("build/out.txt")).unwrap(), "build output\n");
+  assert_eq!(fs::read_to_string(archive.join(".venv/evidence-dir/result.txt")).unwrap(), "evidence\n");
+  assert_eq!(fs::read_link(archive.join("scratch/dangling-link")).unwrap(), Path::new("no-such-target"));
+  assert!(!archive.join(".venv/lib").exists(), "the installed environment is rebuilt, not archived");
+  assert!(!archive.join(".uv-cache").exists());
+  assert!(!archive.join("target").exists());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_creates_no_archive_directory_when_nothing_qualifies() {
+  let f = fixture();
+  write(&f.wt.join(".uv-cache/cache.bin"), "cache\n");
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  assert!(!f.run_dir.join("worktree_archive").exists());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn archive_over_the_cap_keeps_the_worktree_and_warns() {
+  let f = fixture();
+  write(&f.wt.join("scratch/notes.txt"), "notes\n");
+  write(&f.wt.join(".venv/evidence-dir/result.txt"), "evidence\n");
+  let oversized = fs::File::create(f.wt.join("scratch/oversized.bin")).unwrap();
+  oversized.set_len(CAP_BYTES + 1).unwrap();
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+
+  let error = remove(&f).await.expect_err("an archive over the cap refuses the removal");
+
+  let message = error.to_string();
+  assert!(message.contains("over the 2147483648-byte limit"), "{message}");
+  assert!(message.contains("the worktree is kept"), "{message}");
+  assert!(f.wt.join("scratch/oversized.bin").exists());
+  assert!(f.wt.join(".venv/evidence-dir/result.txt").exists(), "the pre-clean did not run");
+  assert_eq!(fs::read_to_string(f.wt.join("scratch/notes.txt")).unwrap(), "notes\n");
+  assert!(!f.run_dir.join("worktree_archive").exists(), "nothing is copied before the total is checked");
+  let text = logs.text();
+  assert!(text.contains("worktree_archive_failed"), "{text}");
+  assert!(text.contains("thread-archive"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn archive_copy_failure_keeps_the_worktree_and_warns() {
+  let f = fixture();
+  write(&f.wt.join("scratch/notes.txt"), "notes\n");
+  // A regular file where the archive directory must go makes the copy's directory creation fail.
+  fs::write(f.run_dir.join("worktree_archive"), "not a directory\n").unwrap();
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+
+  let error = remove(&f).await.expect_err("a failed copy refuses the removal");
+
+  let message = error.to_string();
+  assert!(message.contains("the worktree is kept"), "{message}");
+  assert_eq!(fs::read_to_string(f.wt.join("scratch/notes.txt")).unwrap(), "notes\n");
+  let text = logs.text();
+  assert!(text.contains("worktree_archive_failed"), "{text}");
+  assert!(text.contains("thread-archive"), "{text}");
+}

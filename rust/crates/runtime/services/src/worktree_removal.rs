@@ -21,6 +21,8 @@ pub struct WorktreeRemoval<'a> {
   pub owner_id: &'a str,
   /// The directory every worktree sits under; the removal refuses a path outside it.
   pub worktree_parent: &'a Path,
+  /// The run directory the worktree's untracked and ignored files are archived into before the removal.
+  pub run_dir: &'a Path,
   /// The caller's own log fields, carried into the removal's log lines.
   pub log_fields: &'a Map<String, serde_json::Value>,
   /// The caller's name for the removal, in its failure message.

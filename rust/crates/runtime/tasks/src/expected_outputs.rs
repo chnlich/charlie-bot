@@ -11,11 +11,13 @@ use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 use crate::delivery_mode::{self, Delivery};
+use crate::expected_outputs_worktree::refuse_worktree_path;
 
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "a bare absolute path or glob with no space that matches files, not directories; ",
+  "a bare absolute path or glob outside the configured worktree directory, ",
+  "with no space that matches files, not directories; ",
   "ref:refs/heads/<branch> on origin with no space; or only - (none)"
 );
 
@@ -140,9 +142,17 @@ pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
 
 /// Require a valid declaration when a task of `task_type` is admitted. The dispatch paths call this. It applies the
 /// task type's own rule on top of `validate`: a verify run is read-only, so it writes no file or ref and declares
-/// `- (none)`.
-pub fn validate_for_task(spec: &str, repo: Option<&str>, task_type: TaskType) -> anyhow::Result<()> {
+/// `- (none)`. It also refuses a file path under `worktree_dir`, because the worktree is removed when its run ends.
+pub fn validate_for_task(
+  spec: &str,
+  repo: Option<&str>,
+  task_type: TaskType,
+  worktree_dir: &Path,
+) -> anyhow::Result<()> {
   validate(spec, repo)?;
+  for entry in parse(spec)?.with_context(section_format)?.iter().filter(|entry| !entry.starts_with("ref:")) {
+    refuse_worktree_path(entry, worktree_dir)?;
+  }
   if task_type == TaskType::Verify
     && let Some(entry) = parse(spec)?.and_then(|entries| entries.into_iter().next())
   {
@@ -724,22 +734,41 @@ mod tests {
   #[test]
   fn verify_file_or_ref_output_is_refused_at_dispatch_and_none_is_accepted() {
     let file = "## Expected Outputs\n- /synthetic/verify/finding.md";
-    let error = validate_for_task(file, None, TaskType::Verify).unwrap_err().to_string();
+    let worktrees = Path::new("/synthetic/worktrees");
+    let error = validate_for_task(file, None, TaskType::Verify, worktrees).unwrap_err().to_string();
     assert!(
       error.contains("expected output '/synthetic/verify/finding.md' is refused for --task-type verify"),
       "{error}"
     );
     assert!(
-      validate_for_task("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo"), TaskType::Verify)
-        .is_err()
+      validate_for_task(
+        "## Expected Outputs\n- ref:refs/heads/main",
+        Some("/synthetic/repo"),
+        TaskType::Verify,
+        worktrees
+      )
+      .is_err()
     );
-    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify).unwrap();
-    validate_for_task(file, None, TaskType::Implement).unwrap();
+    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees).unwrap();
+    validate_for_task(file, None, TaskType::Implement, worktrees).unwrap();
   }
 
   #[test]
   fn replay_24378_implement_absolute_output_outside_the_worktree_is_accepted() {
     validate("## Expected Outputs\n- /synthetic/outside-worktree/report.md", Some("/synthetic/repo")).unwrap();
+  }
+
+  #[test]
+  fn an_output_inside_the_task_worktree_is_refused_at_dispatch_and_a_run_path_passes() {
+    let root = tempfile::tempdir().unwrap();
+    let worktrees = root.path().join("worktrees");
+    let inside = worktrees.join("charliebot-task-one/report.md");
+    let run_dir = root.path().join("sessions/s1/data/runs/r1/report.md");
+    let spec = |path: &Path| format!("## Expected Outputs\n- {}", path.display());
+    let error = validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees).unwrap_err().to_string();
+    assert!(error.contains("is inside the task worktree directory"), "{error}");
+    assert!(error.contains("declare a path under the session directory or the run directory"), "{error}");
+    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees).unwrap();
   }
 
   /// Only branches can be landed, so every other valid Git namespace is refused at dispatch.

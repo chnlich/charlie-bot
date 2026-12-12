@@ -22,11 +22,12 @@ use ignore::WalkBuilder;
 
 mod landed;
 pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
+mod process;
+pub(crate) use process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env};
 mod worktree_add;
 pub use worktree_add::{git_add_worktree, git_create_worktree};
+mod worktree_archive;
 
-/// Timeout for each read-class git subprocess (`SUBPROCESS_GIT_READ_TIMEOUT_ASYNC`).
-pub(crate) const SUBPROCESS_GIT_READ_TIMEOUT_ASYNC: Duration = Duration::from_secs(30);
 /// Timeout for worktree creation and other write-class git subprocesses.
 #[cfg(not(feature = "test-hooks"))]
 const SUBPROCESS_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -144,50 +145,6 @@ impl std::fmt::Display for BaseBranchResolutionError {
 }
 
 impl std::error::Error for BaseBranchResolutionError {}
-
-/// The spawn-and-capture outcome of one git subprocess: raw pipes plus the exit code.
-pub(crate) struct GitProc {
-  pub(crate) returncode: i32,
-  stdout: Vec<u8>,
-  pub(crate) stderr: Vec<u8>,
-}
-
-/// Why a git subprocess produced no result: the pipes were read past the caller's limit, or the spawn failed.
-pub(crate) enum GitProcError {
-  TimedOut,
-  Spawn(String),
-}
-
-impl GitProcError {
-  fn text(&self) -> String {
-    match self {
-      // A timeout has no message, so its text is empty.
-      Self::TimedOut => String::new(),
-      Self::Spawn(error) => error.clone(),
-    }
-  }
-}
-
-/// Run git in *repo_path* with *args*, reading both pipes under *limit*, through the core git owner's timed run.
-/// The timeout surfaces as [`GitProcError::TimedOut`] so each caller keeps its own timeout policy.
-pub(crate) async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
-  git_proc_bytes_with_env(repo_path, args, &[], limit).await
-}
-
-pub(crate) async fn git_proc_bytes_with_env(
-  repo_path: &Path,
-  args: &[&str],
-  env: &[(&str, &str)],
-  limit: Duration,
-) -> Result<GitProc, GitProcError> {
-  match charliebot_core::git::output_within(repo_path, args, None, env, limit).await {
-    Ok(Some(output)) => {
-      Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
-    }
-    Ok(None) => Err(GitProcError::TimedOut),
-    Err(error) => Err(GitProcError::Spawn(error.to_string())),
-  }
-}
 
 pub(crate) fn trimmed(bytes: &[u8]) -> String {
   String::from_utf8_lossy(bytes).trim().to_string()
@@ -871,6 +828,7 @@ pub async fn git_worktree_remove(
   thread_id: &str,
   allowed_parent: &Path,
   expected_residue_name: &str,
+  run_dir: &Path,
 ) -> anyhow::Result<bool> {
   assert_safe_worktree_cleanup_target(repo_path, wt_path, allowed_parent, expected_residue_name)?;
   if lexists(wt_path) {
@@ -880,6 +838,7 @@ pub async fn git_worktree_remove(
     if !wt_path.is_dir() {
       anyhow::bail!("refusing to remove non-directory worktree: {}", wt_path.display());
     }
+    worktree_archive::archive_worktree_files(wt_path, run_dir, thread_id).await?;
     remove_local_worktree_artifacts(wt_path, thread_id).await;
   }
   let proc = match git_proc_bytes(
@@ -920,13 +879,14 @@ pub async fn git_worktree_remove(
 /// the remove/prune primitives' `thread_id` log field. A worktree without a branch raises
 /// instead of reporting: the residue name and the prune both derive from the branch, so a
 /// missing one is corrupt state, not a cleanup miss.
-#[allow(clippy::too_many_arguments)] // the function takes nine parameters
+#[allow(clippy::too_many_arguments)] // the function takes ten parameters
 pub async fn git_worktree_remove_reporting(
   repo_path: Option<&str>,
   worktree_path: Option<&str>,
   branch_name: Option<&str>,
   owner_id: &str,
   worktree_parent: &Path,
+  run_dir: &Path,
   log_fields: &serde_json::Map<String, serde_json::Value>,
   label: &str,
   fail_event: &str,
@@ -945,7 +905,7 @@ pub async fn git_worktree_remove_reporting(
     None => panic!("owner {owner_id} has worktree_path but no branch_name"),
   };
   let removed =
-    git_worktree_remove(repo_path, wt, owner_id, worktree_parent, &git_worktree_dir_name(branch_name)).await;
+    git_worktree_remove(repo_path, wt, owner_id, worktree_parent, &git_worktree_dir_name(branch_name), run_dir).await;
   match removed {
     Err(error) => {
       tracing::error!(
@@ -981,6 +941,7 @@ pub fn remove_worktree_hook(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Optio
     Some(request.branch_name),
     request.owner_id,
     request.worktree_parent,
+    request.run_dir,
     request.log_fields,
     request.label,
     request.fail_event,

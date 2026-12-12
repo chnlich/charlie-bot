@@ -371,19 +371,22 @@ async fn run_delegation(
       Err(error) => delegate_error_response(error),
     };
   }
+  let cfg = match features.config.get() {
+    Ok(cfg) => cfg,
+    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+  };
   let task_spec = delegate_task_spec(&request);
-  if let Err(error) =
-    crate::expected_outputs::validate_for_task(&task_spec.goal, task_spec.repo_path.as_deref(), request.task_type)
-  {
+  if let Err(error) = crate::expected_outputs::validate_for_task(
+    &task_spec.goal,
+    task_spec.repo_path.as_deref(),
+    request.task_type,
+    std::path::Path::new(&cfg.paths.worktree_dir),
+  ) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
   if let Err(refusal) = crate::existing_pr_landing::refuse_existing_pr_landing(&task_spec.goal, task_spec.task_type) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
-  let cfg = match features.config.get() {
-    Ok(cfg) => cfg,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
   let source_check = match request.repo_path.as_deref() {
     Some(repo) => delegate_sources::check_source_files(&request.description, std::path::Path::new(repo)),

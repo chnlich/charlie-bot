@@ -329,12 +329,14 @@ impl TaskExecutionAdapter {
     }
     let fields =
       Map::from_iter([(event_types::RUN_ID.to_string(), json!(run.id)), ("session".to_string(), json!(session_id))]);
+    let run_dir = self.features.store.run_dir(session_id, &run.id);
     git::git_worktree_remove_reporting(
       run.repo_path.as_deref(),
       run.worktree_path.as_deref(),
       run.branch_name.as_deref(),
       &run.id,
       Path::new(&self.features.config.get()?.paths.worktree_dir),
+      &run_dir,
       &fields,
       "Task worktree",
       "task_worktree_cleanup_failed",

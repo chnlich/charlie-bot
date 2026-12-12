@@ -243,8 +243,15 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
-  charliebot_tasks::expected_outputs::validate_for_task(&task_spec, cli.repo.as_deref(), task_type_kind)
-    .map_err(|error| CliExit::usage(error.to_string()))?;
+  let home = charliebot_home_or_exit()?;
+  let profile = profile_config(&home)?;
+  charliebot_tasks::expected_outputs::validate_for_task(
+    &task_spec,
+    cli.repo.as_deref(),
+    task_type_kind,
+    Path::new(&profile.paths.worktree_dir),
+  )
+  .map_err(|error| CliExit::usage(error.to_string()))?;
   charliebot_tasks::delivery_mode::validate(
     &task_spec,
     task_type_kind,
@@ -252,12 +259,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
-  let home = charliebot_home_or_exit()?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo)).map_err(source_check_exit)?;
   } else if task_type_kind == StoreTaskType::Implement {
-    let workspace_dirs = configured_workspace_dirs(&home)?;
-    delegate_sources::check_repo_less_implement(&task_spec, &workspace_dirs).map_err(source_check_exit)?;
+    delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
+      .map_err(source_check_exit)?;
   }
   if cli.repo.is_some() {
     delegate_origin_check::check_task_spec(&task_spec, &home)?;
@@ -311,11 +317,10 @@ fn source_check_exit(error: SourceCheckError) -> CliExit {
   }
 }
 
-/// The profile's `paths.workspace_dirs`, which the repo-less implement check reads.
-fn configured_workspace_dirs(home: &Path) -> Result<Vec<String>, CliExit> {
+/// The profile's config, whose `paths` the dispatch checks read: the workspace dirs and the worktree dir.
+fn profile_config(home: &Path) -> Result<charliebot_core::config::CharlieBotConfig, CliExit> {
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
-  let cfg = registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?;
-  Ok(cfg.paths.workspace_dirs.clone())
+  registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))
 }
 
 fn required_non_empty_id<'a>(result: &'a Value, field: &str) -> Result<&'a str, CliExit> {

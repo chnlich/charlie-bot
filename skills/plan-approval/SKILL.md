@@ -114,8 +114,10 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 ## Plan
 
-- Research the codebase first; present the plan as a decision surface following the
-  template block kit, with numbered Trade-offs for the choices its approver must judge.
+- Research the codebase first; present the plan as a decision surface following the template block kit, with numbered
+  Trade-offs for the questions that Action Boundaries in `prompts/master.md` keep with the user. Settle each other
+  reversible design choice on its recommendation, and write it as an Other Details entry with its reason and the reply
+  that undoes it.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task
   specs) is drafted to the standing-reality form before `charliebot plan present`, and each
   block passes the three prompt-admission checks in `prompts/master.md` ("Text a model reads").
@@ -141,8 +143,9 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   `charliebot plan diff`. Continue the line after following the revision rule in Verify.
 - A style finding on one passage stands for its pattern: sweep the whole artifact for that
   pattern and fold every fix into the same revision.
-- When the user names a text change for review, or a change touches the user's schema, show the original text
-  beside its diff. In either case, write every command out in full.
+- When the user names a text change for review, a change touches the user's schema, or the delivery of an option lands
+  rule text that decides what requires approval, show the original text beside its diff. In each case, write every
+  command out in full.
 - Only a user reply changes the goal. Section 1 of each version keeps the words of its lineage's most recent
   registered version; `plan amend` refuses a candidate whose section 1 differs from those words.
 - A lineage first registered before the `plan amend` section 1 check took effect keeps the section 1 and non-goals
@@ -163,13 +166,12 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - A request to stop, in any wording or language, or a cancel stops the line.
 - The parent node approves a child line's plan. A root line approves its own plan.
 - The parent's approval covers the plan terms other than decisions that only the user makes.
-- A plan revision or fix round that changes a look whose demo the user has seen on the understanding page is approved
-  by the parent with a new demo, judged against the demo the user saw and the user's words that the change answers; the
-  user's notice shows both demos and waits for nothing. A change to a look the user has not seen as a demo shows the new
-  demo and waits for the user's reply before it lands. A fix round that answers a complaint about a look quotes the
-  user's words.
+- A plan revision or fix round that changes a look is approved by the parent with a new demo, judged against the demo on
+  the understanding page and the user's words that the change answers; the user's notice shows both demos, states how to
+  undo the change, and waits for nothing. A fix round that answers a complaint about a look quotes the user's words.
 - Each other decision that only the user makes waits for the user's answer in the child's session.
-- Before each high-consequence step, ask the user for a take off that names the step.
+- Before each high-consequence step, ask the user for a take off that names the step. On a page, the text of each option
+  whose delivery includes such a step names that step.
 - A pre take off names lines and steps ahead of time. It holds until those lines deliver.
 - Before a take off, state the goal, blast radius, and undo plan.
 - For a deletion, list each path and its size. Send each rule or code change that other nodes follow to their managers.
@@ -193,9 +195,11 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   and user-event kind. The manager chooses these sessions; the worker reads all user replies only from those named
   sessions. Neither the rule nor the code proves that the manager's list is complete.
 - Verify also checks each wait, test and user question against the requirement it protects
-  (`prompts/manager_workflows.md`, Design section), and checks each rule change against the three prompt-admission
-  checks in `prompts/master.md` ("Text a model reads"). A step that names no requirement, or a rule change that
-  fails a check, is a finding.
+  (`prompts/manager_workflows.md`, Design section) and against Action Boundaries in `prompts/master.md`, and checks each
+  rule change against the three prompt-admission checks in `prompts/master.md` ("Text a model reads"). A step that names
+  no requirement, a wait or user question on a step that Action Boundaries let proceed directly, or a rule change that
+  fails a check, is a finding. The line answers a finding on such a wait or question by settling the choice and stating
+  its undo.
 - The initial plan is revision one; versions between triggers share a revision. User feedback or a design change outside
   a findings fold starts a new revision; keep verify and cold-read folds in the current revision.
 - Run verify round 1 on each revision, as full for a lineage's first revision. For a later revision declare delta or
@@ -238,8 +242,8 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
   that only the user holds) as one Waiting on you item.
 - Hold work that builds on a waiting understanding page until the approver answers the page.
 - When reality forces a change that leaves the approval object intact, make it, log it as a deviation, and keep going.
-- Between plan approval and the report, return to the user only at a checkpoint the plan assigns to the user, at an
-  unapproved high-consequence step, or at a blocking failure.
+- Between plan approval and the report, return to the user only at a question that Action Boundaries in
+  `prompts/master.md` keep with the user, or at a blocking failure.
 
 ## Report
 

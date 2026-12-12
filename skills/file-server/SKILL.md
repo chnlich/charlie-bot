@@ -133,7 +133,8 @@ of the final page. The PII scan keeps paths in workspace form and names people b
   - answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger;
   - answer 7 lists a term, or answer 8 says `NOT STATED` for any part of a page that reports a run;
   - on a plan or understanding page, answer 3 omits a decision that the reader is asked for;
-  - answer 3 contains `FOLDED`, `NO DEMO` or `SETTLED`, or omits an option shown on a visible option line;
+  - answer 3 contains `FOLDED`, `NO DEMO` or `SETTLED` for an open decision, or omits an option shown on a visible
+    option line; a choice that the page settled keeps its undo reply in the settled block or in Other Details;
   - answer 5 names a re-read point that is a `div.fork` decision fork in section 1, a jump between a fork and another section,
     a run, its variables, or a difference between compared legs.
   Revise each genuine clarity gap, and skip false positives on established project or domain terms; a shorthand that answer 7 lists is a genuine gap. For a plan, register the revision with `charliebot plan amend`. When

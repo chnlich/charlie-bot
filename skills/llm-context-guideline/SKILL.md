@@ -159,8 +159,9 @@ A diff-page comment on a landed range is a user-directed fix. A delegated worker
 them to the live store's base branch, so the fix stays on the lines the user commented on. When a fix or a prose-check
 rewrite changes lines that the PR added, commit it with `--replace-pr-lines`.
 Each user comment on a landed range is evidence of a rule gap. After applying the comment, check whether the rules above
-would have kept the commented content out of the store on their own. A revealed gap gets its one-line amendment in the same
-reply, and the amendment lands through the normal repo change flow after approval.
+would have kept the commented content out of the store on their own. A revealed gap gets its one-line amendment in the
+same reply, and the amendment lands through the normal repo change flow; the report states the amendment and how to undo
+it.
 A change the user approves inside a session commits directly to the live store's base branch, and the next `open` rebases the
 PR onto it.
 

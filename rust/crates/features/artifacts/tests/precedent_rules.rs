@@ -90,9 +90,9 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
   );
 }
 
-/// The keep-with-user list holds four kinds, and each kind keeps its key words in the list.
+/// The keep-with-user list holds three kinds, and each kind keeps its key words in the list.
 #[test]
-fn the_keep_with_the_user_list_holds_its_four_kinds() {
+fn the_keep_with_the_user_list_holds_its_three_kinds() {
   let section = action_boundaries_section();
   let lines: Vec<&str> = section.lines().collect();
   let intro = lines
@@ -109,11 +109,10 @@ fn the_keep_with_the_user_list_holds_its_four_kinds() {
       item.push_str(line.trim());
     }
   }
-  assert_eq!(items.len(), 4, "the list keeps four kinds, found: {items:#?}");
-  let kinds: [&[&str]; 4] = [
+  assert_eq!(items.len(), 3, "the list keeps three kinds, found: {items:#?}");
+  let kinds: [&[&str]; 3] = [
     &["high-consequence step above", "resident memory assigns to the user", "explicit approval that a rule requires"],
     &["only the user has", "the review of a delivered product", "whether to pursue an open cause", "Waiting on you"],
-    &["changes a UI look", "demo the user has not seen"],
     &[
       "matching active rows disagree",
       "no reversible non-waiting option exists for a `This should not be a question` entry",

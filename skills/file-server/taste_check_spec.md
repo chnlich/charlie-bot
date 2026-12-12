@@ -9,7 +9,9 @@ Judge each listed open decision against those full active rows and assign exactl
 - `settled-by-taste`: an active reversible precedent answers this decision (whether `{page}` cites it or not); report `mismatch` and name the matching `T<id>`.
 - `omitted-taste`: an active precedent applies without settling this decision and `{page}` omits its `T<id>`; report `mismatch` and name the matching `T<id>`.
 - `high-consequence`: the decision crosses an Action Boundary that stays with the user; report `confirmed` when `{page}` cites every matching active `T<id>`, or `mismatch` when `{page}` omits any matching active `T<id>`.
-- `uncovered`: no active precedent matches this decision; report `confirmed`.
+- `uncovered`: no active precedent matches this decision; report `confirmed` when Action Boundaries in
+  `prompts/master.md` keep the decision with the user, and `mismatch` when they let its step proceed directly: the page
+  settles that decision on its recommendation.
 ### Open Forks Checked
 {open_forks_list}
 ## Acceptance Tests

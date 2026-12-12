@@ -37,7 +37,8 @@ Keep every other byte unchanged, including KPI numbers, acceptance lines, iterat
 Quote the full diff in the master's chat report. If the user reverts `goal.md`, undo the edit; it takes effect starting
 the next iteration.
 
-Stopping or cancelling the loop still requires explicit user approval. Without a drift signal, no edit.
+The master may stop or cancel its own loop. Its reply states the stop and how to restart the loop. Without a drift
+signal, no edit.
 
 ## Planner / Executor Separation
 

@@ -125,15 +125,13 @@ delightful result the goal aims at.
 ### UX goals
 
 - When a rewrite scan opened the goal line and the goal's change shows a look that the user has not seen, the goal line
-  sends its demo, a sample of the changed page, to its parent improve line. The improve line sends it to the
-  coordinating session of the improve lines, which lists it as one Waiting on you item. The user's reply comes back
-  along the same path.
-- When a rewrite scan opened the goal line and the goal's change shows a look that the user has not seen, the goal line
-  does not land the change until the user's reply approves the demo.
-- When a rewrite scan opened the goal line, the user's reply judges the goal's delightful result. The production use
-  before and after is supporting evidence only.
-- When a rewrite scan opened the goal line and the user's reply approves the demo, the change's pull request body names
-  the demo on a `Demo:` line, the full URL that opens the changed state on a `View:` line, and each screenshot by file
-  name, as `charliebot land --help` requires for a web page change.
+  lands the change after its review. Its report carries the demo, a sample of the changed page, beside today's page, and
+  states how to undo the change. The coordinating session of the improve lines passes that report to the user as a
+  notice.
+- When a rewrite scan opened the goal line, a user reply to that notice judges the goal's delightful result. The
+  production use before and after is supporting evidence only.
+- When a rewrite scan opened the goal line, the change's pull request body names the demo on a `Demo:` line, the full
+  URL that opens the changed state on a `View:` line, and each screenshot by file name, as `charliebot land --help`
+  requires for a web page change.
 - When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit, so that
   the release switch can compare each live screenshot of that commit with the demo.

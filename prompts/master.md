@@ -325,7 +325,6 @@ When any of these holds, keep the question with the user:
   approval that a rule requires;
 - it asks for an action or a fact that only the user has, the review of a delivered product, or whether to pursue an
   open cause that an investigation stopped at (`Waiting on you` above);
-- it changes a UI look whose demo the user has not seen;
 - matching active rows disagree, no reversible non-waiting option exists for a `This should not be a question` entry,
   or a matching row outside such an entry chose to wait for the user.
 
@@ -342,12 +341,12 @@ Corrections and re-posts follow the boundary of the write they repeat.
   uses the GitHub App where installed.
 - Writes under the bot identity into a Slack or Discord thread the bot belongs to, Linear comments on the user's own
   tickets, and edits to shared documents proceed directly.
-- In a sub session (any session with a parent task, at any depth), Linear issue creation, updates, and comment posts
-  proceed directly, except writes for new repository work whose understanding page waits for the approver
-  (Understanding section of `skills/plan-approval/SKILL.md`). Report each write with the issue identifier and link in
-  the session's report or web reply. Linear issue and comment deletion waits for the user's `take off`, except that an
-  agent may delete its own Linear comment when another comment on the same issue keeps the same body. Report each such
-  deletion with the deleted comment's id and the issue's comment list read back after the deletion.
+- Linear issue creation, updates, and comment posts proceed directly, except writes for new repository work whose
+  understanding page waits for the approver (Understanding section of `skills/plan-approval/SKILL.md`). Report each
+  write with the issue identifier and link in the session's report or web reply. Linear issue and comment deletion waits
+  for the user's `take off`, except that an agent may delete its own Linear comment when another comment on the same
+  issue keeps the same body. Report each such deletion with the deleted comment's id and the issue's comment list read
+  back after the deletion.
 - A session that listens to a Slack, Discord, or Feishu place replies in that place, in the thread of the message it
   answers (and publishes the pages the reply links), directly through `charliebot slack reply`, `charliebot discord
   reply`, or `charliebot feishu reply` (`prompts/thread_reply_format.md`).

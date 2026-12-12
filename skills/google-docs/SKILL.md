@@ -8,7 +8,9 @@ version: 1.1.0
 
 Read, create, and edit Google Docs using the Google Docs API with a selected Google account.
 
-**IMPORTANT: User approval required for all writes.** Before any create, update, append, or move action, show the planned content first and wait for explicit `take off` approval. Do not mutate anything before that approval.
+**Report each write.** Create, update, append to, and move documents directly, and state in the session reply or report
+what each write changed and how to undo it. A write in the user's name that reaches other people follows External System
+Writes in `prompts/master.md`.
 
 ## Configuration
 
@@ -49,8 +51,8 @@ Use `POST https://docs.googleapis.com/v1/documents/{documentId}:batchUpdate` wit
 
 To create a document inside a folder, or to move one later, use the Drive API: create with `mimeType:
 application/vnd.google-apps.document` and `parents: ["FOLDER_ID"]`, or move with `files.update(addParents, removeParents)`.
-Use Drive placement only after the write plan is approved. For another account, create the document in that account's
-Drive root and state the location in the write draft.
+State each Drive placement in the report of the write. For another account, create the document in that account's Drive
+root and state the location in that report.
 
 ## Import a PPTX as Google Slides
 

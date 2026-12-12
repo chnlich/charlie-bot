@@ -8,7 +8,9 @@ version: 2.1.0
 
 Read, create, and edit documents in the Feishu workspace using the Feishu Open API with a user access token.
 
-**IMPORTANT: User approval required for all writes.** Feishu does not support online review/diff. Before creating or editing any document, you MUST show the user the planned content and get explicit approval first.
+**Report each write.** Feishu does not support online review/diff. Create and edit documents directly, and state in the
+session reply or report what each write changed and how to undo it. A write that changes who can read a document follows
+Public Permission below.
 
 ## Configuration
 

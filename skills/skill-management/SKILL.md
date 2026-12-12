@@ -77,7 +77,9 @@ Before a subagent returns or a reviewer merges, the master skims its context or 
 When a pattern is confirmed, update the relevant skill.
 
 - **Reorganize, don't append.** Edit the existing section in place when related content already lives in the skill.
-  Re-read the whole skill first, then propose the smallest diff that captures the new lesson. Skills stay concise and
+  Re-read the whole skill first, then make the smallest diff that captures the new lesson. Skills stay concise and
   scannable.
-- **Ask before modifying any local skill.** Surface the intended edit to the user before writing it, even for a clarifying line.
-- **Present the change as a file diff.** Show the literal before and after lines, with surrounding context, so the user can judge the edit.
+- **Report each change to a local skill.** State the edit and how to undo it in the session reply or report, even for a
+  clarifying line.
+- **Present the change as a file diff.** In that reply or report, show the literal before and after lines, with
+  surrounding context, so the user can judge the edit.

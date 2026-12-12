@@ -232,24 +232,33 @@ CPU reports user and system CPU time spent serving those 200 requests. Keep the 
     the document's NetLog request end (`REQUEST_ALIVE`) to the script's response headers, the gap is 1319 to 1323 ms.
     The script waits about 8.9 s (8850 to 8906 ms) from request start to first body byte (8849 to 8904 ms to response
     headers).
-  - Bytes: no body bytes (`URL_REQUEST_JOB_BYTES_READ`) arrive on any connection during that gap. Before the script's
-    response headers decrypt, the socket still reads 15 or 16 raw chunks (1024 bytes each, about 15 KB) in that
-    window.
+  - Bytes: in each of the 10 cold loads of round 20261212T1005Z (before side), the socket reads 16 to 18 chunks,
+    16.4 to 17.5 KB in total, inside the window (about 12.4 KB/s over the window). `socket_gap_bytes.py` prints
+    19 to 22 entries and 32.9 to 34.0 KB for the same window, but it also adds the decrypted TLS payload of those
+    bytes (`SSL_SOCKET_BYTES_RECEIVED`, 16.5 KB in every load), so that total counts them twice. The script's first
+    HTTP/2 data frame (16,375 bytes of payload) arrives inside the window in all 10 loads. The request receives no
+    body bytes (`URL_REQUEST_JOB_BYTES_READ`) until the first byte at the end of the window.
   - Live check: unshaped, four cold loads per path, in the probe rows `live_front_probe_serve.tsv` and
     `live_front_probe_local.tsv` in the perf manager session's records. Over Tailscale Serve (HTTP/2, concurrent), the
     script's first byte arrives 1.6 to 14.0 ms after its request, before the document finishes (document totals 67 to
     426 ms). Over local HTTP/1.1, the script reuses an open connection in every load, and its first byte arrives 0.9 to
     1.0 ms after its request; the rows record no request start times, so they do not show when the script's request
     starts relative to the document end.
-  - Status: post-document gap, cause under analysis. The gap is not explained by queueing behind document body bytes,
-    because no body bytes arrive during it while the socket continues reading raw bytes. Kit item k94 (the poor-network
-    bench front, filed with the parent session) tracks it.
-  - Bench hold: until k94 lands, every cold-load row with a second stream (such as the chat page) includes about 1.3 to
-    1.4 s of bench hold. The after side shows the same gap in all 10 cold loads of the round (1322 to 1406 ms body-byte
-    gap; 1318 to 1323 ms from NetLog request end to response headers), so before/after pairs stay comparable, because
-    both sides carry the hold.
-  - Consequence: a saving that depends on this gap (the deferred marked-script change) is not a measured candidate
-    until k94 lands.
+  - Status: explained. Cause, from the front's trace of a cold load (kit worker 31dd1482):
+    - The marked request reaches the front about 2.5 s after the document's request. The server answers in under 1 ms.
+    - The front writes the script's first TLS record at once. The record is full size: its HTTP/2 DATA frame carries
+      16,375 bytes, which with the 9-byte frame header is 16,384 bytes of plaintext. The TLS record-size ramp is per
+      connection, and the document already raised it to full size.
+    - The shaped link is first-in-first-out, with about 107 KB of document backlog ahead of the script. The link stays
+      saturated for the whole time.
+    - The browser reads no HTTP/2 frame until its TLS record is complete. The script's first byte therefore waits about
+      1.3 s, the time 16 KB takes at 12.5 KB/s.
+  - Bench hold: the gap moves only the script's first-byte time, not when its last byte arrives. The page-load interval
+    M3 (to last byte) does not carry the gap, and the rows stay as they are. No bench change is needed; kit item k94
+    closed as explained.
+  - Consequence: the non-blocking marked-script saving estimate (about 0.9 s) assumed an idle gap. It does not hold on a
+    saturated link, so it is not a candidate unless a round measures it. Whether the live Tailscale Serve front uses the
+    same record-size ramp is unmeasured. Raise it for a topic that depends on second-stream first-byte timing.
   - Data: before-side netlogs in `evidence/20261212T1005Z/side-output-20261212T103611Z-Bg1u33/`, files
     `netlog-before-chat-cold-0.json` to `netlog-before-chat-cold-9.json`; after-side netlogs in
     `evidence/20261212T1005Z/side-output-20261212T105715Z-XQJzfR/`, files `netlog-after-chat-cold-0.json` to

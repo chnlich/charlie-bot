@@ -76,6 +76,15 @@ impl TurnContribution for WebReplyTurnContribution {
     status::stored_goal(meta)
   }
 
+  /// The provisional Goal of a manager session that stores none, written before its first instruction snapshot.
+  fn seed_session_goal<'a>(
+    &'a self,
+    meta: &'a SessionMetadata,
+    features: &'a Arc<FeatureContext>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(status::seed::seed_goal(features, meta))
+  }
+
   fn event_renderers(&self) -> Vec<(&'static str, EventRenderer)> {
     vec![
       (WEB_REPLY, web_reply_message),

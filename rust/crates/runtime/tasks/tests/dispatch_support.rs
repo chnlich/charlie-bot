@@ -407,7 +407,9 @@ impl Harness {
           request_id: request_id.to_string(),
           task_parent_id: parent.map(str::to_string),
           profile,
-          task: None,
+          // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
+          task: (profile == TaskProfile::Worker)
+            .then(|| charliebot_store::metadata::TaskSpec { goal: name.to_string(), ..Default::default() }),
           name: Some(name.to_string()),
           backend: Some(BACKEND_ID.to_string()),
           group: None,

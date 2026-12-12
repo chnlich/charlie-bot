@@ -142,7 +142,8 @@ pub(crate) async fn create_node(
         request_id: request_id.to_string(),
         task_parent_id: parent.map(str::to_string),
         profile,
-        task: None,
+        task: (profile == TaskProfile::Worker)
+          .then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() }),
         name: Some(request_id.to_string()),
         backend: Some("synthetic".to_string()),
         group: None,
@@ -323,7 +324,7 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
     request_id: "agent-worker-child".to_string(),
     task_parent_id: Some(root.id.clone()),
     profile: TaskProfile::Worker,
-    task: None,
+    task: Some(TaskSpec { goal: "implementation child".to_string(), ..TaskSpec::default() }),
     name: Some("implementation child".to_string()),
     backend: Some("synthetic".to_string()),
     group: None,
@@ -370,7 +371,7 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
 
   let verify_request = CreateTask {
     task: Some(TaskSpec {
-      goal: String::new(),
+      goal: "verify the change".to_string(),
       repo_path: None,
       base_branch: None,
       task_type: Some(TaskType::Verify),
@@ -931,7 +932,7 @@ async fn patch_task_refuses_structural_changes_under_guards_and_writes_nothing()
     name: None,
     task_parent_id: None,
     profile: Some(Some(TaskProfile::Worker)),
-    task: None,
+    task: Some(Some(TaskSpec { goal: "demoted work".to_string(), ..TaskSpec::default() })),
     subtree_prompt: None,
     node_prompt: None,
     approver: None,
@@ -1232,7 +1233,7 @@ async fn create_under_an_archived_parent_is_a_conflict_naming_the_parent() {
     request_id: "late-child".to_string(),
     task_parent_id: Some(root.id.clone()),
     profile: TaskProfile::Worker,
-    task: None,
+    task: Some(TaskSpec { goal: "late child".to_string(), ..TaskSpec::default() }),
     name: None,
     backend: Some("synthetic".to_string()),
     group: None,
@@ -1288,7 +1289,7 @@ async fn invalid_create_requests_are_400_with_text() {
     request_id: "under-worker".to_string(),
     task_parent_id: Some(worker.id.clone()),
     profile: TaskProfile::Worker,
-    task: None,
+    task: Some(TaskSpec { goal: "under worker".to_string(), ..TaskSpec::default() }),
     name: None,
     backend: Some("synthetic".to_string()),
     group: None,
@@ -1296,6 +1297,39 @@ async fn invalid_create_requests_are_400_with_text() {
   };
   let error = store.create_task(under_worker, TaskCaller::System, Map::new()).await.unwrap_err();
   assert_eq!(error.to_string(), format!("parent task {} is not a manager", worker.id));
+  assert_eq!(error.status_code(), Some(400));
+
+  // A worker's task text is its Goal source, so a create or a patch that leaves it empty is refused.
+  for (index, task) in
+    [None, Some(TaskSpec::default()), Some(TaskSpec { goal: "  ".to_string(), ..TaskSpec::default() })]
+      .into_iter()
+      .enumerate()
+  {
+    let empty_worker = CreateTask {
+      request_id: format!("empty-worker-{index}"),
+      task_parent_id: Some(worker.id.clone()),
+      profile: TaskProfile::Worker,
+      task,
+      name: None,
+      backend: Some("synthetic".to_string()),
+      group: None,
+      session_id: None,
+    };
+    let error = store.create_task(empty_worker, TaskCaller::System, Map::new()).await.unwrap_err();
+    assert_eq!(error.to_string(), "a worker task requires non-empty task text");
+    assert_eq!(error.status_code(), Some(400));
+  }
+  let cleared = PatchTask {
+    name: None,
+    task_parent_id: None,
+    profile: None,
+    task: Some(None),
+    subtree_prompt: None,
+    node_prompt: None,
+    approver: None,
+  };
+  let error = store.patch_task(&worker.id, cleared, TaskCaller::Operator, &StubGuards::default()).await.unwrap_err();
+  assert_eq!(error.to_string(), "a worker task requires non-empty task text");
   assert_eq!(error.status_code(), Some(400));
 }
 

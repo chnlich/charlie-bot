@@ -200,17 +200,18 @@ async fn a_status_set_of_now_alone_keeps_the_other_items_and_records_one_event()
 }
 
 #[tokio::test]
-async fn a_null_goal_clears_the_goal_and_keeps_the_other_items() {
+async fn a_null_goal_is_refused_and_the_stored_goal_stays() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   set_status(&home.features, &sid, r#"{"goal": "Ship the panel", "now": "Running"}"#).await.expect("the set stores");
 
-  let stored_status = set_status(&home.features, &sid, r#"{"goal": null}"#).await.expect("the clear stores");
+  let error = set_status(&home.features, &sid, r#"{"goal": null}"#).await.expect_err("a null Goal refuses the set");
 
-  assert_eq!((&stored_status["goal"], &stored_status["now"]), (&Value::Null, &json!("Running")));
-  assert_eq!(stored_status["now_chars"], json!(7));
-  assert_eq!(stored_status["now_over_budget"], json!(false));
-  assert_eq!(status_events(&home, &sid).last().expect("two events")["web_status_changed"], json!(["goal"]));
+  assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
+  let stored = stored(&home, &sid).await;
+  assert_eq!(stored["goal"], json!("Ship the panel"));
+  assert_eq!(stored["now"], json!("Running"));
+  assert_eq!(status_events(&home, &sid).len(), 1, "the refused set records no event");
 }
 
 #[tokio::test]
@@ -540,6 +541,7 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
 mod decision_links;
 mod item_ids;
 mod login_waits;
+mod seed;
 mod waiting_kind;
 
 #[tokio::test]

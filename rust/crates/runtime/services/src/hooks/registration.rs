@@ -647,6 +647,14 @@ impl RuntimeHooks {
     }
   }
 
+  /// The run of every contribution's `seed_session_goal` in registration order.
+  pub async fn seed_session_goal(&self, meta: &SessionMetadata, features: &Arc<FeatureContext>) -> anyhow::Result<()> {
+    for contribution in self.turn_contributions.values() {
+      contribution.seed_session_goal(meta, features).await?;
+    }
+    Ok(())
+  }
+
   /// True when a registered contribution marks the turn-end unread flag for `meta` itself.
   pub fn turn_end_unread_claimed(&self, meta: &SessionMetadata) -> bool {
     self.turn_contributions.values().any(|contribution| contribution.claims_turn_end_unread(meta))

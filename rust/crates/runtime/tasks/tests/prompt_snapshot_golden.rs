@@ -423,12 +423,14 @@ fn rust_case(case: &Case, home: &Path, registry: &RuntimeHooks, checkout: &RepoR
     })
     .collect();
   let node_ref = case.node_body.map(|name| sha256_hex(text_of(case.bodies, name)));
-  let inputs = RuleInputs {
-    overlay: overlay.as_deref(),
-    chain: &chain,
-    node_ref: node_ref.as_deref(),
-    goals: &SessionGoals::default(),
+  // The chain's parents are managers in the matrix, so only the own Goal carries the case's profile: a worker's comes
+  // from its task text, a manager's would come from a stored status the bare registry does not hold.
+  let (own, own_field) = match meta.profile {
+    TaskProfile::Worker => (charliebot_store::task_goal::goal_of_task(meta.task.as_ref()), "task.goal"),
+    _ => (None, "web_status.goal"),
   };
+  let goals = SessionGoals { own, own_field, ..SessionGoals::default() };
+  let inputs = RuleInputs { overlay: overlay.as_deref(), chain: &chain, node_ref: node_ref.as_deref(), goals: &goals };
   let env = PromptEnv { cfg: &cfg, registry, checkout };
   let (segments, overlay_error): (Vec<RuleSegment>, Option<OverlayError>) =
     build_segments(&env, &meta, case.kind, &inputs).expect("the matrix assembles");

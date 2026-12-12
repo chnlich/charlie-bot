@@ -774,7 +774,19 @@ async fn repo_review_context_refuses_a_task_with_an_empty_goal() -> anyhow::Resu
   .await?;
   set_access_key(&stack)?;
   repo.add_worktree(&repo.repo.join("synthetic-worktree"), "charliebot/task-empty-goal")?;
-  let worker = stack.node("worker", None, TaskProfile::Worker, Some(implement_task("", Some(&repo.repo)))).await?;
+  // The store refuses a new worker with an empty goal, so this fixture is a legacy session: created with a goal and
+  // then written back without one, the state a session from before the refusal can still hold.
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("legacy goal", Some(&repo.repo)))).await?;
+  let mut meta = stack.store().read_metadata_fresh(&worker.id)?.expect("the worker session is recorded");
+  if let Some(task) = meta.task.as_mut() {
+    task.goal = String::new();
+  }
+  fs::write(
+    stack.store().metadata_path(&worker.id),
+    meta.to_json_string(&stack.features.hooks.metadata_slots(), true),
+  )?;
+  stack.store().invalidate_cache(&worker.id);
   let work = RunRecord {
     backend: Some("fake".to_string()),
     model: Some("fake-model".to_string()),

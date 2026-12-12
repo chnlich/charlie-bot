@@ -1478,6 +1478,9 @@ impl Store {
       return Ok(existing);
     }
     self.runtime_gate(&request, &caller)?;
+    if request.profile == TaskProfile::Worker && !crate::task_goal::has_task_text(request.task.as_ref()) {
+      return Err(StoreError::invalid("a worker task requires non-empty task text"));
+    }
 
     let parent_meta = match request.task_parent_id.as_deref() {
       None => None,
@@ -1863,6 +1866,19 @@ impl Store {
       blockers.sort();
       blockers.dedup();
       return Err(StoreError::conflict(blockers));
+    }
+    if task.is_some() || profile.is_some() {
+      let resulting_profile = match profile {
+        Some(Some(profile)) => profile,
+        _ => meta.profile,
+      };
+      let resulting_task = match &task {
+        Some(inner) => inner.as_ref(),
+        None => meta.task.as_ref(),
+      };
+      if resulting_profile == TaskProfile::Worker && !crate::task_goal::has_task_text(resulting_task) {
+        return Err(StoreError::invalid("a worker task requires non-empty task text"));
+      }
     }
 
     if let Some(parent) = &reparent {

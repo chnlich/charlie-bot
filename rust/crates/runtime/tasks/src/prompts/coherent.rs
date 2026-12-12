@@ -1,6 +1,6 @@
 //! The launch-time coherent snapshot over the task tree.
 //!
-//! The ancestor chain, the refs and the status Goals of the session and its parent are captured under the control lock.
+//! The ancestor chain, the refs and the Goals of the session and its parent are captured under the control lock.
 //! The templates, the supplements, the overlay and the memory are read outside it. Before a pass settles, the view is
 //! captured again and the sources are assembled again; any change starts another pass, and a source that keeps moving
 //! fails the launch.
@@ -9,7 +9,7 @@ use anyhow::{Context, anyhow};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::RuntimeHooks;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{ControlGuard, Store};
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ struct LaunchPromptEnv {
   checkout: Arc<RepoRoot>,
 }
 
-/// What one pass captures under the control lock: the ancestor chain, this node's node rule ref, and the status Goals.
+/// What one pass captures under the control lock: the ancestor chain, this node's node rule ref, and the Goals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CapturedView {
   chain: Vec<ChainLink>,
@@ -72,19 +72,39 @@ pub async fn capture_prompt_chain(
   Ok((chain, meta.node_prompt_ref.clone()))
 }
 
-/// The status Goals of `meta` and of its nearest parent. The caller holds the control lock. `meta`'s own unreadable
-/// status fails the capture, naming the session. A corrupt parent status is logged with the parent's id and contributes
-/// no Goal, so it never fails a child's launch.
+/// The metadata field a session's status Goal reads.
+const STATUS_GOAL_FIELD: &str = "web_status.goal";
+/// The metadata field a session's task-text Goal reads.
+const TASK_GOAL_FIELD: &str = "task.goal";
+
+/// A session's own Goal: a worker's comes from the Goal section of its task text, a manager's from its stored status
+/// Goal through the registered contribution.
+fn own_goal(meta: &SessionMetadata, registry: &RuntimeHooks) -> anyhow::Result<Option<String>> {
+  if meta.profile == TaskProfile::Worker {
+    return Ok(charliebot_store::task_goal::goal_of_task(meta.task.as_ref()));
+  }
+  registry.status_goal(meta)
+}
+
+/// The metadata field a session's own Goal line reads: `task.goal` for a worker, `web_status.goal` for a manager.
+fn own_goal_field(meta: &SessionMetadata) -> &'static str {
+  if meta.profile == TaskProfile::Worker { TASK_GOAL_FIELD } else { STATUS_GOAL_FIELD }
+}
+
+/// The Goals of `meta` and of its nearest parent, each with the metadata field its line reads. The caller holds the
+/// control lock. `meta`'s own unreadable status fails the capture, naming the session. A corrupt parent status is
+/// logged with the parent's id and contributes no Goal, so it never fails a child's launch.
 pub async fn capture_session_goals(
   store: &Store,
   registry: &RuntimeHooks,
   meta: &SessionMetadata,
 ) -> anyhow::Result<SessionGoals> {
-  let parent = match store.ancestor_ids(&meta.id)?.first() {
+  let (parent, parent_field) = match store.ancestor_ids(&meta.id)?.first() {
     Some(parent_id) => {
       let parent =
         store.load_meta(parent_id).await?.ok_or_else(|| anyhow!("task {parent_id} vanished during prompt assembly"))?;
-      match registry.status_goal(&parent) {
+      let field = own_goal_field(&parent);
+      let goal = match own_goal(&parent, registry) {
         Ok(goal) => goal,
         Err(error) => {
           tracing::error!(
@@ -95,11 +115,12 @@ pub async fn capture_session_goals(
           );
           None
         }
-      }
+      };
+      (goal, field)
     }
-    None => None,
+    None => (None, STATUS_GOAL_FIELD),
   };
-  Ok(SessionGoals { parent, own: registry.status_goal(meta)? })
+  Ok(SessionGoals { parent, parent_field, own: own_goal(meta, registry)?, own_field: own_goal_field(meta) })
 }
 
 /// Reloads `session_id` and captures its view inside one control-lock hold, so the view and the body built from the

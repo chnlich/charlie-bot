@@ -72,7 +72,7 @@ fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<RuntimeHooks
   if !case["claude_account"].is_null() {
     kwargs.insert("claude_account".to_string(), case["claude_account"].clone());
   }
-  // A worker run names its session and run in the compaction-context hook.
+  // A worker run passes its run id through to the backend kwargs.
   kwargs.insert("run_id".to_string(), Value::String("golden-run".to_string()));
   let instructions_file = case["instructions_file"].as_str().map(PathBuf::from);
   let launch = LaunchArgs {

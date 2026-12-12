@@ -204,7 +204,7 @@
       {
         "node": "worker",
         "events": [
-          "{\"id\": \"$ID_15\", \"type\": \"task_created\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker\", \"task_parent_id\": \"$ID_1\", \"task_spec_hash\": null}",
+          "{\"id\": \"$ID_15\", \"type\": \"task_created\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker\", \"task_parent_id\": \"$ID_1\", \"task_spec_hash\": \"5826821794d85030a6ea7e3179f0d61d0b1a7542ac6ccb5938a8a9ba508e865a\"}",
           "{\"id\": \"$ID_16\", \"type\": \"agent_message\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_5\", \"content\": \"parent instruction\", \"from_session\": \"$ID_1\", \"from_session_name\": \"Root\"}",
           "{\"id\": \"$ID_6\", \"type\": \"task_closed\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_5\", \"request_id\": \"worker-close\", \"outcome\": \"completed\", \"summary\": \"synthetic close\", \"result_refs\": [], \"run_ids\": [], \"report_to\": \"$ID_1\"}"
         ],
@@ -213,7 +213,7 @@
       {
         "node": "lost",
         "events": [
-          "{\"id\": \"$ID_19\", \"type\": \"task_created\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_12\", \"request_id\": \"lost\", \"task_parent_id\": \"$ID_1\", \"task_spec_hash\": null}",
+          "{\"id\": \"$ID_19\", \"type\": \"task_created\", \"timestamp\": \"$TIME\", \"actor\": \"user\", \"source_session_id\": \"$ID_12\", \"request_id\": \"lost\", \"task_parent_id\": \"$ID_1\", \"task_spec_hash\": \"5ace14981b73732b11472e80da9bbadcc554ca3b6e7105b37e146162f6224806\"}",
           "{\"id\": \"$ID_13\", \"type\": \"task_closed\", \"timestamp\": \"$TIME\", \"actor\": \"agent\", \"source_session_id\": \"$ID_12\", \"request_id\": \"lost-close\", \"outcome\": \"completed\", \"summary\": \"synthetic close\", \"result_refs\": [], \"run_ids\": [], \"report_to\": \"$ID_1\"}"
         ],
         "runs": []

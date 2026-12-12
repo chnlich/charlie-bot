@@ -580,8 +580,7 @@ fn launch_of(case: &Value) -> LaunchArgs {
   let claude = case["backend_type"] == "cc-anthropic-compatible";
   if claude {
     backend_kwargs.insert("use_pre_tool_use_guards".to_string(), Value::Bool(false));
-    // A worker launch (this test's default run kind) names its session and run in the compaction-context hook, which
-    // the launch requires.
+    // A worker launch (this test's default run kind) passes its run id through to the backend kwargs.
     backend_kwargs.insert("run_id".to_string(), Value::String("worker-run".to_string()));
   }
   let worker = claude;

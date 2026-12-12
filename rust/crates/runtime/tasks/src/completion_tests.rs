@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::{CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
 use serde_json::{Map, json};
@@ -255,7 +255,7 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
         request_id: "stop-leaf".to_string(),
         task_parent_id: Some(child.id),
         profile: TaskProfile::Worker,
-        task: None,
+        task: Some(TaskSpec { goal: "Synthetic leaf".to_string(), ..TaskSpec::default() }),
         name: Some("Synthetic leaf".to_string()),
         backend: Some("fable".to_string()),
         group: None,

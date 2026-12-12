@@ -1086,7 +1086,8 @@ async fn task_gate_matches_recorded_cases_and_the_parity_fixture_tree() {
             request_id: format!("{name}-{node}-request"),
             task_parent_id: parent,
             profile,
-            task: None,
+            task: (profile == charliebot_store::metadata::TaskProfile::Worker)
+              .then(|| TaskSpec { goal: format!("{name} {node}"), ..TaskSpec::default() }),
             name: Some(format!("{name} {node}")),
             backend: Some("synthetic".to_string()),
             group: None,

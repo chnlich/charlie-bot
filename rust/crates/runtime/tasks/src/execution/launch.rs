@@ -268,6 +268,7 @@ impl TaskExecutionAdapter {
     option: &BackendOption,
   ) -> anyhow::Result<PromptSnapshot> {
     let checkout = self.features.services.repo_root.clone();
+    self.features.hooks.seed_session_goal(meta, &self.features).await?;
     let coherent = prompts::assemble_coherent_snapshot_for_launch(
       &self.features.store,
       cfg,

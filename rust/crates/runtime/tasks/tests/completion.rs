@@ -198,6 +198,10 @@ fn create_request(
   profile: TaskProfile,
   task: Option<TaskSpec>,
 ) -> CreateTask {
+  // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
+  let task = task.or_else(|| {
+    (profile == TaskProfile::Worker).then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
+  });
   CreateTask {
     request_id: request_id.to_string(),
     task_parent_id: parent_id.map(str::to_string),
@@ -2893,7 +2897,7 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
       TaskProfile::Worker,
       "Closed worker",
       TaskSpec {
-        goal: String::new(),
+        goal: "Closed worker task.".to_string(),
         repo_path: None,
         base_branch: None,
         task_type: Some(TaskType::QuickEdit),

@@ -67,6 +67,7 @@ mod store;
 mod stored_walk;
 pub mod streaming;
 pub mod task_child;
+pub mod task_goal;
 pub mod task_node_absence;
 mod task_reparent;
 mod task_state_tail;

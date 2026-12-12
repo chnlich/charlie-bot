@@ -60,14 +60,13 @@ fn shlex_quote(value: &str) -> String {
   format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
-/// The SessionStart hook that restores a session's context after compaction. Without `run_id` it restores a manager
-/// session's read skills. With `run_id` it restores that worker run's task spec ahead of its skills.
-pub fn compaction_context_hook_settings(session_id: &str, run_id: Option<&str>) -> Map<String, Value> {
+/// The SessionStart hook that restores a session's context after compaction: the memo sentence and the skills the
+/// session read.
+pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> {
   let session = shlex_quote(session_id);
-  let run_flag = run_id.map(|run_id| format!(" --run {}", shlex_quote(run_id))).unwrap_or_default();
   let hooks: Vec<Value> = (1..=COMPACTION_CONTEXT_SLOTS)
     .map(|slot| {
-      let command = format!("charliebot compaction-context --session {session} --slot {slot}{run_flag}");
+      let command = format!("charliebot compaction-context --session {session} --slot {slot}");
       json!({"type": "command", "command": command})
     })
     .collect();
@@ -216,8 +215,7 @@ pub fn headless_claude_settings(
   )
 }
 
-/// The unguarded headless settings: no PreToolUse guard and no read-budget hook. The run id still names the worker run
-/// in its compaction-context hook.
+/// The unguarded headless settings: no PreToolUse guard and no read-budget hook.
 pub fn headless_claude_settings_without_guards(
   run_kind: RunKind,
   session_id: Option<&str>,
@@ -242,17 +240,14 @@ fn headless_claude_settings_for(
       let Some(session_id) = session_id else {
         anyhow::bail!("manager_turn Claude settings require a CharlieBot session id");
       };
-      settings.extend(compaction_context_hook_settings(session_id, None));
+      settings.extend(compaction_context_hook_settings(session_id));
     }
     RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
       let Some(session_id) = session_id else {
         anyhow::bail!("worker Claude settings require a CharlieBot session id");
       };
-      let Some(run_id) = run_id.filter(|value| !value.is_empty()) else {
-        anyhow::bail!("worker Claude settings require a CharlieBot run id for the compaction-context hook");
-      };
       settings.insert(DISABLE_BUNDLED_SKILLS_SETTINGS_KEY.to_string(), Value::Bool(true));
-      settings.extend(compaction_context_hook_settings(session_id, Some(run_id)));
+      settings.extend(compaction_context_hook_settings(session_id));
     }
   }
   add_pre_tool_use_hooks(&mut settings, guards);

@@ -36,7 +36,7 @@ use charliebot_services::templating::Templating;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_services::{RuntimeServices, StartupStop};
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records;
 use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind, RunOutcomeKind, RunRecord,
@@ -2043,7 +2043,7 @@ async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
         request_id: "synthetic-worker-refusal".to_string(),
         task_parent_id: None,
         profile: TaskProfile::Worker,
-        task: None,
+        task: Some(TaskSpec { goal: "Synthetic worker".to_string(), ..TaskSpec::default() }),
         name: Some("Synthetic worker".to_string()),
         backend: Some("fake".to_string()),
         group: None,

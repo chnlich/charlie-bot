@@ -741,6 +741,16 @@ pub trait TurnContribution: Send + Sync {
     Ok(None)
   }
 
+  /// Writes the session's provisional Goal before its first instruction snapshot assembles, when it stores none. A
+  /// contribution that owns a session status seeds its value; the others add nothing.
+  fn seed_session_goal<'a>(
+    &'a self,
+    _meta: &'a SessionMetadata,
+    _features: &'a Arc<FeatureContext>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
   /// Chat renderers by event type. A type that two contributions render fails the registration.
   fn event_renderers(&self) -> Vec<(&'static str, EventRenderer)> {
     Vec::new()

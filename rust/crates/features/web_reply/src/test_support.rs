@@ -22,7 +22,7 @@ use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::ChatEvent;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::{CreateTask, Subscription, TaskCaller, session_channel};
 use futures_util::future::BoxFuture;
 use http::{Method, Request};
@@ -449,7 +449,7 @@ impl Home {
       request_id: format!("worker-{name}"),
       task_parent_id: Some(parent.to_string()),
       profile: TaskProfile::Worker,
-      task: None,
+      task: Some(TaskSpec { goal: name.to_string(), ..TaskSpec::default() }),
       name: Some(name.to_string()),
       backend: None,
       group: None,

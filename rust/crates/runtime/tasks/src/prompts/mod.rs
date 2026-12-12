@@ -6,7 +6,7 @@
 //! 2. the segments of the registered turn contributions, in registration order;
 //! 3. each subtree rule from the root down to the node itself;
 //! 4. the node's own node rule;
-//! 5. the goal block: the parent session's status Goal, then the session's own (`goal_segment`).
+//! 5. the goal block: the parent session's Goal, then the session's own (`goal_segment`).
 //!
 //! Text that repeats is emitted once, at its first position, and each source of every repeat is merged there.
 //! Inputs, bindings and worktree facts are not managed instructions: the launch renders them separately.

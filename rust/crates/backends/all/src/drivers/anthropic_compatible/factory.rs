@@ -80,7 +80,7 @@ mod tests {
   }
 
   /// The backend of an option with these type fields, or the factory's error text. The launch is a worker run, which
-  /// names its session and run in its compaction-context hook.
+  /// passes its run id through to the backend kwargs.
   fn build(type_fields: &str) -> Result<Box<dyn AgentBackend>, String> {
     build_with_kwargs(type_fields, serde_json::json!({"run_id": "worker-run"}))
   }

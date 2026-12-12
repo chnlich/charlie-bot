@@ -34,6 +34,7 @@ pub mod git;
 pub mod github_api;
 pub mod handoff;
 mod initiator_notice;
+pub mod instructions_refresh;
 mod kept_worktree_detach;
 pub mod land;
 mod land_push;

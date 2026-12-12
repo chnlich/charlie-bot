@@ -864,8 +864,8 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   );
   assert_eq!(
     goal_block_text(&harness.snapshot_for(&tree.worker1, "work").await).as_deref(),
-    Some("Parent session's Goal: not set"),
-    "a worker carries its parent's line only"
+    Some("Parent session's Goal: not set\nThis session's Goal: worker goal"),
+    "a worker's own Goal comes from its task text"
   );
   let cold_snapshot = harness.snapshot_for(&cold.id, "work").await;
   assert!(goal_block_text(&cold_snapshot).is_none(), "a cold reader carries no goal block");

@@ -1850,7 +1850,7 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
         request_id: "create-synthetic-trigger-worker".to_string(),
         task_parent_id: Some(SESSION_ID.to_string()),
         profile: TaskProfile::Worker,
-        task: None,
+        task: Some(TaskSpec { goal: "Synthetic trigger worker".to_string(), ..TaskSpec::default() }),
         name: Some("Synthetic trigger worker".to_string()),
         backend: Some("synthetic".to_string()),
         group: None,

@@ -50,17 +50,28 @@ pub struct ChainLink {
   pub subtree_ref: Option<String>,
 }
 
-/// The status Goals of a session and its parent, captured with the chain. `None` means the session has not set one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The Goals of a session and its parent, captured with the chain. Each side's `None` text means the session has no
+/// Goal; each `*_field` names the metadata field its line reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionGoals {
-  /// The nearest parent session's status Goal.
+  /// The nearest parent session's Goal text.
   pub parent: Option<String>,
-  /// This session's status Goal.
+  /// The metadata field `parent` reads: `task.goal` when the parent carries task text, else `web_status.goal`.
+  pub parent_field: &'static str,
+  /// This session's Goal text.
   pub own: Option<String>,
+  /// The metadata field `own` reads: `task.goal` when the session carries task text, else `web_status.goal`.
+  pub own_field: &'static str,
+}
+
+impl Default for SessionGoals {
+  fn default() -> Self {
+    Self { parent: None, parent_field: "web_status.goal", own: None, own_field: "web_status.goal" }
+  }
 }
 
 /// The launch-time inputs of one assembly pass: the overlay name, the captured chain, this node's node rule ref, and
-/// the status Goals the chain captured.
+/// the Goals the chain captured.
 #[derive(Clone, Copy, Debug)]
 pub struct RuleInputs<'a> {
   pub overlay: Option<&'a str>,
@@ -118,30 +129,24 @@ pub fn build_segments(
   segments.extend(env.registry.instruction_segments(meta, kind, env.cfg, env.checkout)?);
   let bodies_dir = env.cfg.charliebot_home.join(PROMPT_BODIES_DIR_NAME);
   segments.extend(local_rule_segments(&bodies_dir, inputs.chain, inputs.node_ref, &meta.id)?);
-  segments.extend(goal_segment(kind, meta, inputs));
+  segments.push(goal_segment(meta, inputs));
   Ok((segments, overlay_error))
 }
 
-/// The Goal block that ends a manager or worker prompt. A session with a parent carries the parent's line first; a
-/// manager then carries its own line. A line reads `not set` for a side with no status Goal. A worker has no own line,
-/// and a root session has no parent line.
-fn goal_segment(kind: &str, meta: &SessionMetadata, inputs: &RuleInputs<'_>) -> Option<RuleSegment> {
+/// The Goal block that ends every managed prompt. A session with a parent carries the parent's line first, then its
+/// own. A line reads `not set` for a side with no Goal. A root session has no parent line.
+fn goal_segment(meta: &SessionMetadata, inputs: &RuleInputs<'_>) -> RuleSegment {
   let mut lines = Vec::new();
   let mut sources = Vec::new();
   // The chain runs from the root down to this session, so the link before the last one is the nearest parent.
   if inputs.chain.len() >= 2 {
     let parent = &inputs.chain[inputs.chain.len() - 2];
     lines.push(goal_line("Parent session's Goal", inputs.goals.parent.as_deref()));
-    sources.push(goal_source(&parent.session_id));
+    sources.push(goal_source(&parent.session_id, inputs.goals.parent_field));
   }
-  if MANAGER_KINDS.contains(&kind) {
-    lines.push(goal_line("This session's Goal", inputs.goals.own.as_deref()));
-    sources.push(goal_source(&meta.id));
-  }
-  if lines.is_empty() {
-    return None;
-  }
-  Some(RuleSegment { text: lines.join("\n"), sources, delivery: DELIVERY_FULL.to_string() })
+  lines.push(goal_line("This session's Goal", inputs.goals.own.as_deref()));
+  sources.push(goal_source(&meta.id, inputs.goals.own_field));
+  RuleSegment { text: lines.join("\n"), sources, delivery: DELIVERY_FULL.to_string() }
 }
 
 /// One Goal line: its label, then the Goal text or `not set`.
@@ -149,11 +154,11 @@ fn goal_line(label: &str, goal: Option<&str>) -> String {
   format!("{label}: {}", goal.unwrap_or("not set"))
 }
 
-/// The source of a Goal line: the status field of the session that holds the Goal.
-fn goal_source(session_id: &str) -> PromptSource {
+/// The source of a Goal line: the metadata field of the session that holds the Goal.
+fn goal_source(session_id: &str, field: &'static str) -> PromptSource {
   PromptSource {
     scope: SCOPE_GOAL.to_string(),
-    source_ref: "metadata.json#web_status.goal".to_string(),
+    source_ref: format!("metadata.json#{field}"),
     source_session_id: Some(session_id.to_string()),
   }
 }
@@ -352,70 +357,72 @@ mod tests {
     SessionMetadata::new(id, id, TaskProfile::Manager)
   }
 
-  /// The goal block a launch of `kind` assembles for `meta` over `chain`, with the Goals `parent` and `own` hold.
-  fn goal_of(kind: &str, meta: &SessionMetadata, chain: &[ChainLink], goals: &SessionGoals) -> Option<RuleSegment> {
-    goal_segment(kind, meta, &RuleInputs { overlay: None, chain, node_ref: None, goals })
+  /// The goal block a launch assembles for `meta` over `chain`, with the Goals `parent` and `own` hold.
+  fn goal_of(meta: &SessionMetadata, chain: &[ChainLink], goals: &SessionGoals) -> RuleSegment {
+    goal_segment(meta, &RuleInputs { overlay: None, chain, node_ref: None, goals })
   }
 
-  fn text_of(kind: &str, meta: &SessionMetadata, chain: &[ChainLink], goals: &SessionGoals) -> Option<String> {
-    goal_of(kind, meta, chain, goals).map(|segment| segment.text)
+  fn text_of(meta: &SessionMetadata, chain: &[ChainLink], goals: &SessionGoals) -> String {
+    goal_of(meta, chain, goals).text
   }
 
   fn goals(parent: Option<&str>, own: Option<&str>) -> SessionGoals {
-    SessionGoals { parent: parent.map(String::from), own: own.map(String::from) }
+    SessionGoals { parent: parent.map(String::from), own: own.map(String::from), ..SessionGoals::default() }
   }
 
   #[test]
-  fn a_root_manager_carries_its_own_goal_line_only() {
+  fn a_root_session_carries_its_own_goal_line_only() {
     let root = session("root");
     let chain = [link("root")];
 
-    assert_eq!(
-      text_of("manager_turn", &root, &chain, &goals(None, Some("ship it"))).as_deref(),
-      Some("This session's Goal: ship it")
-    );
-    assert_eq!(
-      text_of("manager_turn", &root, &chain, &goals(None, None)).as_deref(),
-      Some("This session's Goal: not set")
-    );
+    assert_eq!(text_of(&root, &chain, &goals(None, Some("ship it"))), "This session's Goal: ship it");
+    assert_eq!(text_of(&root, &chain, &goals(None, None)), "This session's Goal: not set");
   }
 
   #[test]
-  fn a_child_manager_carries_the_parent_line_then_its_own_line() {
+  fn a_child_session_carries_the_parent_line_then_its_own_line() {
     let child = session("mid");
     let chain = [link("root"), link("mid")];
 
     assert_eq!(
-      text_of("manager_turn", &child, &chain, &goals(Some("ship it"), Some("the middle"))).as_deref(),
-      Some("Parent session's Goal: ship it\nThis session's Goal: the middle")
+      text_of(&child, &chain, &goals(Some("ship it"), Some("the middle"))),
+      "Parent session's Goal: ship it\nThis session's Goal: the middle"
     );
     assert_eq!(
-      text_of("manager_turn", &child, &chain, &goals(None, None)).as_deref(),
-      Some("Parent session's Goal: not set\nThis session's Goal: not set")
+      text_of(&child, &chain, &goals(None, None)),
+      "Parent session's Goal: not set\nThis session's Goal: not set"
     );
   }
 
   #[test]
-  fn a_worker_carries_the_parent_line_only() {
+  fn a_worker_carries_the_parent_line_then_its_own_line() {
     let worker = SessionMetadata::new("worker", "worker", TaskProfile::Worker);
     let chain = [link("root"), link("mid"), link("worker")];
 
     assert_eq!(
-      text_of("work", &worker, &chain, &goals(Some("ship it"), None)).as_deref(),
-      Some("Parent session's Goal: ship it")
+      text_of(&worker, &chain, &goals(Some("ship it"), Some("the task"))),
+      "Parent session's Goal: ship it\nThis session's Goal: the task"
     );
     assert_eq!(
-      text_of("review", &worker, &chain, &goals(None, None)).as_deref(),
-      Some("Parent session's Goal: not set")
+      text_of(&worker, &chain, &goals(None, None)),
+      "Parent session's Goal: not set\nThis session's Goal: not set"
     );
   }
 
   #[test]
-  fn each_line_names_its_session_as_the_source() {
+  fn each_line_names_its_session_and_field_as_the_source() {
     let child = session("mid");
     let chain = [link("root"), link("mid")];
+    let goals = SessionGoals {
+      parent: Some("ship it".to_string()),
+      parent_field: "task.goal",
+      own: None,
+      own_field: "web_status.goal",
+    };
 
-    let segment = goal_of("manager_turn", &child, &chain, &goals(Some("ship it"), None)).expect("a goal block");
+    let segment = goal_of(&child, &chain, &goals);
+    let refs: Vec<&str> = segment.sources.iter().map(|source| source.source_ref.as_str()).collect();
+    assert_eq!(refs, ["metadata.json#task.goal", "metadata.json#web_status.goal"]);
     let owners: Vec<Option<&str>> = segment.sources.iter().map(|source| source.source_session_id.as_deref()).collect();
     assert_eq!(owners, [Some("root"), Some("mid")]);
     assert!(segment.sources.iter().all(|source| source.scope == SCOPE_GOAL));

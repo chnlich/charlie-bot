@@ -7,7 +7,7 @@ use axum::http::{StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_store::metadata::{ROUND_RATINGS, UtcDateTime};
-use charliebot_store::metadata::{RoundRating, RoundRatings, SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{RoundRating, RoundRatings, SessionMetadata, TaskProfile, TaskSpec};
 use serde_json::json;
 
 async fn list_body(
@@ -98,7 +98,7 @@ async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it(
           request_id: name.to_string(),
           task_parent_id: None,
           profile: TaskProfile::Worker,
-          task: None,
+          task: Some(TaskSpec { goal: name.to_string(), ..TaskSpec::default() }),
           name: Some(name.to_string()),
           backend: Some(backend.to_string()),
           group: None,

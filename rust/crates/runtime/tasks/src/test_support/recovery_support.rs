@@ -892,7 +892,8 @@ impl Stack {
     self.node_on(request_id, parent, profile, task, BACKEND_ID).await
   }
 
-  /// A session like `node`, on the backend `backend` names instead of the fixture's option.
+  /// A session like `node`, on the backend `backend` names instead of the fixture's option. A worker with no task
+  /// spec gets one named by its request id, as the store requires of every worker.
   pub async fn node_on(
     &self,
     request_id: &str,
@@ -901,6 +902,9 @@ impl Stack {
     task: Option<TaskSpec>,
     backend: &str,
   ) -> anyhow::Result<SessionMetadata> {
+    let task = task.or_else(|| {
+      (profile == TaskProfile::Worker).then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
+    });
     let meta = self
       .store()
       .create_task(

@@ -389,7 +389,8 @@ pub(crate) async fn create_node(
     request_id: request_id.to_string(),
     task_parent_id: parent.map(str::to_string),
     profile,
-    task: None,
+    task: (profile == TaskProfile::Worker)
+      .then(|| charliebot_store::metadata::TaskSpec { goal: request_id.to_string(), ..Default::default() }),
     name: Some(request_id.to_string()),
     backend: Some("synthetic-a".to_string()),
     group: None,

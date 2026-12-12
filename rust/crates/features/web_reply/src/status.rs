@@ -51,6 +51,7 @@ use crate::waiting_kind;
 mod click_marks;
 mod confirmation;
 mod isolation;
+pub(super) mod seed;
 mod stored;
 
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
@@ -715,12 +716,19 @@ async fn remaining_missing(
 }
 
 /// Store the items the JSON `text` names, record one `web_status` event and notify the ancestors. Waiting items need
-/// a non-blank context and a matching cold-read digest. A stale plan link refuses the set before the cold read. The
-/// return adds the Now length and `remaining_missing`; a refusal stores and records nothing.
+/// a non-blank context and a matching cold-read digest. A stale plan link refuses the set before the cold read, and a
+/// null Goal refuses it always: a manager's Goal is never cleared. The return adds the Now length and
+/// `remaining_missing`; a refusal stores and records nothing.
 pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   let meta = reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
+  if matches!(patch.goal, Some(None)) {
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "A manager's Goal cannot be cleared: give goal a text value",
+    ));
+  }
   let stored = stored_status(&meta)?;
   shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, &patch)?;
@@ -811,6 +819,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let mut status = base;
   let changed = patch.named();
   let StatusPatch { goal, now: now_item, waiting: _, remaining } = patch;
+  let goal_changed = matches!(&goal, Some(Some(new)) if status.goal.as_deref() != Some(new.as_str()));
   if let Some(goal) = goal {
     status.goal = goal;
   }
@@ -845,6 +854,11 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     )
     .await?;
   confirmation::notify_pages(features, session_id, false).await?;
+  if goal_changed
+    && let Err(error) = charliebot_tasks::instructions_refresh::refresh_manager_instructions(features, session_id).await
+  {
+    tracing::warn!(session = %session_id, error = %format!("{error:#}"), "manager_instructions_refresh_failed");
+  }
   tracing::info!(session = %session_id, changed = ?changed, "web_status_set");
   let now_chars = status.now.as_ref().map_or(0, |value| value.chars().count());
   let mut result = payload.as_object().expect("a web status serializes as an object").clone();

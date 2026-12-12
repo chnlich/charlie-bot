@@ -4009,7 +4009,8 @@ async fn node_with_id(stack: &Stack, session_id: &str, profile: TaskProfile) -> 
     request_id: format!("create-{session_id}"),
     task_parent_id: None,
     profile,
-    task: None,
+    // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
+    task: (profile == TaskProfile::Worker).then(|| TaskSpec { goal: session_id.to_string(), ..TaskSpec::default() }),
     name: Some(format!("Synthetic {session_id}")),
     backend: Some(BACKEND_ID.to_string()),
     group: None,

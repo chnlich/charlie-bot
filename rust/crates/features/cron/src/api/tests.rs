@@ -9,7 +9,7 @@ use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
+  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile, TaskSpec,
 };
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use serde_json::{Map, Value, json};
@@ -354,7 +354,7 @@ async fn worker(features: &FeatureContext, parent_id: &str, request_id: &str) ->
         request_id: request_id.to_string(),
         task_parent_id: Some(parent_id.to_string()),
         profile: TaskProfile::Worker,
-        task: None,
+        task: Some(TaskSpec { goal: "Synthetic cron worker".to_string(), ..TaskSpec::default() }),
         name: Some("Synthetic cron worker".to_string()),
         backend: Some("synthetic".to_string()),
         group: None,

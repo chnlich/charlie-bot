@@ -4,7 +4,7 @@ use crate::drivers::claude_code::test_support::{inherited_env, recorded_env, rec
 use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
 
-/// The launch kwargs of a worker run `worker-run`, which its compaction-context hook names.
+/// The launch kwargs of a worker run `worker-run`.
 fn worker_run_kwargs() -> Map<String, Value> {
   serde_json::json!({"run_id": "worker-run"}).as_object().unwrap().clone()
 }
@@ -13,7 +13,7 @@ fn worker_run_kwargs() -> Map<String, Value> {
 fn worker_session_start_json() -> String {
   let slots: Vec<String> = (1..=claude_launch::COMPACTION_CONTEXT_SLOTS)
     .map(|slot| {
-      let command = format!("charliebot compaction-context --session worker-session --slot {slot} --run worker-run");
+      let command = format!("charliebot compaction-context --session worker-session --slot {slot}");
       format!(r#"{{"type":"command","command":"{command}"}}"#)
     })
     .collect();
@@ -185,30 +185,20 @@ fn headless_settings_install_guards_by_run_kind() {
   );
 }
 
-/// A worker run's settings name its run id in the compaction-context hook, on both launch paths, and a worker run
-/// without a run id does not start.
+/// A worker run's settings carry the same compaction-context hook a manager's do, on both launch paths, and a
+/// worker launch needs no run id for it.
 #[test]
-fn worker_settings_name_the_run_in_the_compaction_context_hook_and_require_it() {
+fn worker_settings_share_the_manager_compaction_context_hook_and_need_no_run_id() {
   for run_kind in [RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
     let guarded =
-      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), Some("worker-run"), false, false)
-        .unwrap();
+      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false).unwrap();
     let unguarded =
-      claude_launch::headless_claude_settings_without_guards(run_kind, Some("worker-session"), Some("worker-run"))
-        .unwrap();
+      claude_launch::headless_claude_settings_without_guards(run_kind, Some("worker-session"), None).unwrap();
     for settings in [guarded, unguarded] {
       let command = &settings["hooks"]["SessionStart"][0]["hooks"][5]["command"];
-      assert_eq!(
-        command, "charliebot compaction-context --session worker-session --slot 6 --run worker-run",
-        "{run_kind:?}"
-      );
+      assert_eq!(command, "charliebot compaction-context --session worker-session --slot 6", "{run_kind:?}");
     }
   }
-  assert!(
-    claude_launch::headless_claude_settings(RunKind::Work, Some("worker-session"), None, false, false).is_err(),
-    "a worker launch without a run id must not start"
-  );
-  assert!(claude_launch::headless_claude_settings_without_guards(RunKind::Work, Some("worker-session"), None).is_err());
 }
 
 #[test]

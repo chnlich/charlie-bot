@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The placeholder toolchain's rustfmt, selected by RUSTUP_TOOLCHAIN. rustfmt formats source and compiles nothing, so it
+# runs through the toolchain that rustup picks without the placeholder, as cargo's read-only subcommands do.
+set -euo pipefail
+
+exec env -u RUSTUP_TOOLCHAIN "${CARGO_HOME:-$HOME/.cargo}/bin/rustfmt" "$@"

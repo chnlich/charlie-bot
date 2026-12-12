@@ -109,6 +109,11 @@ run_scoped "$child_id" g++ -c "$test_root/small.cpp" -o "$test_root/gxx.o"
 run_scoped "$child_id" bash -c '"$CC" -fsyntax-only "$1"' _ "$test_root/small.c"
 run_scoped "$child_id" bash -c '"$CXX" -fsyntax-only "$1"' _ "$test_root/small.cpp"
 
+# rustfmt compiles nothing, so the guard lets it run, as it lets cargo fmt run. The key-file growth
+# check calls it directly.
+printf 'fn main() {}\n' | rustfmt --emit stdout > /dev/null ||
+  fail 'rustfmt was refused under the guard toolchain'
+
 missing_home="$test_root/missing-home"
 mkdir -p "$missing_home/sessions/$child_id"
 printf '{"task_parent_id":null}\n' > "$missing_home/sessions/$child_id/metadata.json"

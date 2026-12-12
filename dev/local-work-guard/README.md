@@ -8,7 +8,7 @@ refusal, so its refusal text uses the same value as the runner.
 
 | Toolchain | Variables | Scripts |
 |---|---|---|
-| cargo, rustc | `RUSTUP_TOOLCHAIN` names a placeholder toolchain; `RUSTC_WRAPPER` refuses a compile that skips it, such as `cargo +stable` | `rustup/bin/cargo`, `rustup/bin/rustc`, `rustup/rustc-wrapper` |
+| cargo, rustc, rustfmt | `RUSTUP_TOOLCHAIN` names a placeholder toolchain, whose read-only commands run through the default toolchain; `RUSTC_WRAPPER` refuses a compile that skips it, such as `cargo +stable` | `rustup/bin/cargo`, `rustup/bin/rustc`, `rustup/bin/rustfmt`, `rustup/rustc-wrapper` |
 | pytest, in every entry form | `PYTEST_PLUGINS` loads a refusing plugin | `python/refuse_local_tests.py` |
 | unittest, run as a module | `PYTHONPATH` puts a refusing `sitecustomize` first | `python/sitecustomize.py` |
 | node --test, npm test, npm run build | `NODE_OPTIONS` preloads a refusing module | `node/refuse-local-tests.cjs` |
@@ -41,7 +41,7 @@ One lock at `$CHARLIEBOT_HOME/local-work-guard/prescreen-entry.lock` covers the 
 that it is waiting, then starts when the first command exits. The entry lock is separate from locks the prescreen
 command takes itself.
 
-Read-only and non-build commands run as usual: the cargo subcommands `fmt`, `metadata` and `tree`, and the
+Read-only and non-build commands run as usual: the cargo subcommands `fmt`, `metadata` and `tree`, `rustfmt`, and the
 `--version` of each tool.
 
 `refuse.sh` owns the refusal text. Each script calls it with the name of the tool that was run, then exits 97; pytest

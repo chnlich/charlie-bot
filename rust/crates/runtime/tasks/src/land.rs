@@ -23,11 +23,10 @@
 //! head commit's trailer block before the push, so the commit that reaches the base branch carries them for the release
 //! switch's live capture.
 //!
-//! Under the gate the call rebases the branch's commits past its creation point onto `origin/<base>` (a branch that
-//! holds a merge and whose base has moved is squashed onto it instead, see `squash.rs`), pushes the task branch with
-//! `--force-with-lease`, keeps one draft PR for the branch, and registers the landing queue's command
-//! (`charliebot land queue run --sha`, `land_queue`), so the record reads `waiting`. That command enters the queue,
-//! and once it holds the turn, rebases onto the base, pushes
+//! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
+//! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for
+//! the branch, and registers the landing queue's command (`charliebot land queue run --sha`, `land_queue`), so the
+//! record reads `waiting`. That command enters the queue, and once it holds the turn, rebases onto the base, pushes
 //! the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and the entry. The write
 //! is not held for CI. The command then observes the required checks of the written commit (`post_merge`) and records
 //! `landed` when no failure counts against the commit, or `ci-failed` with the failures that count (`main_verdict`: new
@@ -735,24 +734,21 @@ async fn land_in<R: LandRemote>(
       return Ok(record.clone());
     }
   }
-  let start = git::git_branch_creation_point(&ctx.repo_path, &ctx.branch_name).await?;
-  let own_base =
-    if carries_unpublished_start(&ctx.worktree, &base_ref, &start).await? { start.as_str() } else { base_ref.as_str() };
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
-  let commits = history::commits_for_views(&ctx.worktree, own_base).await?;
+  let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
   let commit_views: Vec<web_screenshots::ViewLine> =
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
-  let pr_body = report_body(&ctx.worktree, own_base, options).await?;
+  let pr_body = report_body(&ctx.worktree, published, options).await?;
   let review_gate::FirstCall { views, check: screenshot_check } =
-    review_gate::first_call(ctx, home, own_base, pr_body, options, registry).await?;
+    review_gate::first_call(ctx, home, &base_ref, pr_body, options, registry).await?;
 
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
   let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
-  match rebase_onto_base(&ctx.worktree, &base_ref, &start).await? {
+  match rebase_onto_base(&ctx.worktree, &base_ref).await? {
     RebaseStep::Conflict => {
       abort_rebase(&ctx.worktree).await;
       let record = LandingRecord {
@@ -1097,8 +1093,7 @@ async fn hold_and_publish<R: LandRemote>(
     {
       return Ok(end);
     }
-    let start = git::git_branch_creation_point(&ctx.repo_path, &ctx.branch_name).await?;
-    match rebase_onto_base(&ctx.worktree, &tested_base, &start).await? {
+    match rebase_onto_base(&ctx.worktree, &tested_base).await? {
       RebaseStep::Conflict => {
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
@@ -1288,11 +1283,11 @@ async fn keep_turn_alive(
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of
 /// several commits without an explicit body has none (`report_body`).
-async fn report_body(worktree: &Path, base_ref: &str, options: &LandOptions) -> anyhow::Result<Option<String>> {
+async fn report_body(worktree: &Path, published_base: &str, options: &LandOptions) -> anyhow::Result<Option<String>> {
   if let Some(body) = &options.body {
     return Ok(Some(body.clone()));
   }
-  let commits = commits_ahead(worktree, base_ref).await?;
+  let commits = commits_ahead(worktree, &remote_ref(published_base)).await?;
   Ok(match commits.as_slice() {
     [single] => Some(single.body.clone()),
     _ => None,
@@ -1340,32 +1335,17 @@ async fn abort_rebase(worktree: &Path) {
   }
 }
 
-/// Whether `HEAD` still holds `start`, a branch creation point that `base_ref` lacks (another task's branch).
-async fn carries_unpublished_start(worktree: &Path, base_ref: &str, start: &str) -> anyhow::Result<bool> {
-  Ok(!history::is_ancestor(worktree, start, base_ref).await? && history::is_ancestor(worktree, start, "HEAD").await?)
-}
-
 /// The one rebase step: a rebase onto the base tip only when the tip is not already an ancestor,
 /// so an unchanged head keeps its sha and its clocks. A branch that holds a merge is not rebased
 /// (`RebaseStep::Squash`).
-///
-/// A branch that started from a commit the base lacks, another task's branch, carries that commit's history until a
-/// rebase replaces it, and that history is not the branch's work. While the head still holds the start, the step
-/// replays only the commits past it, so the inherited commits stay off the base (even when the base has not moved or the
-/// inherited history holds a merge). Otherwise the head's commits past the base are the work, as for a branch that
-/// started on the base.
-async fn rebase_onto_base(worktree: &Path, base_ref: &str, start: &str) -> anyhow::Result<RebaseStep> {
-  let carries_start = carries_unpublished_start(worktree, base_ref, start).await?;
-  if !carries_start {
-    if history::holds_base_tip(worktree, base_ref).await? {
-      return Ok(RebaseStep::UpToDate);
-    }
-    if history::has_merge(worktree, base_ref).await? {
-      return Ok(RebaseStep::Squash);
-    }
+async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<RebaseStep> {
+  if history::holds_base_tip(worktree, base_ref).await? {
+    return Ok(RebaseStep::UpToDate);
   }
-  let args: &[&str] = if carries_start { &["rebase", "--onto", base_ref, start] } else { &["rebase", base_ref] };
-  let (ok, out, err) = git::git_stdout(worktree, args, GIT_WRITE_TIMEOUT, "git rebase").await;
+  if history::has_merge(worktree, base_ref).await? {
+    return Ok(RebaseStep::Squash);
+  }
+  let (ok, out, err) = git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
   if ok {
     return Ok(RebaseStep::Rewrote);
   }

@@ -601,17 +601,10 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
 
   let before = head(&repo);
   assert!(git::git_stdout(&repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
-  let step = rebase_onto_base(&repo, "origin/main", &creation_point(&repo, "feature").await)
-    .await
-    .expect("the rebase step resolves");
+  let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::Conflict);
   abort_rebase(&repo).await;
   assert_eq!(head(&repo), before);
-}
-
-/// The commit that `branch` was created from in `repo`: the start point that a landing replays past.
-async fn creation_point(repo: &Path, branch: &str) -> String {
-  git::git_branch_creation_point(repo, branch).await.expect("the branch's creation point reads")
 }
 
 fn git_output(repo: &Path, args: &[&str]) -> String {
@@ -675,9 +668,7 @@ async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
   let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/feature");
 
-  rebase_onto_base(&repo, "origin/main", &creation_point(&repo, "feature").await)
-    .await
-    .expect("the rebase step accepts a branch that holds a merge");
+  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
     .await
     .expect("the squash lands the merged branch on the moved base");
@@ -707,9 +698,7 @@ async fn a_merged_branch_whose_base_moved_onto_its_file_refuses_and_names_the_fi
   let main_before = git_output(&origin, &["rev-parse", "main"]);
   let head_before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main", &creation_point(&repo, "feature").await)
-    .await
-    .expect("the rebase step accepts a branch that holds a merge");
+  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
   let error = squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
     .await
     .expect_err("a merge that conflicts refuses the landing");
@@ -732,9 +721,7 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
   git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
   let before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main", &creation_point(&repo, "feature").await)
-    .await
-    .expect("a branch that holds the base's tip is not rebased");
+  rebase_onto_base(&repo, "origin/main").await.expect("a branch that holds the base's tip is not rebased");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
     .await
     .expect("a branch whose base has not moved keeps its merge");
@@ -784,9 +771,7 @@ async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change()
   commit(&repo, "feature-one.txt", "one\n");
   commit(&repo, "feature-two.txt", "two\n");
   fetch_main(&repo).await;
-  let step = rebase_onto_base(&repo, "origin/main", &creation_point(&repo, "feature").await)
-    .await
-    .expect("the rebase step resolves");
+  let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::UpToDate, "the branch holds main's tip when it decides");
   move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
   fetch_main(&repo).await;
@@ -2259,11 +2244,12 @@ async fn continuation_of_a_task_branch(root: &Path) -> (PathBuf, PathBuf, String
   (home, work, tip)
 }
 
-/// A task dispatched from another task's branch lands its own commit on main. The task branch is only the start: the
-/// landing base is main, and the task branch's extra commit, which the continuation carries, stays off main.
+/// A task dispatched from another task's branch lands the inherited commit with its own on main. The task branch is the
+/// start point and main is the landing base; the continuation delivers the whole branch, so its inherited commit is part
+/// of the work.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_task_dispatched_from_another_task_branch_lands_its_own_commit_on_main() {
+async fn a_task_dispatched_from_another_task_branch_lands_inherited_and_own_commits_on_main() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = continuation_of_a_task_branch(root.path()).await;
   let ctx = TaskLanding::load(&home, SESSION_CONTINUATION).await.expect("the task session loads");
@@ -2280,33 +2266,33 @@ async fn a_task_dispatched_from_another_task_branch_lands_its_own_commit_on_main
   let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"]).await.expect("main's tree reads");
   let files: Vec<&str> = files.lines().collect();
   assert!(files.contains(&"continuation.txt"), "main holds the continuation's file: {files:?}");
-  assert!(!files.contains(&"task-extra.txt"), "the task branch's extra file stays off main: {files:?}");
+  assert!(files.contains(&"task-extra.txt"), "main holds the inherited task-branch file: {files:?}");
 }
 
 const SESSION_CONTINUATION_STILL_MAIN: &str = "00000000-0000-4000-8000-000000000042";
+const SESSION_CONTINUATION_WEB: &str = "00000000-0000-4000-8000-000000000043";
 
-/// A continuation whose task branch touched a web page and whose main has not moved still lands its own commit
-/// through `land_in` without screenshots: the pre-rebase checks judge only the continuation's commits past its start,
-/// and `rebase_onto_base` strips the inherited task branch even when main already sits in HEAD's ancestry.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_continuation_from_a_task_branch_drops_inherited_commits_when_main_did_not_move() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let repo = synthetic_repo(root.path(), "main");
-  let origin = root.path().join("origin.git");
+/// A continuation of a task branch while main has not moved. `inherit` makes the task branch's commits, which the
+/// continuation starts from; the continuation then adds one commit of its own. Returns the profile home and the
+/// continuation's worktree. The task session is written under the home.
+async fn continuation_while_main_is_unmoved(
+  root: &Path,
+  session_id: &str,
+  inherit: impl FnOnce(&Path),
+) -> (PathBuf, PathBuf) {
+  let repo = synthetic_repo(root, "main");
+  let origin = root.join("origin.git");
   let origin_url = format!("file://{}", origin.display());
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
   let origin_arg = origin.to_str().expect("the origin path is UTF-8");
 
-  let task = root.path().join("task-base");
-  git_ok(root.path(), &["clone", "-q", origin_arg, task.to_str().expect("the task path is UTF-8")]);
+  let task = root.join("task-base");
+  git_ok(root, &["clone", "-q", origin_arg, task.to_str().expect("the task path is UTF-8")]);
   git_ok(&task, &["switch", "-q", "-c", TASK_BRANCH]);
-  fs::create_dir_all(task.join("web")).expect("the web directory is created");
-  commit(&task, "web/ignored.js", "console.log('ignored');\n");
-  commit(&task, "task-extra.txt", "the task branch's extra commit\n");
+  inherit(&task);
   git_ok(&task, &["push", "-q", "-u", "origin", TASK_BRANCH]);
 
-  let work = root.path().join("continuation");
+  let work = root.join("continuation");
   git_ok(&repo, &["fetch", "-q", "origin", TASK_BRANCH]);
   git_ok(
     &repo,
@@ -2325,36 +2311,65 @@ async fn a_continuation_from_a_task_branch_drops_inherited_commits_when_main_did
   commit(&work, "continuation.txt", "the continuation's own commit\n");
   git_ok(&work, &["push", "-q", "-u", "origin", CONTINUATION_BRANCH]);
 
-  let home = root.path();
-  write_session_records(
-    home,
-    SESSION_CONTINUATION_STILL_MAIN,
-    &repo,
-    &work,
-    CONTINUATION_BRANCH,
-    TASK_BRANCH,
-    "origin/main",
-  );
-  let mut ctx = TaskLanding::load(home, SESSION_CONTINUATION_STILL_MAIN).await.expect("the task session loads");
-  let (owner, _) = stub_owner(home, &work, SESSION_CONTINUATION_STILL_MAIN);
-  ctx.queue_program = owner.program.clone();
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
+  write_session_records(root, session_id, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, "origin/main");
+  (root.to_path_buf(), work)
+}
 
-  let waiting = land_in(&ctx, &RuntimeHooks::new(), home, &LandOptions::default(), &remote)
+/// A continuation whose main has not moved lands the inherited commit with its own. The inherited commit is part of the
+/// work the continuation delivers, so `land_in` queues both and the landing writes both to main.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did_not_move() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work) = continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_STILL_MAIN, |task| {
+    commit(task, "task-extra.txt", "the task branch's extra commit\n");
+  })
+  .await;
+  let mut ctx = TaskLanding::load(&home, SESSION_CONTINUATION_STILL_MAIN).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, SESSION_CONTINUATION_STILL_MAIN);
+  ctx.queue_program = owner.program.clone();
+  let remote = QueueRemote::new(&task_clone(root.path(), "outside"));
+  // The branch holds two commits past main, so the landing squashes them under the title and body it names.
+  let options = LandOptions {
+    title: Some("Continuation".to_string()),
+    body: Some("Evidence.".to_string()),
+    ..LandOptions::default()
+  };
+
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
     .await
-    .expect("land_in ignores the inherited web change and strips the task branch");
+    .expect("land_in judges the continuation and queues it");
   assert_eq!(waiting.state, STATE_WAITING);
-  let end = queued_landing(&ctx, &RuntimeHooks::new(), home, &waiting.sha, &remote, CADENCE).await;
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &waiting.sha, &remote, CADENCE).await;
   let record = landed_record(end, "the continuation lands");
   assert_eq!(record.state, STATE_LANDED_NO_CI);
 
+  let repo = root.path().join("repo");
   fetch_main(&repo).await;
   let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"]).await.expect("main's tree reads");
   let files: Vec<&str> = files.lines().collect();
   assert!(files.contains(&"continuation.txt"), "main holds the continuation's file: {files:?}");
-  assert!(!files.contains(&"task-extra.txt"), "the task branch's extra file stays off main: {files:?}");
-  assert!(!files.contains(&"web/ignored.js"), "the task branch's web file stays off main: {files:?}");
+  assert!(files.contains(&"task-extra.txt"), "main holds the inherited task-branch file: {files:?}");
+}
+
+/// An inherited commit that touches a web page triggers the screenshot gate that the task's own commit would. The first
+/// call refuses the landing before any write, because only a review run carries the token that a web page landing needs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_inherited_web_commit_triggers_the_screenshot_gate() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work) = continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_WEB, |task| {
+    fs::create_dir_all(task.join("web/templates")).expect("the web directory is created");
+    commit(task, "web/templates/inherited.html", "<p>inherited</p>\n");
+  })
+  .await;
+  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION_WEB).await.expect("the task session loads");
+  let remote = QueueRemote::new(&task_clone(root.path(), "outside"));
+
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect_err("an inherited web page change is refused without a review run's token");
+  assert!(format!("{error:#}").contains("carries no token"), "{error:#}");
 }
 
 /// The queued landing of a head that `change` makes unreadable for the required checks: nothing reaches main, the

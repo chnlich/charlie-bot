@@ -8,11 +8,12 @@
 //! charliebot config get <key>
 //! ```
 //!
-//! Stdout carries exactly the value — a scalar as its plain text, lists, mappings and models as compact JSON — so a
-//! caller can substitute `$(charliebot config get <key>)` into a command. Diagnostics go to stderr: an unknown key
-//! exits 2, an unset (null) value exits 1. The nested keys the command reads are `server.public_url`, the local work
-//! guard's `server.enable_local_work_guard`, the runner's `remote_run.host`, `remote_run.hosts` and
-//! `remote_run.remote_base`, and the delegate preflight's `delegate.origin_reading_entries`.
+//! Stdout carries exactly the value — a scalar as its plain text, `remote_run.hosts` one entry per line, other lists,
+//! mappings and models as compact JSON — so a caller can substitute `$(charliebot config get <key>)` into a command.
+//! Diagnostics go to stderr: an unknown key exits 2, an unset (null) value exits 1. The nested keys the command
+//! reads are `server.public_url`, the local work guard's `server.enable_local_work_guard`, the runner's
+//! `remote_run.host`, `remote_run.hosts` and `remote_run.remote_base`, and the delegate preflight's
+//! `delegate.origin_reading_entries`.
 
 use std::ffi::OsString;
 

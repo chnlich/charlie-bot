@@ -73,8 +73,8 @@ mod tests {
   use axum::http::{HeaderValue, StatusCode, header};
   use axum::response::Response;
   use charliebot_core::config::CREDENTIALS_FILENAME;
-  use charliebot_core::run_token::{self, RunTokenClaims};
-  use charliebot_store::run_identity::{RUN_IDENTITY_NOT_LAUNCHED_DETAIL, RUN_IDENTITY_UNKNOWN_DETAIL};
+  use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RunTokenClaims};
+  use charliebot_store::run_identity::RUN_IDENTITY_NOT_LAUNCHED_DETAIL;
   use charliebot_store::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
   use serde_json::{Value, json};
 

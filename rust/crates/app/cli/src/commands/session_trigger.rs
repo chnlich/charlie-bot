@@ -227,10 +227,14 @@ pub fn command() -> Command {
           .overrides_with("watch")
           .help("Targets to watch: PID, HOST:PID, slurm:JOBID or HOST:slurm:JOBID"),
       )
-      .arg(Arg::new("cmd").long("cmd").value_name("CMD").overrides_with("cmd").help(
-        "Start CMD detached and watch the started process. The server accepts the registration before CMD \
-             runs, so a refused registration starts nothing. Mutually exclusive with --watch.",
-      ))
+      .arg(
+        Arg::new("cmd")
+          .long("cmd")
+          .value_name("CMD")
+          .overrides_with("cmd")
+          .help("Start CMD detached and watch the started process. Mutually exclusive with --watch.")
+          .long_help(CMD_LONG_HELP),
+      )
       .arg(
         Arg::new("host")
           .long("host")
@@ -247,6 +251,16 @@ pub fn command() -> Command {
       ),
   )
 }
+
+/// The `--cmd` help that `--help` shows. The process that `--cmd` starts inherits a run token, and that token stops
+/// working when its run ends, so the help states the contract such a process is written to.
+const CMD_LONG_HELP: &str = "\
+Start CMD detached and watch the started process. The server accepts the registration before CMD runs, so a refused
+registration starts nothing. Mutually exclusive with --watch.
+
+The contract for CMD: CMD may outlive the run that registers it. Once that run has ended, the server refuses a CharlieBot
+API call that CMD makes with the run token, with `run token does not reference an active run`. So CMD writes its result
+to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call.";
 
 /// The `cancel` subcommand: one trigger id.
 fn cancel_command() -> Command {
@@ -605,5 +619,14 @@ mod tests {
   fn message_limit_counts_characters() {
     assert!(parse_message(&"中".repeat(triggers::MAX_TRIGGER_MESSAGE_CHARS)).is_ok());
     assert!(parse_message(&"中".repeat(triggers::MAX_TRIGGER_MESSAGE_CHARS + 1)).is_err());
+  }
+
+  #[test]
+  fn trigger_long_help_states_the_cmd_ended_run_contract() {
+    let help = command().render_long_help().to_string();
+    assert!(help.contains("outlive the run that registers it"), "{help}");
+    assert!(help.contains(charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL), "{help}");
+    assert!(help.contains("writes its result"), "{help}");
+    assert!(help.contains("woken run reads the file and makes the call"), "{help}");
   }
 }

@@ -2,7 +2,19 @@
 
 use std::path::PathBuf;
 
+use charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL;
 use serde_json::{Value, json};
+
+/// The hint for the server's ended-run refusal: the process outlived its run, and the fix shape that the
+/// trigger wake makes possible.
+const ENDED_RUN_HINT: &str = "this process outlived its run, and a run token is refused once its run has ended. \
+   Fix: detect the condition, write the result to a file and exit; a trigger wake then starts a live run that makes \
+   this call.";
+
+/// The hint that explains the server's refusal `detail`, or `None` for any other refusal.
+pub fn ended_run_hint(detail: &str) -> Option<&'static str> {
+  (detail == RUN_IDENTITY_UNKNOWN_DETAIL).then_some(ENDED_RUN_HINT)
+}
 
 /// One CLI failure: the JSON object for stderr and the process exit code.
 ///

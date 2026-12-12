@@ -14,7 +14,7 @@
   },
   "expect": {
     "stdout": "",
-    "stderr": "error: run token does not reference an active run\n",
+    "stderr": "error: run token does not reference an active run: this process outlived its run, and a run token is refused once its run has ended. Fix: detect the condition, write the result to a file and exit; a trigger wake then starts a live run that makes this call.\n",
     "exit": 1,
     "requests": []
   }

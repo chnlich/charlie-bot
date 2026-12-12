@@ -4,12 +4,12 @@ use std::path::Path;
 
 use charliebot_core::event_types;
 use charliebot_core::proc_identity::PID_START_FIELD;
+use charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL;
 use serde_json::Value;
 
 use crate::run_records::RunRecord;
 use crate::{Store, StoreError, StoreResult};
 
-pub const RUN_IDENTITY_UNKNOWN_DETAIL: &str = "run token does not reference an active run";
 pub const RUN_IDENTITY_NOT_LAUNCHED_DETAIL: &str = "run token references a run that has not launched";
 
 /// The identity fields read from a run record.

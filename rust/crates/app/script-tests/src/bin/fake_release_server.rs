@@ -32,12 +32,12 @@ use charliebot_core::logging;
 use charliebot_core::logline;
 use charliebot_core::paging;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
+use charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL;
 use charliebot_core::timefmt;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, PARENT_SESSION_ID, REPO_PATH_FIELD};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use charliebot_store::run_identity::RUN_IDENTITY_UNKNOWN_DETAIL;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH, RUN_EVENTS_NAME,
   event_line, read_run_metadata,

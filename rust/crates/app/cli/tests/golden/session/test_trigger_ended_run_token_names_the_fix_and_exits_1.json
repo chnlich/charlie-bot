@@ -1,0 +1,48 @@
+{
+  "argv": [
+    "session",
+    "trigger",
+    "--max-wait",
+    "60",
+    "--message",
+    "m"
+  ],
+  "cwd": "{root}",
+  "env": {
+    "CHARLIEBOT_SESSION_ID": "task-manager",
+    "CHARLIEBOT_RUN_TOKEN": "synthetic-run-token"
+  },
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n"
+  },
+  "responses": [
+    {
+      "status": 401,
+      "body": {
+        "detail": "run token does not reference an active run"
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "",
+    "stderr": "{\"error\": \"run token does not reference an active run\", \"code\": \"server_error\", \"effect\": \"none\", \"hint\": \"this process outlived its run, and a run token is refused once its run has ended. Fix: detect the condition, write the result to a file and exit; a trigger wake then starts a live run that makes this call.\"}\n",
+    "exit": 1,
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/internal/schedule-trigger",
+        "query": "",
+        "headers": {
+          "Authorization": "Bearer synthetic-run-token",
+          "X-CharlieBot-Caller-Session": "task-manager",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "session_id": "task-manager",
+          "delay_seconds": 60,
+          "message": "m"
+        }
+      }
+    ]
+  }
+}

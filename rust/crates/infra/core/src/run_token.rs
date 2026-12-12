@@ -30,6 +30,9 @@ pub const RUN_TOKEN_ENV: &str = "CHARLIEBOT_RUN_TOKEN";
 /// and the CLIs read it back.
 pub const SESSION_ID_ENV: &str = "CHARLIEBOT_SESSION_ID";
 
+/// The server's refusal of a run token whose run is unknown or has ended. The CLIs match it to explain the refusal.
+pub const RUN_IDENTITY_UNKNOWN_DETAIL: &str = "run token does not reference an active run";
+
 /// `CALLER_SESSION_HEADER`: the header an internal-API call carries its calling session in. The
 /// lowercase spelling, because `HeaderName::from_static` on the server accepts only that form; HTTP
 /// header names match case-insensitively.

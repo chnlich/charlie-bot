@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::exit::CliExit;
+use crate::exit::{CliExit, ended_run_hint};
 use crate::skew;
 use crate::urlencode::urlencode;
 use crate::wire::{Method, TransportError, WireRequest, WireResponse};
@@ -173,8 +173,8 @@ fn build_url(base_url: &str, endpoint: &str, params: Option<&[(String, String)]>
 }
 
 /// The exit for a server rejection. The message is the `detail` when the body carries one, else
-/// `HTTP <status> <reason>`. The version-skew hint joins it when a skew shows. The command's mapped
-/// status selects the code.
+/// `HTTP <status> <reason>`. The hint is the ended-run hint for an ended run's refusal, else the version-skew
+/// hint when a skew shows. The command's mapped status selects the code.
 fn rejection_exit(
   response: &WireResponse,
   call_context: &CallContext,
@@ -186,7 +186,12 @@ fn rejection_exit(
     .ok()
     .and_then(|body| body.get("detail").cloned())
     .unwrap_or_else(fallback);
-  let hint = skew::version_skew_hint(&call_context.base_url, call_context.headers.as_slice(), transport);
+  // An ended run's refusal is no version skew: it takes the ended-run hint and sends no version probe.
+  let hint = message
+    .as_str()
+    .and_then(ended_run_hint)
+    .map(str::to_string)
+    .or_else(|| skew::version_skew_hint(&call_context.base_url, call_context.headers.as_slice(), transport));
   let exit_code =
     rejection_exit_codes.iter().find(|(status, _)| *status == response.status).map(|(_, code)| *code).unwrap_or(1);
   CliExit::contract(contract_error(message, "server_error", EFFECT_NONE, hint), exit_code)

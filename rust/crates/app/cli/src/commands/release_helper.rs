@@ -472,9 +472,16 @@ fn first_endpoint_member(
   }
 }
 
-/// The message a failed internal-API call carries, for a helper that reports plain text.
+/// The message a failed internal-API call carries, for a helper that reports plain text. Keeps `hint` when present
+/// so ended-run and version-skew hints survive the plain-text wrap.
 fn cli_exit_message(exit: &CliExit) -> String {
-  exit.body.get("error").map(text_repr::value_str).unwrap_or_else(|| exit.body.to_string())
+  let Some(message) = exit.body.get("error").map(text_repr::value_str) else {
+    return exit.body.to_string();
+  };
+  match exit.body.get("hint").and_then(Value::as_str) {
+    Some(hint) => format!("{message}: {hint}"),
+    None => message,
+  }
 }
 
 /// `credentials.yaml`'s `section.api_key`, or `None` when the file has no such key.
@@ -650,6 +657,20 @@ mod tests {
     .unwrap_err();
 
     assert_eq!(error, "backends.calls.probe target 'fast' has no member with an api_base; members: a, b");
+  }
+
+  #[test]
+  fn cli_exit_message_keeps_hint_alongside_error() {
+    let exit = CliExit::contract(
+      json!({
+        "error": "run token does not reference an active run",
+        "code": "server_error",
+        "effect": "none",
+        "hint": "this process outlived its run",
+      }),
+      1,
+    );
+    assert_eq!(cli_exit_message(&exit), "run token does not reference an active run: this process outlived its run");
   }
 
   #[test]

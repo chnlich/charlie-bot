@@ -3,10 +3,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit, ended_run_hint};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity::PID_START_FIELD;
-use charliebot_core::run_token::RUN_TOKEN_ENV;
+use charliebot_core::run_token::{RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV};
 use charliebot_core::{config, credentials, event_types, run_token};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::metadata::{MetadataReadError, TaskProfile};
@@ -103,6 +103,14 @@ pub(super) fn query(args: &QueryArgs) -> Result<(), CliExit> {
   Ok(())
 }
 
+/// The error line for a run token refusal: the server's text, and the ended-run hint when the run has ended.
+fn refusal_line(detail: &str) -> String {
+  match ended_run_hint(detail) {
+    Some(hint) => format!("error: {detail}: {hint}"),
+    None => format!("error: {detail}"),
+  }
+}
+
 fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> {
   let credentials = credentials::load_credentials(home_dir).map_err(|error| CliExit::error(error.to_string()))?;
   let key = credentials.access_key().unwrap_or_default();
@@ -115,7 +123,7 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   let run_path = layout::runs_dir(&session_dir).join(&claims.run_id).join(METADATA_FILE_NAME);
   let identity = run_identity::read_run_identity_sync(&run_path).map_err(|error| CliExit::error(error.to_string()))?;
   let Some(identity) = identity else {
-    exit_error(&format!("error: {}", run_identity::RUN_IDENTITY_UNKNOWN_DETAIL));
+    exit_error(&refusal_line(RUN_IDENTITY_UNKNOWN_DETAIL));
   };
   let run: RunRecord = serde_json::from_value(json!({
     "id": identity.id,
@@ -127,7 +135,7 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   let events_path = layout::chat_events_path(&session_dir);
   let events = read_run_events(&events_path)?;
   if let Some(refusal) = run_identity::run_identity_refusal(Some(&run), &events) {
-    exit_error(&format!("error: {refusal}"));
+    exit_error(&refusal_line(refusal));
   }
   let metadata = load_json_metadata(&layout::metadata_path(&session_dir))?;
   let profile = metadata.as_ref().and_then(|value| value.get("profile")).and_then(Value::as_str);

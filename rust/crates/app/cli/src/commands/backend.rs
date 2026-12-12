@@ -226,14 +226,16 @@ fn resolve_handle_option(handle: &ResumeHandle) -> Result<Value, CliExit> {
   name_handle_in_failure(handle, resolve_response(&None, &Some(handle.option.to_string())))
 }
 
-/// A failure of resolving a handle's option, with the handle named in its message and the server's exit code kept.
+/// A failure of resolving a handle's option, with the handle named in its message and the server's exit code and hint
+/// kept.
 fn name_handle_in_failure(handle: &ResumeHandle, resolved: Result<Value, CliExit>) -> Result<Value, CliExit> {
   resolved.map_err(|error| {
     let reason = reason_of(&error);
-    CliExit {
-      code: error.code,
-      body: json!({"error": format!("resume handle {} does not resolve: {reason}", handle.text)}),
+    let mut body = json!({"error": format!("resume handle {} does not resolve: {reason}", handle.text)});
+    if let Some(hint) = error.body.get("hint") {
+      body["hint"] = hint.clone();
     }
+    CliExit { code: error.code, body }
   })
 }
 
@@ -485,12 +487,16 @@ mod tests {
   #[test]
   fn a_handle_whose_option_does_not_resolve_is_named_in_the_failure() {
     let handle = parse_resume_handle("synthetic-a:session-1").unwrap();
-    let server = CliExit { code: 1, body: json!({"error": "backend 'synthetic-a' is not a configured id"}) };
+    let server = CliExit {
+      code: 1,
+      body: json!({"error": "backend 'synthetic-a' is not a configured id", "hint": "server skew"}),
+    };
     let failure = name_handle_in_failure(&handle, Err(server)).unwrap_err();
     assert_eq!(failure.code, 1);
     let message = reason_of(&failure);
     assert!(message.contains("synthetic-a:session-1"), "{message}");
     assert!(message.contains("is not a configured id"), "{message}");
+    assert_eq!(failure.body["hint"], "server skew");
   }
 
   fn parse_run(extra: &[&str]) -> Result<BackendCli, clap::Error> {

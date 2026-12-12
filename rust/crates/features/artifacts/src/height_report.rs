@@ -10,7 +10,7 @@ use serde::Deserialize;
 use url::Url;
 use uuid::Uuid;
 
-use crate::headless_render;
+use crate::headless_render::RendererSlot;
 
 /// The height a page should stay within, in CSS pixels. A taller page still passes, and the report names the overage.
 const PAGE_HEIGHT_TARGET: i32 = 2000;
@@ -81,10 +81,15 @@ struct OpenBlock {
   px: i32,
 }
 
-/// Loads the page at `artifact` through the probe in headless Chrome and returns the probe's marker text. The inner
-/// error is a renderer failure, which the report states as not measured. Any other error, such as a probe that cannot
-/// be written, propagates and fails the check run.
-pub(crate) fn measure(chrome_bin: &Path, artifact: &Path) -> anyhow::Result<Result<String, String>> {
+/// Loads the page at `artifact` through the probe in headless Chrome on the renderer slot `renderer`, and returns the
+/// probe's marker text. The inner error is a renderer failure, which the report states as not measured. Any other
+/// error, such as a probe that cannot be written, propagates and fails the check run. The server passes its own slot;
+/// a test passes a slot of its own, so its renderer never reaches one that another test or the server lifecycle holds.
+pub(crate) fn measure(
+  renderer: &RendererSlot,
+  chrome_bin: &Path,
+  artifact: &Path,
+) -> anyhow::Result<Result<String, String>> {
   let probe = artifact
     .parent()
     .expect("an artifact path has a parent")
@@ -92,7 +97,7 @@ pub(crate) fn measure(chrome_bin: &Path, artifact: &Path) -> anyhow::Result<Resu
   let artifact_uri = Url::from_file_path(fs::canonicalize(artifact)?)
     .map_err(|()| anyhow!("could not build a file URL for artifact {}", artifact.display()))?;
   fs::write(&probe, probe_page(&artifact_uri).as_bytes())?;
-  let result = render_probe(chrome_bin, &probe);
+  let result = render_probe(renderer, chrome_bin, &probe);
   fs::remove_file(&probe)?;
   result
 }
@@ -106,10 +111,10 @@ fn probe_page(artifact_uri: &Url) -> String {
     .replace("{src}", artifact_uri.as_str())
 }
 
-fn render_probe(chrome_bin: &Path, probe: &Path) -> anyhow::Result<Result<String, String>> {
+fn render_probe(renderer: &RendererSlot, chrome_bin: &Path, probe: &Path) -> anyhow::Result<Result<String, String>> {
   let probe_uri = Url::from_file_path(fs::canonicalize(probe)?)
     .map_err(|()| anyhow!("could not build a file URL for probe {}", probe.display()))?;
-  Ok(headless_render::render_marker(chrome_bin, probe_uri.as_str()))
+  Ok(renderer.render_marker(chrome_bin, probe_uri.as_str()))
 }
 
 /// The outcome detail of the page-height check for a measurement. A height at or under the target reports the target.
@@ -208,8 +213,9 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = directory.path().join("plan.html");
     fs::write(&page, PROBE_PAGE).unwrap();
-    let raw = measure(&chrome, &page).unwrap().expect("the probe measures the page");
-    headless_render::close_renderer().unwrap();
+    let renderer = RendererSlot::new();
+    let raw = measure(&renderer, &chrome, &page).unwrap().expect("the probe measures the page");
+    renderer.close().unwrap();
     let report: serde_json::Value = serde_json::from_str(&raw).expect("a page over the target writes the JSON report");
     assert!(report["height"].as_i64().unwrap() > i64::from(PAGE_HEIGHT_TARGET), "{raw}");
     let blocks = report["top"].as_array().unwrap();
@@ -236,8 +242,9 @@ mod tests {
     let chunked = padded_before.replacen("</iframe>", &format!("</iframe>{comment}"), 1);
     let probe = directory.path().join("probe.html");
     fs::write(&probe, chunked).unwrap();
-    let measured = render_probe(&chrome, &probe).unwrap();
-    headless_render::close_renderer().unwrap();
+    let renderer = RendererSlot::new();
+    let measured = render_probe(&renderer, &chrome, &probe).unwrap();
+    renderer.close().unwrap();
     measured.expect("the probe measures the page although its iframe loads before the probe is parsed");
   }
 
@@ -249,9 +256,10 @@ mod tests {
     let lines = (0..200).map(|index| format!("<p>line {index}</p>")).collect::<String>();
     let page = directory.path().join("page.html");
     fs::write(&page, format!("<html><body>{lines}</body></html>")).unwrap();
-    let first = measure(&chrome, &page);
-    let second = measure(&chrome, &page);
-    headless_render::close_renderer().unwrap();
+    let renderer = RendererSlot::new();
+    let first = measure(&renderer, &chrome, &page);
+    let second = measure(&renderer, &chrome, &page);
+    renderer.close().unwrap();
     let first = first.unwrap().unwrap();
     let second = second.unwrap().unwrap();
     assert!(first == second, "the warm render must be deterministic for identical bytes: {first} {second}");

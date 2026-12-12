@@ -71,6 +71,7 @@ mod tests {
       Genre::Understanding,
       &page,
       "",
+      &crate::headless_render::RendererSlot::new(),
       Path::new(""),
       &UserTextChecksConfig::default(),
       Path::new(""),

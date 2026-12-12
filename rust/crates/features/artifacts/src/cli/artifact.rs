@@ -158,7 +158,24 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
-  check_with_host(args, &artifact, host, &inputs)
+  close_renderer_after(check_with_host(args, &artifact, host, &inputs))
+}
+
+/// Closes the process's headless renderer when a check returns, on every path. A check that passed fails when the close
+/// fails; a check that failed keeps its own error, and the close error is logged.
+fn close_renderer_after(outcome: Result<CheckOutcome, CliExit>) -> Result<CheckOutcome, CliExit> {
+  let Err(error) = crate::headless_render::close_renderer() else {
+    return outcome;
+  };
+  match outcome {
+    Ok(CheckOutcome::Done(output)) if output.exit == 0 => {
+      Ok(CheckOutcome::Failed { stdout: output.stdout, exit: CliExit::error(format!("{error:#}")) })
+    }
+    other => {
+      tracing::error!(error = format!("{error:#}"), "headless_renderer_close_failed_after_check");
+      other
+    }
+  }
 }
 
 fn check_with_host(
@@ -171,25 +188,16 @@ fn check_with_host(
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("could not start the assertion runtime: {error}")))?;
-  let assertions = runtime.block_on(artifact_check::run_assertions(
-    args.genre,
-    artifact.to_path_buf(),
-    &host.cfg,
-    inputs.repo_root.clone(),
-    None,
-    &host.registry,
-  ));
-  let close = crate::headless_render::close_renderer();
-  let outcomes = match (assertions, close) {
-    (Ok(outcomes), Ok(())) => outcomes,
-    (Err(error), Ok(())) => return Err(CliExit::error(format!("{error:#}"))),
-    (Ok(_), Err(error)) => return Err(CliExit::error(format!("{error:#}"))),
-    (Err(assertion_error), Err(close_error)) => {
-      return Err(CliExit::error(format!(
-        "{assertion_error:#}; failed to close the headless renderer: {close_error:#}"
-      )));
-    }
-  };
+  let outcomes = runtime
+    .block_on(artifact_check::run_assertions(
+      args.genre,
+      artifact.to_path_buf(),
+      &host.cfg,
+      inputs.repo_root.clone(),
+      None,
+      &host.registry,
+    ))
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
 
   let mut stdout = String::new();
   let mut failed = 0;

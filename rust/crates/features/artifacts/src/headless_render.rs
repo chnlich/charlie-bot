@@ -4,16 +4,12 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
-use charliebot_core::proc_identity::{
-  CMDLINE_FIELD, PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, process_dir, read_cmdline,
-  read_process_executable, read_stat_text,
-};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
@@ -28,21 +24,75 @@ use tungstenite::{Message, client};
 
 use crate::renderer_owner::{self, RENDERER_TEMP_PREFIX};
 
+mod process_scan;
+
+use process_scan::{ProcessRead, ProcessRecord, ProcessScan, exe_name_needed, read_process_record, read_process_scan};
+
 const HEADLESS_RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 /// The launch window for a headless Chrome: its DevTools port file and its first commands. On the CI runner the port
 /// file can take more than 15 s to appear, so the window is 60 s.
 const HEADLESS_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const HEADLESS_TEARDOWN_WAIT: Duration = Duration::from_secs(5);
 
-static RENDERER: OnceLock<Mutex<Option<WarmRenderer>>> = OnceLock::new();
+/// The warm renderer that the server keeps for its whole life, read through `server_renderer`. The server's lifecycle
+/// closes it on every stop path. A test that renders owns a `RendererSlot` of its own, so no other test's close reaches
+/// its renderer.
+static SERVER_RENDERER: RendererSlot = RendererSlot::new();
+
+/// The server's warm renderer slot.
+pub(crate) fn server_renderer() -> &'static RendererSlot {
+  &SERVER_RENDERER
+}
+
+/// One warm renderer and the lock that guards it. A render and a close on one slot are serialized by the slot's lock.
+pub(crate) struct RendererSlot {
+  renderer: Mutex<Option<WarmRenderer>>,
+}
+
+impl RendererSlot {
+  pub(crate) const fn new() -> Self {
+    Self { renderer: Mutex::new(None) }
+  }
+
+  /// The raw text of the probe's `page-height` marker. The page-height report parses it.
+  pub(crate) fn render_marker(&self, chrome_bin: &Path, probe_uri: &str) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(marker) = test_marker(chrome_bin) {
+      return Ok(marker);
+    }
+    let mut guard = self.renderer.lock().map_err(|error| error.to_string())?;
+    if guard.as_ref().is_none_or(|current| current.chrome_bin != chrome_bin) {
+      if let Some(mut current) = guard.take() {
+        current.close().map_err(|error| error.to_string())?;
+      }
+      *guard = Some(WarmRenderer::new(chrome_bin.to_path_buf()));
+    }
+    guard.as_mut().expect("the renderer was created").render_marker(probe_uri)
+  }
+
+  /// Closes the slot's warm renderer, if it has one.
+  pub(crate) fn close(&self) -> anyhow::Result<()> {
+    let mut guard = self.renderer.lock().map_err(|error| anyhow!("headless renderer lock was poisoned: {error}"))?;
+    if let Some(mut current) = guard.take() {
+      current.close()?;
+    }
+    Ok(())
+  }
+}
+
+impl Drop for RendererSlot {
+  /// Ends the slot's renderer when its owner drops the slot, so a test's browser and profile never outlive the test.
+  fn drop(&mut self) {
+    if let Err(error) = self.close() {
+      tracing::error!(error = format!("{error:#}"), "headless_renderer_close_failed_on_drop");
+    }
+  }
+}
 
 /// The page heights that tests fake, keyed by the Chrome path that measures them. Verbs run the assertions on the
 /// blocking pool, so a fake set on the test thread would not reach them. A path is unique to one test's fixture.
 #[cfg(test)]
 static TEST_MARKERS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
-
-#[cfg(test)]
-static RENDERER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct WarmRenderer {
   chrome_bin: PathBuf,
@@ -264,12 +314,15 @@ impl WarmRenderer {
     }
     let encoded =
       serde_json::to_string(&Value::Object(message)).map_err(|error| RenderFailure::Other(error.to_string()))?;
-    self
-      .socket
-      .as_mut()
-      .ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?
-      .send(Message::Text(encoded.into()))
-      .map_err(|error| RenderFailure::Other(error.to_string()))?;
+    let socket =
+      self.socket.as_mut().ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
+    match socket.write(Message::Text(encoded.into())) {
+      // `write` formats the frame into the socket's out buffer before it writes to the stream, so the flush below
+      // sends the frame; writing it again would send it twice.
+      Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
+      result => result.map_err(|error| RenderFailure::Other(error.to_string()))?,
+    }
+    retry_interrupted(|| socket.flush()).map_err(|error| RenderFailure::Other(error.to_string()))?;
     loop {
       let reply = self.next_message()?;
       if reply.get("id").and_then(Value::as_u64) == Some(id) {
@@ -298,39 +351,22 @@ impl WarmRenderer {
   }
 
   fn next_message(&mut self) -> Result<Value, RenderFailure> {
-    let remaining = self
-      .deadline
-      .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
-      .filter(|duration| !duration.is_zero())
-      .ok_or(RenderFailure::Timeout)?;
-    self
-      .socket
-      .as_mut()
-      .ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?
-      .get_mut()
-      .set_read_timeout(Some(remaining))
-      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     loop {
-      let message =
-        self.socket.as_mut().expect("the renderer websocket was checked").read().map_err(|error| match &error {
-          tungstenite::Error::Io(io_error)
-            if matches!(io_error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
-          {
-            RenderFailure::Timeout
-          }
-          tungstenite::Error::ConnectionClosed
-          | tungstenite::Error::AlreadyClosed
-          | tungstenite::Error::Io(_)
-          | tungstenite::Error::Tls(_)
-          | tungstenite::Error::Capacity(_)
-          | tungstenite::Error::Protocol(_)
-          | tungstenite::Error::WriteBufferFull(_)
-          | tungstenite::Error::Utf8(_)
-          | tungstenite::Error::AttackAttempt
-          | tungstenite::Error::Url(_)
-          | tungstenite::Error::Http(_)
-          | tungstenite::Error::HttpFormat(_) => RenderFailure::Other(error.to_string()),
-        })?;
+      let remaining = self
+        .deadline
+        .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
+        .filter(|duration| !duration.is_zero())
+        .ok_or(RenderFailure::Timeout)?;
+      let socket =
+        self.socket.as_mut().ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
+      socket.get_mut().set_read_timeout(Some(remaining)).map_err(|error| RenderFailure::Other(error.to_string()))?;
+      let message = match socket.read() {
+        Ok(message) => message,
+        // A signal that a handler took ends a timed read with EINTR, and the read did not fail: it runs again with the
+        // time that is left.
+        Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => continue,
+        Err(error) => return Err(read_failure(error)),
+      };
       match message {
         Message::Text(text) => {
           return serde_json::from_str(&text).map_err(|error| RenderFailure::Other(error.to_string()));
@@ -418,23 +454,6 @@ impl WarmRenderer {
   }
 }
 
-/// The raw text of the probe's `page-height` marker. The page-height report parses it.
-pub(crate) fn render_marker(chrome_bin: &Path, probe_uri: &str) -> Result<String, String> {
-  #[cfg(test)]
-  if let Some(marker) = test_marker(chrome_bin) {
-    return Ok(marker);
-  }
-  let renderer = RENDERER.get_or_init(|| Mutex::new(None));
-  let mut guard = renderer.lock().map_err(|error| error.to_string())?;
-  if guard.as_ref().is_none_or(|current| current.chrome_bin != chrome_bin) {
-    if let Some(mut current) = guard.take() {
-      current.close().map_err(|error| error.to_string())?;
-    }
-    *guard = Some(WarmRenderer::new(chrome_bin.to_path_buf()));
-  }
-  guard.as_mut().expect("the renderer was created").render_marker(probe_uri)
-}
-
 #[cfg(test)]
 fn test_marker(chrome_bin: &Path) -> Option<String> {
   let markers = TEST_MARKERS.lock().expect("the test marker table is not poisoned");
@@ -450,13 +469,9 @@ pub(crate) fn set_test_height(chrome_bin: &Path, marker: &str) {
     .push((chrome_bin.to_path_buf(), marker.to_owned()));
 }
 
+/// Closes the server's warm renderer, the one the lifecycle hook and the CLI close.
 pub(crate) fn close_renderer() -> anyhow::Result<()> {
-  let Some(renderer) = RENDERER.get() else { return Ok(()) };
-  let mut guard = renderer.lock().map_err(|error| anyhow!("headless renderer lock was poisoned: {error}"))?;
-  if let Some(mut current) = guard.take() {
-    current.close()?;
-  }
-  Ok(())
+  server_renderer().close()
 }
 
 /// The server lifecycle hook that closes the process-wide renderer on every stop path.
@@ -491,32 +506,6 @@ pub(crate) fn sweep_headless_renderer_orphans_at_startup(
     tokio::task::spawn_blocking(end_orphaned_renderers).await??;
     Ok(())
   })
-}
-
-/// One process the orphan sweep reads from `/proc`.
-pub(crate) struct ProcessRecord {
-  pid: u32,
-  start_time: u64,
-  state: char,
-  /// The executable file name, read when argv names a renderer profile or a crashpad handler. `None` when that read
-  /// was refused, and the argv decides the process's role instead.
-  exe_name: Option<String>,
-  argv: Vec<String>,
-}
-
-/// One pass over `/proc`: the records it read, and the pids whose `/proc` fields refused permission.
-struct ProcessScan {
-  records: Vec<ProcessRecord>,
-  refused: BTreeSet<u32>,
-}
-
-/// One read of `/proc/<pid>`.
-enum ProcessRead {
-  /// The process has no command line, or it exited during the read.
-  Gone,
-  /// A `/proc` field refused permission, so the process cannot be classified from this read.
-  Refused,
-  Record(ProcessRecord),
 }
 
 /// The DevTools port and browser path in the `DevToolsActivePort` file: its first two lines. Returns `None` while the
@@ -776,95 +765,40 @@ fn renderer_user_data_dir(argv: &[String]) -> Option<&str> {
   })
 }
 
-/// One pass over `/proc`. A process that vanishes mid-scan is skipped, a refused field is recorded, and any other read
-/// error stops the scan.
-fn read_process_scan() -> anyhow::Result<ProcessScan> {
-  let entries = list_process_dirs(Path::new(PROC_ROOT)).context("could not list /proc")?;
-  let mut scan = ProcessScan { records: Vec::new(), refused: BTreeSet::new() };
-  for entry in entries {
-    let (pid, _) = entry.context("could not read a /proc directory entry")?;
-    match read_process_record(pid) {
-      Ok(ProcessRead::Record(process)) => scan.records.push(process),
-      Ok(ProcessRead::Gone) => tracing::debug!(pid, "headless_renderer_process_disappeared_during_scan"),
-      Ok(ProcessRead::Refused) => {
-        scan.refused.insert(pid);
-      }
-      Err(error) => {
-        tracing::error!(pid, error = format!("{error:#}"), "headless_renderer_process_read_failed");
-        return Err(error).with_context(|| format!("could not inspect process {pid}"));
-      }
-    }
-  }
-  Ok(scan)
-}
-
-/// The outcome of a failed `/proc/<pid>/<field>` read: a vanished process is gone, a refused field is the caller's
-/// to skip, and any other failure is an error.
-fn field_read_failure(pid: u32, field: &str, error: std::io::Error) -> anyhow::Result<ProcessRead> {
-  if is_process_gone(&error) {
-    Ok(ProcessRead::Gone)
-  } else if error.kind() == ErrorKind::PermissionDenied {
-    Ok(ProcessRead::Refused)
-  } else {
-    Err(error).with_context(|| format!("could not read /proc/{pid}/{field}"))
-  }
-}
-
-/// Whether the sweep reads the executable name for this argv: a renderer profile, or a crashpad handler by argv0.
-fn exe_name_needed(argv: &[String]) -> bool {
-  let argv0_name = argv.first().and_then(|argument| Path::new(argument).file_name()).and_then(|name| name.to_str());
-  argv.iter().any(|argument| argument.contains(RENDERER_TEMP_PREFIX)) || argv0_name == Some(CRASHPAD_HANDLER_EXE)
-}
-
-fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
-  let argv_raw = match read_cmdline(&process_dir(pid)) {
-    Ok(argv) => argv,
-    Err(error) => return field_read_failure(pid, CMDLINE_FIELD, error),
-  };
-  if argv_raw.is_empty() {
-    return Ok(ProcessRead::Gone);
-  }
-  // Chrome rewrites its argv into one space-joined string, so each NUL-separated part splits on spaces too.
-  let mut argv = Vec::new();
-  for part in argv_raw.split(|byte| *byte == 0) {
-    if part.is_empty() {
-      continue;
-    }
-    let argument_text = String::from_utf8_lossy(part);
-    let arguments = argument_text.split(' ').filter(|argument| !argument.is_empty());
-    for argument in arguments {
-      argv.push(argument.to_owned());
-    }
-  }
-  let exe_name = if exe_name_needed(&argv) {
-    match read_process_executable(pid) {
-      Ok(exe) => Some(
-        exe
-          .file_name()
-          .and_then(|name| name.to_str())
-          .ok_or_else(|| anyhow!("/proc/{pid}/exe has no UTF-8 file name"))?
-          .to_owned(),
-      ),
-      // A non-dumpable process, such as a Chrome crashpad handler, refuses this read to a non-root reader. Its argv
-      // then decides its role.
-      Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
-      Err(error) if is_process_gone(&error) => return Ok(ProcessRead::Gone),
-      Err(error) => return Err(error).with_context(|| format!("could not read /proc/{pid}/exe")),
-    }
-  } else {
-    None
-  };
-  let stat = match read_stat_text(pid) {
-    Ok(stat) => stat,
-    Err(error) => return field_read_failure(pid, "stat", error),
-  };
-  let fields = parse_stat_fields(&stat).map_err(|error| anyhow!("/proc/{pid}/stat {error}"))?;
-  let record = ProcessRecord { pid, start_time: fields.start_tick, state: fields.state, exe_name, argv };
-  Ok(ProcessRead::Record(record))
-}
-
 fn is_load_event(value: &Value) -> bool {
   value.get("method").and_then(Value::as_str) == Some("Page.loadEventFired")
+}
+
+/// The render failure of a socket read that returned no message: a timed-out read is a timeout.
+fn read_failure(error: tungstenite::Error) -> RenderFailure {
+  match &error {
+    tungstenite::Error::Io(io_error) if matches!(io_error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+      RenderFailure::Timeout
+    }
+    tungstenite::Error::ConnectionClosed
+    | tungstenite::Error::AlreadyClosed
+    | tungstenite::Error::Io(_)
+    | tungstenite::Error::Tls(_)
+    | tungstenite::Error::Capacity(_)
+    | tungstenite::Error::Protocol(_)
+    | tungstenite::Error::WriteBufferFull(_)
+    | tungstenite::Error::Utf8(_)
+    | tungstenite::Error::AttackAttempt
+    | tungstenite::Error::Url(_)
+    | tungstenite::Error::Http(_)
+    | tungstenite::Error::HttpFormat(_) => RenderFailure::Other(error.to_string()),
+  }
+}
+
+/// Runs a socket step again while a signal interrupts it. A timed socket call fails with EINTR when a signal that a
+/// handler took arrives, even under SA_RESTART, so the interrupted step did not fail.
+fn retry_interrupted<T>(mut step: impl FnMut() -> tungstenite::Result<T>) -> tungstenite::Result<T> {
+  loop {
+    match step() {
+      Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
+      result => return result,
+    }
+  }
 }
 
 fn os_error(error: &std::io::Error, path: &Path) -> String {
@@ -886,6 +820,7 @@ mod tests {
   use std::os::unix::process::CommandExt;
   use std::thread::JoinHandle;
 
+  use charliebot_core::proc_identity::{parse_stat_fields, read_stat_text};
   use charliebot_services::lifespan::{Lifespan, StartupOutcome};
   use charliebot_services::startup_timing::StartupClock;
   use serde_json::{Value, json};
@@ -1123,8 +1058,6 @@ mod tests {
     let directory = tempfile::tempdir().expect("the test directory exists");
     let mut gone_owner = Command::new("sleep").arg("60").spawn().expect("the owner that ends starts");
     let gone_owner_record = owner_of(gone_owner.id());
-    gone_owner.kill().expect("the owner that ends stops");
-    gone_owner.wait().expect("the owner that ends is reaped");
     let live_owner = renderer_owner::current_process().expect("the test process is a renderer owner");
     let orphan_profile = Builder::new()
       .prefix(&renderer_owner::profile_prefix(&gone_owner_record))
@@ -1207,18 +1140,22 @@ mod tests {
       [orphan_browser_pid, orphan_crashpad_pid, live_browser_pid, live_crashpad_pid, unowned_crashpad_pid, test_pid]
         .contains(&process.pid)
     });
-
     let orphan_browser_record = scan.records.iter().find(|process| process.pid == orphan_browser_pid).unwrap();
     let live_browser_record = scan.records.iter().find(|process| process.pid == live_browser_pid).unwrap();
     assert!(renderer_browser_profile(orphan_browser_record).is_some());
     assert!(renderer_browser_profile(live_browser_record).is_some());
-    assert!(profile_owner_is_gone(orphan_profile.path()).unwrap(), "the orphan's owner has ended");
     assert!(!profile_owner_is_gone(live_profile.path()).unwrap(), "the live profile's owner is the test process");
     assert_ne!(
       nix::unistd::getpgid(Some(Pid::from_raw(orphan_browser_pid as i32))).unwrap(),
       nix::unistd::getpgid(Some(Pid::from_raw(orphan_crashpad_pid as i32))).unwrap(),
       "the crashpad handler uses a separate process group"
     );
+    // The owner ends only now, so the orphan is not an orphan while the setup and process-group checks above run.
+    // Another test's startup sweep runs in this process and would end the orphan's processes before those checks read
+    // them.
+    gone_owner.kill().expect("the owner that ends stops");
+    gone_owner.wait().expect("the owner that ends is reaped");
+    assert!(profile_owner_is_gone(orphan_profile.path()).unwrap(), "the orphan's owner has ended");
 
     assert_eq!(end_orphaned_renderers_from(&scan).unwrap(), 1, "the sweep proceeds past the refused exe read");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1249,7 +1186,6 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn registered_lifecycle_closes_warm_renderer_and_its_crashpad_handler() {
-    let _serial = RENDERER_TEST_LOCK.lock().await;
     let (_home, features) = crate::test_support::features();
     let mut clock = StartupClock::new(Instant::now());
     let mut lifespan = match Lifespan::start(features, &mut clock).await.unwrap() {
@@ -1261,14 +1197,13 @@ mod tests {
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");
-    assert_eq!(render_marker(&chrome, "file:///synthetic/page.html").unwrap(), "800");
-    let profile = RENDERER
-      .get()
-      .expect("render_marker created the renderer")
+    assert_eq!(server_renderer().render_marker(&chrome, "file:///synthetic/page.html").unwrap(), "800");
+    let profile = server_renderer()
+      .renderer
       .lock()
       .unwrap()
       .as_ref()
-      .expect("the renderer is warm")
+      .expect("render_marker created the renderer, and it is warm")
       .user_data_dir
       .as_ref()
       .expect("the renderer has a profile")

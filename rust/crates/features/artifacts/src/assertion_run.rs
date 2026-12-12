@@ -10,6 +10,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre};
+use crate::headless_render;
 use crate::taste_gate;
 
 /// One genre's assertion set, run on a blocking thread. `only` narrows the run to the named assertions. `None` runs
@@ -54,6 +55,7 @@ pub async fn run_assertions_with_chrome(
       genre,
       &artifact,
       &chrome_bin,
+      headless_render::server_renderer(),
       &repo_root,
       &checks_config,
       &home,

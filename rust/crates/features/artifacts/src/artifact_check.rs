@@ -21,6 +21,7 @@ pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
+use crate::headless_render::{self, RendererSlot};
 use crate::height_report;
 use crate::page_dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
 use crate::requester_opening::{self, REQUESTER_OPENING};
@@ -314,11 +315,12 @@ pub fn run_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Ve
     return Ok(None);
   };
   let names = fork_assertions(genre);
-  // The fork assertions read neither the repository nor a Chrome binary, so both paths stay empty.
+  // The fork assertions read neither the repository nor a Chrome binary, so both paths stay empty and nothing renders.
   let outcomes = run_assertions_sync_with_user_text(
     genre,
     page,
     "",
+    headless_render::server_renderer(),
     Path::new(""),
     &UserTextChecksConfig::default(),
     home,
@@ -351,6 +353,7 @@ struct Context<'a> {
   genre: Genre,
   artifact: &'a Path,
   chrome_bin: &'a str,
+  renderer: &'a RendererSlot,
   repo_root: &'a Path,
   home: &'a Path,
   nodes: Vec<Element>,
@@ -365,10 +368,13 @@ struct CodeText {
 type AssertionCheck = for<'a> fn(&Context<'a>) -> anyhow::Result<Vec<AssertionOutcome>>;
 type OrdinalFailure = (usize, Vec<String>, String);
 
+/// The genre's assertion set on `artifact`; the page-height check renders on `renderer`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_assertions_sync_with_user_text(
   genre: Genre,
   artifact: &Path,
   chrome_bin: &str,
+  renderer: &RendererSlot,
   repo_root: &Path,
   checks_config: &UserTextChecksConfig,
   home: &Path,
@@ -388,7 +394,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
     Vec::new()
   };
   let nodes = parse_dom(&source)?;
-  let context = Context { genre, artifact, chrome_bin, repo_root, home, nodes };
+  let context = Context { genre, artifact, chrome_bin, renderer, repo_root, home, nodes };
   let mut outcomes = Vec::new();
   for name in names {
     // taste-cited and fork-resolved-shape run in the assertion run, which holds the taste hooks.
@@ -1227,7 +1233,7 @@ fn check_page_height(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutco
     if !chrome_bin.exists() {
       format!("not measured: configured headless_chrome_bin path does not exist: {}", chrome_bin.display())
     } else {
-      height_report::detail(height_report::measure(&chrome_bin, context.artifact)?)
+      height_report::detail(height_report::measure(context.renderer, &chrome_bin, context.artifact)?)
     }
   };
   Ok(vec![outcome(PAGE_HEIGHT, true, detail)])
@@ -1704,6 +1710,7 @@ mod tests {
       genre,
       artifact,
       chrome_bin,
+      &RendererSlot::new(),
       repo_root,
       &UserTextChecksConfig::default(),
       home.path(),
@@ -1712,11 +1719,20 @@ mod tests {
   }
 
   fn bare_context(genre: Genre, nodes: Vec<Element>) -> Context<'static> {
-    Context { genre, artifact: Path::new(""), chrome_bin: "", repo_root: Path::new(""), home: Path::new(""), nodes }
+    Context {
+      genre,
+      artifact: Path::new(""),
+      chrome_bin: "",
+      renderer: headless_render::server_renderer(),
+      repo_root: Path::new(""),
+      home: Path::new(""),
+      nodes,
+    }
   }
 
   fn run_assertions_in_home(genre: Genre, artifact: &Path, home: &Path) -> anyhow::Result<Vec<AssertionOutcome>> {
-    run_assertions_sync_with_user_text(genre, artifact, "", &repo_root(), &UserTextChecksConfig::default(), home, None)
+    let checks = UserTextChecksConfig::default();
+    run_assertions_sync_with_user_text(genre, artifact, "", &RendererSlot::new(), &repo_root(), &checks, home, None)
   }
 
   fn run_plan(path: &Path, chrome: &str) -> Vec<AssertionOutcome> {
@@ -2331,6 +2347,7 @@ mod tests {
       genre,
       &page,
       "",
+      &RendererSlot::new(),
       &repo_root(),
       &UserTextChecksConfig::default(),
       home.path(),
@@ -2818,6 +2835,7 @@ mod tests {
         genre,
         &page,
         chrome.to_str().unwrap(),
+        &RendererSlot::new(),
         &repo_root(),
         &UserTextChecksConfig::default(),
         directory.path(),
@@ -2859,6 +2877,7 @@ mod tests {
         Genre::Plan,
         &page,
         chrome.to_str().unwrap(),
+        &RendererSlot::new(),
         &repo_root(),
         config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
         home.path(),

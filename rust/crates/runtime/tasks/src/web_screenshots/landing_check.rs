@@ -12,9 +12,13 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::ReviewImageReads;
 use serde::{Deserialize, Serialize};
 
 use super::logging_only;
+use super::review_reads;
 use super::views;
 use super::{
   ROUND_SHOTS_PER_SIZE, ViewLine, WebPagePath, check_body_structure, check_landing_views, check_pr_body,
@@ -53,13 +57,16 @@ pub async fn logging_only_exempt(
 }
 
 /// The landing reading: judges a landing's web page change by the inputs its record holds, and returns the View lines that
-/// the body names so the landing carries them into the commit. An exempt change returns none.
+/// the body names so the landing carries them into the commit. An exempt change returns none. The review run's backend
+/// is the one its `metadata.json` names; its type's declared image reads say which record format the reads come from.
 pub async fn judge_landing(
   worktree: &Path,
   base: &str,
   head: &str,
   pages: &[WebPagePath],
   check: &ScreenshotCheck,
+  registry: &RuntimeHooks,
+  cfg: &CharlieBotConfig,
 ) -> anyhow::Result<Vec<ViewLine>> {
   if pages.is_empty() || logging_only_exempt(worktree, Some(base), head, pages, check.logging_only_confirmed).await? {
     return Ok(Vec::new());
@@ -80,18 +87,25 @@ pub async fn judge_landing(
   let dir = check.evidence_dir.as_deref().context("the web page change needs its evidence directory")?;
   let named: Vec<String> =
     landing_screenshot_tokens(body.as_deref().unwrap_or_default()).into_iter().map(str::to_string).collect();
-  check_review_reads(record, dir, &named)?;
+  let metadata = review_reads::run_metadata(record)?;
+  let backend = metadata.backend.context("the review run's metadata names no backend")?;
+  let format = review_reads::declared_reads(registry, cfg, &backend)?;
+  let reads = review_reads::read_paths(format, record, metadata.native_session_id.as_deref())?;
+  check_review_reads(record, &reads, dir, &named)?;
   Ok(contract.views)
 }
 
 /// The round reading: judges an improve round's web page change by the evidence directory, the PR body and the review
 /// record that the caller names. The body's Demo and View lines are checked as the landing reading checks them. A View
 /// line's session is judged by the live sessions record that `live_sessions` names, or by the live server without one.
+/// `review_format` is the image-read format that the review backend's type declares; the round's record names no run, so
+/// a Codex review's thread id is the one its record's `thread.started` event names.
 pub fn judge_round(
   dir: &Path,
   pr_body: &str,
   review_record: &Path,
   live_sessions: Option<&Path>,
+  review_format: ReviewImageReads,
 ) -> anyhow::Result<()> {
   check_screenshot_dir(dir, ROUND_SHOTS_PER_SIZE, Some(pr_body))?;
   let (_, _, views) = check_body_structure(pr_body, Some(dir))?;
@@ -99,7 +113,12 @@ pub fn judge_round(
     Some(record) => views::check_record_sessions(&views, record)?,
     None => check_landing_views(&views)?,
   }
-  check_review_reads(review_record, dir, &named_screenshots(pr_body))
+  let thread_id = match review_format {
+    ReviewImageReads::ViewImage => Some(review_reads::record_thread_id(review_record)?),
+    ReviewImageReads::None | ReviewImageReads::ReadTool { .. } => None,
+  };
+  let reads = review_reads::read_paths(review_format, review_record, thread_id.as_deref())?;
+  check_review_reads(review_record, &reads, dir, &named_screenshots(pr_body))
 }
 
 #[cfg(test)]

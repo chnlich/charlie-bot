@@ -31,9 +31,11 @@
 //! clipping and missing controls stay with the reviewer.
 //!
 //! A merge also needs a review record that shows the review read each screenshot the PR body names, by its path in the
-//! evidence directory (`check_review_reads`). The record is the run's `agent.raw.ndjson`, the raw event stream of the
-//! review run; a read counts when its `Read` call's result was not an error. The landing and the improve round's merge
-//! share the two readings of `landing_check`, which also decides when a logging-only change needs no screenshots.
+//! evidence directory (`check_review_reads`). The record is the review run's raw event stream, read in the format of the
+//! backend that ran the review (`review_reads`): a `Read` call whose result was not an error for a backend that reads
+//! images through its Read tool, or an `ImageView` item in the run's Codex rollout for a backend that reads them through
+//! `view_image`. The landing and the improve round's merge share the two readings of `landing_check`, which also decides
+//! when a logging-only change needs no screenshots.
 //!
 //! A landing's PR body also names the approved demo's file (`Demo: <file name>`) and a `View: <path and query>` line
 //! naming the path and query, starting with `/`, of the page that opens the changed state. The body names the demo and
@@ -59,22 +61,20 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
 use charliebot_cli_common::client;
-use charliebot_core::event_types::{
-  IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
-};
 use charliebot_services::pages::is_served_path;
-use serde_json::Value;
 use views::{PATH_WRAPPERS, StatusOf};
 
 mod change_gate;
 mod landing_check;
 mod logging_only;
 pub mod protected;
+mod review_reads;
 mod rust_pages;
 mod views;
 
 pub use change_gate::{WebPagePath, range_web_pages, web_page_paths};
 pub use landing_check::{ScreenshotCheck, judge_landing, judge_round, logging_only_exempt};
+pub use review_reads::declared_reads_for_round;
 pub use views::{ViewLine, check_view_in_record, check_view_resolves, view_lines_of_message};
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
@@ -289,17 +289,18 @@ pub fn check_screenshot_dir(dir: &Path, count_per_size: usize, pr_body: Option<&
   check_size_coverage(&sizes, count_per_size, &format!("screenshot directory {}", dir.display()), false)
 }
 
-/// Refuses a review record that shows no successful `Read` of a screenshot that the PR body names, and a PR body that
-/// names no screenshot, because the review then has no screenshot it must read. A read counts for a screenshot when the
-/// read path and the screenshot's path in `dir` are the same file, compared as absolute paths (`check_review_reads`).
-pub fn check_review_reads(record: &Path, dir: &Path, named: &[String]) -> anyhow::Result<()> {
+/// Refuses a review run whose reads (`review_reads::read_paths`, from its record `record`) show no read of a screenshot
+/// that the PR body names, and a PR body that names no screenshot, because the review then has no screenshot it must
+/// read. A read counts for a screenshot when the read path and the screenshot's path in `dir` are the same file, compared
+/// as absolute paths.
+pub fn check_review_reads(record: &Path, reads: &[PathBuf], dir: &Path, named: &[String]) -> anyhow::Result<()> {
   if named.is_empty() {
     bail!(
       "the PR body names no screenshot file, so the review has no screenshot to read; name each screenshot by its file \
        name"
     );
   }
-  let reads = review_read_paths(record)?;
+  let reads: BTreeSet<PathBuf> = reads.iter().map(|read| comparable_path(read)).collect();
   let unread: Vec<&str> =
     named.iter().map(String::as_str).filter(|name| !reads.contains(&comparable_path(&dir.join(name)))).collect();
   if unread.is_empty() {
@@ -316,43 +317,6 @@ pub fn check_review_reads(record: &Path, dir: &Path, named: &[String]) -> anyhow
 /// A path as the read comparison holds it: canonical when the file exists, otherwise as written.
 fn comparable_path(path: &Path) -> PathBuf {
   std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// The paths, as `comparable_path` holds them, that a review record shows the review read: each `Read` call whose result
-/// was not an error. The record is the raw event stream of a Claude run. Its assistant events carry the `tool_use`
-/// blocks, and its user events carry the `tool_result` block that answers each one by its `tool_use_id`
-/// (`review_read_paths`).
-fn review_read_paths(record: &Path) -> anyhow::Result<BTreeSet<PathBuf>> {
-  let text =
-    std::fs::read_to_string(record).with_context(|| format!("cannot read the review record {}", record.display()))?;
-  let mut reads: Vec<(String, PathBuf)> = Vec::new();
-  let mut succeeded: BTreeSet<String> = BTreeSet::new();
-  let non_blank_lines = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
-  for (index, line) in non_blank_lines {
-    let event: Value = serde_json::from_str(line)
-      .with_context(|| format!("line {} of the review record {} is not JSON", index + 1, record.display()))?;
-    let Some(blocks) = event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array) else {
-      continue;
-    };
-    for block in blocks {
-      match block.get("type").and_then(Value::as_str) {
-        Some(TOOL_USE) if block.get("name").and_then(Value::as_str) == Some(READ_TOOL) => {
-          let id = block.get("id").and_then(Value::as_str);
-          let file = block.get("input").and_then(|input| input.get(TOOL_INPUT_FILE_PATH)).and_then(Value::as_str);
-          if let (Some(id), Some(file)) = (id, file) {
-            reads.push((id.to_string(), comparable_path(Path::new(file))));
-          }
-        }
-        Some(TOOL_RESULT) if block.get(IS_ERROR).and_then(Value::as_bool) != Some(true) => {
-          if let Some(id) = block.get(TOOL_USE_ID).and_then(Value::as_str) {
-            succeeded.insert(id.to_string());
-          }
-        }
-        _ => {}
-      }
-    }
-  }
-  Ok(reads.into_iter().filter(|(id, _)| succeeded.contains(id)).map(|(_, path)| path).collect())
 }
 
 /// Requires each window size and optionally allows supplementary sizes, naming each required size that falls short or
@@ -951,6 +915,13 @@ mod tests {
     path
   }
 
+  /// The check of a review record in the Claude format, with its reads taken as a `ReadTool` run's record is read.
+  fn check_record(record: &Path, dir: &Path, named: &[String]) -> anyhow::Result<()> {
+    let format = charliebot_services::backend::ReviewImageReads::ReadTool { per_option: false };
+    let reads = super::review_reads::read_paths(format, record, None)?;
+    check_review_reads(record, &reads, dir, named)
+  }
+
   #[test]
   fn the_body_names_each_screenshot_by_its_file_name_once() {
     let body = "- Before, idle: `voice-before-idle.png`\n\
@@ -966,8 +937,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png", "b.png"], &[]);
 
-    check_review_reads(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
-      .expect("both screenshots were read");
+    check_record(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()]).expect("both screenshots were read");
   }
 
   #[test]
@@ -975,7 +945,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &[]);
 
-    let refusal = check_review_reads(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
+    let refusal = check_record(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
       .expect_err("b.png was never read")
       .to_string();
 
@@ -988,7 +958,7 @@ mod tests {
     let elsewhere = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(elsewhere.path(), &["a.png"], &[]);
 
-    let refusal = check_review_reads(&record, dir.path(), &["a.png".to_string()]).expect_err("the read is elsewhere");
+    let refusal = check_record(&record, dir.path(), &["a.png".to_string()]).expect_err("the read is elsewhere");
 
     assert!(refusal.to_string().contains("shows no read of a.png"), "{refusal:#}");
   }
@@ -998,7 +968,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &["a.png"]);
 
-    assert!(check_review_reads(&record, dir.path(), &["a.png".to_string()]).is_err());
+    assert!(check_record(&record, dir.path(), &["a.png".to_string()]).is_err());
   }
 
   #[test]
@@ -1006,7 +976,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &[]);
 
-    let refusal = check_review_reads(&record, dir.path(), &[]).expect_err("no screenshot is named").to_string();
+    let refusal = check_record(&record, dir.path(), &[]).expect_err("no screenshot is named").to_string();
 
     assert!(refusal.contains("names no screenshot file"), "{refusal}");
   }

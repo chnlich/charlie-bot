@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::drivers::claude_code::claude_lifecycle::ClaudeCliLifecycle;
-use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
+use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle, ReviewImageReads};
 use charliebot_services::usage::CLAUDE_READING_KIND;
 use charliebot_services::{HookError, RuntimeHooks};
 
@@ -24,6 +24,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     TypeRegistration {
       type_name: TYPE_NAME,
       traits: BackendTraits {
+        review_image_reads: ReviewImageReads::ReadTool { per_option: true },
         // The switch helper's scan reads this line from the source; see `default_traits`.
         restart_reattach: true,
         ..default_traits(ResumeStyle::CliFlag)

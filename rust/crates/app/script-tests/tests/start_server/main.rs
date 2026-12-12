@@ -74,7 +74,9 @@ fn launcher_tee_outlives_sigint_and_records_the_exit_line() {
   let deadline = Instant::now() + Duration::from_secs(8);
   loop {
     let log_text = read_log(&log_dir);
-    if log_text.contains(EXIT_LINE) || child.try_wait().expect("check the launcher status").is_some() {
+    if log_text.contains(EXIT_LINE)
+      || child.try_wait().expect("check the launcher status").is_some()
+    {
       break;
     }
     assert!(Instant::now() < deadline, "the launcher did not exit after SIGINT: {log_text:?}");
@@ -83,10 +85,14 @@ fn launcher_tee_outlives_sigint_and_records_the_exit_line() {
   let log_text = read_log(&log_dir);
   let status = child.wait().expect("wait for the launcher");
   assert_eq!(status.code(), Some(0), "launcher status={status:?}, log tail: {:?}", tail(&log_text));
-  assert!(log_text.contains(MARKER_LINE), "the shutdown marker did not reach the log: {log_text:?}");
+  assert!(
+    log_text.contains(MARKER_LINE),
+    "the shutdown marker did not reach the log: {log_text:?}"
+  );
   assert!(log_text.contains(EXIT_LINE), "the exit line did not reach the log: {log_text:?}");
   assert!(
-    log_text.find(MARKER_LINE).expect("the shutdown marker") < log_text.find(EXIT_LINE).expect("the exit line"),
+    log_text.find(MARKER_LINE).expect("the shutdown marker")
+      < log_text.find(EXIT_LINE).expect("the exit line"),
     "the exit line must follow the shutdown marker: {log_text:?}"
   );
   // The launcher's exit leaves the group to the guard's drop. Closing the pipe's write end makes the watchdog kill
@@ -98,7 +104,10 @@ fn launcher_tee_outlives_sigint_and_records_the_exit_line() {
     "the launcher group outlived its test: {:?}",
     hold::group_members(group_id)
   );
-  assert!(hold::all_ended_within(hold::END_WAIT, &[group_id]), "the watchdog still runs: {group_id}");
+  assert!(
+    hold::all_ended_within(hold::END_WAIT, &[group_id]),
+    "the watchdog still runs: {group_id}"
+  );
 }
 
 /// The launcher's whole group ends with its test process, which is killed here with SIGKILL. No guard runs, and the
@@ -119,12 +128,20 @@ fn the_launcher_group_ends_with_a_killed_test_process() {
   let server_current = field("server=");
   let server_release = field("release=");
   let root = PathBuf::from(field("root="));
-  assert!(!hold::group_members(group_id).is_empty(), "no process in group {group_id} before the kill");
-  assert!(!hold::processes_with_arg(&server_current).is_empty(), "the release server does not run before the kill");
+  assert!(
+    !hold::group_members(group_id).is_empty(),
+    "no process in group {group_id} before the kill"
+  );
+  assert!(
+    !hold::processes_with_arg(&server_current).is_empty(),
+    "the release server does not run before the kill"
+  );
   held_test.kill_and_reap();
 
-  let server_gone =
-    || hold::processes_with_arg(&server_current).is_empty() && hold::processes_with_arg(&server_release).is_empty();
+  let server_gone = || {
+    hold::processes_with_arg(&server_current).is_empty()
+      && hold::processes_with_arg(&server_release).is_empty()
+  };
   assert!(
     hold::within(hold::END_WAIT, || hold::group_members(group_id).is_empty() && server_gone()),
     "group {group_id} outlived the killed test: members {:?}, servers {:?} {:?}",
@@ -132,7 +149,10 @@ fn the_launcher_group_ends_with_a_killed_test_process() {
     hold::processes_with_arg(&server_current),
     hold::processes_with_arg(&server_release)
   );
-  assert!(hold::all_ended_within(hold::END_WAIT, &[group_id]), "the watchdog still runs: {group_id}");
+  assert!(
+    hold::all_ended_within(hold::END_WAIT, &[group_id]),
+    "the watchdog still runs: {group_id}"
+  );
   remove_killed_test_root(&root);
 }
 
@@ -198,7 +218,10 @@ fn launcher_with_current_runs_the_release_binary_with_the_repo_root() {
     serde_json::from_slice(&fs::read(&record_path).expect("read the release environment record"))
       .expect("the release environment record is JSON");
   assert_eq!(record, json!({"CHARLIEBOT_REPO_ROOT": harness::repo_root().display().to_string()}));
-  assert!(!sandbox.root().join("uv-record.json").exists(), "no uv command runs for a current release");
+  assert!(
+    !sandbox.root().join("uv-record.json").exists(),
+    "no uv command runs for a current release"
+  );
   let log_text = read_log(&log_dir);
   let log_lines = log_text.lines().collect::<Vec<_>>();
   let first_line = log_lines.first().expect("the launcher line");
@@ -240,7 +263,8 @@ fn preflight_accepts_limits_that_match_the_unit_files() {
 fn preflight_rejects_a_nonzero_swap_limit() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   replace_text(&unit_file, "MemorySwapMax=0", "MemorySwapMax=1G");
   sandbox.install_systemd_stubs();
   let mut env = sandbox.env();
@@ -256,7 +280,8 @@ fn preflight_rejects_a_nonzero_swap_limit() {
 fn preflight_reads_a_unit_file_whose_last_line_has_no_newline() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   fs::write(&unit_file, "[Slice]\nMemoryMax=80%\nMemorySwapMax=0\nCPUWeight=100\nIOWeight=100")
     .expect("write the unterminated unit file");
   sandbox.install_systemd_stubs();
@@ -283,7 +308,8 @@ fn percentage_limit_rounds_down_to_whole_pages() {
 fn preflight_rejects_a_slice_limit_that_differs_from_its_unit_file() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   replace_text(&unit_file, "MemoryMax=80%", "MemoryMax=40%");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
@@ -300,7 +326,8 @@ fn preflight_rejects_a_slice_limit_that_differs_from_its_unit_file() {
 fn preflight_rejects_a_missing_required_unit_limit() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   replace_text(&unit_file, "MemoryMax=80%\n", "");
   sandbox.install_systemd_stubs();
   let mut env = sandbox.env();
@@ -322,7 +349,11 @@ fn preflight_rejects_a_cpu_weight_that_differs_from_its_unit_file() {
   let run = run_preflight(&launcher, &env);
 
   assert_ne!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '100'"), "{}", run.stderr);
+  assert!(
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '100'"),
+    "{}",
+    run.stderr
+  );
 }
 
 #[test]
@@ -330,13 +361,18 @@ fn preflight_rejects_a_cpu_weight_that_differs_from_its_unit_file() {
 fn preflight_rejects_an_io_weight_that_differs_from_its_unit_file() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   replace_text(&unit_file, "IOWeight=100", "IOWeight=200");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
 
   assert_ne!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("charliebot-agents.slice IOWeight is '100', unit file says '200'"), "{}", run.stderr);
+  assert!(
+    run.stderr.contains("charliebot-agents.slice IOWeight is '100', unit file says '200'"),
+    "{}",
+    run.stderr
+  );
 }
 
 #[test]
@@ -344,13 +380,18 @@ fn preflight_rejects_an_io_weight_that_differs_from_its_unit_file() {
 fn preflight_rejects_a_unit_file_without_a_required_weight() {
   let sandbox = Sandbox::new();
   let launcher = stash_launcher(&sandbox);
-  let unit_file = launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
+  let unit_file =
+    launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
   replace_text(&unit_file, "CPUWeight=100\n", "");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
 
   assert_ne!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("charliebot-agents.slice unit file has no CPUWeight"), "{}", run.stderr);
+  assert!(
+    run.stderr.contains("charliebot-agents.slice unit file has no CPUWeight"),
+    "{}",
+    run.stderr
+  );
 }
 
 #[test]
@@ -400,7 +441,11 @@ fn launcher_preflight_checks_slices_and_records_a_trial_scope() {
   assert_eq!(records.len(), 1);
   let record = &records[0];
   let unit_name = &record.unit_name;
-  assert!(Regex::new(r"^charliebot-preflight-\d{8}_\d{6}-\d+$").expect("the unit pattern").is_match(unit_name));
+  assert!(
+    Regex::new(r"^charliebot-preflight-\d{8}_\d{6}-\d+$")
+      .expect("the unit pattern")
+      .is_match(unit_name)
+  );
   let expected_arguments = vec![
     "--user".to_string(),
     "--scope".to_string(),
@@ -439,7 +484,10 @@ fn launcher_preflight_exits_1_when_a_slice_limit_differs() {
   let launcher = stash_launcher(&sandbox);
   sandbox.install_systemd_stubs();
   let mut env = sandbox.env();
-  env.insert("SYSTEMCTL_MEMORY_MAX".to_string(), (harness::memtotal_percent_bytes(80) + 1).to_string());
+  env.insert(
+    "SYSTEMCTL_MEMORY_MAX".to_string(),
+    (harness::memtotal_percent_bytes(80) + 1).to_string(),
+  );
   let log_dir = sandbox.root().join("logs");
   let run = run_launcher_preflight(&launcher, &log_dir, &env);
 
@@ -500,9 +548,15 @@ fn stash_launcher(sandbox: &Sandbox) -> PathBuf {
   sandbox.dir("scripts/runtime");
   let launcher = scripts.join("start-server.sh");
   harness::copy_file(&harness::repo_root().join("scripts/start-server.sh"), &launcher);
-  harness::copy_file(&harness::repo_root().join("scripts/systemd-user.sh"), &scripts.join("systemd-user.sh"));
+  harness::copy_file(
+    &harness::repo_root().join("scripts/systemd-user.sh"),
+    &scripts.join("systemd-user.sh"),
+  );
   for unit in UNIT_FILES {
-    harness::copy_file(&harness::repo_root().join("scripts/systemd").join(unit), &systemd.join(unit));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/systemd").join(unit),
+      &systemd.join(unit),
+    );
   }
   launcher
 }
@@ -557,7 +611,8 @@ fn install_release(releases: &Path, binary: &str) -> PathBuf {
   let release = releases.join(RELEASE_SHA);
   fs::create_dir_all(&release).expect("create the release directory");
   write_executable(&release.join("charliebot-server"), binary);
-  std::os::unix::fs::symlink(RELEASE_SHA, releases.join("current")).expect("write the current release link");
+  std::os::unix::fs::symlink(RELEASE_SHA, releases.join("current"))
+    .expect("write the current release link");
   release
 }
 
@@ -566,12 +621,17 @@ fn assert_server_scope(run: &Run, sandbox: &Sandbox) {
   assert_eq!(records.len(), 1);
   let record = &records[0];
   let unit_name = &record.unit_name;
-  assert!(Regex::new(r"^charliebot-server-\d{8}_\d{6}-\d+$").expect("the unit pattern").is_match(unit_name));
+  assert!(
+    Regex::new(r"^charliebot-server-\d{8}_\d{6}-\d+$")
+      .expect("the unit pattern")
+      .is_match(unit_name)
+  );
   let expected_scope_line = format!("  scope  -> {unit_name}");
   assert!(run.stdout.lines().any(|line| line == expected_scope_line));
   assert!(record.arguments.contains(&format!("--unit={unit_name}")));
   assert!(record.arguments.contains(&"--slice=charliebot.slice".to_string()));
-  let property_index = record.arguments.iter().position(|argument| argument == "-p").expect("the scope property");
+  let property_index =
+    record.arguments.iter().position(|argument| argument == "-p").expect("the scope property");
   assert_eq!(record.arguments[property_index + 1], "MemorySwapMax=0");
 }
 
@@ -604,9 +664,11 @@ fn tail(text: &str) -> &str {
 }
 
 fn replace_text(path: &Path, old: &str, new: &str) {
-  let contents = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+  let contents =
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
   assert!(contents.contains(old), "{} does not contain {old:?}", path.display());
-  fs::write(path, contents.replace(old, new)).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+  fs::write(path, contents.replace(old, new))
+    .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
 }
 
 /// The launcher started in a process group of its own, under a watchdog that reads a pipe. The watchdog kills
@@ -659,7 +721,8 @@ struct ProcessGroup {
 
 impl ProcessGroup {
   fn signal(&self, signal: Signal) {
-    killpg(Pid::from_raw(self.group_id() as i32), signal).expect("signal the launcher process group");
+    killpg(Pid::from_raw(self.group_id() as i32), signal)
+      .expect("signal the launcher process group");
   }
 
   fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {

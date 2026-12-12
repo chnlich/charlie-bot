@@ -11,8 +11,8 @@ use charliebot_shell_harness::{self as harness, Run, Sandbox};
 use serde_json::{Value, json};
 
 use super::world::{
-  DELEGATION_WAIT, EXPIRING_WAIT_S, World, fake_charliebot, replace_charliebot, repo_switch, step_target_sha,
-  write_behavior,
+  DELEGATION_WAIT, EXPIRING_WAIT_S, World, fake_charliebot, replace_charliebot, repo_switch,
+  step_target_sha, write_behavior,
 };
 
 const DELEGATE: &str = "POST /api/internal/delegate";
@@ -61,7 +61,12 @@ CHECK_BACKEND=spec-backend &&
 REPO_ROOT="$4" &&
 delegation_body"#;
   let mut command = harness::command("bash", &env);
-  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(fake_charliebot()).arg(&repo);
+  command
+    .args(["-c", snippet, "bash"])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(fake_charliebot())
+    .arg(&repo);
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -85,10 +90,19 @@ fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   ]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stdout.contains("delegation: passed: run task-run ended success; worktree "), "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: passed: run task-run ended success; worktree "),
+    "{}",
+    run.describe()
+  );
   // Both sessions the check creates name the backend `backends.calls.probe` of the home's config: the parent session's
   // create, and the delegate request the child session's run takes.
-  assert_eq!(world.fake_server_bodies(), vec!["create claude-opus", "delegate claude-opus"], "{}", run.describe());
+  assert_eq!(
+    world.fake_server_bodies(),
+    vec!["create claude-opus", "delegate claude-opus"],
+    "{}",
+    run.describe()
+  );
   assert_eq!(calls.iter().filter(|call| **call == DELEGATE).count(), 1, "{calls:?}");
   // A run that ended needs no stop.
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
@@ -119,7 +133,8 @@ fn test_delegation_keeps_the_worktree_and_branch_when_a_failover_run_starts_befo
     ("failover_after_clear", json!("running")),
   ]);
 
-  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the kept worktree");
+  let worktree =
+    world.home.join("worktrees/task-switch-check").canonicalize().expect("the kept worktree");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run.stdout.contains(&format!(
@@ -130,7 +145,11 @@ fn test_delegation_keeps_the_worktree_and_branch_when_a_failover_run_starts_befo
     "{}",
     run.describe()
   );
-  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert!(
+    !run.stdout.contains("removed the worktree and branch of the task"),
+    "{}",
+    run.describe()
+  );
   assert_eq!(
     world.left_behind(),
     vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
@@ -155,7 +174,11 @@ fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
     ("failover_after_clear", json!("unreadable")),
   ]);
 
-  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the worktree left in place");
+  let worktree = world
+    .home
+    .join("worktrees/task-switch-check")
+    .canonicalize()
+    .expect("the worktree left in place");
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
     run.stdout.contains(
@@ -164,7 +187,11 @@ fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
     "{}",
     run.describe()
   );
-  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert!(
+    !run.stdout.contains("removed the worktree and branch of the task"),
+    "{}",
+    run.describe()
+  );
   assert_eq!(
     world.left_behind(),
     vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
@@ -188,14 +215,24 @@ fn test_delegation_removes_nothing_when_the_live_run_state_is_not_a_runs_page() 
     ("failover_after_clear", json!("garbled")),
   ]);
 
-  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the worktree left in place");
+  let worktree = world
+    .home
+    .join("worktrees/task-switch-check")
+    .canonicalize()
+    .expect("the worktree left in place");
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
-    run.stdout.contains("delegation: could not read the runs' states before the removal; removed nothing"),
+    run
+      .stdout
+      .contains("delegation: could not read the runs' states before the removal; removed nothing"),
     "{}",
     run.describe()
   );
-  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert!(
+    !run.stdout.contains("removed the worktree and branch of the task"),
+    "{}",
+    run.describe()
+  );
   assert_eq!(
     world.left_behind(),
     vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
@@ -214,13 +251,21 @@ fn test_delegation_passes_when_its_worktree_is_early_in_a_listing_past_a_pipe_bu
   let world = World::new();
 
   let (run, _calls) = world.delegation_check_with_listing(
-    &[("task_state", json!("success")), ("worktree", json!("created")), ("first_command", json!("ok"))],
+    &[
+      ("task_state", json!("success")),
+      ("worktree", json!("created")),
+      ("first_command", json!("ok")),
+    ],
     LONG_LISTING_ENTRIES,
     true,
   );
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stdout.contains("delegation: passed: run task-run ended success; worktree "), "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: passed: run task-run ended success; worktree "),
+    "{}",
+    run.describe()
+  );
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
 }
 
@@ -232,7 +277,11 @@ fn test_delegation_fails_when_its_worktree_is_not_listed_in_a_listing_past_a_pip
   let world = World::new();
 
   let (run, calls) = world.delegation_check_with_listing(
-    &[("task_state", json!("success")), ("worktree", json!("created")), ("first_command", json!("ok"))],
+    &[
+      ("task_state", json!("success")),
+      ("worktree", json!("created")),
+      ("first_command", json!("ok")),
+    ],
     LONG_LISTING_ENTRIES,
     false,
   );
@@ -304,8 +353,10 @@ fn test_delegation_fails_when_the_running_task_first_command_prints_nothing() {
   // The run is still going, so the check waits for a command that passes. One that printed nothing never passes.
   let mut world = World::new();
   world.expire_wait(DELEGATION_WAIT);
-  let run =
-    switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("ok-no-output"))]);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("task_state", json!("running")), ("first_command", json!("ok-no-output"))],
+  );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
@@ -348,7 +399,8 @@ fn test_delegation_fails_when_the_run_succeeds_without_a_tool_call() {
 #[ignore = "integration"]
 fn test_delegation_fails_with_the_run_error_and_leaves_nothing_behind() {
   let world = World::new();
-  let error = "RuntimeError: git worktree add timed out after 0.3s for charliebot/task-switch-check";
+  let error =
+    "RuntimeError: git worktree add timed out after 0.3s for charliebot/task-switch-check";
 
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("failed")),
@@ -357,7 +409,8 @@ fn test_delegation_fails_with_the_run_error_and_leaves_nothing_behind() {
   ]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  let failed = format!("delegation: step run failed: run task-run ended failed; the server's error: {error}");
+  let failed =
+    format!("delegation: step run failed: run task-run ended failed; the server's error: {error}");
   assert!(run.stdout.contains(&failed), "{}", run.describe());
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
@@ -371,7 +424,11 @@ fn test_delegation_refused_by_the_server_names_the_server_answer() {
   let (run, calls) = world.delegation_check(&[("delegate", json!("refused"))]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stdout.contains("delegation: step delegate failed: the server answered 400:"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: step delegate failed: the server answered 400:"),
+    "{}",
+    run.describe()
+  );
   assert!(run.stdout.contains("backend router failed"), "{}", run.describe());
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
@@ -392,7 +449,9 @@ fn test_delegation_times_out_then_stops_the_run_and_removes_its_worktree() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
-    run.stdout.contains(&format!("delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s")),
+    run.stdout.contains(&format!(
+      "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s"
+    )),
     "{}",
     run.describe()
   );
@@ -412,7 +471,11 @@ fn test_switch_switches_back_and_exits_2_when_the_delegation_check_fails_on_the_
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(run.stdout.contains("switch back: the delegation check failed"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("switch back: the delegation check failed"),
+    "{}",
+    world.report(&run)
+  );
   assert!(!run.stdout.contains("SWITCH COMPLETE"), "{}", world.report(&run));
 }
 
@@ -423,11 +486,18 @@ fn test_switch_passes_the_delegation_when_the_answered_run_ends_success_without_
   // command succeeds in its worktree, and the run then ends success on its own. The check used to pass on that command
   // and stop the run, which the server archived as interrupted and reported to the check's parent.
   let mut world = World::new();
-  let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("ok"))]);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("task_state", json!("running")), ("first_command", json!("ok"))],
+  );
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let new_sha = world.new_sha.clone();
-  assert!(!release_calls(&world, &new_sha).contains(&DELEGATION_CANCEL.to_string()), "{}", world.report(&run));
+  assert!(
+    !release_calls(&world, &new_sha).contains(&DELEGATION_CANCEL.to_string()),
+    "{}",
+    world.report(&run)
+  );
   assert!(
     world.report(&run).contains("delegation: passed: run task-run ended success; worktree "),
     "{}",
@@ -481,7 +551,9 @@ fn test_delegation_fails_when_the_run_ends_success_with_no_assistant_message() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
-    run.stdout.contains("delegation: step run failed: run task-run ended success with no assistant message"),
+    run.stdout.contains(
+      "delegation: step run failed: run task-run ended success with no assistant message"
+    ),
     "{}",
     run.describe()
   );
@@ -496,7 +568,10 @@ fn test_switch_switches_back_when_the_first_tool_result_is_a_failed_command() {
   // A command that errored is not a pass, even though the run goes on. The check fails at its wait's end.
   let mut world = World::new();
   world.expire_wait(DELEGATION_WAIT);
-  let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("failed"))]);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("task_state", json!("running")), ("first_command", json!("failed"))],
+  );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
@@ -516,8 +591,10 @@ fn test_switch_switches_back_when_the_first_tool_result_is_not_a_command() {
   // A first tool result from another tool is not a command, so the check does not pass on it either.
   let mut world = World::new();
   world.expire_wait(DELEGATION_WAIT);
-  let run =
-    switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("not-command"))]);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("task_state", json!("running")), ("first_command", json!("not-command"))],
+  );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
@@ -536,7 +613,10 @@ fn test_switch_switches_back_when_the_run_makes_no_tool_call_and_names_its_backe
   // A worker that never calls a tool leaves its log without a result, so the check names the backend whose log that is.
   let mut world = World::new();
   world.expire_wait(DELEGATION_WAIT);
-  let run = switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("none"))]);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("task_state", json!("running")), ("first_command", json!("none"))],
+  );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(
@@ -554,8 +634,7 @@ fn test_switch_switches_back_when_the_run_makes_no_tool_call_and_names_its_backe
 const GATEWAY_ERROR: &str = "litellm.BadGatewayError: Bad Gateway while calling the model endpoint";
 
 /// One agent failure before its model call, as the slice's refusal names it: the server's own class.
-pub(super) const SPAWN_ERROR: &str =
-  "master_cc_crashed: session cgroup slice charliebot-agents.slice cannot enable cpu for its children";
+pub(super) const SPAWN_ERROR: &str = "master_cc_crashed: session cgroup slice charliebot-agents.slice cannot enable cpu for its children";
 
 /// One usage-quota refusal, as the model service's own error message names it: the model side's class.
 const USAGE_QUOTA_ERROR: &str = concat!(
@@ -690,7 +769,11 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_model_fails_the_delega
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("task_state", json!("failed")), ("worktree", json!("missing")), ("task_error", json!(GATEWAY_ERROR))],
+    &[
+      ("task_state", json!("failed")),
+      ("worktree", json!("missing")),
+      ("task_error", json!(GATEWAY_ERROR)),
+    ],
   );
 
   assert_eq!(run.code, 6, "{}", world.report(&run));
@@ -704,9 +787,16 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_model_fails_the_delega
     "{report}"
   );
   assert!(report.contains("delegation_check: model-side error on attempt 1"), "{report}");
-  assert_eq!(release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(), 2, "{report}");
+  assert_eq!(
+    release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
+    2,
+    "{report}"
+  );
   assert!(world.serves_release(&world.new_sha), "{report}");
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&world.new_sha));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&world.new_sha)
+  );
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), world.new_sha, "{report}");
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{report}");
 }
@@ -719,14 +809,25 @@ fn test_switch_retries_the_delegation_once_when_the_model_service_reports_usage_
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("task_state", json!("failed")), ("worktree", json!("missing")), ("task_error", json!(USAGE_QUOTA_ERROR))],
+    &[
+      ("task_state", json!("failed")),
+      ("worktree", json!("missing")),
+      ("task_error", json!(USAGE_QUOTA_ERROR)),
+    ],
   );
 
   assert_eq!(run.code, 6, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("delegation_check: model-side error on attempt 1"), "{report}");
-  assert!(report.contains("SWITCH KEPT, MODEL CHECK FAILED: delegation_check failed on both attempts"), "{report}");
-  assert_eq!(release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(), 2, "{report}");
+  assert!(
+    report.contains("SWITCH KEPT, MODEL CHECK FAILED: delegation_check failed on both attempts"),
+    "{report}"
+  );
+  assert_eq!(
+    release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
+    2,
+    "{report}"
+  );
   assert!(world.serves_release(&world.new_sha), "{report}");
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{report}");
 }
@@ -738,15 +839,26 @@ fn test_switch_switches_back_when_the_delegation_run_fails_before_its_model_call
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("task_state", json!("failed")), ("worktree", json!("missing")), ("task_error", json!(SPAWN_ERROR))],
+    &[
+      ("task_state", json!("failed")),
+      ("worktree", json!("missing")),
+      ("task_error", json!(SPAWN_ERROR)),
+    ],
   );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("switch back: the delegation check failed"), "{report}");
-  assert!(report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
   world.assert_untouched();
-  assert_eq!(release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(), 1, "{report}");
+  assert_eq!(
+    release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
+    1,
+    "{report}"
+  );
 }
 
 #[test]
@@ -756,22 +868,32 @@ fn test_switch_switches_back_when_a_disk_quota_error_fails_the_delegation_run() 
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("task_state", json!("failed")), ("worktree", json!("missing")), ("task_error", json!("Disk quota exceeded"))],
+    &[
+      ("task_state", json!("failed")),
+      ("worktree", json!("missing")),
+      ("task_error", json!("Disk quota exceeded")),
+    ],
   );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("switch back: the delegation check failed"), "{report}");
   assert!(!report.contains("delegation_check: model-side error on attempt 1"), "{report}");
-  assert!(report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
   world.assert_untouched();
-  assert_eq!(release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(), 1, "{report}");
+  assert_eq!(
+    release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
+    1,
+    "{report}"
+  );
 }
 
 /// One dispatch-layer refusal: the fallback backend's pool has no selectable member, and the only record of the
 /// failure is the session's chat event, for the run never launched to write an event log of its own.
-const POOL_EXHAUSTED_ERROR: &str =
-  "pool 'claude-opus-5' has no selectable member:\n- claude-opus-5: quota exhausted, resets at 2026-11-27T08:09+00:00";
+const POOL_EXHAUSTED_ERROR: &str = "pool 'claude-opus-5' has no selectable member:\n- claude-opus-5: quota exhausted, resets at 2026-11-27T08:09+00:00";
 
 #[test]
 #[ignore = "integration"]
@@ -782,18 +904,27 @@ fn test_switch_retries_the_probe_when_only_the_session_record_holds_the_pool_exh
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("run_state", json!("failed")), ("output", json!("none")), ("probe_chat_error", json!(POOL_EXHAUSTED_ERROR))],
+    &[
+      ("run_state", json!("failed")),
+      ("output", json!("none")),
+      ("probe_chat_error", json!(POOL_EXHAUSTED_ERROR)),
+    ],
   );
 
   assert_eq!(run.code, 6, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("probe_turn: model-side error on attempt 1"), "{report}");
   assert!(
-    report.contains("SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts (pool 'claude-opus-5'"),
+    report.contains(
+      "SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts (pool 'claude-opus-5'"
+    ),
     "{report}"
   );
   assert!(world.serves_release(&world.new_sha), "{report}");
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&world.new_sha));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&world.new_sha)
+  );
 }
 
 #[test]
@@ -812,10 +943,16 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_probe_fails_on_the_mod
 
   assert_eq!(run.code, 6, "{}", world.report(&run));
   let report = world.report(&run);
-  assert!(report.contains("SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts"), "{report}");
+  assert!(
+    report.contains("SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts"),
+    "{report}"
+  );
   assert!(world.serves_release(&world.new_sha), "{report}");
   assert_eq!(
-    release_calls(&world, &world.new_sha).iter().filter(|call| **call == "POST /api/sessions/").count(),
+    release_calls(&world, &world.new_sha)
+      .iter()
+      .filter(|call| **call == "POST /api/sessions/")
+      .count(),
     2,
     "{report}"
   );
@@ -829,14 +966,25 @@ fn test_switch_switches_back_when_the_probe_run_fails_on_the_server_side() {
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
-    &[("run_state", json!("failed")), ("output", json!("none")), ("probe_error", json!(SPAWN_ERROR))],
+    &[
+      ("run_state", json!("failed")),
+      ("output", json!("none")),
+      ("probe_error", json!(SPAWN_ERROR)),
+    ],
   );
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
-  assert!(world.report(&run).contains("switch back: the probe turn failed"), "{}", world.report(&run));
+  assert!(
+    world.report(&run).contains("switch back: the probe turn failed"),
+    "{}",
+    world.report(&run)
+  );
   world.assert_untouched();
   assert_eq!(
-    release_calls(&world, &world.new_sha).iter().filter(|call| **call == "POST /api/sessions/").count(),
+    release_calls(&world, &world.new_sha)
+      .iter()
+      .filter(|call| **call == "POST /api/sessions/")
+      .count(),
     1,
     "{}",
     world.report(&run)

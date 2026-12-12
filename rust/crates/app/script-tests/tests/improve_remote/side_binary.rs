@@ -130,7 +130,11 @@ fn checkout() -> Checkout {
   let home = sandbox.dir("home");
   let clone = home.join("improve").join(DIRECTION).join("charlie-bot");
   fs::create_dir_all(clone.parent().expect("the clone's parent")).expect("the round directory");
-  git(&sandbox, sandbox.root(), &["clone", "-q", &repo.display().to_string(), &clone.display().to_string()]);
+  git(
+    &sandbox,
+    sandbox.root(),
+    &["clone", "-q", &repo.display().to_string(), &clone.display().to_string()],
+  );
   sandbox.stub("cargo", CARGO);
   Checkout {
     evidence: sandbox.dir("evidence"),
@@ -155,9 +159,15 @@ impl Checkout {
     env.insert("IMPROVE_TRIAL_USE_LOCK".to_string(), "0".to_string());
     // The lockless serve side takes the round's lock in the round's marker root, so the root sits in this sandbox and
     // never reaches the host's live marker root.
-    env.insert("IMPROVE_SCRATCH_ROOT".to_string(), self.sandbox.root().join("scratch").display().to_string());
+    env.insert(
+      "IMPROVE_SCRATCH_ROOT".to_string(),
+      self.sandbox.root().join("scratch").display().to_string(),
+    );
     env.insert("CHARLIEBOT_RELEASE_RUN_DIR".to_string(), self.evidence.display().to_string());
-    env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.root().join("bench.lock").display().to_string());
+    env.insert(
+      "BENCH_LOCK_FILE".to_string(),
+      self.sandbox.root().join("bench.lock").display().to_string(),
+    );
     env.insert("CARGO_LOG".to_string(), self.cargo_log.display().to_string());
     env.insert("TRIAL_LOG".to_string(), self.trial_log.display().to_string());
     // The served checkout is the round clone. The kit is this synthetic repository, whose kit CLI is a path no stub
@@ -180,7 +190,11 @@ impl Checkout {
   /// Runs dev/improve/side-build.sh for `commit` into `dir`, from the clone.
   fn build(&self, commit: &str, dir: &Path) -> Run {
     let mut command = harness::command("bash", &self.env());
-    command.current_dir(&self.clone).arg(self.kit("side-build.sh")).args(["build", commit]).arg(dir);
+    command
+      .current_dir(&self.clone)
+      .arg(self.kit("side-build.sh"))
+      .args(["build", commit])
+      .arg(dir);
     harness::run(&mut command)
   }
 
@@ -222,8 +236,16 @@ fn a_binary_built_from_origin_main_refuses_a_side_whose_diff_touches_an_embedded
   world.at(&world.embedded);
   let run = world.side(&world.embedded, &binary);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(EMBEDDED_WEB), "the refusal names the embedded file: {}", run.describe());
-  assert!(run.stderr.contains("side-build.sh build"), "the refusal names the remedy: {}", run.describe());
+  assert!(
+    run.stderr.contains(EMBEDDED_WEB),
+    "the refusal names the embedded file: {}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("side-build.sh build"),
+    "the refusal names the remedy: {}",
+    run.describe()
+  );
   assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
   assert!(world.evidence_is_empty(), "a refused side wrote a record: {}", run.describe());
 }
@@ -260,7 +282,11 @@ fn a_rust_include_change_refuses_the_origin_main_binary_and_names_the_included_f
   world.at(&world.rust);
   let run = world.side(&world.rust, &binary);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(EMBEDDED_RUST), "the refusal names the included file: {}", run.describe());
+  assert!(
+    run.stderr.contains(EMBEDDED_RUST),
+    "the refusal names the included file: {}",
+    run.describe()
+  );
   assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
 }
 
@@ -275,8 +301,16 @@ fn a_binary_without_a_source_record_is_refused_by_name() {
   world.at(&world.embedded);
   let run = world.side(&world.embedded, &unrecorded);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("is missing"), "the refusal names the missing record: {}", run.describe());
-  assert!(run.stderr.contains(".source-commit"), "the refusal names the record file: {}", run.describe());
+  assert!(
+    run.stderr.contains("is missing"),
+    "the refusal names the missing record: {}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(".source-commit"),
+    "the refusal names the record file: {}",
+    run.describe()
+  );
   assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
 }
 
@@ -295,7 +329,11 @@ fn side_build_refuses_a_clone_at_another_commit_or_with_tracked_changes_before_c
   write(&world.clone, EMBEDDED_WEB, "const groups = 3;\n");
   let run = world.build(&world.embedded, &other);
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stderr.contains("tracked changes"), "the refusal names the changes: {}", run.describe());
+  assert!(
+    run.stderr.contains("tracked changes"),
+    "the refusal names the changes: {}",
+    run.describe()
+  );
   assert!(!world.cargo_log.exists(), "cargo ran for a clone with tracked changes");
   assert!(!other.exists(), "a refused build wrote its directory");
 }
@@ -317,5 +355,9 @@ fn the_embedded_set_of_the_checkout_names_the_web_files_and_the_rust_includes() 
   ] {
     assert!(set.contains(&expected), "the embedded set lacks {expected}: {}", run.describe());
   }
-  assert!(set.iter().all(|file| !file.starts_with("web/tests/")), "a test file is embedded: {}", run.describe());
+  assert!(
+    set.iter().all(|file| !file.starts_with("web/tests/")),
+    "a test file is embedded: {}",
+    run.describe()
+  );
 }

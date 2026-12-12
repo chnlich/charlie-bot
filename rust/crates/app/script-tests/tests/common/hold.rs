@@ -55,7 +55,8 @@ impl HeldTest {
     let marker = sandbox.root().join("marker");
     let log = sandbox.root().join("held-test.log");
     let log_file = fs::File::create(&log).expect("the held test's output file");
-    let mut command = harness::command(env::current_exe().expect("the test binary"), &sandbox.env());
+    let mut command =
+      harness::command(env::current_exe().expect("the test binary"), &sandbox.env());
     command.args(["--exact", hold_test, "--ignored", "--test-threads=1"]).env(HOLD, &marker);
     command
       .stdin(Stdio::null())
@@ -76,13 +77,18 @@ impl HeldTest {
       if let Some(status) = self.child.try_wait().expect("check the held test") {
         panic!("the held test ended before it wrote its marker: {status:?}\n{}", self.output());
       }
-      assert!(Instant::now() <= deadline, "the held test wrote no marker in {MARKER_WAIT:?}\n{}", self.output());
+      assert!(
+        Instant::now() <= deadline,
+        "the held test wrote no marker in {MARKER_WAIT:?}\n{}",
+        self.output()
+      );
       thread::sleep(Duration::from_millis(20));
     }
   }
 
   fn output(&self) -> String {
-    fs::read_to_string(&self.log).unwrap_or_else(|error| format!("cannot read {}: {error}", self.log.display()))
+    fs::read_to_string(&self.log)
+      .unwrap_or_else(|error| format!("cannot read {}: {error}", self.log.display()))
   }
 
   pub fn kill_and_reap(&mut self) {
@@ -193,7 +199,10 @@ mod tests {
     ended.wait().expect("reap the ended process");
     let mut live = sleep_process(&env);
 
-    assert!(!all_ended_within(Duration::from_millis(100), &[ended.id(), live.id()]), "a live process read as ended");
+    assert!(
+      !all_ended_within(Duration::from_millis(100), &[ended.id(), live.id()]),
+      "a live process read as ended"
+    );
     live.kill().expect("kill the live process");
     live.wait().expect("reap the live process");
     assert!(

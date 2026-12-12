@@ -14,10 +14,13 @@ const PROTECTED: &str = "rust/crates/runtime/tasks/src/land.rs";
 /// The `run` text of the step that classifies the changed paths: the step whose environment names `HEAD_SHA`.
 fn classify_step() -> String {
   let path = harness::repo_root().join(".github/workflows/screenshots-status.yml");
-  let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+  let text = std::fs::read_to_string(&path)
+    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
   let workflow: serde_yaml::Value = serde_yaml::from_str(&text).expect("the workflow parses");
-  let steps = workflow["jobs"]["screenshots-status"]["steps"].as_sequence().expect("the job lists steps");
-  let step = steps.iter().find(|step| step["env"]["HEAD_SHA"].is_string()).expect("a step names HEAD_SHA");
+  let steps =
+    workflow["jobs"]["screenshots-status"]["steps"].as_sequence().expect("the job lists steps");
+  let step =
+    steps.iter().find(|step| step["env"]["HEAD_SHA"].is_string()).expect("a step names HEAD_SHA");
   step["run"].as_str().expect("the step runs a script").to_string()
 }
 
@@ -94,7 +97,9 @@ impl World {
     env.insert("CLASSIFY_LINE".to_string(), line.to_string());
     // The shell and options GitHub runs a `run` step with.
     let mut command = harness::command("bash", &env);
-    command.args(["--noprofile", "--norc", "-eo", "pipefail"]).arg(self.sandbox.root().join("step.sh"));
+    command
+      .args(["--noprofile", "--norc", "-eo", "pipefail"])
+      .arg(self.sandbox.root().join("step.sh"));
     command.current_dir(&self.work);
     harness::run(&mut command)
   }
@@ -104,12 +109,14 @@ impl World {
   }
 
   fn status(&self, sha: &str, state: &str) {
-    let body = format!(r#"{{"statuses":[{{"context":"charliebot/screenshots","state":"{state}"}}]}}"#);
+    let body =
+      format!(r#"{{"statuses":[{{"context":"charliebot/screenshots","state":"{state}"}}]}}"#);
     write(&self.state, &format!("status/{sha}.json"), &body);
   }
 
   fn merged_pull(&self, merge_commit: &str, head: &str) {
-    let body = format!(r#"[{{"number":12,"merge_commit_sha":"{merge_commit}","head":{{"sha":"{head}"}}}}]"#);
+    let body =
+      format!(r#"[{{"number":12,"merge_commit_sha":"{merge_commit}","head":{{"sha":"{head}"}}}}]"#);
     write(&self.state, &format!("pulls/{}.json", self.head), &body);
   }
 }
@@ -135,7 +142,8 @@ fn write(root: &Path, path: &str, body: &str) {
 }
 
 /// The classifier's two routed answers: a protected file exits 3, a web page change exits 1 and names itself.
-const ROUTED: [(i32, &str); 2] = [(3, "protected path: 1 path(s)"), (1, "web page change: 1 path(s)")];
+const ROUTED: [(i32, &str); 2] =
+  [(3, "protected path: 1 path(s)"), (1, "web page change: 1 path(s)")];
 
 #[test]
 #[ignore = "integration"]
@@ -144,7 +152,11 @@ fn a_pull_request_routed_to_land_passes_and_writes_no_status() {
     let world = World::new();
     let run = world.run("pull_request", exit, line);
     assert_eq!(run.code, 0, "{}", run.describe());
-    assert!(!world.gh_log().contains("--method POST"), "the run wrote a status: {}", world.gh_log());
+    assert!(
+      !world.gh_log().contains("--method POST"),
+      "the run wrote a status: {}",
+      world.gh_log()
+    );
   }
 }
 
@@ -169,7 +181,11 @@ fn a_push_of_a_landed_change_passes_on_the_status_its_landing_wrote() {
     // The push classifies the paths that main's move changed.
     let seen = std::fs::read_to_string(world.state.join("changed.seen")).unwrap();
     assert_eq!(seen, format!("{PROTECTED}\n"));
-    assert!(!world.gh_log().contains("--method POST"), "the push wrote a status: {}", world.gh_log());
+    assert!(
+      !world.gh_log().contains("--method POST"),
+      "the push wrote a status: {}",
+      world.gh_log()
+    );
   }
 }
 
@@ -236,7 +252,11 @@ fn a_push_hands_the_classifier_each_changed_name_as_git_has_it() {
   write(&world.work, name, "// changed\n");
   // Only the named file is committed: `commit` would also add the classifier stub that `World::new` wrote.
   git(&world.env, &world.work, &["add", name]);
-  git(&world.env, &world.work, &["commit", "-q", "-m", "a file under a protected directory, with a name git quotes"]);
+  git(
+    &world.env,
+    &world.work,
+    &["commit", "-q", "-m", "a file under a protected directory, with a name git quotes"],
+  );
   world.base = world.head.clone();
   world.head = git(&world.env, &world.work, &["rev-parse", "HEAD"]);
   world.status(&world.head, "success");

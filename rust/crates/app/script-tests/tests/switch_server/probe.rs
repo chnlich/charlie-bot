@@ -52,7 +52,11 @@ fn test_probe_passes_the_measured_turn_end_under_the_default_wait() {
   assert!(elapsed >= Duration::from_secs_f64(30.4), "the replay ended before its run: {elapsed:?}");
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
-  assert!(stage_line(&run, r"probe: run ended success, with 1 assistant message\(s\)"), "{}", run.describe());
+  assert!(
+    stage_line(&run, r"probe: run ended success, with 1 assistant message\(s\)"),
+    "{}",
+    run.describe()
+  );
   assert_stage_lines(&run);
 }
 
@@ -62,10 +66,14 @@ fn test_probe_fails_at_once_when_the_run_errors_after_its_answer() {
   // A run that answered and then ended in error fails the probe on its first read, long before the production wait.
   let world = World::new();
   let start = Instant::now();
-  let (run, calls) = world.probe_turn(&[("run_state", json!("failed")), ("output", json!("message"))]);
+  let (run, calls) =
+    world.probe_turn(&[("run_state", json!("failed")), ("output", json!("message"))]);
   let elapsed = start.elapsed();
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(elapsed < Duration::from_secs(30), "the probe waited on a run that had ended: {elapsed:?}");
+  assert!(
+    elapsed < Duration::from_secs(30),
+    "the probe waited on a run that had ended: {elapsed:?}"
+  );
   assert_eq!(calls.iter().filter(|call| **call == PROBE_BOOTSTRAP).count(), 1, "{calls:?}");
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
   assert!(
@@ -92,7 +100,9 @@ fn test_probe_fails_and_stops_the_run_when_its_answer_does_not_end_within_the_wa
   assert!(
     stage_line(
       &run,
-      &format!(r"probe: run did not end success within {EXPIRING_WAIT_S}s, with 1 assistant message\(s\)")
+      &format!(
+        r"probe: run did not end success within {EXPIRING_WAIT_S}s, with 1 assistant message\(s\)"
+      )
     ),
     "{}",
     run.describe()
@@ -108,9 +118,14 @@ fn test_probe_fails_when_the_run_ends_success_with_no_assistant_message() {
   // A run that ends success without an answer leaves the probe with nothing to show the server answers. The probe
   // fails on that, and the archive stops nothing, since the run has ended.
   let world = World::new();
-  let (run, calls) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
+  let (run, calls) =
+    world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stage_line(&run, "probe: run ended success with no assistant message"), "{}", run.describe());
+  assert!(
+    stage_line(&run, "probe: run ended success with no assistant message"),
+    "{}",
+    run.describe()
+  );
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
   assert_stage_lines(&run);
@@ -134,7 +149,8 @@ fn test_probe_fails_at_once_when_the_run_fails_before_any_output() {
 fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
   let mut world = World::new();
   world.expire_wait(PROBE_WAIT);
-  let (run, calls) = world.probe_turn(&[("run_state", json!("running")), ("output", json!("none"))]);
+  let (run, calls) =
+    world.probe_turn(&[("run_state", json!("running")), ("output", json!("none"))]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
@@ -203,7 +219,9 @@ fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
   assert!(
     stage_line(
       &run,
-      &format!(r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=nudge-run elapsed=\d+s")
+      &format!(
+        r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=nudge-run elapsed=\d+s"
+      )
     ),
     "{}",
     run.describe()
@@ -245,7 +263,9 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
   assert!(
     stage_line(
       &run,
-      &format!(r"probe: archive did not finish within {EXPIRING_WAIT_S}s session=probe-session run=- elapsed=\d+s")
+      &format!(
+        r"probe: archive did not finish within {EXPIRING_WAIT_S}s session=probe-session run=- elapsed=\d+s"
+      )
     ),
     "{}",
     run.describe()
@@ -276,7 +296,9 @@ fn test_probe_archive_names_the_run_when_its_listing_answers_after_the_wait() {
   assert!(
     stage_line(
       &run,
-      &format!(r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=probe-run elapsed=\d+s")
+      &format!(
+        r"probe: run did not settle within {EXPIRING_WAIT_S}s session=probe-session run=probe-run elapsed=\d+s"
+      )
     ),
     "{}",
     run.describe()
@@ -300,30 +322,47 @@ fn test_probe_create_names_the_probe_backend_the_config_names() {
   // The create request names the backend `backends.calls.probe` of the home's config, so the probe cannot run on the
   // server's new_session fallback.
   // The create request also turns the status checks off, since the probe session is archived after its reply.
-  assert_eq!(world.fake_server_bodies(), vec!["create claude-opus status_checks=false"], "{}", run.describe());
+  assert_eq!(
+    world.fake_server_bodies(),
+    vec!["create claude-opus status_checks=false"],
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn test_probe_refuses_before_any_session_when_the_config_names_no_probe_backend() {
   let world = World::new();
-  fs::write(world.home.join("config.yaml"), format!("server:\n  host: 127.0.0.1\n  port: {}\n", world.port))
-    .expect("the config without the probe call");
+  fs::write(
+    world.home.join("config.yaml"),
+    format!("server:\n  host: 127.0.0.1\n  port: {}\n", world.port),
+  )
+  .expect("the config without the probe call");
 
-  let (run, calls) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
+  let (run, calls) =
+    world.probe_turn(&[("run_state", json!("success")), ("output", json!("none"))]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stdout.contains("probe: no check backend: backends.calls.probe is unset in"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("probe: no check backend: backends.calls.probe is unset in"),
+    "{}",
+    run.describe()
+  );
   // No session was created: the refusal came before the first request.
   assert!(!calls.iter().any(|call| call.starts_with("POST /api/sessions/")), "{calls:?}");
 }
 
 /// Each probe stage logs one line that names its session and its run and gives the elapsed seconds.
 fn assert_stage_lines(run: &Run) {
-  let stage_lines: Vec<&str> =
-    run.stdout.lines().filter(|line| line.contains("switch: probe: ") && line.contains(" session=")).collect();
+  let stage_lines: Vec<&str> = run
+    .stdout
+    .lines()
+    .filter(|line| line.contains("switch: probe: ") && line.contains(" session="))
+    .collect();
   assert!(!stage_lines.is_empty(), "{}", run.describe());
-  let pattern = Regex::new(r"probe: .* session=probe-session run=\S+ elapsed=\d+s$").expect("the stage pattern");
+  let pattern = Regex::new(r"probe: .* session=probe-session run=\S+ elapsed=\d+s$")
+    .expect("the stage pattern");
   for line in stage_lines {
     assert!(pattern.is_match(line), "{line}\n{}", run.describe());
   }

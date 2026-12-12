@@ -43,7 +43,10 @@ fn script_environment(sandbox: &Sandbox, releases: &Path, record: &Path, fake_ho
   env.insert("HOME".to_string(), sandbox.dir("sandbox-home").display().to_string());
   env.insert("XDG_RUNTIME_DIR".to_string(), sandbox.dir("runtime").display().to_string());
   env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
-  env.insert("PATH".to_string(), format!("{}:/usr/local/bin:/usr/bin:/bin", sandbox.bin().display()));
+  env.insert(
+    "PATH".to_string(),
+    format!("{}:/usr/local/bin:/usr/bin:/bin", sandbox.bin().display()),
+  );
   env
 }
 
@@ -61,7 +64,8 @@ fn recorded(record: &Path) -> Vec<String> {
 
 const COMMITTED_SLICE: &str = "[Slice]\nCPUWeight=100\n";
 const CHECKOUT_SLICE: &str = "[Slice]\nCPUWeight=1\n";
-const COMMITTED_SERVICE: &str = "[Service]\nExecStart=/bin/true @REPO_ROOT@/scripts/start-server.sh\n";
+const COMMITTED_SERVICE: &str =
+  "[Service]\nExecStart=/bin/true @REPO_ROOT@/scripts/start-server.sh\n";
 
 #[test]
 #[ignore = "integration"]
@@ -95,17 +99,20 @@ fn install_units_installs_the_commits_units_with_the_repo_path_and_reloads_the_u
   };
   git(&["init", "-q", "-b", "main"]);
   fs::create_dir_all(repo.join("scripts/systemd")).expect("the unit directory");
-  fs::write(repo.join("scripts/systemd/charliebot-agents.slice"), COMMITTED_SLICE).expect("the committed unit");
+  fs::write(repo.join("scripts/systemd/charliebot-agents.slice"), COMMITTED_SLICE)
+    .expect("the committed unit");
   git(&["add", "scripts"]);
   git(&["commit", "-q", "-m", "the slice units"]);
   let old_commit = git(&["rev-parse", "HEAD"]);
 
-  fs::write(repo.join("scripts/systemd/charliebot-boot.service"), COMMITTED_SERVICE).expect("the committed service");
+  fs::write(repo.join("scripts/systemd/charliebot-boot.service"), COMMITTED_SERVICE)
+    .expect("the committed service");
   git(&["add", "scripts"]);
   git(&["commit", "-q", "-m", "the units"]);
   let commit = git(&["rev-parse", "HEAD"]);
   // A checkout that edits the unit after the commit: the install must read the commit, not this file.
-  fs::write(repo.join("scripts/systemd/charliebot-agents.slice"), CHECKOUT_SLICE).expect("the edited unit");
+  fs::write(repo.join("scripts/systemd/charliebot-agents.slice"), CHECKOUT_SLICE)
+    .expect("the edited unit");
 
   let mut command = harness::command("bash", &env);
   command.arg(harness::repo_root().join("scripts/install-slice-units.sh")).arg(&repo).arg(&commit);
@@ -124,7 +131,10 @@ fn install_units_installs_the_commits_units_with_the_repo_path_and_reloads_the_u
 
   // A release predating service units still installs its slices successfully.
   let mut command = harness::command("bash", &env);
-  command.arg(harness::repo_root().join("scripts/install-slice-units.sh")).arg(&repo).arg(&old_commit);
+  command
+    .arg(harness::repo_root().join("scripts/install-slice-units.sh"))
+    .arg(&repo)
+    .arg(&old_commit);
   let old_run = harness::run(&mut command);
   assert_eq!(old_run.code, 0, "{}", old_run.describe());
   assert_eq!(recorded(&calls), ["--user daemon-reload", "--user daemon-reload"]);
@@ -211,7 +221,10 @@ fn systemd_exec_start_args(unit_text: &str) -> Vec<String> {
           if c == '\'' {
             quote = None;
             i += 1;
-          } else if c == '\\' && i + 1 < chars.len() && (chars[i + 1] == '\'' || chars[i + 1] == '\\') {
+          } else if c == '\\'
+            && i + 1 < chars.len()
+            && (chars[i + 1] == '\'' || chars[i + 1] == '\\')
+          {
             word.push(chars[i + 1]);
             i += 2;
           } else if c == '$' && i + 1 < chars.len() && chars[i + 1] == '$' {
@@ -284,7 +297,11 @@ fn a_script_without_a_current_release_exits_1_and_names_the_path() {
     let run = run_script(&env, script, &args);
 
     assert_eq!(run.code, 1, "{script}: {}", run.describe());
-    assert!(run.stderr.contains(&releases.join("current").display().to_string()), "{script}: {}", run.stderr);
+    assert!(
+      run.stderr.contains(&releases.join("current").display().to_string()),
+      "{script}: {}",
+      run.stderr
+    );
   }
 }
 
@@ -309,7 +326,8 @@ fn scratch_setup_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
     copy_file(&src.join(rel), &dst);
   }
   fs::create_dir_all(repo.join("skills/demo")).expect("create skills dir");
-  fs::write(repo.join("skills/demo/SKILL.md"), "---\nname: demo\ndescription: demo\n---\n").expect("write skill");
+  fs::write(repo.join("skills/demo/SKILL.md"), "---\nname: demo\ndescription: demo\n---\n")
+    .expect("write skill");
   let git = |args: &[&str]| {
     let mut command = harness::command("git", env);
     command.arg("-C").arg(&repo).args(args);
@@ -346,7 +364,11 @@ fn setup_sh_runs_the_release_cli_dry_run() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let expected_hooks = repo.join("dev/git-hooks");
   assert!(
-    run.stdout.contains(&format!("git -C {} config core.hooksPath {}", repo.display(), expected_hooks.display())),
+    run.stdout.contains(&format!(
+      "git -C {} config core.hooksPath {}",
+      repo.display(),
+      expected_hooks.display()
+    )),
     "{}",
     run.stdout
   );
@@ -354,8 +376,14 @@ fn setup_sh_runs_the_release_cli_dry_run() {
   check.arg("-C").arg(&repo).args(["config", "--get", "core.hooksPath"]);
   assert_ne!(harness::run(&mut check).code, 0, "dry run must not write core.hooksPath");
   let calls = recorded(&record);
-  assert!(calls.contains(&"setup --dry-run".to_string()), "the release CLI did not run setup --dry-run: {calls:?}");
-  assert!(!calls.contains(&"setup".to_string()), "the dry run must not run the real setup: {calls:?}");
+  assert!(
+    calls.contains(&"setup --dry-run".to_string()),
+    "the release CLI did not run setup --dry-run: {calls:?}"
+  );
+  assert!(
+    !calls.contains(&"setup".to_string()),
+    "the dry run must not run the real setup: {calls:?}"
+  );
   assert!(calls.contains(&"config get charliebot_home".to_string()), "{calls:?}");
   assert!(run.stdout.contains("==> Syncing skills"), "{}", run.stdout);
   assert!(run.stdout.contains("Setup complete."), "{}", run.stdout);
@@ -370,7 +398,10 @@ fn setup_sh_pins_absolute_hooks_path_and_validates_hooks() {
   let releases = install_release(&sandbox);
   sandbox.stub("systemctl", "exit 0\n");
   let mut env = script_environment(&sandbox, &releases, &record, &fake_home);
-  env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".to_string(), sandbox.dir("unit-dir").display().to_string());
+  env.insert(
+    "CHARLIEBOT_SYSTEMD_USER_DIR".to_string(),
+    sandbox.dir("unit-dir").display().to_string(),
+  );
   let repo = scratch_setup_repo(&sandbox, &env);
   let run = run_repo_script(&env, &repo, "scripts/setup.sh", &[]);
 
@@ -397,7 +428,10 @@ fn setup_sh_propagates_a_failing_setup_call() {
   let releases = install_release(&sandbox);
   sandbox.stub("systemctl", "exit 0\n");
   let mut env = script_environment(&sandbox, &releases, &record, &fake_home);
-  env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".to_string(), sandbox.dir("unit-dir").display().to_string());
+  env.insert(
+    "CHARLIEBOT_SYSTEMD_USER_DIR".to_string(),
+    sandbox.dir("unit-dir").display().to_string(),
+  );
   let repo = scratch_setup_repo(&sandbox, &env);
   env.insert("FAKE_EXIT".to_string(), "3".to_string());
   let run = run_repo_script(&env, &repo, "scripts/setup.sh", &[]);

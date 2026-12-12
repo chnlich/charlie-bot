@@ -91,7 +91,10 @@ printf '%s\n' "$*" >> "$GH_CALL_LOG"
   env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
   env.insert("GH_CALL_LOG".to_string(), gh_log.display().to_string());
   // Empty config directories: the scanner reads the host's credential files only when no directory is named.
-  env.insert("CLAUDE_CONFIG_DIR".to_string(), sandbox.dir("claude-config-unset").display().to_string());
+  env.insert(
+    "CLAUDE_CONFIG_DIR".to_string(),
+    sandbox.dir("claude-config-unset").display().to_string(),
+  );
   env.insert("CODEX_HOME".to_string(), sandbox.dir("codex-home-unset").display().to_string());
   env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
   env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
@@ -108,8 +111,11 @@ printf '%s\n' "$*" >> "$GH_CALL_LOG"
   std::fs::write(launch.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
   // The review's launch record names the review backend that a web page change's screenshot check reads the record by.
   std::fs::create_dir_all(launch.join("review")).unwrap();
-  std::fs::write(launch.join("review/option.json"), r#"{"option": {"id": "claude-review", "type": "cc-claude"}}"#)
-    .unwrap();
+  std::fs::write(
+    launch.join("review/option.json"),
+    r#"{"option": {"id": "claude-review", "type": "cc-claude"}}"#,
+  )
+  .unwrap();
   write_live_sessions(&launch, &["abc", LIVE_SESSION]);
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), launch.display().to_string());
   // The round's direction selects pr-create's code-style rule check. A test that runs inside a round must not inherit
@@ -121,8 +127,11 @@ printf '%s\n' "$*" >> "$GH_CALL_LOG"
 /// The profile home with one local pattern term in its pattern file.
 fn pattern_home(sandbox: &Sandbox) -> PathBuf {
   let home = sandbox.dir("charliebot-home");
-  std::fs::write(home.join("skills_leak_patterns.local.txt"), format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n"))
-    .unwrap();
+  std::fs::write(
+    home.join("skills_leak_patterns.local.txt"),
+    format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n"),
+  )
+  .unwrap();
   home
 }
 
@@ -224,7 +233,8 @@ fn write_inflight_list_lines(env: &Env, lines: &[String]) {
 
 /// Writes the round's in-flight list for claims on paths that origin/main has: `path<TAB>branch` per claimed path.
 fn write_inflight_list(env: &Env, claims: &[(&str, &str)]) {
-  let lines: Vec<String> = claims.iter().map(|(path, branch)| format!("{path}\t{branch}")).collect();
+  let lines: Vec<String> =
+    claims.iter().map(|(path, branch)| format!("{path}\t{branch}")).collect();
   write_inflight_list_lines(env, &lines);
 }
 
@@ -335,13 +345,20 @@ fn a_pr_comment_without_a_pr_number_refuses_before_gh() {
   let run = run_in(&mut command, sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
-  assert!(run.stderr.contains("github-post.sh pr-comment"), "the usage line is not named: {}", run.describe());
+  assert!(
+    run.stderr.contains("github-post.sh pr-comment"),
+    "the usage line is not named: {}",
+    run.describe()
+  );
   assert!(gh_log_lines(&gh_log).is_empty(), "a refused comment reached gh: {}", run.describe());
 
   let review = body_file(&sandbox, "review.md", CLEAN_REVIEW);
   let head = "0123456789abcdef0123456789abcdef01234567";
   let mut verdict = harness::command("bash", &env);
-  verdict.arg(github_post()).args(["pr-comment", "--verdict-head", head, "--body-file"]).arg(&review);
+  verdict
+    .arg(github_post())
+    .args(["pr-comment", "--verdict-head", head, "--body-file"])
+    .arg(&review);
   let run = run_in(&mut verdict, sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
@@ -423,7 +440,10 @@ fn a_pr_create_refuses_an_existing_claimed_path_and_allows_own_and_absent_claims
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   let create = |env: &Env| {
     let mut command = harness::command("bash", env);
-    command.arg(github_post()).args(["pr-create", "--title", "clean topic", "--body-file"]).arg(&body);
+    command
+      .arg(github_post())
+      .args(["pr-create", "--title", "clean topic", "--body-file"])
+      .arg(&body);
     command.args(["--base", "main", "--head", HEAD_BRANCH]);
     run_in(&mut command, &work)
   };
@@ -431,7 +451,11 @@ fn a_pr_create_refuses_an_existing_claimed_path_and_allows_own_and_absent_claims
   write_inflight_list(&env, &[("seed.txt", OTHER_CLAIMANT)]);
   let run = create(&env);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)), "{}", run.stderr);
+  assert!(
+    run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)),
+    "{}",
+    run.stderr
+  );
   assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
 
   write_inflight_list_lines(&env, &[format!("change.txt\t{OTHER_CLAIMANT}\t{ABSENT_ON_MAIN}")]);
@@ -475,7 +499,13 @@ fn edit_numbered(clone: &Path, path: &str, at: usize, text: &str) {
 
 /// A work clone whose origin/main holds `path` as ten numbered lines. The claimant branch on origin edits line
 /// `claim_line`, and the topic branch, HEAD_BRANCH, edits line `topic_line`: each branch is one commit ahead of main.
-fn claim_repo(sandbox: &Sandbox, env: &Env, path: &str, claim_line: usize, topic_line: usize) -> PathBuf {
+fn claim_repo(
+  sandbox: &Sandbox,
+  env: &Env,
+  path: &str,
+  claim_line: usize,
+  topic_line: usize,
+) -> PathBuf {
   claim_repo_with_main_edit(sandbox, env, path, claim_line, None, topic_line)
 }
 
@@ -527,10 +557,9 @@ fn a_pr_create_passes_a_claim_whose_merge_with_the_diff_is_clean_and_names_it() 
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("claim passed") && line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)),
+    run.stderr.lines().any(|line| line.contains("claim passed")
+      && line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)),
     "the passed claim names its path and branch: {}",
     run.stderr
   );
@@ -550,10 +579,9 @@ fn a_pr_create_refuses_a_claim_whose_merge_with_the_diff_conflicts() {
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the path, the claimant and the conflict: {}",
     run.stderr
   );
@@ -562,7 +590,8 @@ fn a_pr_create_refuses_a_claim_whose_merge_with_the_diff_conflicts() {
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_create_passes_a_claim_already_in_conflict_with_main_when_the_round_adds_no_conflict_and_names_it_stale() {
+fn a_pr_create_passes_a_claim_already_in_conflict_with_main_when_the_round_adds_no_conflict_and_names_it_stale()
+ {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   // origin/main edits line 1, which the claimant edits too, so the claimant conflicts with main there. The topic
@@ -603,10 +632,9 @@ fn a_pr_create_refuses_a_claim_already_in_conflict_with_main_when_the_round_chan
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the path, the claimant and the conflict: {}",
     run.stderr
   );
@@ -635,10 +663,9 @@ fn a_pr_create_refuses_a_new_conflict_region_with_text_matching_an_existing_regi
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the path, the claimant and the added conflict: {}",
     run.stderr
   );
@@ -660,7 +687,9 @@ fn a_pr_create_refuses_a_claim_whose_claimant_branch_origin_lacks_and_names_the_
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
     run.stderr.lines().any(|line| {
-      line.contains("seed.txt") && line.contains(UNPUSHED) && line.contains("cannot read the claimant ref")
+      line.contains("seed.txt")
+        && line.contains(UNPUSHED)
+        && line.contains("cannot read the claimant ref")
     }),
     "the refusal names the path, the claimant and the cause: {}",
     run.stderr
@@ -770,10 +799,9 @@ fn a_pr_create_refuses_work_origin_does_not_carry_even_when_the_claimant_branch_
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| { line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("not on origin") }),
+    run.stderr.lines().any(|line| {
+      line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("not on origin")
+    }),
     "the refusal names the path, the claimant and that origin lacks the work: {}",
     run.stderr
   );
@@ -873,10 +901,9 @@ fn a_pr_create_passes_a_local_only_claim_whose_merge_with_the_diff_is_clean_and_
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("claim passed") && line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)),
+    run.stderr.lines().any(|line| line.contains("claim passed")
+      && line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)),
     "the passed local-only claim names its path and claimant: {}",
     run.stderr
   );
@@ -885,7 +912,8 @@ fn a_pr_create_passes_a_local_only_claim_whose_merge_with_the_diff_is_clean_and_
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_create_refuses_a_local_only_claim_whose_merge_with_the_diff_conflicts_and_origin_main_does_not() {
+fn a_pr_create_refuses_a_local_only_claim_whose_merge_with_the_diff_conflicts_and_origin_main_does_not()
+ {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   let claim = local_claim_repo(&sandbox, &env, "seed.txt", 5, 5, None);
@@ -897,10 +925,9 @@ fn a_pr_create_refuses_a_local_only_claim_whose_merge_with_the_diff_conflicts_an
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the path, the claimant and the conflict: {}",
     run.stderr
   );
@@ -909,7 +936,8 @@ fn a_pr_create_refuses_a_local_only_claim_whose_merge_with_the_diff_conflicts_an
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_create_refuses_a_local_only_claim_whose_pack_did_not_arrive_and_names_the_missing_objects() {
+fn a_pr_create_refuses_a_local_only_claim_whose_pack_did_not_arrive_and_names_the_missing_objects()
+{
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   let claim = local_claim_repo(&sandbox, &env, "seed.txt", 1, 10, None);
@@ -950,7 +978,9 @@ fn a_pr_create_refuses_a_local_only_claim_whose_pack_does_not_carry_its_commit()
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
     run.stderr.lines().any(|line| {
-      line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("does not carry claimant commit")
+      line.contains("seed.txt")
+        && line.contains(OTHER_CLAIMANT)
+        && line.contains("does not carry claimant commit")
     }),
     "the refusal names the path, the claimant and the unreadable commit: {}",
     run.stderr
@@ -976,10 +1006,9 @@ fn a_pr_create_tests_a_local_only_claim_on_its_unpushed_commit_not_on_the_pushed
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains("seed.txt")
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the path, the claimant and the conflict with the unpushed commit: {}",
     run.stderr
   );
@@ -1000,8 +1029,10 @@ fn rename_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
   std::fs::create_dir_all(clone.join("docs")).unwrap();
   std::fs::create_dir_all(clone.join("tests/fixtures")).unwrap();
   std::fs::write(clone.join("tools/old_name.sh"), "echo old\n").unwrap();
-  std::fs::write(clone.join("docs/index.md"), "# Index\n\nThe script is tools/old_name.sh here.\n").unwrap();
-  std::fs::write(clone.join("tests/fixtures/captured.txt"), "header\nrun tools/old_name.sh\n").unwrap();
+  std::fs::write(clone.join("docs/index.md"), "# Index\n\nThe script is tools/old_name.sh here.\n")
+    .unwrap();
+  std::fs::write(clone.join("tests/fixtures/captured.txt"), "header\nrun tools/old_name.sh\n")
+    .unwrap();
   git(env, &clone, &["add", "-A"]);
   git(env, &clone, &["commit", "-q", "-m", "seed commit"]);
   git(env, &clone, &["push", "-q", "origin", "main"]);
@@ -1013,7 +1044,8 @@ fn rename_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
 
 /// Commits the topic's reference update in `docs/index.md`, the one reference the base names outside recorded data.
 fn point_docs_at_new_name(env: &Env, clone: &Path) {
-  std::fs::write(clone.join("docs/index.md"), "# Index\n\nThe script is tools/new_name.sh here.\n").unwrap();
+  std::fs::write(clone.join("docs/index.md"), "# Index\n\nThe script is tools/new_name.sh here.\n")
+    .unwrap();
   git(env, clone, &["commit", "-q", "-am", "point the docs at the new name"]);
 }
 
@@ -1032,7 +1064,8 @@ fn a_pr_create_refuses_a_renamed_path_the_tree_still_names_until_the_reference_m
 
   // The base's captured reply also names the old path, so the body names that recorded line as well.
   point_docs_at_new_name(&env, &clone);
-  let named = body_file(&sandbox, "named.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
+  let named =
+    body_file(&sandbox, "named.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
   let run = pr_create(&env, &clone, &named);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
@@ -1052,7 +1085,8 @@ fn a_pr_create_accepts_a_recorded_line_that_keeps_its_old_name_only_when_the_bod
   assert!(run.stderr.contains("tests/fixtures/captured.txt:2"), "{}", run.stderr);
   assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
 
-  let named = body_file(&sandbox, "named.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
+  let named =
+    body_file(&sandbox, "named.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
   let run = pr_create(&env, &clone, &named);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
@@ -1065,7 +1099,8 @@ fn a_reference_file_that_another_branch_claims_still_blocks_its_update() {
   let (env, gh_log, _home) = post(&sandbox);
   let clone = rename_repo(&sandbox, &env);
   point_docs_at_new_name(&env, &clone);
-  let body = body_file(&sandbox, "body.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
+  let body =
+    body_file(&sandbox, "body.md", &format!("{CLEAN_BODY}Left: tests/fixtures/captured.txt:2\n"));
 
   write_inflight_list(&env, &[("docs/index.md", OTHER_CLAIMANT)]);
   let run = pr_create(&env, &clone, &body);
@@ -1091,20 +1126,26 @@ const RUST_GUIDE: &str = "google-styleguide/rustguide.md";
 /// The lines of the pinned JavaScript guide.
 fn js_guide_lines() -> Vec<String> {
   let path = harness::repo_root().join("dev/improve").join(JS_GUIDE);
-  let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+  let text =
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
   text.lines().map(str::to_string).collect()
 }
 
 /// The pinned Rust guide of the kit, as a rule line names it.
 fn rust_guide_lines() -> Vec<String> {
   let path = harness::repo_root().join("dev/improve").join(RUST_GUIDE);
-  let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+  let text =
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
   text.lines().map(str::to_string).collect()
 }
 
 /// The 1-based line of the first guide line that contains `needle`.
 fn js_guide_line(lines: &[String], needle: &str) -> usize {
-  lines.iter().position(|line| line.contains(needle)).expect("the pinned JavaScript guide holds the rule") + 1
+  lines
+    .iter()
+    .position(|line| line.contains(needle))
+    .expect("the pinned JavaScript guide holds the rule")
+    + 1
 }
 
 /// A single-line rule of the pinned JavaScript guide: its 1-based line and its words.
@@ -1120,7 +1161,11 @@ fn js_rule() -> (usize, String) {
 fn rust_rule() -> (usize, String) {
   let lines = rust_guide_lines();
   let words = "Prefer unique ownership and borrowing over `Rc` and `Arc` for managing memory.";
-  let line = lines.iter().position(|line| line.contains(words)).expect("the pinned Rust guide holds the rule") + 1;
+  let line = lines
+    .iter()
+    .position(|line| line.contains(words))
+    .expect("the pinned Rust guide holds the rule")
+    + 1;
   assert_eq!(lines[line - 1].trim(), words, "the rule's words are the whole cited line");
   (line, words.to_string())
 }
@@ -1177,7 +1222,11 @@ fn a_code_style_pr_create_sends_a_body_whose_rule_lines_quote_the_pinned_guide()
   let body = body_file(
     &sandbox,
     "body.md",
-    &format!("{CLEAN_BODY}{}\n{}\n", js_rule_citation(line, &words), js_rule_range_citation(first, last, &span)),
+    &format!(
+      "{CLEAN_BODY}{}\n{}\n",
+      js_rule_citation(line, &words),
+      js_rule_range_citation(first, last, &span)
+    ),
   );
   let run = pr_create(&env, &clone, &body);
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -1192,7 +1241,8 @@ fn a_code_style_pr_create_accepts_a_rule_from_the_pinned_rust_guide() {
   let env = code_style_env(&env);
   let clone = push_repo(&sandbox, &env);
   let (line, words) = rust_rule();
-  let body = body_file(&sandbox, "body.md", &format!("{CLEAN_BODY}{}\n", rust_rule_citation(line, &words)));
+  let body =
+    body_file(&sandbox, "body.md", &format!("{CLEAN_BODY}{}\n", rust_rule_citation(line, &words)));
   let run = pr_create(&env, &clone, &body);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
@@ -1224,10 +1274,19 @@ fn a_code_style_pr_create_refuses_each_rule_line_that_does_not_match_the_pinned_
   // Words the guide does not hold, a citation past its last line, an unlisted guide, the writing-style rule file,
   // and each malformed rule-line form.
   let refusals: [(String, String); 6] = [
-    (js_rule_citation(line, "Each statement is followed by a semicolon."), format!("{JS_GUIDE}:{line}")),
+    (
+      js_rule_citation(line, "Each statement is followed by a semicolon."),
+      format!("{JS_GUIDE}:{line}"),
+    ),
     (js_rule_citation(past_end, &words), format!("{JS_GUIDE}:{past_end}")),
-    (format!("Rule: google-styleguide/unsupported.md:1 \"{words}\""), "is not a guide of this direction".to_string()),
-    (format!("Rule: writing-style/genres/code.md:{line} \"{words}\""), "is not the rule line form".to_string()),
+    (
+      format!("Rule: google-styleguide/unsupported.md:1 \"{words}\""),
+      "is not a guide of this direction".to_string(),
+    ),
+    (
+      format!("Rule: writing-style/genres/code.md:{line} \"{words}\""),
+      "is not the rule line form".to_string(),
+    ),
     (format!("* {}", js_rule_citation(line, &words)), "is not the rule line form".to_string()),
     (format!("1. {}", js_rule_citation(line, &words)), "is not the rule line form".to_string()),
   ];
@@ -1240,7 +1299,11 @@ fn a_code_style_pr_create_refuses_each_rule_line_that_does_not_match_the_pinned_
     );
     let run = pr_create(&env, &clone, &body);
     assert_eq!(run.code, 2, "{}", run.describe());
-    assert!(run.stderr.contains(named.as_str()), "the refusal does not name {named}:\n{}", run.stderr);
+    assert!(
+      run.stderr.contains(named.as_str()),
+      "the refusal does not name {named}:\n{}",
+      run.stderr
+    );
   }
   assert!(gh_log_lines(&gh_log).is_empty(), "no refused body created a pull request");
 }
@@ -1258,7 +1321,10 @@ fn a_pr_create_of_another_direction_takes_no_rule_check() {
   let miscited = body_file(
     &sandbox,
     "miscited.md",
-    &format!("{CLEAN_BODY}{}\n", js_rule_citation(line, "Each statement is followed by a semicolon.")),
+    &format!(
+      "{CLEAN_BODY}{}\n",
+      js_rule_citation(line, "Each statement is followed by a semicolon.")
+    ),
   );
   for body in [&plain, &miscited] {
     let run = pr_create(&env, &clone, body);
@@ -1274,7 +1340,11 @@ fn a_pr_close_sends_the_comment_from_its_file() {
   let (env, gh_log, _home) = post(&sandbox);
   let comment = body_file(&sandbox, "comment.txt", "improve-abandoned: topic — reason\n");
   let mut command = harness::command("bash", &env);
-  command.arg(github_post()).args(["pr-close", "--comment-file"]).arg(&comment).args(["--delete-branch", "123"]);
+  command
+    .arg(github_post())
+    .args(["pr-close", "--comment-file"])
+    .arg(&comment)
+    .args(["--delete-branch", "123"]);
   let run = run_in(&mut command, sandbox.root());
   assert_eq!(run.code, 0, "{}", run.describe());
   let line = &gh_log_lines(&gh_log)[0];
@@ -1292,7 +1362,11 @@ fn inline_text_flags_are_refused() {
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
 
   let mut inline_edit = harness::command("bash", &env);
-  inline_edit.arg(github_post()).args(["pr-edit", "--title", "clean topic", "--body"]).arg(HOME_PATH_TEXT).arg("123");
+  inline_edit
+    .arg(github_post())
+    .args(["pr-edit", "--title", "clean topic", "--body"])
+    .arg(HOME_PATH_TEXT)
+    .arg("123");
   assert_eq!(run_in(&mut inline_edit, sandbox.root()).code, 2);
 
   let mut inline_comment = harness::command("bash", &env);
@@ -1346,19 +1420,23 @@ fn a_pr_edit_sends_the_title_and_the_body_to_the_repo_it_names() {
   let (env, gh_log, _home) = post(&sandbox);
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   let mut command = harness::command("bash", &env);
-  command.arg(github_post()).args(["pr-edit", "--title", "clean topic", "--body-file"]).arg(&body).args([
-    "--repo",
-    "chnlich/charlie-bot",
-    "5046",
-  ]);
+  command
+    .arg(github_post())
+    .args(["pr-edit", "--title", "clean topic", "--body-file"])
+    .arg(&body)
+    .args(["--repo", "chnlich/charlie-bot", "5046"]);
   let run = run_in(&mut command, sandbox.root());
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    gh_log_lines(&gh_log).contains(&"pr view 5046 --repo chnlich/charlie-bot --json url --jq .url".to_string()),
+    gh_log_lines(&gh_log)
+      .contains(&"pr view 5046 --repo chnlich/charlie-bot --json url --jq .url".to_string()),
     "{:?}",
     gh_log_lines(&gh_log)
   );
-  assert_eq!(patch_lines(&gh_log), [format!("{PATCH_PREFIX} -f title=clean topic -F body=@{}", body.display())]);
+  assert_eq!(
+    patch_lines(&gh_log),
+    [format!("{PATCH_PREFIX} -f title=clean topic -F body=@{}", body.display())]
+  );
 }
 
 #[test]
@@ -1368,12 +1446,17 @@ fn a_pr_edit_leak_hit_sends_nothing() {
   let (env, gh_log, _home) = post(&sandbox);
 
   let mut title_hit = harness::command("bash", &env);
-  title_hit.arg(github_post()).args(["pr-edit", "--title"]).arg(format!("fix {HOME_PATH_TEXT}")).arg("5046");
+  title_hit
+    .arg(github_post())
+    .args(["pr-edit", "--title"])
+    .arg(format!("fix {HOME_PATH_TEXT}"))
+    .arg("5046");
   let run = run_in(&mut title_hit, sandbox.root());
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("title"), "{}", run.stderr);
 
-  let leaky_body = body_file(&sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
+  let leaky_body =
+    body_file(&sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
   let mut body_hit = harness::command("bash", &env);
   body_hit.arg(github_post()).args(["pr-edit", "--body-file"]).arg(&leaky_body).arg("5046");
   let run = run_in(&mut body_hit, sandbox.root());
@@ -1389,7 +1472,14 @@ fn a_pr_edit_refuses_an_argument_it_does_not_send() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   let mut command = harness::command("bash", &env);
-  command.arg(github_post()).args(["pr-edit", "--title", "clean topic", "--add-label", "bug", "5046"]);
+  command.arg(github_post()).args([
+    "pr-edit",
+    "--title",
+    "clean topic",
+    "--add-label",
+    "bug",
+    "5046",
+  ]);
   let run = run_in(&mut command, sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--add-label"), "{}", run.stderr);
@@ -1405,7 +1495,11 @@ fn a_pr_close_and_a_pr_edit_without_a_pr_number_refuse_before_gh() {
   let (env, gh_log, _home) = post(&sandbox);
   let comment = body_file(&sandbox, "comment.txt", "improve-abandoned: topic — reason\n");
   let mut close = harness::command("bash", &env);
-  close.arg(github_post()).args(["pr-close", "--comment-file"]).arg(&comment).arg("--delete-branch");
+  close
+    .arg(github_post())
+    .args(["pr-close", "--comment-file"])
+    .arg(&comment)
+    .arg("--delete-branch");
   let run = run_in(&mut close, sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
@@ -1415,7 +1509,11 @@ fn a_pr_close_and_a_pr_edit_without_a_pr_number_refuse_before_gh() {
   let run = run_in(&mut edit, sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
-  assert!(gh_log_lines(&gh_log).is_empty(), "a refused close or edit reached gh: {:?}", gh_log_lines(&gh_log));
+  assert!(
+    gh_log_lines(&gh_log).is_empty(),
+    "a refused close or edit reached gh: {:?}",
+    gh_log_lines(&gh_log)
+  );
 }
 
 #[test]
@@ -1519,7 +1617,10 @@ fn a_tilde_profile_home_names_the_pattern_file_under_home() {
 fn the_stdin_mode_exit_codes() {
   let sandbox = Sandbox::new();
   let (mut env, _gh_log, home) = post(&sandbox);
-  env.insert("EXTRA_PATTERNS_FILE".to_string(), home.join("skills_leak_patterns.local.txt").display().to_string());
+  env.insert(
+    "EXTRA_PATTERNS_FILE".to_string(),
+    home.join("skills_leak_patterns.local.txt").display().to_string(),
+  );
 
   let mut hit = harness::command("bash", &env);
   hit.arg(leak_scanner()).arg("--stdin");
@@ -1563,11 +1664,17 @@ fn a_session_id_passes_only_as_the_session_value_of_a_view_line() {
   }
 
   for (refused, why) in [
-    (format!("View: /?session={SESSION_ID}\nEvidence {SESSION_ID}\n"), "the same id on another line"),
+    (
+      format!("View: /?session={SESSION_ID}\nEvidence {SESSION_ID}\n"),
+      "the same id on another line",
+    ),
     (format!("View: /?ref={SESSION_ID}\n"), "a View parameter other than session"),
     (format!("View: /{SESSION_ID}\n"), "the path outside the query"),
     (format!("View: https://example.invalid/?session={SESSION_ID}\n"), "a View value with a host"),
-    (format!("View: /?session={SESSION_ID}&other={OTHER_ID}\n"), "a second UUID on the same View line"),
+    (
+      format!("View: /?session={SESSION_ID}&other={OTHER_ID}\n"),
+      "a second UUID on the same View line",
+    ),
     (
       format!("View: /?session={SESSION_ID}\nView: /?ref={OTHER_ID}\n"),
       "a UUID outside the session of a second View line",
@@ -1598,7 +1705,11 @@ fn a_pr_comment_admits_a_session_view_body_and_refuses_the_id_elsewhere() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(gh_log_lines(&gh_log).len(), 1, "the admitted body is sent");
 
-  let refused = body_file(&sandbox, "refused.md", &format!("View: /?session={SESSION_ID}\nEvidence {SESSION_ID}\n"));
+  let refused = body_file(
+    &sandbox,
+    "refused.md",
+    &format!("View: /?session={SESSION_ID}\nEvidence {SESSION_ID}\n"),
+  );
   let mut command = harness::command("bash", &env);
   command.arg(github_post()).args(["pr-comment", "--body-file"]).arg(&refused).arg("123");
   let run = run_in(&mut command, sandbox.root());
@@ -1613,10 +1724,19 @@ fn copy_leak_tools(checkout: &Path) {
   let dev = checkout.join("dev");
   std::fs::create_dir_all(dev.join("git-hooks")).unwrap();
   harness::copy_file(&leak_scanner(), &dev.join("check-skills-host-leak.sh"));
-  harness::copy_file(&harness::repo_root().join("dev/leak-patterns.sh"), &dev.join("leak-patterns.sh"));
-  harness::copy_file(&harness::repo_root().join("dev/push-text-lists.sh"), &dev.join("push-text-lists.sh"));
+  harness::copy_file(
+    &harness::repo_root().join("dev/leak-patterns.sh"),
+    &dev.join("leak-patterns.sh"),
+  );
+  harness::copy_file(
+    &harness::repo_root().join("dev/push-text-lists.sh"),
+    &dev.join("push-text-lists.sh"),
+  );
   for hook in ["pre-commit", "commit-msg"] {
-    harness::copy_file(&harness::repo_root().join("dev/git-hooks").join(hook), &dev.join("git-hooks").join(hook));
+    harness::copy_file(
+      &harness::repo_root().join("dev/git-hooks").join(hook),
+      &dev.join("git-hooks").join(hook),
+    );
   }
 }
 
@@ -1643,7 +1763,10 @@ fn leak_repo(sandbox: &Sandbox) -> (PathBuf, Env) {
   std::fs::write(patterns.join("secretmarker.txt"), "secretmarker\n").unwrap();
 
   let mut env = pinned_git_env(sandbox);
-  env.insert("EXTRA_PATTERNS_FILE".to_string(), patterns.join("secretmarker.txt").display().to_string());
+  env.insert(
+    "EXTRA_PATTERNS_FILE".to_string(),
+    patterns.join("secretmarker.txt").display().to_string(),
+  );
   git(&env, sandbox.root(), &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
   git(&env, &repo, &["config", "core.hooksPath", "dev/git-hooks"]);
   (repo, env)
@@ -1660,9 +1783,16 @@ fn cross_checkout_repo(sandbox: &Sandbox) -> (PathBuf, Env) {
 
   let mut env = pinned_git_env(sandbox);
   env.insert("CHARLIEBOT_HOME".to_string(), sandbox.dir("committer-home").display().to_string());
-  env.insert("EXTRA_PATTERNS_FILE".to_string(), patterns.join("secretmarker.txt").display().to_string());
+  env.insert(
+    "EXTRA_PATTERNS_FILE".to_string(),
+    patterns.join("secretmarker.txt").display().to_string(),
+  );
   git(&env, sandbox.root(), &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
-  git(&env, &repo, &["config", "core.hooksPath", hooks_checkout.join("dev/git-hooks").to_str().unwrap()]);
+  git(
+    &env,
+    &repo,
+    &["config", "core.hooksPath", hooks_checkout.join("dev/git-hooks").to_str().unwrap()],
+  );
   (repo, env)
 }
 
@@ -1737,7 +1867,10 @@ fn the_installed_checkouts_hooks_check_the_committers_tree() {
   std::fs::create_dir_all(repo.join("web/features/demo")).unwrap();
   std::fs::write(repo.join("web/features/demo/leak_scan_files.txt"), "notes.txt\n").unwrap();
   std::fs::write(repo.join("notes.txt"), format!("{HOME_PATH_TEXT}\n")).unwrap();
-  assert_eq!(leak_run(&repo, &env, &["add", "notes.txt", "web/features/demo/leak_scan_files.txt"]).code, 0);
+  assert_eq!(
+    leak_run(&repo, &env, &["add", "notes.txt", "web/features/demo/leak_scan_files.txt"]).code,
+    0
+  );
   let commit = leak_run(&repo, &env, &["commit", "-m", "add notes"]);
   assert_ne!(commit.code, 0, "{}", commit.describe());
   assert!(commit.stderr.contains("notes.txt"), "{}", commit.stderr);
@@ -1903,7 +2036,8 @@ fn a_round_pair_at_the_top_level_passes_the_screenshot_check_with_its_extra_shot
   let body = body_file(&sandbox, "body.md", &body_naming(&names, "\nView: /?session=abc\n"));
   let record = sandbox.root().join("events.ndjson");
   // A web change's review reads the approved demo as well as each named screenshot.
-  let reads: Vec<String> = names.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
+  let reads: Vec<String> =
+    names.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
   write_review_record(&record, &evidence, &reads);
 
   let launch_record = Path::new(&env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv");
@@ -1992,7 +2126,10 @@ fn a_pr_create_of_a_web_page_change_needs_the_evidence_directory() {
   let body = body_file(&sandbox, "body.md", "## Evidence\nno screenshot before the review.\n");
 
   let mut command = harness::command("bash", &env);
-  command.arg(github_post()).args(["pr-create", "--title", "clean topic", "--body-file"]).arg(&body);
+  command
+    .arg(github_post())
+    .args(["pr-create", "--title", "clean topic", "--body-file"])
+    .arg(&body);
   command.args(["--base", "main"]);
   let run = run_in(&mut command, &clone);
 
@@ -2113,9 +2250,9 @@ const HEAD_BRANCH: &str = "improve/perf/topic-slug";
 const OTHER_CLAIMANT: &str = "charliebot/task-1795416635-2e6cf3d4";
 const OTHER_CLAIMANT_TWO: &str = "improve/ux/other-topic";
 /// The review's stdout for a verdict with no issues, and for one with a finding at the bar of confidence 80.
-const CLEAN_REVIEW: &str = "Code review: no issues found.\nScope: commits a1 and files web/static/ui.js.\n";
-const FINDING_REVIEW: &str =
-  "- The panel drops its first row (confidence 85) — web/static/ui.js: the loop bound is one short.\n";
+const CLEAN_REVIEW: &str =
+  "Code review: no issues found.\nScope: commits a1 and files web/static/ui.js.\n";
+const FINDING_REVIEW: &str = "- The panel drops its first row (confidence 85) — web/static/ui.js: the loop bound is one short.\n";
 
 /// The comment that `pr-comment --verdict-head <sha>` posts: the head line, a blank line, then the review's stdout.
 fn verdict_comment(sha: &str, review: &str) -> String {
@@ -2183,7 +2320,9 @@ fn bash_call(command: &str) -> String {
 fn shot_names(count: usize) -> Vec<String> {
   window_sizes()
     .iter()
-    .flat_map(|size| (0..count).map(move |copy| format!("shot-{}-{}-{copy}.png", size.width, size.height)))
+    .flat_map(|size| {
+      (0..count).map(move |copy| format!("shot-{}-{}-{copy}.png", size.width, size.height))
+    })
     .collect()
 }
 
@@ -2232,9 +2371,16 @@ impl MergeWorld {
     git_in(
       &env,
       root,
-      &["init", "-q", "--bare", "--initial-branch=main", origin.to_str().expect("the origin path is UTF-8")],
+      &[
+        "init",
+        "-q",
+        "--bare",
+        "--initial-branch=main",
+        origin.to_str().expect("the origin path is UTF-8"),
+      ],
     );
-    harness::install_pre_receive_leak_scan(&origin, sandbox.root()).expect("the origin leak scanner is installed");
+    harness::install_pre_receive_leak_scan(&origin, sandbox.root())
+      .expect("the origin leak scanner is installed");
     git_in(&env, root, &["init", "-q", "-b", "main"]);
     git_in(&env, root, &["remote", "add", "origin", &format!("file://{}", origin.display())]);
     std::fs::write(root.join("tracked.txt"), "base\n").unwrap();
@@ -2245,7 +2391,8 @@ impl MergeWorld {
     git_in(&env, root, &["push", "-q", "origin", "HEAD:refs/heads/improve/pr-head"]);
     let head = git_in(&env, root, &["rev-parse", "HEAD"]);
     let check_runs = root.join("check-runs.json");
-    std::fs::write(&check_runs, r#"{"check_runs":[{"completed_at":"2026-11-27T00:00:00Z"}]}"#).unwrap();
+    std::fs::write(&check_runs, r#"{"check_runs":[{"completed_at":"2026-11-27T00:00:00Z"}]}"#)
+      .unwrap();
     let changed_paths = sandbox.root().join("changed-paths");
     let pr_title = sandbox.root().join("pr-title");
     let pr_body_file = sandbox.root().join("pr-body");
@@ -2271,7 +2418,8 @@ impl MergeWorld {
     let evidence = sandbox.dir("evidence");
     // The round's launch directory already holds its in-flight list; add an empty event log until a test writes its
     // tool calls.
-    let launch = PathBuf::from(env.get("IMPROVE_LAUNCH_DIR").expect("post_env sets IMPROVE_LAUNCH_DIR"));
+    let launch =
+      PathBuf::from(env.get("IMPROVE_LAUNCH_DIR").expect("post_env sets IMPROVE_LAUNCH_DIR"));
     let round_events = launch.join("round-events.ndjson");
     std::fs::write(&round_events, "").unwrap();
     // The fixture's pull requests name the session `abc` in their View lines, and the round's launch record lists it.
@@ -2315,7 +2463,8 @@ impl MergeWorld {
     std::fs::write(world.evidence.join("inflight-files.txt"), "").unwrap();
     write_claim_dir(&world.claims_dir(), "");
     std::fs::write(world.evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
-    let revision = runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
+    let revision =
+      runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
     std::fs::write(world.evidence.join("kit-revision"), format!("{revision}\n")).unwrap();
     world.round_events = world.evidence.join("round-events.ndjson");
     std::fs::write(&world.round_events, "").unwrap();
@@ -2352,7 +2501,9 @@ impl MergeWorld {
   fn scratch_entries(&self) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(&self.scratch)
       .expect("the scratch TMPDIR exists")
-      .map(|entry| entry.expect("a readable scratch entry").file_name().to_string_lossy().into_owned())
+      .map(|entry| {
+        entry.expect("a readable scratch entry").file_name().to_string_lossy().into_owned()
+      })
       .collect();
     names.sort();
     names
@@ -2374,15 +2525,22 @@ impl MergeWorld {
   /// directory is gone and its entry is released once it has.
   fn holder_result_written(&self) -> bool {
     std::fs::read_dir(self.scratch.join("merge-turn"))
-      .map(|launches| launches.filter_map(Result::ok).any(|launch| launch.path().join("5046").join("done").exists()))
+      .map(|launches| {
+        launches
+          .filter_map(Result::ok)
+          .any(|launch| launch.path().join("5046").join("done").exists())
+      })
       .unwrap_or(false)
   }
 
   /// Writes the pull request as GitHub reads it after the merge: its state, its head and, for a merged pull request
   /// only, its merge commit.
   fn set_readback(&self, state: &str, head: &str) {
-    let merge_commit =
-      if state == "MERGED" { serde_json::json!({ "oid": MERGE_SHA }) } else { serde_json::Value::Null };
+    let merge_commit = if state == "MERGED" {
+      serde_json::json!({ "oid": MERGE_SHA })
+    } else {
+      serde_json::Value::Null
+    };
     let readback = serde_json::json!({
       "number": 5046,
       "state": state,
@@ -2399,8 +2557,10 @@ impl MergeWorld {
 
   /// Replaces the pull request's comments, oldest first.
   fn set_comments(&self, bodies: &[String]) {
-    let comments: Vec<serde_json::Value> = bodies.iter().map(|body| serde_json::json!({ "body": body })).collect();
-    std::fs::write(&self.comments, serde_json::json!({ "comments": comments }).to_string()).unwrap();
+    let comments: Vec<serde_json::Value> =
+      bodies.iter().map(|body| serde_json::json!({ "body": body })).collect();
+    std::fs::write(&self.comments, serde_json::json!({ "comments": comments }).to_string())
+      .unwrap();
   }
 
   /// Writes `count` PNGs at each window size into the evidence directory.
@@ -2413,7 +2573,8 @@ impl MergeWorld {
   /// reads as well, as `charliebot backend run` writes its `events.ndjson`.
   fn review_record(&self, reads: &[String]) -> PathBuf {
     let path = self.sandbox.root().join("events.ndjson");
-    let reads: Vec<String> = reads.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
+    let reads: Vec<String> =
+      reads.iter().cloned().chain(std::iter::once(DEMO_FILE.to_string())).collect();
     write_review_record(&path, &self.evidence, &reads);
     path
   }
@@ -2469,7 +2630,9 @@ impl MergeWorld {
     self
       .git(&["ls-remote", "origin", "refs/land-turn/main", "refs/land-queue/*"])
       .lines()
-      .filter_map(|line| line.split_once('\t').map(|(sha, name)| (name.to_string(), sha.to_string())))
+      .filter_map(|line| {
+        line.split_once('\t').map(|(sha, name)| (name.to_string(), sha.to_string()))
+      })
       .collect()
   }
 
@@ -2488,7 +2651,10 @@ impl MergeWorld {
   fn beat_commit(&self, holder: &str) -> String {
     let stamp = format!(
       "@{} +0000",
-      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock reads after 1970").as_secs()
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock reads after 1970")
+        .as_secs()
     );
     let mut command = harness::command("git", &self.env);
     command
@@ -2528,8 +2694,17 @@ impl MergeWorld {
   /// Deletes one queue ref with a lease on the value it holds.
   fn delete_ref(&self, refname: &str) {
     let listed = self.git(&["ls-remote", "origin", refname]);
-    let sha = listed.split_once('\t').map(|(sha, _)| sha.to_string()).expect("the ref is held before it is deleted");
-    self.git(&["push", "-q", &format!("--force-with-lease={refname}:{sha}"), "origin", &format!(":{refname}")]);
+    let sha = listed
+      .split_once('\t')
+      .map(|(sha, _)| sha.to_string())
+      .expect("the ref is held before it is deleted");
+    self.git(&[
+      "push",
+      "-q",
+      &format!("--force-with-lease={refname}:{sha}"),
+      "origin",
+      &format!(":{refname}"),
+    ]);
   }
 
   /// The pr-merge command with `extra` environment, for a test that runs it in the background.
@@ -2606,7 +2781,10 @@ fn wait_for_named_entry(world: &MergeWorld, name: &str, limit: Duration) -> (Str
 /// Starts the pr-merge `command` in its own process group, waits for its entry to appear, then sends SIGTERM to the
 /// group, as a cut tool call does, so the waiting shell and its `acquire` child both receive it. Returns the entry's
 /// name and the shell's exit status.
-fn terminate_waiting_merge(world: &MergeWorld, mut command: Command) -> (String, std::process::ExitStatus) {
+fn terminate_waiting_merge(
+  world: &MergeWorld,
+  mut command: Command,
+) -> (String, std::process::ExitStatus) {
   use std::os::unix::process::CommandExt;
   command.process_group(0);
   let mut child = command.spawn().expect("pr-merge runs");
@@ -2633,14 +2811,20 @@ fn terminate_waiting_merge(world: &MergeWorld, mut command: Command) -> (String,
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_refuses_a_web_page_change_whose_evidence_lacks_a_window_size() {
-  let world = MergeWorld::new("web/static/ui.js\nrust/crates/x/src/lib.rs\n", "View: /?session=abc\n");
+  let world =
+    MergeWorld::new("web/static/ui.js\nrust/crates/x/src/lib.rs\n", "View: /?session=abc\n");
   world.write_screenshots(1);
 
   let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("screenshot"), "{}", run.stderr);
-  assert!(world.merge_calls().is_empty(), "nothing may merge: {}\n{}", world.merge_calls().join("\n"), run.describe());
+  assert!(
+    world.merge_calls().is_empty(),
+    "nothing may merge: {}\n{}",
+    world.merge_calls().join("\n"),
+    run.describe()
+  );
   assert!(!world.merge_body.exists(), "no squash message was written");
 }
 
@@ -2671,7 +2855,8 @@ fn a_pr_merge_refuses_a_view_value_that_is_not_a_path_and_query() {
   // A bare word and a value with a scheme and host both fail the value's form, and each refusal names the value.
   for value in ["diff", "https://view.example.invalid/host-auth"] {
     let names = shot_names(2);
-    let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, &format!("\nView: {value}\n")));
+    let world =
+      MergeWorld::new("web/static/ui.js\n", &body_naming(&names, &format!("\nView: {value}\n")));
     world.write_screenshots(2);
     let record = world.review_record(&names);
 
@@ -2695,7 +2880,8 @@ fn a_pr_merge_refuses_a_view_value_that_is_not_a_path_and_query() {
 #[ignore = "integration"]
 fn a_pr_merge_refuses_a_web_page_change_whose_review_record_lacks_a_read_of_a_named_screenshot() {
   let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
   let record = world.review_record(&names[1..]);
 
@@ -2718,7 +2904,8 @@ fn a_pr_merge_refuses_a_web_page_change_whose_review_record_lacks_a_read_of_a_na
 #[ignore = "integration"]
 fn a_pr_merge_refuses_a_web_page_change_without_a_review_record() {
   let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
 
   let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
@@ -2753,16 +2940,32 @@ fn a_pr_merge_refuses_the_pre_review_record_that_pr_create_built_and_takes_the_r
   let pre_review = world.sandbox.root().join("pre-review-record.ndjson");
   std::fs::copy(&copy, &pre_review).expect("the pre-review record is copied");
   let evidence_arg = world.evidence.to_str().unwrap();
-  let refused = world.merge(&["--evidence-dir", evidence_arg, "--review-record", pre_review.to_str().unwrap(), "5046"]);
+  let refused = world.merge(&[
+    "--evidence-dir",
+    evidence_arg,
+    "--review-record",
+    pre_review.to_str().unwrap(),
+    "5046",
+  ]);
 
   assert_eq!(refused.code, 2, "{}", refused.describe());
-  assert!(refused.stderr.contains("is a pre-review record that pr-create wrote"), "{}", refused.describe());
+  assert!(
+    refused.stderr.contains("is a pre-review record that pr-create wrote"),
+    "{}",
+    refused.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", refused.describe());
   assert!(!world.merge_body.exists(), "no squash message was written");
 
   // The review's own record of the same reads passes in the same world, so the refusal is the record's line alone.
   let review = world.review_record(&names);
-  let merged = world.merge(&["--evidence-dir", evidence_arg, "--review-record", review.to_str().unwrap(), "5046"]);
+  let merged = world.merge(&[
+    "--evidence-dir",
+    evidence_arg,
+    "--review-record",
+    review.to_str().unwrap(),
+    "5046",
+  ]);
 
   assert_eq!(merged.code, 0, "{}", merged.describe());
   assert_eq!(world.merge_calls().len(), 1, "{}", merged.describe());
@@ -2770,9 +2973,11 @@ fn a_pr_merge_refuses_the_pre_review_record_that_pr_create_built_and_takes_the_r
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_merge_refuses_a_web_page_change_whose_top_level_holds_a_screenshot_the_body_does_not_name() {
+fn a_pr_merge_refuses_a_web_page_change_whose_top_level_holds_a_screenshot_the_body_does_not_name()
+{
   let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
   // A side shot left at a window size beside the pair: the merge's check accepts it, but the layout does not.
   let first = window_sizes()[0];
@@ -2809,7 +3014,8 @@ fn a_pr_merge_of_a_non_web_change_needs_no_evidence_directory() {
 #[ignore = "integration"]
 fn a_pr_merge_carries_the_view_line_into_the_squash_message() {
   let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
   let record = world.review_record(&names);
 
@@ -2835,14 +3041,18 @@ fn a_pr_merge_carries_the_view_line_into_the_squash_message() {
     "each View line lands once: {message}"
   );
   assert!(message.lines().any(|line| line == "View: /?session=abc"), "{message}");
-  assert!(message.contains("## Evidence"), "the pull request body stays in the squash message: {message}");
+  assert!(
+    message.contains("## Evidence"),
+    "the pull request body stays in the squash message: {message}"
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_prints_the_pr_number_reviewed_head_merge_commit_and_state_read_back_from_github() {
   let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
   let record = world.review_record(&names);
 
@@ -2858,7 +3068,10 @@ fn a_pr_merge_prints_the_pr_number_reviewed_head_merge_commit_and_state_read_bac
   // The title and body checks of a web change print nothing on a pass, so stdout is the merge result alone.
   assert_eq!(
     run.stdout,
-    format!("PR 5046\nReviewed head: {0}\nGitHub head: {0}\nMerge commit: {MERGE_SHA}\nState: MERGED\n", world.head),
+    format!(
+      "PR 5046\nReviewed head: {0}\nGitHub head: {0}\nMerge commit: {MERGE_SHA}\nState: MERGED\n",
+      world.head
+    ),
     "{}",
     run.describe()
   );
@@ -2875,8 +3088,16 @@ fn a_pr_merge_whose_readback_does_not_show_the_merge_exits_4_and_claims_no_resul
   assert_eq!(run.code, 4, "{}", run.describe());
   assert!(run.stderr.contains("OPEN"), "the readback's state is named: {}", run.describe());
   // The report carries the readback: GitHub reads the pull request open, so it names no merge commit.
-  assert!(run.stdout.contains("State: OPEN\n"), "the report names the open state: {}", run.describe());
-  assert!(!run.stdout.contains("Merge commit:"), "an open pull request names no merge commit: {}", run.describe());
+  assert!(
+    run.stdout.contains("State: OPEN\n"),
+    "the report names the open state: {}",
+    run.describe()
+  );
+  assert!(
+    !run.stdout.contains("Merge commit:"),
+    "an open pull request names no merge commit: {}",
+    run.describe()
+  );
   assert_eq!(world.merge_calls().len(), 1, "the merge was sent once: {}", run.describe());
 }
 
@@ -2902,14 +3123,21 @@ fn a_pr_merge_whose_merged_head_is_not_the_reviewed_head_exits_4() {
 #[ignore = "integration"]
 fn a_pr_merge_refuses_a_diff_that_changes_a_claimed_path_and_names_each_claimant() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\nrust/crates/y/src/main.rs\n", CLEAN_BODY);
-  let claims = [("rust/crates/x/src/lib.rs", OTHER_CLAIMANT), ("rust/crates/y/src/main.rs", OTHER_CLAIMANT_TWO)];
+  let claims = [
+    ("rust/crates/x/src/lib.rs", OTHER_CLAIMANT),
+    ("rust/crates/y/src/main.rs", OTHER_CLAIMANT_TWO),
+  ];
   write_inflight_list(&world.env, &claims);
 
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   for (path, claimant) in claims {
-    assert!(run.stderr.lines().any(|line| line.contains(path) && line.contains(claimant)), "{}", run.stderr);
+    assert!(
+      run.stderr.lines().any(|line| line.contains(path) && line.contains(claimant)),
+      "{}",
+      run.stderr
+    );
   }
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
@@ -2918,7 +3146,10 @@ fn a_pr_merge_refuses_a_diff_that_changes_a_claimed_path_and_names_each_claimant
 #[ignore = "integration"]
 fn a_pr_merge_allows_a_diff_claimed_only_by_its_own_branch_or_not_at_all() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", CLEAN_BODY);
-  write_inflight_list(&world.env, &[("rust/crates/x/src/lib.rs", HEAD_BRANCH), ("docs/unrelated.md", OTHER_CLAIMANT)]);
+  write_inflight_list(
+    &world.env,
+    &[("rust/crates/x/src/lib.rs", HEAD_BRANCH), ("docs/unrelated.md", OTHER_CLAIMANT)],
+  );
 
   let run = world.merge(&["5046"]);
 
@@ -2930,7 +3161,10 @@ fn a_pr_merge_allows_a_diff_claimed_only_by_its_own_branch_or_not_at_all() {
 #[ignore = "integration"]
 fn a_pr_merge_allows_a_diff_whose_only_claim_is_absent_from_origin_main() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", CLEAN_BODY);
-  write_inflight_list_lines(&world.env, &[format!("rust/crates/x/src/lib.rs\t{OTHER_CLAIMANT}\t{ABSENT_ON_MAIN}")]);
+  write_inflight_list_lines(
+    &world.env,
+    &[format!("rust/crates/x/src/lib.rs\t{OTHER_CLAIMANT}\t{ABSENT_ON_MAIN}")],
+  );
 
   let run = world.merge(&["5046"]);
 
@@ -3047,7 +3281,10 @@ fn a_pr_merge_reads_the_newest_verdict_after_a_fix_and_its_rerun() {
   // The round's fix moves the head to the pull request's head, and the rerun of the same review posts a clean verdict
   // on it.
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
-  world.set_comments(&[verdict_comment(OLDER_SHA, FINDING_REVIEW), verdict_comment(&world.head, CLEAN_REVIEW)]);
+  world.set_comments(&[
+    verdict_comment(OLDER_SHA, FINDING_REVIEW),
+    verdict_comment(&world.head, CLEAN_REVIEW),
+  ]);
 
   let run = world.merge(&["5046"]);
 
@@ -3060,12 +3297,17 @@ fn a_pr_merge_reads_the_newest_verdict_after_a_fix_and_its_rerun() {
 fn a_pr_merge_refuses_a_round_whose_event_log_reads_a_skill_outside_its_skills_dir() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   let stale = "/synthetic/checkout/skills/improve-worker/SKILL.md";
-  world.round(&[read_call(stale), read_call(&format!("{ROUND_SKILLS}/writing-style/genres/code.md"))]);
+  world
+    .round(&[read_call(stale), read_call(&format!("{ROUND_SKILLS}/writing-style/genres/code.md"))]);
 
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(&format!("skill read outside {ROUND_SKILLS}: {stale}")), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("skill read outside {ROUND_SKILLS}: {stale}")),
+    "{}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
@@ -3081,13 +3323,18 @@ fn a_pr_merge_refuses_a_review_record_that_reads_a_skill_outside_its_skills_dir(
   let run = world.merge(&["--review-record", review.to_str().unwrap(), "5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(&format!("skill read outside {ROUND_SKILLS}: {stale}")), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("skill read outside {ROUND_SKILLS}: {stale}")),
+    "{}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_merge_passes_a_round_and_review_that_read_only_their_skills_dir_and_cite_skills_in_a_commit() {
+fn a_pr_merge_passes_a_round_and_review_that_read_only_their_skills_dir_and_cite_skills_in_a_commit()
+ {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   let kit_rule = format!("{ROUND_SKILLS}/writing-style/genres/code.md");
   world.round(&[
@@ -3111,13 +3358,18 @@ fn a_pr_merge_refuses_a_round_whose_event_log_is_missing() {
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(world.merge_calls().is_empty(), "nothing may merge without the round's event log:\n{}", run.describe());
+  assert!(
+    world.merge_calls().is_empty(),
+    "nothing may merge without the round's event log:\n{}",
+    run.describe()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_passes_a_clean_change_on_its_evidence_directory_alone() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   let kit_rule = format!("{}/writing-style/genres/code.md", world.skills_dir().display());
   world.round(&[read_call(&kit_rule)]);
 
@@ -3130,14 +3382,18 @@ fn a_pr_merge_outside_a_round_passes_a_clean_change_on_its_evidence_directory_al
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_refuses_a_claimed_path_from_the_claim_directory() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   write_claims_into(&world.claims_dir(), &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
 
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run.stderr.lines().any(|line| line.contains("rust/crates/x/src/lib.rs") && line.contains(OTHER_CLAIMANT)),
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("rust/crates/x/src/lib.rs") && line.contains(OTHER_CLAIMANT)),
     "{}",
     run.stderr
   );
@@ -3147,7 +3403,8 @@ fn a_pr_merge_outside_a_round_refuses_a_claimed_path_from_the_claim_directory() 
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_refuses_a_stale_skill_read_in_the_evidence_copy() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   let stale = "/synthetic/checkout/skills/improve-worker/SKILL.md";
   world.round(&[read_call(stale)]);
 
@@ -3155,7 +3412,11 @@ fn a_pr_merge_outside_a_round_refuses_a_stale_skill_read_in_the_evidence_copy() 
 
   assert_eq!(run.code, 2, "{}", run.describe());
   let skills = world.skills_dir().display().to_string();
-  assert!(run.stderr.contains(&format!("skill read outside {skills}: {stale}")), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("skill read outside {skills}: {stale}")),
+    "{}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
@@ -3163,7 +3424,10 @@ fn a_pr_merge_outside_a_round_refuses_a_stale_skill_read_in_the_evidence_copy() 
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_stops_naming_each_fact_its_evidence_directory_lacks() {
   for fact in ["inflight-files.txt", "round-events.ndjson", "kit-revision"] {
-    let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+    let world = MergeWorld::outside_round(
+      "rust/crates/x/src/lib.rs\n",
+      "## Evidence\nno screenshot needed.\n",
+    );
     let missing = world.evidence.join(fact);
     std::fs::remove_file(&missing).unwrap();
 
@@ -3178,7 +3442,8 @@ fn a_pr_merge_outside_a_round_stops_naming_each_fact_its_evidence_directory_lack
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_names_the_kit_revision_whose_skills_the_runner_checkout_lacks() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   std::fs::write(world.evidence.join("kit-revision"), format!("{ABSENT_REVISION}\n")).unwrap();
 
   let run = world.merge_from_evidence(&["5046"]);
@@ -3191,24 +3456,35 @@ fn a_pr_merge_outside_a_round_names_the_kit_revision_whose_skills_the_runner_che
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_refuses_a_skill_read_of_another_kit_revision_in_the_checkout() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   // A later kit revision in the same checkout: the evidence still names the first one.
   let later = runner_checkout(&world.sandbox, &world.env, &["a later kit rule\n"]).remove(0);
-  let other = world.sandbox.root().join("improve/runner/bin").join(&later).join("skills/writing-style/genres/code.md");
+  let other = world
+    .sandbox
+    .root()
+    .join("improve/runner/bin")
+    .join(&later)
+    .join("skills/writing-style/genres/code.md");
   world.round(&[read_call(&other.display().to_string())]);
 
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   let skills = world.skills_dir().display().to_string();
-  assert!(run.stderr.contains(&format!("skill read outside {skills}: {}", other.display())), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("skill read outside {skills}: {}", other.display())),
+    "{}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_needs_an_evidence_directory() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
 
   let run = world.merge(&["5046"]);
 
@@ -3234,14 +3510,19 @@ fn a_pr_merge_refuses_a_charliebot_without_the_landing_queue_verbs() {
   // A binary from an older release has no queue verb: the kit script must refuse rather than merge outside the queue.
   let binary = harness::built_binary("charliebot").display().to_string();
   assert!(!binary.contains('\''), "the binary path carries no quote: {binary}");
-  world
-    .sandbox
-    .stub("charliebot", &format!("if [[ \"$1 $2\" == 'land queue' ]]; then exit 2; fi\nexec '{binary}' \"$@\"\n"));
+  world.sandbox.stub(
+    "charliebot",
+    &format!("if [[ \"$1 $2\" == 'land queue' ]]; then exit 2; fi\nexec '{binary}' \"$@\"\n"),
+  );
 
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("land queue acquire"), "the missing verb is named: {}", run.describe());
+  assert!(
+    run.stderr.contains("land queue acquire"),
+    "the missing verb is named: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
@@ -3259,23 +3540,32 @@ fn an_in_round_pr_merge_waits_with_heartbeats_for_the_turn_and_merges_when_it_fr
   let run = spawn_merge(world.merge_command(&["5046"], &extra));
   let (name, first_beat) = wait_for_entry(&world, Duration::from_secs(20));
   assert!(name.ends_with("-round-launch"), "the entry carries the launch id: {name}");
-  assert!(!name.contains("launching-worker-session"), "the entry never carries the session id: {name}");
+  assert!(
+    !name.contains("launching-worker-session"),
+    "the entry never carries the session id: {name}"
+  );
   // The waiter keeps its entry alive while the turn is held, and nothing merges yet.
   let second_beat = wait_for_new_beat(&world, &name, &first_beat, Duration::from_secs(20));
   assert_ne!(second_beat, first_beat, "the heartbeat moved while the turn was held");
   assert!(world.merge_calls().is_empty(), "nothing merges before the turn frees");
 
   world.delete_ref("refs/land-turn/main");
-  let run = run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
+  let run =
+    run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
-  assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the merge releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn an_in_round_pr_merge_without_a_round_cgroup_exits_naming_the_variable() {
-  let mut world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let mut world =
+    MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   // round-job.sh starts the merge's holder job only in the cgroup that CHARLIEBOT_SESSION_CGROUP names. Without it the
   // holder never starts: the call relays the launcher's error and exits 2, and nothing merges or queues.
   world.env.remove("CHARLIEBOT_SESSION_CGROUP");
@@ -3309,25 +3599,35 @@ fn an_in_round_pr_merge_that_reaches_its_bound_removes_its_entry_and_exits_75() 
   assert!(run.stderr.contains("did not come within"), "{}", run.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
   assert!(world.entry_refs().is_empty(), "the bound removed the entry: {:?}", world.entry_refs());
-  assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+  assert_eq!(
+    world.turn_holder().as_deref(),
+    Some("another writer"),
+    "another writer's turn is untouched"
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_takes_the_turn_merges_and_releases_it() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
 
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
-  assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the merge releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_the_turn_frees() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   // No merge is sent at the bound, so GitHub reads the pull request open.
   world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
@@ -3344,7 +3644,11 @@ fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_t
   assert!(waited.stderr.contains("did not come within"), "{}", waited.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", waited.describe());
   assert!(world.entry_refs().is_empty(), "the bound removed the entry: {:?}", world.entry_refs());
-  assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+  assert_eq!(
+    world.turn_holder().as_deref(),
+    Some("another writer"),
+    "another writer's turn is untouched"
+  );
 
   // The caller retries later; the turn is free now, so the retry merges once, and GitHub then reads the merge.
   world.set_readback("MERGED", &world.head);
@@ -3353,7 +3657,11 @@ fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_t
 
   assert_eq!(retried.code, 0, "{}", retried.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", retried.describe());
-  assert!(world.queue_refs().is_empty(), "the retry releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the retry releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
 }
 
 #[test]
@@ -3367,11 +3675,18 @@ fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
   let start = Instant::now();
   while !world.entry_refs().is_empty() {
-    assert!(start.elapsed() < Duration::from_secs(20), "the entry {name} outlived the signalled call");
+    assert!(
+      start.elapsed() < Duration::from_secs(20),
+      "the entry {name} outlived the signalled call"
+    );
     std::thread::sleep(Duration::from_millis(50));
   }
   assert!(world.merge_calls().is_empty(), "nothing may merge: {:?}", world.merge_calls());
-  assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+  assert_eq!(
+    world.turn_holder().as_deref(),
+    Some("another writer"),
+    "another writer's turn is untouched"
+  );
 }
 
 // Each exit path of pr-merge must remove its temp directory, which holds the credential values. The four paths below
@@ -3401,7 +3716,11 @@ fn an_in_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge
 
   assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
   assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
-  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the refusal releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
   world.assert_temp_dirs_removed(&run.describe());
 }
 
@@ -3436,7 +3755,10 @@ fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
   // marker says both its temp directory and the entry are gone.
   let start = Instant::now();
   while !world.holder_result_written() {
-    assert!(start.elapsed() < Duration::from_secs(20), "the holder outlived the signalled call with no result");
+    assert!(
+      start.elapsed() < Duration::from_secs(20),
+      "the holder outlived the signalled call with no result"
+    );
     std::thread::sleep(Duration::from_millis(50));
   }
   world.assert_temp_dirs_removed("a TERM signal");
@@ -3445,7 +3767,8 @@ fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
 #[test]
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_removes_its_temp_directory_on_success() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
 
   let run = world.merge_from_evidence_with_env(&["5046"], &FAST_QUEUE);
 
@@ -3456,7 +3779,8 @@ fn an_outside_round_pr_merge_removes_its_temp_directory_on_success() {
 #[test]
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   // GitHub refused the merge, so the pull request reads open after it: no merged readback counts as the merge.
   world.set_readback("OPEN", &world.head);
   let mut extra = FAST_QUEUE.to_vec();
@@ -3466,14 +3790,19 @@ fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_
 
   assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
   assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
-  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the refusal releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
   world.assert_temp_dirs_removed(&run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   // No merge is sent at the bound, so GitHub reads the pull request open.
   world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
@@ -3491,7 +3820,8 @@ fn an_outside_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
 #[test]
 #[ignore = "integration"]
 fn a_signalled_outside_round_pr_merge_removes_its_temp_directory() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   world.hold_turn("another writer");
   let evidence = world.evidence.display().to_string();
   let claims = world.claims_dir().display().to_string();
@@ -3512,14 +3842,24 @@ fn an_in_round_pr_merge_reenters_at_an_existing_entrys_original_key() {
   let original = world.hold_entry("1700000000000");
   let run = spawn_merge(world.merge_command(&["5046"], &FAST_QUEUE));
   wait_for_new_beat(&world, &original, "0".repeat(40).as_str(), Duration::from_secs(20));
-  assert_eq!(world.entry_refs().len(), 1, "the repeated call keeps one entry: {:?}", world.entry_refs());
+  assert_eq!(
+    world.entry_refs().len(),
+    1,
+    "the repeated call keeps one entry: {:?}",
+    world.entry_refs()
+  );
   assert_eq!(world.entry_refs()[0].0, original, "the entry keeps its original key");
 
   world.delete_ref("refs/land-turn/main");
-  let run = run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
+  let run =
+    run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
-  assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
+  assert!(
+    world.queue_refs().is_empty(),
+    "the merge releases the turn and its entry: {:?}",
+    world.queue_refs()
+  );
 }
 
 #[test]
@@ -3534,7 +3874,8 @@ fn an_in_round_pr_merge_reenters_at_its_original_key_after_its_entry_disappears(
   wait_for_named_entry(&world, &name, Duration::from_secs(20));
 
   world.delete_ref("refs/land-turn/main");
-  let run = run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
+  let run =
+    run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run.stderr.contains("re-entered at its original key"),
@@ -3595,7 +3936,9 @@ fn pr_head_clone(sandbox: &Sandbox, env: &Env) -> String {
 /// Adds one entry to the environment's git configuration, which every git process the command starts reads. The entry
 /// takes the next index, so entries the entry point adds keep theirs.
 fn add_git_config_entry(env: &mut Env, key: &str, value: &str) {
-  let index: usize = env.get("GIT_CONFIG_COUNT").map_or(0, |count| count.parse().expect("a numeric GIT_CONFIG_COUNT"));
+  let index: usize = env
+    .get("GIT_CONFIG_COUNT")
+    .map_or(0, |count| count.parse().expect("a numeric GIT_CONFIG_COUNT"));
   env.insert(format!("GIT_CONFIG_KEY_{index}"), key.to_string());
   env.insert(format!("GIT_CONFIG_VALUE_{index}"), value.to_string());
   env.insert("GIT_CONFIG_COUNT".to_string(), (index + 1).to_string());
@@ -3615,7 +3958,10 @@ fn merge_push_auth_env(env: &mut Env, local_origin: &str) {
 fn stub_ssh_identity(sandbox: &Sandbox) {
   let key = sandbox.root().join("id_ed25519");
   std::fs::write(&key, "test identity\n").unwrap();
-  sandbox.stub("ssh", &format!("[[ $1 == -G ]] || exit 1\nprintf 'identityfile %s\\n' '{}'\n", key.display()));
+  sandbox.stub(
+    "ssh",
+    &format!("[[ $1 == -G ]] || exit 1\nprintf 'identityfile %s\\n' '{}'\n", key.display()),
+  );
 }
 
 /// A round host for the entry point: the round profile home with its leak patterns file, the runner's live link and
@@ -3647,12 +3993,16 @@ impl RoundHost {
     let live_dir = bin.join(LIVE_REVISION);
     let calls = home.join("calls.txt");
     assert!(!calls.display().to_string().contains('\''), "the calls path carries no quote");
-    let kit_script =
-      format!("#!/usr/bin/env bash\nprintf '%s\\n' \"$CHARLIEBOT_HOME\" \"$PATH\" \"$@\" > '{}'\n", calls.display());
+    let kit_script = format!(
+      "#!/usr/bin/env bash\nprintf '%s\\n' \"$CHARLIEBOT_HOME\" \"$PATH\" \"$@\" > '{}'\n",
+      calls.display()
+    );
     // The entry reads the pull request's number from gh, which the live revision's tool directory holds.
     harness::write_executable(
       &live_dir.join("gh"),
-      format!("#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"),
+      format!(
+        "#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"
+      ),
     );
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();
@@ -3666,7 +4016,11 @@ impl RoundHost {
       "github-repo.sh",
       "fresh-claims.sh",
     ] {
-      std::os::unix::fs::symlink(harness::repo_root().join("dev/improve").join(name), kit_dir.join(name)).unwrap();
+      std::os::unix::fs::symlink(
+        harness::repo_root().join("dev/improve").join(name),
+        kit_dir.join(name),
+      )
+      .unwrap();
     }
     let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
     let local_origin = pr_head_clone(&sandbox, &env);
@@ -3702,7 +4056,8 @@ impl RoundHost {
   /// The lines the live kit's stub received on its last call: the profile home, the PATH, then the arguments. Empty
   /// when no call reached it.
   fn calls(&self) -> Vec<String> {
-    std::fs::read_to_string(&self.calls).map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_string).collect())
+    std::fs::read_to_string(&self.calls)
+      .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_string).collect())
   }
 }
 
@@ -3719,7 +4074,10 @@ fn a_merge_outside_a_round_runs_the_live_kit_in_the_round_environment_when_every
   let host = RoundHost::new();
   // The round ran an older kit revision than the live one, and this host keeps no directory for it: the skills come
   // from the runner checkout's git content.
-  assert!(!host.bin.join(&host.kit_revision).exists(), "the evidence revision has no directory on this host");
+  assert!(
+    !host.bin.join(&host.kit_revision).exists(),
+    "the evidence revision has no directory on this host"
+  );
   let run = host.merge();
   assert_eq!(run.code, 0, "{}", run.describe());
   let calls = host.calls();
@@ -3877,7 +4235,10 @@ impl PostHost {
     // The claim directory that create-outside-round-fresh.sh sends: an empty list, built at call time.
     let claims = home.join("claims");
     write_claim_dir(&claims, "");
-    env.insert("CLAUDE_CONFIG_DIR".to_string(), sandbox.dir("claude-config-unset").display().to_string());
+    env.insert(
+      "CLAUDE_CONFIG_DIR".to_string(),
+      sandbox.dir("claude-config-unset").display().to_string(),
+    );
     env.insert("CODEX_HOME".to_string(), sandbox.dir("codex-home-unset").display().to_string());
     env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
     env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
@@ -3905,7 +4266,8 @@ impl PostHost {
     let evidence = self.evidence.to_str().unwrap();
     let claims = self.claims.to_str().unwrap();
     let args = ["pr-create", "--title", "clean topic", "--body-file", body];
-    let rest = ["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence, "--claims-dir", claims];
+    let rest =
+      ["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence, "--claims-dir", claims];
     self.post(clone, &[&args[..], &rest[..]].concat())
   }
 
@@ -3919,7 +4281,10 @@ impl PostHost {
 #[ignore = "integration"]
 fn an_outside_round_pr_comment_reads_the_round_home_pattern_file_and_sends_a_clean_body() {
   let host = PostHost::new();
-  assert!(!host.sandbox.root().join(".charliebot").exists(), "the test home names no ~/.charliebot");
+  assert!(
+    !host.sandbox.root().join(".charliebot").exists(),
+    "the test home names no ~/.charliebot"
+  );
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let run = host.post(
     host.sandbox.root(),
@@ -3935,7 +4300,8 @@ fn an_outside_round_pr_comment_reads_the_round_home_pattern_file_and_sends_a_cle
 #[ignore = "integration"]
 fn an_outside_round_pr_comment_refuses_a_term_of_the_round_home_pattern_file() {
   let host = PostHost::new();
-  let leaky = body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
+  let leaky =
+    body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
   let run = host.post(
     host.sandbox.root(),
     &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", leaky.to_str().unwrap(), "123"],
@@ -3950,8 +4316,10 @@ fn an_outside_round_pr_comment_refuses_a_term_of_the_round_home_pattern_file() {
 fn an_outside_round_pr_comment_without_a_pr_number_refuses_before_gh() {
   let host = PostHost::new();
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
-  let run =
-    host.post(host.sandbox.root(), &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", clean.to_str().unwrap()]);
+  let run = host.post(
+    host.sandbox.root(),
+    &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", clean.to_str().unwrap()],
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "a refused comment reached gh: {}", run.describe());
@@ -3975,7 +4343,8 @@ fn an_outside_round_pr_create_reads_the_round_home_pattern_file_and_sends_a_clea
 fn an_outside_round_pr_create_refuses_a_term_of_the_round_home_pattern_file() {
   let host = PostHost::new();
   let clone = push_repo(&host.sandbox, &host.env);
-  let leaky = body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
+  let leaky =
+    body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
   let run = host.create(&clone, &leaky);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
@@ -3993,7 +4362,11 @@ fn an_outside_round_pr_create_refuses_a_claim_in_its_claim_directory() {
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let run = host.create(&clone, &clean);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)), "{}", run.stderr);
+  assert!(
+    run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)),
+    "{}",
+    run.stderr
+  );
   assert!(host.gh_calls().is_empty(), "no pull request was created");
 }
 
@@ -4021,7 +4394,8 @@ fn an_outside_round_pr_create_refuses_a_claim_directory_whose_record_names_anoth
   let host = PostHost::new();
   let clone = push_repo(&host.sandbox, &host.env);
   // The record names the empty list that PostHost::new wrote; the list now holds a claim.
-  std::fs::write(host.claims.join("inflight-files.txt"), format!("seed.txt\t{OTHER_CLAIMANT}\n")).unwrap();
+  std::fs::write(host.claims.join("inflight-files.txt"), format!("seed.txt\t{OTHER_CLAIMANT}\n"))
+    .unwrap();
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let run = host.create(&clone, &clean);
   assert_eq!(run.code, 2, "{}", run.describe());
@@ -4037,8 +4411,10 @@ fn an_outside_round_pr_create_needs_the_evidence_directory() {
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let args = ["pr-create", "--title", "clean topic", "--body-file", clean.to_str().unwrap()];
   let claims = host.claims.to_str().unwrap();
-  let run =
-    host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--claims-dir", claims]].concat());
+  let run = host.post(
+    &clone,
+    &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--claims-dir", claims]].concat(),
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--evidence-dir"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
@@ -4052,8 +4428,10 @@ fn an_outside_round_pr_create_needs_a_claim_directory() {
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let args = ["pr-create", "--title", "clean topic", "--body-file", clean.to_str().unwrap()];
   let evidence = host.evidence.to_str().unwrap();
-  let run =
-    host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence]].concat());
+  let run = host.post(
+    &clone,
+    &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence]].concat(),
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--claims-dir"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
@@ -4066,7 +4444,8 @@ fn an_outside_round_post_refuses_a_round_home_without_its_leak_patterns_file_by_
   let patterns = host.sandbox.root().join("improve/home/skills_leak_patterns.local.txt");
   std::fs::remove_file(&patterns).unwrap();
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
-  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  let run =
+    host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(&patterns.display().to_string()), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
@@ -4079,7 +4458,8 @@ fn an_outside_round_post_refuses_a_missing_round_home_by_name() {
   let round_home = host.sandbox.root().join("improve/home");
   std::fs::remove_dir_all(&round_home).unwrap();
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
-  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  let run =
+    host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(&round_home.display().to_string()), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
@@ -4093,7 +4473,12 @@ fn an_outside_round_post_refuses_to_run_inside_a_round() {
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), host.evidence.display().to_string());
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let mut command = harness::command("bash", &env);
-  command.arg(post_outside_round()).args(["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  command.arg(post_outside_round()).args([
+    "pr-comment",
+    "--body-file",
+    clean.to_str().unwrap(),
+    "123",
+  ]);
   let run = run_in(&mut command, host.sandbox.root());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("IMPROVE_LAUNCH_DIR"), "{}", run.describe());
@@ -4102,7 +4487,8 @@ fn an_outside_round_post_refuses_to_run_inside_a_round() {
 
 #[test]
 #[ignore = "integration"]
-fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve() {
+fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve()
+ {
   let host = PostHost::new();
   let clone = push_repo(&host.sandbox, &host.env);
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
@@ -4110,7 +4496,16 @@ fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_o
   let claims = host.claims.to_str().unwrap();
   let pr_create = |evidence: &str| {
     let mut args = vec!["pr-create", "--title", "clean topic", "--body-file", body];
-    args.extend(["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence, "--claims-dir", claims]);
+    args.extend([
+      "--base",
+      "main",
+      "--head",
+      HEAD_BRANCH,
+      "--evidence-dir",
+      evidence,
+      "--claims-dir",
+      claims,
+    ]);
     host.post(&clone, &args)
   };
   // The entry runs in the clone, so ../evidence names the host's evidence directory.
@@ -4119,7 +4514,11 @@ fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_o
   assert_eq!(host.gh_calls().len(), 1, "{:?}", host.gh_calls());
   let run = pr_create("../no-such-evidence");
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"),
+    "{}",
+    run.describe()
+  );
   assert_eq!(host.gh_calls().len(), 1, "the refused call sent nothing");
 }
 
@@ -4145,7 +4544,8 @@ fn live_entry_host(world: &MergeWorld) {
 /// landing-queue ref over SSH, so its environment names the round's GitHub origin and sends those URLs back to the
 /// sandbox's bare origin.
 fn run_merge_entry(world: &MergeWorld, args: &[&str]) -> Run {
-  let local_origin = git_in(&world.env, world.sandbox.root(), &["config", "--get", "remote.origin.url"]);
+  let local_origin =
+    git_in(&world.env, world.sandbox.root(), &["config", "--get", "remote.origin.url"]);
   let mut env = world.env.clone();
   merge_push_auth_env(&mut env, &local_origin);
   let mut command = harness::command("bash", &env);
@@ -4155,36 +4555,56 @@ fn run_merge_entry(world: &MergeWorld, args: &[&str]) -> Run {
 
 #[test]
 #[ignore = "integration"]
-fn a_merge_outside_a_round_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+fn a_merge_outside_a_round_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve()
+ {
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   live_entry_host(&world);
   git_in(&world.env, world.sandbox.root(), &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
   let claims = world.claims_dir().display().to_string();
   // The evidence directory is named relative to the clone the entry runs in, and resolves to that clone's evidence.
-  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", "evidence", "5046"]);
+  let run =
+    run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", "evidence", "5046"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
   // A relative path that does not resolve is refused by name, and the refusal says that the path is relative.
-  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", "no-such-evidence", "5046"]);
+  let run = run_merge_entry(
+    &world,
+    &["--claims-dir", &claims, "--evidence-dir", "no-such-evidence", "5046"],
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_it_for_the_claim_check() {
-  let mut world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_it_for_the_claim_check()
+ {
+  let mut world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   live_entry_host(&world);
   let origin = world.sandbox.root().join("origin.git");
   // A teammate's clone publishes the pull request's head to origin, and OTHER_CLAIMANT's branch there. The head changes
   // the claimed path; the claimant changes another file, so the two merge clean. This clone never fetches the head.
   let author = world.sandbox.dir("author");
-  git_in(&world.env, world.sandbox.root(), &["clone", "-q", origin.to_str().unwrap(), author.to_str().unwrap()]);
+  git_in(
+    &world.env,
+    world.sandbox.root(),
+    &["clone", "-q", origin.to_str().unwrap(), author.to_str().unwrap()],
+  );
   git_in(&world.env, &author, &["switch", "-q", "-c", OTHER_CLAIMANT, "origin/main"]);
   std::fs::write(author.join("other.txt"), "other\n").unwrap();
   git_in(&world.env, &author, &["add", "other.txt"]);
   git_in(&world.env, &author, &["commit", "-q", "-m", "other claim"]);
-  git_in(&world.env, &author, &["push", "-q", "origin", &format!("HEAD:refs/heads/{OTHER_CLAIMANT}")]);
+  git_in(
+    &world.env,
+    &author,
+    &["push", "-q", "origin", &format!("HEAD:refs/heads/{OTHER_CLAIMANT}")],
+  );
   git_in(&world.env, &author, &["switch", "-q", "-c", "pr-head", "origin/main"]);
   std::fs::create_dir_all(author.join("rust/crates/x/src")).unwrap();
   std::fs::write(author.join("rust/crates/x/src/lib.rs"), "pub fn x() {}\n").unwrap();
@@ -4202,13 +4622,18 @@ fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_
   let run = world.merge_from_evidence(&["5046"]);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(&format!("missing object {head}")), "{}", run.describe());
-  assert!(!run.stderr.contains("does not merge clean"), "a missing object is no conflict: {}", run.describe());
+  assert!(
+    !run.stderr.contains("does not merge clean"),
+    "a missing object is no conflict: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing merged: {}", run.describe());
 
   // The entry fetches the pull request's head into the clone, and the same claim check then passes.
   let evidence = world.evidence.display().to_string();
   let claims = world.claims_dir().display().to_string();
-  let run = run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", &evidence, "5046"]);
+  let run =
+    run_merge_entry(&world, &["--claims-dir", &claims, "--evidence-dir", &evidence, "5046"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains("claim passed"), "{}", run.describe());
   assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
@@ -4232,14 +4657,18 @@ fn a_pr_comment_with_a_verdict_head_posts_the_head_line_that_pr_merge_reads() {
   ]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let posted = std::fs::read_to_string(&world.comment_body).expect("the verdict comment was posted");
+  let posted =
+    std::fs::read_to_string(&world.comment_body).expect("the verdict comment was posted");
   assert_eq!(posted, verdict_comment(&world.head, CLEAN_REVIEW), "{}", run.describe());
   let log = gh_log_lines(&world.gh_log);
-  let calls: Vec<String> = log.iter().filter(|line| line.starts_with("pr comment")).cloned().collect();
+  let calls: Vec<String> =
+    log.iter().filter(|line| line.starts_with("pr comment")).cloned().collect();
   assert_eq!(calls.len(), 1, "{}", run.describe());
   assert!(!calls[0].contains("--verdict-head"), "gh receives no verdict flag: {}", calls[0]);
   assert!(
-    log.contains(&"pr view 5046 --repo chnlich/charlie-bot --json headRefOid --jq .headRefOid".to_string()),
+    log.contains(
+      &"pr view 5046 --repo chnlich/charlie-bot --json headRefOid --jq .headRefOid".to_string()
+    ),
     "the verdict head was not read from the pull request the comment names: {log:?}"
   );
   // The comment the round posted is the one the merge reads back: the same head clears the merge.
@@ -4257,11 +4686,19 @@ fn a_pr_comment_refuses_a_verdict_head_that_is_not_the_prs_full_head_and_posts_n
   let review = world.sandbox.root().join("review.md");
   std::fs::write(&review, CLEAN_REVIEW).unwrap();
   let review = review.to_str().unwrap();
-  let refusals = [("an empty head", ""), ("a short sha", "0123abc"), ("a full sha that is not the head", OLDER_SHA)];
+  let refusals = [
+    ("an empty head", ""),
+    ("a short sha", "0123abc"),
+    ("a full sha that is not the head", OLDER_SHA),
+  ];
   for (case, head) in refusals {
     let run = world.comment(&["--verdict-head", head, "--body-file", review, "5046"]);
     assert_eq!(run.code, 2, "{case}: {}", run.describe());
-    assert!(run.stderr.contains(&world.head), "{case} does not name the pull request's head: {}", run.describe());
+    assert!(
+      run.stderr.contains(&world.head),
+      "{case} does not name the pull request's head: {}",
+      run.describe()
+    );
     assert!(run.stderr.contains(head), "{case} does not name the given head: {}", run.describe());
     assert!(!world.comment_body.exists(), "{case} posted a comment");
   }
@@ -4284,11 +4721,19 @@ fn a_pr_comment_verdict_reads_the_head_of_the_named_pr_in_the_round_repository()
   let review = world.sandbox.root().join("review.md");
   std::fs::write(&review, CLEAN_REVIEW).unwrap();
 
-  let run = world.comment(&["--verdict-head", &world.head, "--body-file", review.to_str().unwrap(), "5046"]);
+  let run = world.comment(&[
+    "--verdict-head",
+    &world.head,
+    "--body-file",
+    review.to_str().unwrap(),
+    "5046",
+  ]);
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = gh_log_lines(&world.gh_log);
   assert!(
-    log.contains(&format!("pr view 5046 --repo {ROUND_REPOSITORY} --json headRefOid --jq .headRefOid")),
+    log.contains(&format!(
+      "pr view 5046 --repo {ROUND_REPOSITORY} --json headRefOid --jq .headRefOid"
+    )),
     "the verdict head was not read from the named PR in the round repository: {log:?}"
   );
   assert!(
@@ -4316,13 +4761,20 @@ const KINDS: [Kind; 4] = [Kind::CredentialsLeaf, Kind::EnvToken, Kind::ClaudeFil
 /// The sandbox environment with one credential value of `kind` planted, and the kind label the scanner must print.
 fn planted_env(sandbox: &Sandbox, kind: Kind) -> (Env, &'static str) {
   let home = sandbox.dir("charliebot-home");
-  std::fs::write(home.join("skills_leak_patterns.local.txt"), format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n"))
-    .unwrap();
+  std::fs::write(
+    home.join("skills_leak_patterns.local.txt"),
+    format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n"),
+  )
+  .unwrap();
   let gh_log = sandbox.root().join("gh-calls.log");
   let mut env = post_env(sandbox, &home, &gh_log);
   let label = match kind {
     Kind::CredentialsLeaf => {
-      std::fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {CREDENTIAL_VALUE}\n")).unwrap();
+      std::fs::write(
+        home.join("credentials.yaml"),
+        format!("planted:\n  api_key: {CREDENTIAL_VALUE}\n"),
+      )
+      .unwrap();
       "credentials.yaml leaf planted.api_key"
     }
     Kind::EnvToken => {
@@ -4341,8 +4793,11 @@ fn planted_env(sandbox: &Sandbox, kind: Kind) -> (Env, &'static str) {
     }
     Kind::CodexFile => {
       let dir = sandbox.dir("codex-home");
-      std::fs::write(dir.join("auth.json"), format!(r#"{{"tokens":{{"access_token":"{CREDENTIAL_VALUE}"}}}}"#))
-        .unwrap();
+      std::fs::write(
+        dir.join("auth.json"),
+        format!(r#"{{"tokens":{{"access_token":"{CREDENTIAL_VALUE}"}}}}"#),
+      )
+      .unwrap();
       env.insert("CODEX_HOME".to_string(), dir.display().to_string());
       "Codex auth.json"
     }
@@ -4353,7 +4808,11 @@ fn planted_env(sandbox: &Sandbox, kind: Kind) -> (Env, &'static str) {
 /// A refused write: exit 3, the kind named on a stream, and the value on neither stream.
 fn assert_credential_refusal(run: &Run, label: &str) {
   assert_eq!(run.code, 3, "{}", run.describe());
-  assert!(run.stdout.contains(label) || run.stderr.contains(label), "the kind is named: {}", run.describe());
+  assert!(
+    run.stdout.contains(label) || run.stderr.contains(label),
+    "the kind is named: {}",
+    run.describe()
+  );
   assert!(
     !run.stdout.contains(CREDENTIAL_VALUE) && !run.stderr.contains(CREDENTIAL_VALUE),
     "the value is never printed: {}",
@@ -4367,9 +4826,15 @@ fn shim_setup(sandbox: &Sandbox, kind: Kind) -> (Env, PathBuf, &'static str) {
   let (mut env, label) = planted_env(sandbox, kind);
   let tools = sandbox.dir("tools");
   let read = |path: PathBuf| std::fs::read(path).unwrap();
-  harness::write_executable(&tools.join("gh"), read(harness::repo_root().join("dev/improve/gh-shim.sh")));
+  harness::write_executable(
+    &tools.join("gh"),
+    read(harness::repo_root().join("dev/improve/gh-shim.sh")),
+  );
   harness::write_executable(&tools.join("check-skills-host-leak.sh"), read(leak_scanner()));
-  harness::write_executable(&tools.join("leak-patterns.sh"), read(harness::repo_root().join("dev/leak-patterns.sh")));
+  harness::write_executable(
+    &tools.join("leak-patterns.sh"),
+    read(harness::repo_root().join("dev/leak-patterns.sh")),
+  );
   let real = sandbox.dir("real-bin");
   harness::write_executable(&real.join("gh"), "printf '%s\\n' \"$*\" >> \"$GH_CALL_LOG\"\n");
   let inherited = env.get("PATH").cloned().expect("PATH is set");
@@ -4401,7 +4866,8 @@ fn the_credential_check_names_each_kind_and_never_its_value() {
     std::fs::write(&values, &collected.stdout).unwrap();
     let mut check = harness::command("bash", &env);
     check.arg(leak_scanner()).arg("--credential-check").arg(&values).arg("scanned field");
-    let refused = run_with_stdin(&mut check, sandbox.root(), &format!("the text holds {CREDENTIAL_VALUE}\n"));
+    let refused =
+      run_with_stdin(&mut check, sandbox.root(), &format!("the text holds {CREDENTIAL_VALUE}\n"));
     assert_credential_refusal(&refused, &label);
   }
 }
@@ -4412,8 +4878,11 @@ fn a_value_under_the_minimum_length_passes_the_credential_check() {
   let sandbox = Sandbox::new();
   let (env, _) = planted_env(&sandbox, Kind::CredentialsLeaf);
   // Eleven characters: under the scanner's minimum, so the value is not checked.
-  std::fs::write(sandbox.dir("charliebot-home").join("credentials.yaml"), "planted:\n  api_key: fake-short1\n")
-    .unwrap();
+  std::fs::write(
+    sandbox.dir("charliebot-home").join("credentials.yaml"),
+    "planted:\n  api_key: fake-short1\n",
+  )
+  .unwrap();
   let values = sandbox.root().join("values");
   let mut collect = harness::command("bash", &env);
   collect.arg(leak_scanner()).arg("--credential-values");
@@ -4448,7 +4917,8 @@ fn a_credentials_leaf_named_for_a_non_secret_is_left_out_of_the_values() {
   collect.arg(leak_scanner()).arg("--credential-values");
   let collected = run(&mut collect);
   assert_eq!(collected.code, 0, "{}", collected.describe());
-  let kinds: Vec<&str> = collected.stdout.lines().map(|line| line.split('\t').next().unwrap()).collect();
+  let kinds: Vec<&str> =
+    collected.stdout.lines().map(|line| line.split('\t').next().unwrap()).collect();
   assert_eq!(
     kinds,
     ["credentials.yaml leaf e.model_key", "credentials.yaml leaf f.api_key"],
@@ -4473,7 +4943,11 @@ fn the_list_mode_checks_every_field_in_one_process_and_names_the_first_hit() {
   assert_eq!(collected.code, 0, "{}", collected.describe());
   std::fs::write(&values, &collected.stdout).unwrap();
   let list = sandbox.root().join("list");
-  std::fs::write(&list, format!("clean field\t{}\nleaking field\t{}\n", clean.display(), leaking.display())).unwrap();
+  std::fs::write(
+    &list,
+    format!("clean field\t{}\nleaking field\t{}\n", clean.display(), leaking.display()),
+  )
+  .unwrap();
   let mut check = harness::command("bash", &env);
   check.arg(leak_scanner()).arg("--credential-check-list").arg(&values).arg(&list);
   assert_credential_refusal(&run(&mut check), label);
@@ -4484,14 +4958,21 @@ fn the_list_mode_checks_every_field_in_one_process_and_names_the_first_hit() {
 fn a_credentials_file_that_does_not_parse_stops_the_check_without_printing_it() {
   let sandbox = Sandbox::new();
   let (env, _) = planted_env(&sandbox, Kind::CredentialsLeaf);
-  std::fs::write(sandbox.dir("charliebot-home").join("credentials.yaml"), "planted:\n  - listed-unparsed-value\n")
-    .unwrap();
+  std::fs::write(
+    sandbox.dir("charliebot-home").join("credentials.yaml"),
+    "planted:\n  - listed-unparsed-value\n",
+  )
+  .unwrap();
   let mut collect = harness::command("bash", &env);
   collect.arg(leak_scanner()).arg("--credential-values");
   let refused = run(&mut collect);
   assert_eq!(refused.code, 2, "{}", refused.describe());
   assert!(refused.stdout.is_empty(), "nothing is collected: {}", refused.describe());
-  assert!(!refused.stderr.contains("listed-unparsed-value"), "the content is not printed: {}", refused.describe());
+  assert!(
+    !refused.stderr.contains("listed-unparsed-value"),
+    "the content is not printed: {}",
+    refused.describe()
+  );
 }
 
 #[test]
@@ -4507,7 +4988,12 @@ fn a_pr_comment_and_a_pr_create_refuse_a_credential_value_for_each_kind() {
 
     let clean = body_file(&sandbox, "clean.md", "## Evidence\nclean\n");
     let mut create = harness::command("bash", &env);
-    create.arg(github_post()).args(["pr-create", "--title", &format!("Title {CREDENTIAL_VALUE}"), "--body-file"]);
+    create.arg(github_post()).args([
+      "pr-create",
+      "--title",
+      &format!("Title {CREDENTIAL_VALUE}"),
+      "--body-file",
+    ]);
     create.arg(&clean).args(["--base", "main", "--head", "improve/perf/topic-slug"]);
     assert_credential_refusal(&run_in(&mut create, sandbox.root()), label);
     assert!(gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(), "no gh call was sent");
@@ -4579,7 +5065,11 @@ fn a_push_refuses_a_credential_value_in_a_diff_through_the_pre_push_hook_for_eac
 /// A refusal on the text streams only: a git push reports the hook's output on stderr.
 fn assert_credential_refusal_text(run: &Run, label: &str) {
   assert!(run.stderr.contains(label), "the kind is named: {}", run.describe());
-  assert!(!run.stdout.contains(CREDENTIAL_VALUE) && !run.stderr.contains(CREDENTIAL_VALUE), "{}", run.describe());
+  assert!(
+    !run.stdout.contains(CREDENTIAL_VALUE) && !run.stderr.contains(CREDENTIAL_VALUE),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -4591,7 +5081,10 @@ fn a_gh_shim_refuses_a_credential_value_in_an_argument_for_each_kind() {
     let mut command = harness::command(&shim, &env);
     command.args(["pr", "comment", "5", "--body", &format!("Evidence with {CREDENTIAL_VALUE}")]);
     assert_credential_refusal(&run_in(&mut command, sandbox.root()), label);
-    assert!(gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(), "the real gh did not run");
+    assert!(
+      gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(),
+      "the real gh did not run"
+    );
   }
 }
 
@@ -4607,14 +5100,20 @@ fn a_gh_shim_refuses_a_credential_value_in_a_file_argument_for_each_kind() {
     assert_credential_refusal(&run_in(&mut comment, sandbox.root()), label);
 
     let mut api = harness::command(&shim, &env);
-    api.args(["api", "-X", "PATCH", "repos/o/r/pulls/5", "-F"]).arg(format!("body=@{}", body.display()));
+    api
+      .args(["api", "-X", "PATCH", "repos/o/r/pulls/5", "-F"])
+      .arg(format!("body=@{}", body.display()));
     assert_credential_refusal(&run_in(&mut api, sandbox.root()), label);
 
     let mut stdin_body = harness::command(&shim, &env);
     stdin_body.args(["pr", "comment", "5", "--body-file", "-"]);
-    let refused = run_with_stdin(&mut stdin_body, sandbox.root(), &format!("stdin holds {CREDENTIAL_VALUE}\n"));
+    let refused =
+      run_with_stdin(&mut stdin_body, sandbox.root(), &format!("stdin holds {CREDENTIAL_VALUE}\n"));
     assert_credential_refusal(&refused, label);
-    assert!(gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(), "the real gh did not run");
+    assert!(
+      gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(),
+      "the real gh did not run"
+    );
   }
 }
 
@@ -4625,9 +5124,14 @@ fn a_gh_api_field_refuses_a_credential_value_for_each_kind() {
     let sandbox = Sandbox::new();
     let (env, shim, label) = shim_setup(&sandbox, kind);
     let mut command = harness::command(&shim, &env);
-    command.args(["api", "-X", "PATCH", "repos/o/r/pulls/5", "-f"]).arg(format!("title=Title {CREDENTIAL_VALUE}"));
+    command
+      .args(["api", "-X", "PATCH", "repos/o/r/pulls/5", "-f"])
+      .arg(format!("title=Title {CREDENTIAL_VALUE}"));
     assert_credential_refusal(&run_in(&mut command, sandbox.root()), label);
-    assert!(gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(), "the real gh did not run");
+    assert!(
+      gh_log_lines(&sandbox.root().join("gh-calls.log")).is_empty(),
+      "the real gh did not run"
+    );
   }
 }
 
@@ -4647,7 +5151,10 @@ fn a_gh_shim_passes_a_clean_call_to_the_real_gh() {
   assert_eq!(named_passed.code, 0, "{}", named_passed.describe());
   assert_eq!(
     gh_log_lines(&sandbox.root().join("gh-calls.log")),
-    vec!["pr view 5 --json url".to_string(), format!("run list --repo {ROUND_REPOSITORY} --branch main")]
+    vec![
+      "pr view 5 --json url".to_string(),
+      format!("run list --repo {ROUND_REPOSITORY} --branch main")
+    ]
   );
 }
 
@@ -4742,7 +5249,8 @@ fn a_check_list_names_the_leaking_field() {
   let clean = body_file(&sandbox, "clean.txt", "clean text\n");
   let leaking = body_file(&sandbox, "leaking.txt", &format!("the {PATTERN_TERM} value\n"));
   let list = sandbox.root().join("list");
-  std::fs::write(&list, format!("first\t{}\nsecond\t{}\n", clean.display(), leaking.display())).unwrap();
+  std::fs::write(&list, format!("first\t{}\nsecond\t{}\n", clean.display(), leaking.display()))
+    .unwrap();
   let run = scan(&env, &["--require-local-patterns", "--check-list", list.to_str().unwrap()]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("Leak hit in second"), "{}", run.describe());
@@ -4759,7 +5267,8 @@ fn host_patterns_only_skips_the_generic_rules() {
   // Generic leaks pass: the local patterns alone apply.
   let mut command = harness::command("bash", &env);
   command.arg(leak_scanner()).args(["--require-local-patterns", "--host-patterns-only", "--stdin"]);
-  let run = run_with_stdin(&mut command, sandbox.root(), &format!("id {SESSION_ID}\n{HOME_PATH_TEXT}\n"));
+  let run =
+    run_with_stdin(&mut command, sandbox.root(), &format!("id {SESSION_ID}\n{HOME_PATH_TEXT}\n"));
   assert_eq!(run.code, 0, "{}", run.describe());
 
   // A local pattern still hits.
@@ -4776,9 +5285,11 @@ fn a_diff_path_view_line_is_admitted_and_a_diff_added_view_line_is_refused() {
   let (env, _gh_log, _home) = post(&sandbox);
   let mut command = harness::command("bash", &env);
   command.arg(leak_scanner()).arg("--stdin");
-  let admitted = run_with_stdin(&mut command, sandbox.root(), &format!("View: /diff?session={SESSION_ID}\n"));
+  let admitted =
+    run_with_stdin(&mut command, sandbox.root(), &format!("View: /diff?session={SESSION_ID}\n"));
   assert_eq!(admitted.code, 0, "{}", admitted.describe());
-  let refused = run_with_stdin(&mut command, sandbox.root(), &format!("+View: /diff?session={SESSION_ID}\n"));
+  let refused =
+    run_with_stdin(&mut command, sandbox.root(), &format!("+View: /diff?session={SESSION_ID}\n"));
   assert_eq!(refused.code, 1, "{}", refused.describe());
 }
 
@@ -4971,7 +5482,11 @@ fn a_pre_push_credential_hit_writes_the_hit_file_and_github_post_passes_3() {
   let sandbox = Sandbox::new();
   let (env, _gh_log, _home) = post(&sandbox);
   let home = sandbox.root().join("charliebot-home");
-  std::fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {CREDENTIAL_VALUE}\n")).unwrap();
+  std::fs::write(
+    home.join("credentials.yaml"),
+    format!("planted:\n  api_key: {CREDENTIAL_VALUE}\n"),
+  )
+  .unwrap();
   let clone = hooked_clone(&sandbox, &env);
   std::fs::write(clone.join("bad.txt"), format!("the key is {CREDENTIAL_VALUE}\n")).unwrap();
   git(&env, &clone, &["add", "bad.txt"]);
@@ -5010,7 +5525,11 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   // Advance origin/main from a separate clone with a commit whose message matches the local pattern file.
   let origin = sandbox.root().join("origin.git");
   let other = sandbox.dir("other-clone");
-  git(&env, sandbox.root(), &["clone", "-q", "-b", "main", origin.to_str().unwrap(), other.to_str().unwrap()]);
+  git(
+    &env,
+    sandbox.root(),
+    &["clone", "-q", "-b", "main", origin.to_str().unwrap(), other.to_str().unwrap()],
+  );
   std::fs::write(other.join("main.txt"), "main move\n").unwrap();
   git(&env, &other, &["add", "main.txt"]);
   git(&env, &other, &["commit", "-q", "-m", &format!("main move {PATTERN_TERM}")]);
@@ -5022,11 +5541,17 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   let mut force_push = harness::command("git", &env);
   force_push.args(["push", "-q", "--force-with-lease", "origin", branch]);
   let passed = run_in(&mut force_push, &clone);
-  assert_eq!(passed.code, 0, "rebased push should skip published main commit: {}", passed.describe());
+  assert_eq!(
+    passed.code,
+    0,
+    "rebased push should skip published main commit: {}",
+    passed.describe()
+  );
   let rebased_tip = git(&env, &clone, &["rev-parse", "HEAD"]);
   assert_ne!(rebased_tip, initial_remote_tip);
   assert!(
-    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")]).contains(&rebased_tip),
+    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")])
+      .contains(&rebased_tip),
     "rebased tip should be on origin"
   );
 
@@ -5039,7 +5564,8 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   assert_ne!(refused.code, 0, "{}", refused.describe());
   assert!(refused.stdout.contains(&bad_msg_sha), "{}", refused.describe());
   assert!(
-    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")]).contains(&rebased_tip),
+    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")])
+      .contains(&rebased_tip),
     "remote tip must not move on message leak"
   );
 
@@ -5055,7 +5581,8 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   assert_ne!(refused.code, 0, "{}", refused.describe());
   assert!(refused.stdout.contains(&bad_diff_sha), "{}", refused.describe());
   assert!(
-    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")]).contains(&rebased_tip),
+    git(&env, &clone, &["ls-remote", "origin", &format!("refs/heads/{branch}")])
+      .contains(&rebased_tip),
     "remote tip must not move on diff leak"
   );
 
@@ -5077,7 +5604,11 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   // Even without a local tracking ref for the branch, the existing remote tip itself is still excluded.
   git(&env, &other, &["fetch", "-q", "origin", &format!("{branch}:{branch}")]);
   git(&env, &other, &["checkout", "-q", branch]);
-  git(&env, &other, &["commit", "-q", "--allow-empty", "-m", &format!("published elsewhere {PATTERN_TERM}")]);
+  git(
+    &env,
+    &other,
+    &["commit", "-q", "--allow-empty", "-m", &format!("published elsewhere {PATTERN_TERM}")],
+  );
   git(&env, &other, &["push", "-q", "origin", branch]);
   git(&env, &clone, &["fetch", "-q", "origin", branch]);
   git(&env, &clone, &["reset", "--hard", "-q", "FETCH_HEAD"]);
@@ -5090,7 +5621,11 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
 
   // A new branch keeps scanning commits not reachable from any remote ref.
   git(&env, &clone, &["switch", "-q", "-c", "new-topic", "origin/main"]);
-  git(&env, &clone, &["commit", "-q", "--allow-empty", "-m", &format!("new branch {PATTERN_TERM}")]);
+  git(
+    &env,
+    &clone,
+    &["commit", "-q", "--allow-empty", "-m", &format!("new branch {PATTERN_TERM}")],
+  );
   let new_bad_sha = git(&env, &clone, &["rev-parse", "HEAD"]);
   let mut new_bad_push = harness::command("git", &env);
   new_bad_push.args(["push", "-q", "-u", "origin", "new-topic"]);
@@ -5202,7 +5737,8 @@ const PLAIN_PATH: &str = "docs/notes.md";
 /// Writes the live sessions record into `dir`: its read time, then one line per session the record lists.
 fn write_live_sessions(dir: &Path, sessions: &[&str]) {
   let lines: String = sessions.iter().map(|session| format!("{session}\tsession name\n")).collect();
-  std::fs::write(dir.join("live-sessions.tsv"), format!("read_at\t{RECORD_READ_AT}\n{lines}")).unwrap();
+  std::fs::write(dir.join("live-sessions.tsv"), format!("read_at\t{RECORD_READ_AT}\n{lines}"))
+    .unwrap();
 }
 
 #[test]
@@ -5214,12 +5750,20 @@ fn a_web_pr_naming_a_session_the_launch_record_lists_is_sent_at_pr_create() {
   let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
-  let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")));
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")),
+  );
 
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")), "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5231,13 +5775,21 @@ fn a_web_pr_naming_a_session_the_launch_record_lacks_is_refused_at_pr_create() {
   let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
-  let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={ABSENT_SESSION}\n")));
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView: /?session={ABSENT_SESSION}\n")),
+  );
 
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
-  assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record's read time: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record's read time: {}",
+    run.describe()
+  );
   assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent: {}", run.describe());
 }
 
@@ -5250,7 +5802,11 @@ fn a_web_pr_naming_a_session_with_no_launch_record_stops_at_pr_create() {
   let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
-  let body = body_file(&sandbox, "body.md", &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")));
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView: /?session={LIVE_SESSION}\n")),
+  );
 
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
@@ -5274,7 +5830,11 @@ fn a_web_pr_naming_an_unlisted_session_with_the_not_found_marker_is_sent_at_pr_c
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")), "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5292,7 +5852,11 @@ fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_c
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("View (not-found)"), "the refusal names the marker: {}", run.describe());
+  assert!(
+    run.stderr.contains("View (not-found)"),
+    "the refusal names the marker: {}",
+    run.describe()
+  );
   assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent: {}", run.describe());
 }
 
@@ -5303,12 +5867,17 @@ fn a_pr_that_alters_no_web_page_is_sent_whatever_sessions_its_views_name() {
   let (env, gh_log, _home) = post(&sandbox);
   write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
   let clone = push_repo_changing(&sandbox, &env, PLAIN_PATH, "change\n");
-  let body = body_file(&sandbox, "body.md", &format!("## Evidence\nView: /?session={ABSENT_SESSION}\n"));
+  let body =
+    body_file(&sandbox, "body.md", &format!("## Evidence\nView: /?session={ABSENT_SESSION}\n"));
 
   let run = pr_create(&env, &clone, &body);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")), "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5325,7 +5894,11 @@ fn a_web_pr_whose_views_name_no_session_is_sent_without_a_launch_record() {
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")), "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5360,21 +5933,30 @@ fn a_web_pr_naming_a_session_the_launch_record_lacks_is_refused_at_pr_merge() {
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
-  assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record's read time: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record's read time: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_web_pr_naming_an_encoded_unlisted_session_is_refused_at_pr_merge() {
-  let world = MergeWorld::new("web/static/ui.js\n", &format!("View: /?%73ession={ABSENT_SESSION}\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &format!("View: /?%73ession={ABSENT_SESSION}\n"));
   write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
 
   let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
-  assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record time: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record time: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
@@ -5400,19 +5982,27 @@ fn a_web_pr_naming_an_unlisted_session_with_the_not_found_marker_merges_at_pr_me
   assert_eq!(world.merge_calls().len(), 1, "{}", run.describe());
   let message = std::fs::read_to_string(&world.merge_body).expect("the squash message was written");
   let marked = format!("View (not-found): /?session={ABSENT_SESSION}");
-  assert!(message.lines().any(|line| line == marked), "the squash message carries the marked line: {message}");
+  assert!(
+    message.lines().any(|line| line == marked),
+    "the squash message carries the marked line: {message}"
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_merge() {
-  let world = MergeWorld::new("web/static/ui.js\n", &format!("View (not-found): /?session={LIVE_SESSION}\n"));
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &format!("View (not-found): /?session={LIVE_SESSION}\n"));
   write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
 
   let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("View (not-found)"), "the refusal names the marker: {}", run.describe());
+  assert!(
+    run.stderr.contains("View (not-found)"),
+    "the refusal names the marker: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
@@ -5420,7 +6010,8 @@ fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_m
 #[ignore = "integration"]
 fn a_web_pr_naming_a_session_with_no_launch_record_stops_at_pr_merge() {
   let world = MergeWorld::new("web/static/ui.js\n", &format!("View: /?session={LIVE_SESSION}\n"));
-  std::fs::remove_file(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv")).unwrap();
+  std::fs::remove_file(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]).join("live-sessions.tsv"))
+    .unwrap();
 
   let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
 
@@ -5432,8 +6023,10 @@ fn a_web_pr_naming_a_session_with_no_launch_record_stops_at_pr_merge() {
 #[test]
 #[ignore = "integration"]
 fn a_non_web_pr_naming_a_session_the_launch_record_lacks_merges_at_pr_merge() {
-  let world =
-    MergeWorld::new("rust/crates/x/src/lib.rs\n", &format!("## Evidence\nView: /?session={ABSENT_SESSION}\n"));
+  let world = MergeWorld::new(
+    "rust/crates/x/src/lib.rs\n",
+    &format!("## Evidence\nView: /?session={ABSENT_SESSION}\n"),
+  );
   write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
 
   let run = world.merge(&["5046"]);
@@ -5445,14 +6038,19 @@ fn a_non_web_pr_naming_a_session_the_launch_record_lacks_merges_at_pr_merge() {
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_outside_a_round_refuses_a_session_its_evidence_copy_lacks() {
-  let world = MergeWorld::outside_round("web/static/ui.js\n", &format!("View: /?session={ABSENT_SESSION}\n"));
+  let world =
+    MergeWorld::outside_round("web/static/ui.js\n", &format!("View: /?session={ABSENT_SESSION}\n"));
   write_live_sessions(&world.evidence, &[LIVE_SESSION]);
 
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
-  assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record's read time: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record's read time: {}",
+    run.describe()
+  );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
@@ -5463,7 +6061,8 @@ fn a_pr_merge_outside_a_round_refuses_a_session_its_evidence_copy_lacks() {
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_from_a_directory_outside_any_clone_names_the_round_repository_in_its_first_gh_call() {
-  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let world =
+    MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   std::fs::write(&world.pr_draft, "true\n").unwrap();
   // The scratch directory sits beside the sandbox, which is a clone; git may not look above its parent.
   let elsewhere = Sandbox::new();
@@ -5517,7 +6116,9 @@ struct GhCall {
 
 fn gh_calls(script: &str) -> Vec<GhCall> {
   let lines = shell_logical_lines(script);
-  let call = Regex::new(r#"(?:^|[\s;|&(`$"'])gh\s+(?:(?:pr|run|api|repo|issue|release|workflow)\b|"\$\{)"#).unwrap();
+  let call =
+    Regex::new(r#"(?:^|[\s;|&(`$"'])gh\s+(?:(?:pr|run|api|repo|issue|release|workflow)\b|"\$\{)"#)
+      .unwrap();
   let array = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}").unwrap();
   let short_flag = Regex::new(r"(?:^|\s)-R(?:\s|$)").unwrap();
   let mut calls = Vec::new();
@@ -5578,8 +6179,15 @@ fn array_names(array: &Regex, text: &str) -> Vec<String> {
 /// nothing fails the test too.
 #[test]
 fn every_gh_call_in_the_improve_kit_names_its_repository() {
-  assert_eq!(gh_calls_naming_no_repository("gh pr view \"$n\" --json title\n"), ["gh pr view \"$n\" --json title"]);
-  assert_eq!(gh_calls_naming_no_repository("gh api -X PUT \"repos/{owner}/{repo}/pulls/1/update-branch\"\n").len(), 1);
+  assert_eq!(
+    gh_calls_naming_no_repository("gh pr view \"$n\" --json title\n"),
+    ["gh pr view \"$n\" --json title"]
+  );
+  assert_eq!(
+    gh_calls_naming_no_repository("gh api -X PUT \"repos/{owner}/{repo}/pulls/1/update-branch\"\n")
+      .len(),
+    1
+  );
   assert!(gh_calls_naming_no_repository("# gh pr view 5 --json title\n").is_empty());
   assert!(
     gh_calls_naming_no_repository(
@@ -5587,7 +6195,9 @@ fn every_gh_call_in_the_improve_kit_names_its_repository() {
     )
     .is_empty()
   );
-  assert!(gh_calls_naming_no_repository("x=$(gh pr list \\\n  --repo \"$r\" --json number)\n").is_empty());
+  assert!(
+    gh_calls_naming_no_repository("x=$(gh pr list \\\n  --repo \"$r\" --json number)\n").is_empty()
+  );
 
   let kit = harness::repo_root().join("dev/improve");
   let mut seen = 0;

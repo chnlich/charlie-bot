@@ -41,8 +41,11 @@ const MOCK_HOME: &str = "#!/bin/sh\necho 'mock-home test'\n";
 /// The CLI a built side carries. Its usage lists the serve verb only when `serve_verb` is set, which is the line the
 /// serve check reads: a commit older than 2ee8aab9ca builds a CLI without it.
 fn cli_fixture(serve_verb: bool) -> String {
-  let verb =
-    if serve_verb { "  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]" } else { "  session-weights" };
+  let verb = if serve_verb {
+    "  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]"
+  } else {
+    "  session-weights"
+  };
   format!("#!/bin/sh\necho 'usage: charliebot release-helper <verb>'\necho '{verb}'\n")
 }
 
@@ -102,7 +105,10 @@ fn env_for(case: &Case, round: Option<&str>) -> Env {
   env.insert("HOME".to_string(), case.sandbox.root().display().to_string());
   env.insert("CARGO_LOG".to_string(), case.cargo_log.display().to_string());
   // The bench lock is a scratch file for the calls that take no lock. run_bench removes it: its run takes the host's.
-  env.insert("BENCH_LOCK_FILE".to_string(), case.sandbox.root().join("pn-runs/.bench.lock").display().to_string());
+  env.insert(
+    "BENCH_LOCK_FILE".to_string(),
+    case.sandbox.root().join("pn-runs/.bench.lock").display().to_string(),
+  );
   env
 }
 
@@ -120,7 +126,13 @@ fn build_side(case: &Case, round: Option<&str>, side: &str, commit: &str, root: 
     case,
     round,
     "build_side_server",
-    &[&source.display().to_string(), side, commit, &root.display().to_string(), &case.run_dir.display().to_string()],
+    &[
+      &source.display().to_string(),
+      side,
+      commit,
+      &root.display().to_string(),
+      &case.run_dir.display().to_string(),
+    ],
   )
 }
 
@@ -165,29 +177,42 @@ fn assert_both_sides_build_outside_out(case: &Case, round: Option<&str>, root: &
     let run = build_side(case, round, side, commit, &root);
     assert_eq!(run.code, 0, "the {side} side build: {}", run.describe());
     let binary = root.join(format!("poor-network-{side}/release/charliebot-server"));
-    assert_eq!(run.stdout.trim_end(), binary.display().to_string(), "the printed binary path of the {side} side");
+    assert_eq!(
+      run.stdout.trim_end(),
+      binary.display().to_string(),
+      "the printed binary path of the {side} side"
+    );
     assert!(binary.is_file(), "the {side} side's binary at {}", binary.display());
 
     let bytes = fs::read(&binary).expect("the binary");
-    let record = fs::read_to_string(case.run_dir.join(format!("server-{side}.txt"))).expect("the side's record");
-    let expected = format!("commit {commit}\nbinary {}\nsha256 {:x}\n", binary.display(), Sha256::digest(&bytes));
+    let record = fs::read_to_string(case.run_dir.join(format!("server-{side}.txt")))
+      .expect("the side's record");
+    let expected = format!(
+      "commit {commit}\nbinary {}\nsha256 {:x}\n",
+      binary.display(),
+      Sha256::digest(&bytes)
+    );
     assert_eq!(record, expected, "the record of the {side} side");
 
     let source_commit = PathBuf::from(format!("{}.source-commit", binary.display()));
     let source_commit_text = fs::read_to_string(&source_commit).expect("the source-commit record");
-    assert_eq!(source_commit_text, format!("{commit}\n"), "the source-commit record of the {side} side");
+    assert_eq!(
+      source_commit_text,
+      format!("{commit}\n"),
+      "the source-commit record of the {side} side"
+    );
   }
 
   let lines = cargo_lines(case);
-  let targets: Vec<&str> = lines.iter().map(|line| line.split(' ').next().expect("a target")).collect();
+  let targets: Vec<&str> =
+    lines.iter().map(|line| line.split(' ').next().expect("a target")).collect();
   assert_eq!(targets.len(), 2, "one cargo build per side: {lines:?}");
   assert_eq!(targets[0], root.join("poor-network-before").display().to_string());
   assert_eq!(targets[1], root.join("poor-network-after").display().to_string());
   assert!(
-    lines
-      .iter()
-      .all(|line| line
-        .ends_with("build --release --locked -p charliebot-server -p charliebot-cli -p charliebot-mock-home")),
+    lines.iter().all(|line| line.ends_with(
+      "build --release --locked -p charliebot-server -p charliebot-cli -p charliebot-mock-home"
+    )),
     "the cargo arguments: {lines:?}"
   );
   assert_out_holds_no_build_product(case);
@@ -210,7 +235,12 @@ fn a_round_builds_each_side_in_its_target_cache_outside_the_out_directory() {
 fn a_named_build_root_holds_each_side_and_the_out_directory_stays_clean() {
   let case = new_case();
   let named = case.sandbox.root().join("scratch-builds");
-  let root = call(&case, None, "build_side_root", &[&named.display().to_string(), &case.out.display().to_string()]);
+  let root = call(
+    &case,
+    None,
+    "build_side_root",
+    &[&named.display().to_string(), &case.out.display().to_string()],
+  );
   assert_eq!(root.code, 0, "{}", root.describe());
   assert_both_sides_build_outside_out(&case, None, &named);
 }
@@ -221,7 +251,12 @@ fn a_named_build_root_holds_each_side_and_the_out_directory_stays_clean() {
 fn a_build_root_inside_the_out_directory_is_refused_before_cargo_runs() {
   let case = new_case();
   let inside = case.out.join("builds");
-  let direct = call(&case, None, "build_side_root", &[&inside.display().to_string(), &case.out.display().to_string()]);
+  let direct = call(
+    &case,
+    None,
+    "build_side_root",
+    &[&inside.display().to_string(), &case.out.display().to_string()],
+  );
   assert_eq!(direct.code, 2, "{}", direct.describe());
   assert!(direct.stderr.contains("lies inside --out-dir"), "{}", direct.describe());
 
@@ -239,17 +274,28 @@ fn a_build_root_inside_the_out_directory_is_refused_before_cargo_runs() {
   let out_link = case.sandbox.root().join("out-link");
   symlink(&case.out, &out_link).expect("the out-directory symlink");
   let through_out_link = case.out.join("out-link-builds");
-  let out_alias =
-    call(&case, None, "build_side_root", &[&through_out_link.display().to_string(), &out_link.display().to_string()]);
+  let out_alias = call(
+    &case,
+    None,
+    "build_side_root",
+    &[&through_out_link.display().to_string(), &out_link.display().to_string()],
+  );
   assert_eq!(out_alias.code, 2, "{}", out_alias.describe());
   assert!(out_alias.stderr.contains("lies inside --out-dir"), "{}", out_alias.describe());
-  assert!(!through_out_link.exists(), "the refused build root was created inside the out directory");
+  assert!(
+    !through_out_link.exists(),
+    "the refused build root was created inside the out directory"
+  );
 
   let beneath_root = case.sandbox.root().join("root-evidence-builds");
-  let root_evidence = call(&case, None, "build_side_root", &[&beneath_root.display().to_string(), "/"]);
+  let root_evidence =
+    call(&case, None, "build_side_root", &[&beneath_root.display().to_string(), "/"]);
   assert_eq!(root_evidence.code, 2, "{}", root_evidence.describe());
   assert!(root_evidence.stderr.contains("lies inside --out-dir"), "{}", root_evidence.describe());
-  assert!(!beneath_root.exists(), "the refused build root was created beneath the root out directory");
+  assert!(
+    !beneath_root.exists(),
+    "the refused build root was created beneath the root out directory"
+  );
 
   assert!(!case.cargo_log.exists(), "cargo ran for a refused build root");
 }
@@ -261,24 +307,36 @@ fn run_sh_without_a_build_location_exits_two_and_names_what_is_missing() {
   let case = new_case();
   let out = case.sandbox.dir("bench-out");
   let mut command = harness::command("bash", &env_for(&case, None));
-  command.arg(harness::repo_root().join("dev/poor-network/run.sh")).args(["--side", "after", "--out-dir"]).arg(&out);
+  command
+    .arg(harness::repo_root().join("dev/poor-network/run.sh"))
+    .args(["--side", "after", "--out-dir"])
+    .arg(&out);
   let run = harness::run(&mut command);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--build-dir"), "the refusal names --build-dir: {}", run.describe());
-  assert!(run.stderr.contains("IMPROVE_DIRECTION"), "the refusal names the round's variable: {}", run.describe());
-  assert!(fs::read_dir(&out).expect("the out directory").next().is_none(), "a run directory was started");
+  assert!(
+    run.stderr.contains("IMPROVE_DIRECTION"),
+    "the refusal names the round's variable: {}",
+    run.describe()
+  );
+  assert!(
+    fs::read_dir(&out).expect("the out directory").next().is_none(),
+    "a run directory was started"
+  );
 }
 
 /// Copies a directory tree, keeping each file's permission bits, which fs::copy carries over.
 fn copy_dir(from: &Path, to: &Path) {
   fs::create_dir_all(to).unwrap_or_else(|error| panic!("create {}: {error}", to.display()));
-  for entry in fs::read_dir(from).unwrap_or_else(|error| panic!("read {}: {error}", from.display())) {
+  for entry in fs::read_dir(from).unwrap_or_else(|error| panic!("read {}: {error}", from.display()))
+  {
     let entry = entry.expect("a directory entry");
     let target = to.join(entry.file_name());
     if entry.file_type().expect("a file type").is_dir() {
       copy_dir(&entry.path(), &target);
     } else {
-      fs::copy(entry.path(), &target).unwrap_or_else(|error| panic!("copy {}: {error}", entry.path().display()));
+      fs::copy(entry.path(), &target)
+        .unwrap_or_else(|error| panic!("copy {}: {error}", entry.path().display()));
     }
   }
 }
@@ -331,7 +389,10 @@ fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
 fn run_bench_with(case: &Case, tree: &Path, before_commit: &str, extra: &[&str]) -> Run {
   let mut env = env_for(case, None);
   env.remove("BENCH_LOCK_FILE");
-  env.insert("POOR_NETWORK_CHROME".to_string(), case.sandbox.bin().join("chrome").display().to_string());
+  env.insert(
+    "POOR_NETWORK_CHROME".to_string(),
+    case.sandbox.bin().join("chrome").display().to_string(),
+  );
   env.insert("SYSTEMD_RUN_LOG".to_string(), case.systemd_log.display().to_string());
   let mut command = harness::command("bash", &env);
   command
@@ -360,7 +421,11 @@ fn a_before_side_the_serve_check_refuses_exits_two_and_names_its_commit() {
   let (tree, commit) = bench_tree(&case, false);
   let run = run_bench(&case, &tree, &commit);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(&commit), "the refusal names the before commit's full sha: {}", run.describe());
+  assert!(
+    run.stderr.contains(&commit),
+    "the refusal names the before commit's full sha: {}",
+    run.describe()
+  );
   assert!(!case.systemd_log.exists(), "a trial started for a refused side: {}", run.describe());
 }
 
@@ -415,7 +480,8 @@ fn a_server_binary_that_cannot_be_read_stops_its_side_and_writes_no_record() {
   let case = new_case();
   let unreadable = case.sandbox.root().join("unreadable-server");
   write_executable(&unreadable, "#!/bin/sh\nexit 0\n");
-  fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o111)).expect("the write-and-execute mode");
+  fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o111))
+    .expect("the write-and-execute mode");
   let source = case.sandbox.root().join("source-before");
   let root = case.sandbox.root().join("builds");
   let run = call(
@@ -433,7 +499,10 @@ fn a_server_binary_that_cannot_be_read_stops_its_side_and_writes_no_record() {
   );
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("cannot be read for its sha256"), "{}", run.describe());
-  assert!(!case.run_dir.join("server-before.txt").exists(), "a record was written for an unreadable binary");
+  assert!(
+    !case.run_dir.join("server-before.txt").exists(),
+    "a record was written for an unreadable binary"
+  );
 }
 
 /// A --server-binary that is missing, or present but not executable, stops the run before it starts: run.sh exits 2 and
@@ -442,13 +511,17 @@ fn a_server_binary_that_cannot_be_read_stops_its_side_and_writes_no_record() {
 fn a_server_binary_that_is_missing_or_not_executable_stops_the_run() {
   let case = new_case();
   let missing = case.sandbox.root().join("no-such-server");
-  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &missing.display().to_string()]));
+  let run = run_sh_refusal(
+    &case,
+    &refusal_args(&case, &["--server-binary", &missing.display().to_string()]),
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("is not an executable file"), "{}", run.describe());
 
   let plain = case.sandbox.root().join("plain-server");
   fs::write(&plain, "not run\n").expect("the plain file");
-  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &plain.display().to_string()]));
+  let run =
+    run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &plain.display().to_string()]));
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("is not an executable file"), "{}", run.describe());
   assert!(!case.cargo_log.exists(), "cargo ran for a refused server binary");
@@ -462,7 +535,10 @@ fn a_server_binary_without_a_charliebot_beside_it_stops_the_run() {
   let lonely = case.sandbox.dir("lonely");
   let binary = lonely.join("charliebot-server");
   write_executable(&binary, "#!/bin/sh\nexit 0\n");
-  let run = run_sh_refusal(&case, &refusal_args(&case, &["--server-binary", &binary.display().to_string()]));
+  let run = run_sh_refusal(
+    &case,
+    &refusal_args(&case, &["--server-binary", &binary.display().to_string()]),
+  );
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("has no executable charliebot beside it"), "{}", run.describe());
   assert!(!case.cargo_log.exists(), "cargo ran for a server binary with no CLI beside it");
@@ -518,7 +594,8 @@ fn a_server_binary_skips_the_side_build_and_its_record_names_its_sha256() {
   let case = new_case();
   let (tree, commit) = bench_tree(&case, true);
   let binary = prebuilt_side(&case);
-  let run = run_bench_with(&case, &tree, &commit, &["--server-binary", &binary.display().to_string()]);
+  let run =
+    run_bench_with(&case, &tree, &commit, &["--server-binary", &binary.display().to_string()]);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("wrote no JSON"), "{}", run.describe());
 
@@ -531,16 +608,22 @@ fn a_server_binary_skips_the_side_build_and_its_record_names_its_sha256() {
     .find(|path| path.is_file())
     .expect("the before side's record");
   let record = fs::read_to_string(record_path).expect("the side's record");
-  let expected = format!("commit {commit}\nbinary {}\nsha256 {:x}\n", binary.display(), Sha256::digest(&bytes));
+  let expected =
+    format!("commit {commit}\nbinary {}\nsha256 {:x}\n", binary.display(), Sha256::digest(&bytes));
   assert_eq!(record, expected, "the record of the before side");
 
   let lines = cargo_lines(&case);
   assert!(
-    lines.iter().all(|line| !line.contains("poor-network-before") && !line.contains("poor-network-after")),
+    lines
+      .iter()
+      .all(|line| !line.contains("poor-network-before") && !line.contains("poor-network-after")),
     "a side was built: {lines:?}"
   );
   let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
-  assert!(started.contains(&binary.display().to_string()), "the trial serves the prebuilt binary: {started}");
+  assert!(
+    started.contains(&binary.display().to_string()),
+    "the trial serves the prebuilt binary: {started}"
+  );
 }
 
 /// --only-row open:link runs the open scenario with its one condition, and --only-row background runs the background
@@ -555,7 +638,10 @@ fn an_only_row_runs_only_its_scenario_and_open_condition() {
   assert_eq!(run.code, 1, "{}", run.describe());
   let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
   assert!(started.contains("--scenarios open --open-conditions link --lock-wait"), "{started}");
-  assert!(!started.contains("--scenarios background"), "the open row ran another scenario: {started}");
+  assert!(
+    !started.contains("--scenarios background"),
+    "the open row ran another scenario: {started}"
+  );
 
   let case = new_case();
   let (tree, commit) = bench_tree(&case, true);

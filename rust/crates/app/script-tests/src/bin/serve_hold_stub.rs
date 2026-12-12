@@ -32,8 +32,11 @@ fn main() {
     let mut request = [0u8; 1024];
     let read = stream.read(&mut request).expect("the probe request");
     assert!(read > 0, "the probe closed before it sent a request");
-    let body =
-      if request[..read].starts_with(CRON_TASKS_REQUEST) { cron_tasks(Path::new(&home)) } else { run_page.to_owned() };
+    let body = if request[..read].starts_with(CRON_TASKS_REQUEST) {
+      cron_tasks(Path::new(&home))
+    } else {
+      run_page.to_owned()
+    };
     write!(
       stream,
       "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -46,7 +49,9 @@ fn main() {
 /// The trial home's cron tasks as the started server lists them: one disabled entry per task file.
 fn cron_tasks(home: &Path) -> String {
   let mut tasks = Vec::new();
-  for entry in fs::read_dir(home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME)).expect("the cron task directory") {
+  for entry in fs::read_dir(home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME))
+    .expect("the cron task directory")
+  {
     let path = entry.expect("a cron task entry").path();
     let name = path.file_stem().expect("a task name").to_string_lossy().into_owned();
     tasks.push(json!({"name": name, "enabled": false}));

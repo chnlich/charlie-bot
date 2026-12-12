@@ -83,7 +83,13 @@ fn a_pr_create_passes_a_lock_claim_whose_lock_change_touches_other_packages_and_
   claimant[0].2.push("charlie");
   let mut topic = base_packages();
   topic[4].2.clear();
-  let clone = lock_repo(&sandbox, &env, &lock_text(&base_packages()), &lock_text(&claimant), &lock_text(&topic));
+  let clone = lock_repo(
+    &sandbox,
+    &env,
+    &lock_text(&base_packages()),
+    &lock_text(&claimant),
+    &lock_text(&topic),
+  );
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   write_inflight_list(&env, &[(LOCK, OTHER_CLAIMANT)]);
 
@@ -91,10 +97,9 @@ fn a_pr_create_passes_a_lock_claim_whose_lock_change_touches_other_packages_and_
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| line.contains("claim passed") && line.contains(LOCK) && line.contains(OTHER_CLAIMANT)),
+    run.stderr.lines().any(|line| line.contains("claim passed")
+      && line.contains(LOCK)
+      && line.contains(OTHER_CLAIMANT)),
     "the passed claim names the lock file and its claimant: {}",
     run.stderr
   );
@@ -111,7 +116,13 @@ fn a_pr_create_refuses_a_lock_claim_that_bumps_the_same_package_as_the_round_and
   claimant[1].1 = "1.1.0";
   let mut topic = base_packages();
   topic[1].1 = "1.2.0";
-  let clone = lock_repo(&sandbox, &env, &lock_text(&base_packages()), &lock_text(&claimant), &lock_text(&topic));
+  let clone = lock_repo(
+    &sandbox,
+    &env,
+    &lock_text(&base_packages()),
+    &lock_text(&claimant),
+    &lock_text(&topic),
+  );
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   write_inflight_list(&env, &[(LOCK, OTHER_CLAIMANT)]);
 
@@ -119,7 +130,9 @@ fn a_pr_create_refuses_a_lock_claim_that_bumps_the_same_package_as_the_round_and
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run.stderr.lines().any(|line| line.contains(LOCK) && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains(LOCK)
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the lock file, the claimant and the conflict: {}",
     run.stderr
   );
@@ -136,7 +149,13 @@ fn a_pr_create_refuses_a_lock_claim_that_removes_a_package_the_round_bumps_and_n
   claimant.retain(|package| package.0 != "echo");
   let mut topic = base_packages();
   topic[4].1 = "1.1.0";
-  let clone = lock_repo(&sandbox, &env, &lock_text(&base_packages()), &lock_text(&claimant), &lock_text(&topic));
+  let clone = lock_repo(
+    &sandbox,
+    &env,
+    &lock_text(&base_packages()),
+    &lock_text(&claimant),
+    &lock_text(&topic),
+  );
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   write_inflight_list(&env, &[(LOCK, OTHER_CLAIMANT)]);
 
@@ -144,7 +163,9 @@ fn a_pr_create_refuses_a_lock_claim_that_removes_a_package_the_round_bumps_and_n
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run.stderr.lines().any(|line| line.contains(LOCK) && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    run.stderr.lines().any(|line| line.contains(LOCK)
+      && line.contains(OTHER_CLAIMANT)
+      && line.contains("conflicts")),
     "the refusal names the lock file, the claimant and the conflict: {}",
     run.stderr
   );
@@ -161,7 +182,13 @@ fn a_pr_create_refuses_a_lock_claim_whose_claimant_branch_origin_lacks_and_names
   claimant[0].2.push("charlie");
   let mut topic = base_packages();
   topic[1].1 = "1.2.0";
-  let clone = lock_repo(&sandbox, &env, &lock_text(&base_packages()), &lock_text(&claimant), &lock_text(&topic));
+  let clone = lock_repo(
+    &sandbox,
+    &env,
+    &lock_text(&base_packages()),
+    &lock_text(&claimant),
+    &lock_text(&topic),
+  );
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   write_inflight_list(&env, &[(LOCK, UNPUSHED)]);
 
@@ -169,10 +196,11 @@ fn a_pr_create_refuses_a_lock_claim_whose_claimant_branch_origin_lacks_and_names
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .lines()
-      .any(|line| { line.contains(LOCK) && line.contains(UNPUSHED) && line.contains("cannot read the claimant ref") }),
+    run.stderr.lines().any(|line| {
+      line.contains(LOCK)
+        && line.contains(UNPUSHED)
+        && line.contains("cannot read the claimant ref")
+    }),
     "the refusal names the lock file, the claimant and the cause: {}",
     run.stderr
   );

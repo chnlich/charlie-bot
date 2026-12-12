@@ -7,7 +7,8 @@ use std::process::Command;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
-const PGREP_EXAMPLE: &str = r#"Anchor the pattern, for example `pgrep -fc "^python3 -c while True"`."#;
+const PGREP_EXAMPLE: &str =
+  r#"Anchor the pattern, for example `pgrep -fc "^python3 -c while True"`."#;
 
 fn guard() -> PathBuf {
   harness::repo_root().join("dev/check-no-python.sh")

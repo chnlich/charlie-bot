@@ -23,9 +23,9 @@ use charliebot_shell_harness::{self as harness, Sandbox};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use world::{
-  CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, LOCAL_CLAUDE_VERSION, LOGIN_REFRESH_TOKEN, LOGIN_TOKEN, NEWER_RULE,
-  PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY, REVIEW_LOGIN_TOKEN, SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER,
-  TRIM_SYSTEMCTL_STUB, World,
+  CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, LOCAL_CLAUDE_VERSION, LOGIN_REFRESH_TOKEN,
+  LOGIN_TOKEN, NEWER_RULE, PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY, REVIEW_LOGIN_TOKEN,
+  SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER, TRIM_SYSTEMCTL_STUB, World,
 };
 
 /// The prompt the server writes to the launcher's standard input for a plain-text run.
@@ -107,7 +107,9 @@ fn remove_newest_round_evidence(world: &World) {
   let newest = fs::read_dir(&root)
     .expect("the round's evidence root")
     .map(|entry| entry.expect("an evidence entry").path())
-    .filter(|path| path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("2")))
+    .filter(|path| {
+      path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("2"))
+    })
     .max()
     .expect("the first round left an evidence directory");
   fs::remove_dir_all(&newest).expect("the first round's evidence directory");
@@ -182,7 +184,10 @@ fn the_round_receives_claudes_arguments_with_the_launch_directory_paths() {
     .unwrap_or_else(|| panic!("no --append-system-prompt-file in {received:?}"));
   let copied = std::path::Path::new(&received[position + 1]);
   assert!(copied.starts_with(world.remote_home.join("improve/launch")), "{received:?}");
-  assert_eq!(copied.file_name().map(|name| name.to_string_lossy().into_owned()), Some("instructions.md".to_string()));
+  assert_eq!(
+    copied.file_name().map(|name| name.to_string_lossy().into_owned()),
+    Some("instructions.md".to_string())
+  );
   assert_ne!(received[position + 1], world.instructions.display().to_string());
   assert!(world.launch_directory().is_none(), "the runner left its launch directory behind");
   assert!(
@@ -191,7 +196,10 @@ fn the_round_receives_claudes_arguments_with_the_launch_directory_paths() {
     world.ssh_arguments()
   );
   assert!(received.iter().all(|argument| argument != "--mcp-config"), "{received:?}");
-  assert!(received.windows(2).any(|pair| pair == ["--output-format", "stream-json"]), "{received:?}");
+  assert!(
+    received.windows(2).any(|pair| pair == ["--output-format", "stream-json"]),
+    "{received:?}"
+  );
   assert!(
     received.windows(2).any(|pair| pair == ["--settings", "{\"disableClaudeAiConnectors\":true}"]),
     "{received:?}"
@@ -213,7 +221,8 @@ fn the_prompt_on_the_launchers_standard_input_reaches_the_remote_claude() {
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
-  let text = fs::read_to_string(&world.claude_stdin).expect("the fake claude recorded its standard input");
+  let text =
+    fs::read_to_string(&world.claude_stdin).expect("the fake claude recorded its standard input");
   assert_eq!(text, PROMPT, "the remote claude did not receive the prompt:\n{}", run.describe());
 }
 
@@ -228,8 +237,7 @@ const PROMPT_WITH_SETTLED_ITEMS: &str = concat!(
   "## Iteration Reports\n",
 );
 /// The section of `PROMPT_WITH_SETTLED_ITEMS`, as the launch carries it.
-const SETTLED_ITEMS_SECTION: &str =
-  "### Settled items\n\n- The transient toast overlap ruled acceptable for #5750, #5754 and #5766.\n";
+const SETTLED_ITEMS_SECTION: &str = "### Settled items\n\n- The transient toast overlap ruled acceptable for #5750, #5754 and #5766.\n";
 
 /// Launches one round with `prompt` on its standard input and returns the run and the settled.md that claude saw in
 /// the round's launch directory, when there was one. The prompt that claude received is at `world.claude_stdin`.
@@ -243,7 +251,8 @@ fn launch_with_prompt(world: &World, prompt: &str) -> (harness::Run, Option<Stri
   let stdin = fs::File::open(&prompt_file).expect("open the prompt");
   let mut command = world.launcher_command(&env);
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
-  let received = settled.exists().then(|| fs::read_to_string(&settled).expect("the settled.md that claude saw"));
+  let received =
+    settled.exists().then(|| fs::read_to_string(&settled).expect("the settled.md that claude saw"));
   (run, received)
 }
 
@@ -255,7 +264,12 @@ fn the_settled_items_section_of_the_prompt_reaches_the_round_launch_verbatim() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   let text = fs::read_to_string(&world.claude_stdin).expect("the prompt that claude received");
-  assert_eq!(text, PROMPT_WITH_SETTLED_ITEMS, "the remote claude did not receive the prompt:\n{}", run.describe());
+  assert_eq!(
+    text,
+    PROMPT_WITH_SETTLED_ITEMS,
+    "the remote claude did not receive the prompt:\n{}",
+    run.describe()
+  );
   assert_eq!(
     settled.as_deref(),
     Some(SETTLED_ITEMS_SECTION),
@@ -271,7 +285,12 @@ fn a_prompt_without_the_settled_items_section_sends_no_settled_file() {
   let (run, settled) = launch_with_prompt(&world, PROMPT);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
-  assert_eq!(settled, None, "a prompt without the section left a settled.md in the launch:\n{}", run.describe());
+  assert_eq!(
+    settled,
+    None,
+    "a prompt without the section left a settled.md in the launch:\n{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -282,7 +301,11 @@ fn a_prompt_with_two_settled_items_sections_stops_the_launch_before_any_send() {
   let (run, settled) = launch_with_prompt(&world, &doubled);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("holds 2"), "the refusal names no count:\n{}", run.describe());
-  assert!(!world.claude_ran(), "the launch sent the round after a refused note:\n{}", run.describe());
+  assert!(
+    !world.claude_ran(),
+    "the launch sent the round after a refused note:\n{}",
+    run.describe()
+  );
   assert_eq!(settled, None, "{}", run.describe());
 }
 
@@ -315,8 +338,10 @@ fn launch_with_skill_roots(world: &World, instructions: &str, prompt: &str) -> (
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
-  let received_instructions = fs::read_to_string(&recorded).expect("the instructions that claude received");
-  let received_prompt = fs::read_to_string(&world.claude_stdin).expect("the prompt that claude received");
+  let received_instructions =
+    fs::read_to_string(&recorded).expect("the instructions that claude received");
+  let received_prompt =
+    fs::read_to_string(&world.claude_stdin).expect("the prompt that claude received");
   (received_instructions, received_prompt)
 }
 
@@ -328,9 +353,15 @@ const STALE_ROOTS: [&str; 3] = ["~/.claude/skills", "~/.agents/skills", "$CHARLI
 fn the_launch_maps_the_skills_discovery_roots_to_the_round_skills_dir() {
   let world = World::new();
   let (instructions, _) = launch_with_skill_roots(&world, SKILLS_DISCOVERY, PROMPT);
-  assert!(instructions.contains("`$IMPROVE_SKILLS_DIR/`"), "the discovery root did not map:\n{instructions}");
+  assert!(
+    instructions.contains("`$IMPROVE_SKILLS_DIR/`"),
+    "the discovery root did not map:\n{instructions}"
+  );
   for root in STALE_ROOTS {
-    assert!(!instructions.contains(root), "the launch left {root} in the instructions:\n{instructions}");
+    assert!(
+      !instructions.contains(root),
+      "the launch left {root} in the instructions:\n{instructions}"
+    );
   }
 }
 
@@ -339,13 +370,17 @@ fn the_launch_maps_the_skills_discovery_roots_to_the_round_skills_dir() {
 fn the_launch_maps_the_worker_genre_paths_to_the_round_skills_dir() {
   let world = World::new();
   let (instructions, _) = launch_with_skill_roots(&world, WORKER_GENRES, PROMPT);
-  for path in
-    ["$IMPROVE_SKILLS_DIR/writing-style/genres/commits-and-prs.md", "$IMPROVE_SKILLS_DIR/writing-style/genres/code.md"]
-  {
+  for path in [
+    "$IMPROVE_SKILLS_DIR/writing-style/genres/commits-and-prs.md",
+    "$IMPROVE_SKILLS_DIR/writing-style/genres/code.md",
+  ] {
     assert!(instructions.contains(path), "the genre path did not map to {path}:\n{instructions}");
   }
   for root in STALE_ROOTS {
-    assert!(!instructions.contains(root), "the launch left {root} in the instructions:\n{instructions}");
+    assert!(
+      !instructions.contains(root),
+      "the launch left {root} in the instructions:\n{instructions}"
+    );
   }
 }
 
@@ -375,18 +410,30 @@ fn a_round_worker_whose_parent_is_a_cron_session_still_runs_over_ssh() {
   let run = world.run(&env);
 
   assert_eq!(run.code, 3, "{}", run.describe());
-  assert!(world.ssh_arguments().contains("\ntrue\n"), "the preflight did not reach ssh:\n{}", world.ssh_arguments());
+  assert!(
+    world.ssh_arguments().contains("\ntrue\n"),
+    "the preflight did not reach ssh:\n{}",
+    world.ssh_arguments()
+  );
   assert!(!world.claude_ran(), "the round ran before its preflight passed");
 }
 
 /// The in-flight list's run from `cwd`.
 fn run_inflight_list_from(world: &World, env: &harness::Env, cwd: &Path) -> harness::Run {
   let mut command = harness::command("bash", env);
-  command.arg(world.repo.join("dev/improve/inflight-files.sh")).arg(format!("improve/{DIRECTION}/")).current_dir(cwd);
+  command
+    .arg(world.repo.join("dev/improve/inflight-files.sh"))
+    .arg(format!("improve/{DIRECTION}/"))
+    .current_dir(cwd);
   harness::run(&mut command)
 }
 
-fn run_launcher_from(world: &World, env: &harness::Env, cwd: &Path, arguments: &[String]) -> harness::Run {
+fn run_launcher_from(
+  world: &World,
+  env: &harness::Env,
+  cwd: &Path,
+  arguments: &[String],
+) -> harness::Run {
   let mut command = harness::command("bash", env);
   command.arg(world.launcher()).args(arguments).current_dir(cwd);
   harness::run(&mut command)
@@ -400,7 +447,8 @@ fn the_inflight_list_names_its_origin_repository_outside_a_git_checkout() {
   assert!(!cwd.join(".git").exists(), "the test working directory is a git checkout");
 
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n").expect("the open pull requests");
+  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n")
+    .expect("the open pull requests");
 
   let mut env = world.env();
   env.remove("GH_REPO");
@@ -412,7 +460,12 @@ fn the_inflight_list_names_its_origin_repository_outside_a_git_checkout() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   // The fixture's main has no pr-only.md, so the open pull request's claim on it carries the absent field.
-  assert_eq!(run.stdout, "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main\n", "{}", run.describe());
+  assert_eq!(
+    run.stdout,
+    "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main\n",
+    "{}",
+    run.describe()
+  );
 
   // An origin that names no GitHub repository stops the list with an error naming the condition.
   world.git(&world.repo, &["remote", "set-url", "origin", "not-a-github-origin"]);
@@ -506,12 +559,25 @@ fn the_gateway_member_gets_its_token_and_no_review_key() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let env = world.claude_environment();
   let member = digest(GATEWAY_TOKEN);
-  assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN_SHA256").map(String::as_str), Some(member.as_str()), "{}", run.describe());
+  assert_eq!(
+    env.get("ANTHROPIC_AUTH_TOKEN_SHA256").map(String::as_str),
+    Some(member.as_str()),
+    "{}",
+    run.describe()
+  );
   // The fake claude records `unset` for a subscription login its environment does not hold, and the review key sits in
   // no variable of the member's environment or its record.
-  assert_eq!(env.get("CLAUDE_CODE_OAUTH_TOKEN_SHA256").map(String::as_str), Some("unset"), "{}", run.describe());
+  assert_eq!(
+    env.get("CLAUDE_CODE_OAUTH_TOKEN_SHA256").map(String::as_str),
+    Some("unset"),
+    "{}",
+    run.describe()
+  );
   let record = fs::read_to_string(&world.claude_env).expect("the fake claude's environment record");
-  assert!(!record.contains(REVIEW_KEY), "the review key reached the member's environment:\n{record}");
+  assert!(
+    !record.contains(REVIEW_KEY),
+    "the review key reached the member's environment:\n{record}"
+  );
 }
 
 /// The CLI refuses a server-backed command only inside a round, and the refusal names the round's state sources from
@@ -526,10 +592,15 @@ fn the_round_environment_names_its_state_sources_and_its_round_home() {
   let env = world.claude_environment();
   let round_home = format!("{}/improve/home", world.remote_home.display());
   assert_eq!(env.get("CHARLIEBOT_HOME"), Some(&round_home), "{}", run.describe());
-  let launch_dir = env.get("IMPROVE_LAUNCH_DIR").expect("the round's environment names its launch directory");
-  assert!(launch_dir.starts_with(&format!("{}/improve/launch/", world.remote_home.display())), "{launch_dir}");
+  let launch_dir =
+    env.get("IMPROVE_LAUNCH_DIR").expect("the round's environment names its launch directory");
+  assert!(
+    launch_dir.starts_with(&format!("{}/improve/launch/", world.remote_home.display())),
+    "{launch_dir}"
+  );
   assert_eq!(env.get("IMPROVE_DIRECTION"), Some(&DIRECTION.to_string()), "{}", run.describe());
-  let kit_dir = env.get("IMPROVE_KIT_DIR").expect("the round's environment names its kit directory");
+  let kit_dir =
+    env.get("IMPROVE_KIT_DIR").expect("the round's environment names its kit directory");
   assert!(
     Path::new(kit_dir).join("dev/improve/github-post.sh").is_file(),
     "the kit holds no posting script: {kit_dir}"
@@ -545,13 +616,23 @@ fn the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names() {
   let run = world.run(&world.env());
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
-  let stamp = world.claude_environment().get("IMPROVE_ROUND_START").cloned().expect("the round's start stamp");
+  let stamp = world
+    .claude_environment()
+    .get("IMPROVE_ROUND_START")
+    .cloned()
+    .expect("the round's start stamp");
   let remote = world.remote_home.join("improve").join(DIRECTION).join("evidence").join(&stamp);
   for evidence in [remote, world.local_evidence().join(&stamp)] {
     for fact in ["inflight-files.txt", "round-events.ndjson", "repository"] {
-      assert!(evidence.join(fact).is_file(), "{} lacks {fact}:\n{}", evidence.display(), run.describe());
+      assert!(
+        evidence.join(fact).is_file(),
+        "{} lacks {fact}:\n{}",
+        evidence.display(),
+        run.describe()
+      );
     }
-    let revision = fs::read_to_string(evidence.join("kit-revision")).expect("the round's kit revision");
+    let revision =
+      fs::read_to_string(evidence.join("kit-revision")).expect("the round's kit revision");
     assert_eq!(revision.trim(), world.commit, "{} names another kit revision", evidence.display());
   }
 }
@@ -563,7 +644,8 @@ fn the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names() {
 #[ignore = "integration"]
 fn the_launch_keeps_the_live_sessions_the_tree_lists_in_the_evidence_directory() {
   let world = World::new();
-  let page = |items: serde_json::Value| serde_json::json!({"items": items, "next_cursor": null}).to_string();
+  let page =
+    |items: serde_json::Value| serde_json::json!({"items": items, "next_cursor": null}).to_string();
   fs::write(
     world.live_tree.join("roots.json"),
     page(serde_json::json!([
@@ -583,13 +665,30 @@ fn the_launch_keeps_the_live_sessions_the_tree_lists_in_the_evidence_directory()
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
-  let stamp = world.claude_environment().get("IMPROVE_ROUND_START").cloned().expect("the round's start stamp");
+  let stamp = world
+    .claude_environment()
+    .get("IMPROVE_ROUND_START")
+    .cloned()
+    .expect("the round's start stamp");
   let remote = world.remote_home.join("improve").join(DIRECTION).join("evidence").join(&stamp);
-  for record in [remote.join("live-sessions.tsv"), world.local_evidence().join(&stamp).join("live-sessions.tsv")] {
-    let text = fs::read_to_string(&record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+  for record in [
+    remote.join("live-sessions.tsv"),
+    world.local_evidence().join(&stamp).join("live-sessions.tsv"),
+  ] {
+    let text =
+      fs::read_to_string(&record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 6, "{} holds the read time and five sessions:\n{text}", record.display());
-    assert!(lines[0].starts_with("read_at\t"), "{} opens with its read time:\n{text}", record.display());
+    assert_eq!(
+      lines.len(),
+      6,
+      "{} holds the read time and five sessions:\n{text}",
+      record.display()
+    );
+    assert!(
+      lines[0].starts_with("read_at\t"),
+      "{} opens with its read time:\n{text}",
+      record.display()
+    );
     assert_eq!(
       &lines[1..],
       [
@@ -612,20 +711,35 @@ fn the_launch_keeps_the_live_sessions_the_tree_lists_in_the_evidence_directory()
 fn a_launch_whose_live_server_cannot_be_read_sends_no_record_and_the_round_still_starts() {
   let world = World::new();
   let mut env = world.env();
-  env.insert("FAKE_LIVE_TREE_DIR".to_string(), world.sandbox.root().join("no-live-server").display().to_string());
+  env.insert(
+    "FAKE_LIVE_TREE_DIR".to_string(),
+    world.sandbox.root().join("no-live-server").display().to_string(),
+  );
 
   let run = world.run(&env);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
-  assert!(run.stderr.contains("cannot reach the live server"), "the read's failure is named:\n{}", run.describe());
-  let missing = run.stderr.lines().find(|line| line.contains("no live sessions record was sent")).unwrap_or_default();
+  assert!(
+    run.stderr.contains("cannot reach the live server"),
+    "the read's failure is named:\n{}",
+    run.describe()
+  );
+  let missing = run
+    .stderr
+    .lines()
+    .find(|line| line.contains("no live sessions record was sent"))
+    .unwrap_or_default();
   assert!(
     missing.ends_with("/live-sessions.stderr"),
     "the missing record's line names the failure file:\n{}",
     run.describe()
   );
-  let stamp = world.claude_environment().get("IMPROVE_ROUND_START").cloned().expect("the round's start stamp");
+  let stamp = world
+    .claude_environment()
+    .get("IMPROVE_ROUND_START")
+    .cloned()
+    .expect("the round's start stamp");
   let remote = world.remote_home.join("improve").join(DIRECTION).join("evidence").join(&stamp);
   for evidence in [remote, world.local_evidence().join(&stamp)] {
     assert!(!evidence.join("live-sessions.tsv").exists(), "{} holds no record", evidence.display());
@@ -646,8 +760,9 @@ fn the_round_environment_hands_its_browser_to_each_tool_input() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let env = world.claude_environment();
   let browser = world.browser_path().display().to_string();
-  let browser_tmpdir =
-    PathBuf::from(fs::read_to_string(browser_tmpdir_record).expect("the browser recorded its TMPDIR").trim_end());
+  let browser_tmpdir = PathBuf::from(
+    fs::read_to_string(browser_tmpdir_record).expect("the browser recorded its TMPDIR").trim_end(),
+  );
   let session_tmpdir = world.round_tmpdir(DIRECTION);
   assert_eq!(browser_tmpdir.parent(), Some(session_tmpdir.as_path()), "{}", run.describe());
   assert!(
@@ -657,7 +772,11 @@ fn the_round_environment_hands_its_browser_to_each_tool_input() {
   );
   // The round's end empties the session TMPDIR, so the browser check's scope directory and its scratch are both gone.
   let entries = directory_entries(&session_tmpdir);
-  assert!(entries.is_empty(), "the round's end left entries in the round TMPDIR: {entries:?}\n{}", run.describe());
+  assert!(
+    entries.is_empty(),
+    "the round's end left entries in the round TMPDIR: {entries:?}\n{}",
+    run.describe()
+  );
   for input in [
     "IMPROVE_BROWSER",
     "LIVE_SHOT_CHROME",
@@ -713,7 +832,8 @@ fn the_round_side_environment_matches_the_base_revisions_golden() {
     "README_CAPTURE_CHROME",
     "TMPDIR",
   ] {
-    let value = env.get(name).unwrap_or_else(|| panic!("the round's side environment has no {name}"));
+    let value =
+      env.get(name).unwrap_or_else(|| panic!("the round's side environment has no {name}"));
     let value = if name == "IMPROVE_ROUND_START" {
       "<round start>".to_string()
     } else {
@@ -757,7 +877,8 @@ fn the_round_environment_names_the_shared_mock_home_the_runner_generated() {
 fn the_review_runs_backend_run_on_the_launch_review_directory_from_its_scratch_directory() {
   let world = World::new();
   let task = world.sandbox.root().join("review-task.md");
-  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
+  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n")
+    .expect("the review task file");
   let scratch = world.sandbox.dir("review-scratch");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
@@ -771,15 +892,37 @@ fn the_review_runs_backend_run_on_the_launch_review_directory_from_its_scratch_d
   assert_eq!(arguments.len(), 6, "{}", run.describe());
   assert_eq!(&arguments[..2], ["backend", "run"], "{}", run.describe());
   assert_eq!(arguments[2], "--launch", "{}", run.describe());
-  assert!(arguments[3].ends_with("/review"), "the review names no review directory: {}", arguments[3]);
-  assert_eq!(&arguments[4..], ["--task-file", task.display().to_string().as_str()], "{}", run.describe());
-  assert_eq!(world.review_directory_received(), scratch.display().to_string(), "{}", run.describe());
+  assert!(
+    arguments[3].ends_with("/review"),
+    "the review names no review directory: {}",
+    arguments[3]
+  );
+  assert_eq!(
+    &arguments[4..],
+    ["--task-file", task.display().to_string().as_str()],
+    "{}",
+    run.describe()
+  );
+  assert_eq!(
+    world.review_directory_received(),
+    scratch.display().to_string(),
+    "{}",
+    run.describe()
+  );
   // The gateway key is not in the review's environment: the gateway backend reads it from the round's credentials file.
   let env = world.review_environment();
-  assert!(!env.values().any(|value| *value == digest(REVIEW_KEY)), "the review key reached the review's environment");
-  let credentials =
-    fs::read_to_string(world.remote_home.join("improve/home/credentials.yaml")).expect("the round's credentials file");
-  assert_eq!(credentials, format!("{REVIEW_CREDENTIAL}:\n  api_key: {REVIEW_KEY}\n"), "{}", run.describe());
+  assert!(
+    !env.values().any(|value| *value == digest(REVIEW_KEY)),
+    "the review key reached the review's environment"
+  );
+  let credentials = fs::read_to_string(world.remote_home.join("improve/home/credentials.yaml"))
+    .expect("the round's credentials file");
+  assert_eq!(
+    credentials,
+    format!("{REVIEW_CREDENTIAL}:\n  api_key: {REVIEW_KEY}\n"),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -787,7 +930,8 @@ fn the_review_runs_backend_run_on_the_launch_review_directory_from_its_scratch_d
 fn the_review_runs_with_the_round_clone_as_its_repo_root() {
   let world = World::new();
   let task = world.sandbox.root().join("review-task.md");
-  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
+  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n")
+    .expect("the review task file");
   let scratch = world.sandbox.dir("review-scratch");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
@@ -799,7 +943,12 @@ fn the_review_runs_with_the_round_clone_as_its_repo_root() {
   // The CLI composes its checkout from CHARLIEBOT_REPO_ROOT, so the review names the round's own clone.
   let clone = world.remote_home.join("improve").join(DIRECTION).join("charlie-bot");
   let env = world.review_environment();
-  assert_eq!(env.get("CHARLIEBOT_REPO_ROOT"), Some(&digest(&clone.display().to_string())), "{}", run.describe());
+  assert_eq!(
+    env.get("CHARLIEBOT_REPO_ROOT"),
+    Some(&digest(&clone.display().to_string())),
+    "{}",
+    run.describe()
+  );
 }
 
 /// The review builds under the round's TMPDIR, and the round's check builds only in the round clone. The review gets
@@ -812,12 +961,16 @@ fn the_review_runs_with_the_round_clone_as_its_repo_root() {
 fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outside_the_clone() {
   let world = World::new();
   let task = world.sandbox.root().join("review-task.md");
-  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
+  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n")
+    .expect("the review task file");
   let round_tmpdir = world.round_tmpdir(DIRECTION);
   let sandbox_name = world.sandbox.root().file_name().expect("the sandbox directory's name");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
-  env.insert("FAKE_CLAUDE_REVIEW_SCRATCH".to_string(), format!("review-{}", sandbox_name.to_string_lossy()));
+  env.insert(
+    "FAKE_CLAUDE_REVIEW_SCRATCH".to_string(),
+    format!("review-{}", sandbox_name.to_string_lossy()),
+  );
   let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.review_ran(), "the round's review did not run backend run:\n{}", run.describe());
@@ -828,10 +981,11 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   // directory is exported to the review.
   let review_env = world.review_environment();
   let review_tmpdir = review_env.get("TMPDIR").expect("the review's environment holds TMPDIR");
-  let relative = scratch
-    .strip_prefix(&round_tmpdir)
-    .unwrap_or_else(|_| panic!("the review's scratch is not under the round's scratch: {}", run.describe()));
-  let scope_name = relative.components().next().expect("the review's scratch names a scope directory").as_os_str();
+  let relative = scratch.strip_prefix(&round_tmpdir).unwrap_or_else(|_| {
+    panic!("the review's scratch is not under the round's scratch: {}", run.describe())
+  });
+  let scope_name =
+    relative.components().next().expect("the review's scratch names a scope directory").as_os_str();
   assert!(
     scope_name.to_string_lossy().starts_with("scope."),
     "the review's scratch is not under a scope directory: {}",
@@ -843,7 +997,11 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
     review_tmpdir,
     "the review's TMPDIR is not its scope directory"
   );
-  assert!(scratch.starts_with(&scope_tmpdir), "the review's scratch is not under its TMPDIR: {}", scratch.display());
+  assert!(
+    scratch.starts_with(&scope_tmpdir),
+    "the review's scratch is not under its TMPDIR: {}",
+    scratch.display()
+  );
   assert!(
     !review_env.contains_key("CARGO_TARGET_DIR"),
     "the review's environment exports a target directory: {}",
@@ -852,7 +1010,12 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
 
   // The review clones the repository into its scratch. The round clone is the one the round builds in.
   let round_clone = world.remote_home.join("improve").join(DIRECTION).join("charlie-bot");
-  assert!(round_clone.is_dir(), "the round left no clone at {}: {}", round_clone.display(), run.describe());
+  assert!(
+    round_clone.is_dir(),
+    "the round left no clone at {}: {}",
+    round_clone.display(),
+    run.describe()
+  );
   let source = round_clone.display().to_string();
   // The round's end removed the scope directory that holds the review's scratch, so the scratch path is made again here,
   // under the same name, for the clone and the helper checks below, which read only that path.
@@ -881,13 +1044,22 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   };
 
   let refused = round_cargo(&review_clone);
-  assert_eq!(refused.code, 2, "a build in the review's clone was not refused: {}", refused.describe());
+  assert_eq!(
+    refused.code,
+    2,
+    "a build in the review's clone was not refused: {}",
+    refused.describe()
+  );
   assert!(
     refused.stderr.contains(&format!("refuses a build in {}", review_clone.display())),
     "the refusal does not name the review's clone: {}",
     refused.describe()
   );
-  assert!(!cargo_log.exists(), "cargo ran for a build outside the round clone: {}", refused.describe());
+  assert!(
+    !cargo_log.exists(),
+    "cargo ran for a build outside the round clone: {}",
+    refused.describe()
+  );
   assert!(!pinned.exists(), "the refused build reached the pinned target {}", pinned.display());
 
   let built = round_cargo(&round_clone);
@@ -908,18 +1080,23 @@ fn a_subscription_review_gets_its_account_login_in_its_own_process_only() {
   let world = World::new();
   world.write_review_answer(SUBSCRIPTION_REVIEW_TYPE, expiry_ms(10));
   let task = world.sandbox.root().join("review-task.md");
-  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
+  fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n")
+    .expect("the review task file");
   let scratch = world.sandbox.dir("review-scratch");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
   env.insert("FAKE_CLAUDE_REVIEW_DIR".to_string(), scratch.display().to_string());
-  env.insert("FAKE_REVIEW_LOGIN".to_string(), world.sandbox.root().join("review-login.txt").display().to_string());
+  env.insert(
+    "FAKE_REVIEW_LOGIN".to_string(),
+    world.sandbox.root().join("review-login.txt").display().to_string(),
+  );
   let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.review_ran(), "the round's review did not run backend run:\n{}", run.describe());
 
   // The review's login file holds the account token at mode 600, and the review's environment carries its digest.
-  let login = fs::read_to_string(world.sandbox.root().join("review-login.txt")).expect("the review's login record");
+  let login = fs::read_to_string(world.sandbox.root().join("review-login.txt"))
+    .expect("the review's login record");
   assert!(login.contains("mode=600\n"), "the review's login is not mode 600:\n{login}");
   assert!(
     login.contains(&format!("CLAUDE_CODE_OAUTH_TOKEN={}\n", digest(REVIEW_LOGIN_TOKEN))),
@@ -927,8 +1104,14 @@ fn a_subscription_review_gets_its_account_login_in_its_own_process_only() {
   );
   // The member's environment, a gateway member's in this world, holds no part of the review's login.
   let record = fs::read_to_string(&world.claude_env).expect("the fake claude's environment record");
-  assert!(!record.contains(REVIEW_LOGIN_TOKEN), "the review's login reached the member's environment:\n{record}");
-  assert!(!world.ssh_arguments().contains(REVIEW_LOGIN_TOKEN), "the review's login reached an ssh argument");
+  assert!(
+    !record.contains(REVIEW_LOGIN_TOKEN),
+    "the review's login reached the member's environment:\n{record}"
+  );
+  assert!(
+    !world.ssh_arguments().contains(REVIEW_LOGIN_TOKEN),
+    "the review's login reached an ssh argument"
+  );
 }
 
 #[test]
@@ -943,7 +1126,11 @@ fn an_unset_improve_review_exits_7_before_ssh_and_names_the_key() {
     "the refusal does not name the unset key: {}",
     run.describe()
   );
-  assert!(world.ssh_arguments().is_empty(), "the launcher reached ssh before it refused:\n{}", run.describe());
+  assert!(
+    world.ssh_arguments().is_empty(),
+    "the launcher reached ssh before it refused:\n{}",
+    run.describe()
+  );
 }
 
 /// The expiry, in milliseconds since the epoch, of a login whose access token lasts `hours` more hours.
@@ -979,7 +1166,10 @@ fn a_subscription_claude_forwards_its_access_token_and_no_refresh_token() {
   assert_eq!(value("CLAUDE_CODE_OAUTH_TOKEN_SHA256"), Some(login.as_str()), "{}", run.describe());
   assert_eq!(value("ANTHROPIC_AUTH_TOKEN_SHA256"), Some("unset"), "{}", run.describe());
   let record = fs::read_to_string(&world.claude_env).expect("the fake claude's environment record");
-  assert!(!record.contains(REVIEW_KEY), "the review key reached the subscription member:\n{record}");
+  assert!(
+    !record.contains(REVIEW_KEY),
+    "the review key reached the subscription member:\n{record}"
+  );
   // The access token reaches no ssh argument and no file on either home once the round ends. The refresh token
   // reaches nothing but the login file on this host.
   let arguments = world.ssh_arguments();
@@ -989,7 +1179,10 @@ fn a_subscription_claude_forwards_its_access_token_and_no_refresh_token() {
     files_holding(&world, &world.local_home, LOGIN_TOKEN).is_empty(),
     "the access token reached this host's files"
   );
-  assert!(files_holding(&world, &world.remote_home, LOGIN_TOKEN).is_empty(), "the access token outlived the round");
+  assert!(
+    files_holding(&world, &world.remote_home, LOGIN_TOKEN).is_empty(),
+    "the access token outlived the round"
+  );
   assert!(
     files_holding(&world, &world.remote_home, LOGIN_REFRESH_TOKEN).is_empty(),
     "the refresh token reached the remote home"
@@ -1009,29 +1202,40 @@ fn a_codex_member_runs_under_its_round_codex_home_with_the_forwarded_login() {
   assert!(!world.claude_ran(), "a codex member ran claude:\n{}", run.describe());
   let codex_home = world.codex_home_directory().display().to_string();
   assert_eq!(world.codex_home_received(), codex_home, "{}", run.describe());
-  let record = fs::read_to_string(&world.codex_env).expect("the fake codex recorded its environment");
+  let record =
+    fs::read_to_string(&world.codex_env).expect("the fake codex recorded its environment");
   assert!(!record.contains(REVIEW_KEY), "the codex member holds the review key:\n{record}");
   assert_eq!(world.codex_arguments_received(), arguments[1..].to_vec(), "{}", run.describe());
 
   // The login the round's codex found: the host's auth.json with an empty refresh token, mode 600.
   let found = fs::read_to_string(&world.codex_auth).expect("the login the fake codex found");
-  let mut expected: Value = serde_json::from_str(&world::codex_login_json(exp)).expect("the fixture login is JSON");
+  let mut expected: Value =
+    serde_json::from_str(&world::codex_login_json(exp)).expect("the fixture login is JSON");
   expected["tokens"]["refresh_token"] = json!("");
   let forwarded: Value = serde_json::from_str(&found).expect("the forwarded login is JSON");
   assert!(forwarded == expected, "the forwarded Codex login has the wrong fields");
   assert!(
-    !forwarded.as_object().expect("the forwarded login is an object").contains_key("OPENAI_API_KEY"),
+    !forwarded
+      .as_object()
+      .expect("the forwarded login is an object")
+      .contains_key("OPENAI_API_KEY"),
     "the forwarded Codex login includes an unrequested API key field"
   );
   assert_eq!(fs::read_to_string(&world.codex_auth_mode).expect("the login's mode").trim(), "600");
 
   // The round removed its login when it ended, and the refresh token stayed on this host.
-  assert!(!world.codex_home_directory().join("auth.json").exists(), "the round left its login behind");
+  assert!(
+    !world.codex_home_directory().join("auth.json").exists(),
+    "the round left its login behind"
+  );
   assert!(
     files_holding(&world, &world.remote_home, CODEX_REFRESH_TOKEN).is_empty(),
     "the refresh token reached the remote home"
   );
-  assert!(!world.ssh_arguments().contains(CODEX_REFRESH_TOKEN), "the refresh token reached an ssh argument");
+  assert!(
+    !world.ssh_arguments().contains(CODEX_REFRESH_TOKEN),
+    "the refresh token reached an ssh argument"
+  );
 }
 
 /// The stub improve-sandbox of the focused export checks: it records the digest of the member's gateway token and the
@@ -1113,7 +1317,12 @@ fn run_in_scope(world: &World, launch_id: &str, kind: &str) -> harness::Run {
 }
 
 /// [`run_in_scope`] with `extra` variables set over its environment, such as a `PATH` that names a stub.
-fn run_in_scope_with(world: &World, launch_id: &str, kind: &str, extra: &[(&str, String)]) -> harness::Run {
+fn run_in_scope_with(
+  world: &World,
+  launch_id: &str,
+  kind: &str,
+  extra: &[(&str, String)],
+) -> harness::Run {
   run_in_scope_for(world, launch_id, FOCUS_DIRECTION, kind, extra)
 }
 
@@ -1150,7 +1359,12 @@ fn in_scope_command(
 }
 
 /// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
-fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str, String)]) -> harness::Env {
+fn in_scope_env(
+  world: &World,
+  launch_id: &str,
+  direction: &str,
+  extra: &[(&str, String)],
+) -> harness::Env {
   let launch = world.stage_launch(launch_id);
   // The launcher always sends a review record with the member's, so a launch with no records gets the gateway
   // member's and the gateway review's. A test that stages other records keeps them.
@@ -1163,7 +1377,10 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
     .expect("the round's evidence root");
   let bin = world.remote_home.join("improve/runner/bin");
   fs::create_dir_all(&bin).expect("the runner bin directory");
-  harness::write_executable(&bin.join("improve-sandbox"), format!("#!/usr/bin/env bash\n{SCOPE_ENV_STUB}"));
+  harness::write_executable(
+    &bin.join("improve-sandbox"),
+    format!("#!/usr/bin/env bash\n{SCOPE_ENV_STUB}"),
+  );
   let mut env = harness::Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
@@ -1172,9 +1389,18 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
   env.insert("IMPROVE_SKILLS_DIR".to_string(), round_skills_dir(world).display().to_string());
   env.insert("IMPROVE_KIT_DIR".to_string(), world.repo.display().to_string());
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
-  env.insert("FAKE_SCOPE_ENV".to_string(), world.sandbox.root().join("scope-env.txt").display().to_string());
-  env.insert("FAKE_SCOPE_AUTH".to_string(), world.sandbox.root().join("scope-auth.json").display().to_string());
-  env.insert("CHARLIEBOT_HOME".to_string(), world.remote_home.join("improve/home").display().to_string());
+  env.insert(
+    "FAKE_SCOPE_ENV".to_string(),
+    world.sandbox.root().join("scope-env.txt").display().to_string(),
+  );
+  env.insert(
+    "FAKE_SCOPE_AUTH".to_string(),
+    world.sandbox.root().join("scope-auth.json").display().to_string(),
+  );
+  env.insert(
+    "CHARLIEBOT_HOME".to_string(),
+    world.remote_home.join("improve/home").display().to_string(),
+  );
   // The start stamp names the round's evidence directory, so each start in one world names its own by its launch id.
   env.insert("IMPROVE_ROUND_START".to_string(), launch_id.to_string());
   // The runner's cache trim reads through the `du` and `df` stubs of the world. They log to this launch's trim directory,
@@ -1195,9 +1421,15 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
   // The trim reads the scopes of the other directions through the stub `systemctl`, which stands first on the PATH, so
   // the host's own scopes never answer a trim test.
   let systemctl = world.sandbox.dir(&format!("trim-systemctl/{launch_id}"));
-  harness::write_executable(&systemctl.join("systemctl"), format!("#!/usr/bin/env bash\n{TRIM_SYSTEMCTL_STUB}"));
+  harness::write_executable(
+    &systemctl.join("systemctl"),
+    format!("#!/usr/bin/env bash\n{TRIM_SYSTEMCTL_STUB}"),
+  );
   let path = env.get("PATH").expect("the in-scope PATH").clone();
-  env.insert("PATH".to_string(), format!("{}:{}:{path}", systemctl.display(), world.trim_bin().display()));
+  env.insert(
+    "PATH".to_string(),
+    format!("{}:{}:{path}", systemctl.display(), world.trim_bin().display()),
+  );
   env
 }
 
@@ -1275,14 +1507,25 @@ fn the_skill_check_names_each_skill_read_outside_the_skills_dir_and_passes_the_k
 
   assert_eq!(run.code, 1, "{}", run.describe());
   let stderr = stderr(&run);
-  assert!(stderr.contains(&format!("skill read outside {}: {improve_worker}", skills.display())), "{}", run.describe());
-  assert!(stderr.contains(&format!("skill read outside {}: {commits}", skills.display())), "{}", run.describe());
+  assert!(
+    stderr.contains(&format!("skill read outside {}: {improve_worker}", skills.display())),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    stderr.contains(&format!("skill read outside {}: {commits}", skills.display())),
+    "{}",
+    run.describe()
+  );
   assert!(!stderr.contains(&kit_rule), "the kit's own read is refused:\n{}", run.describe());
 
   let clean = write_event_log(
     &world,
     "clean-round.ndjson",
-    &[tool_call("Read", json!({"file_path": kit_rule})), tool_call("Bash", json!({"command": listing}))],
+    &[
+      tool_call("Read", json!({"file_path": kit_rule})),
+      tool_call("Bash", json!({"command": listing})),
+    ],
   );
   let run = skill_check(&skills, &[&clean]);
   assert_eq!(run.code, 0, "a round that reads only its skills dir is refused:\n{}", run.describe());
@@ -1300,7 +1543,10 @@ fn the_skill_check_passes_a_relative_citation_and_names_each_rooted_command_read
   let citing = write_event_log(
     &world,
     "citing-round.ndjson",
-    &[tool_call("Bash", json!({"command": commit})), tool_call("Bash", json!({"command": heredoc}))],
+    &[
+      tool_call("Bash", json!({"command": commit})),
+      tool_call("Bash", json!({"command": heredoc})),
+    ],
   );
   let run = skill_check(&skills, &[&citing]);
   assert_eq!(run.code, 0, "a citation was refused:\n{}", run.describe());
@@ -1312,7 +1558,8 @@ fn the_skill_check_passes_a_relative_citation_and_names_each_rooted_command_read
     "cat $CHARLIEBOT_HOME/skills/llm-context-guideline/SKILL.md",
     "tool --file=~/.claude/skills/writing-style/genres/code.md",
   ];
-  let lines: Vec<String> = rooted.iter().map(|command| tool_call("Bash", json!({"command": command}))).collect();
+  let lines: Vec<String> =
+    rooted.iter().map(|command| tool_call("Bash", json!({"command": command}))).collect();
   let reads = write_event_log(&world, "rooted-round.ndjson", &lines);
   let run = skill_check(&skills, &[&reads]);
   assert_eq!(run.code, 1, "{}", run.describe());
@@ -1321,7 +1568,11 @@ fn the_skill_check_passes_a_relative_citation_and_names_each_rooted_command_read
     "$CHARLIEBOT_HOME/skills/llm-context-guideline/SKILL.md",
     "~/.claude/skills/writing-style/genres/code.md",
   ] {
-    assert!(stderr(&run).contains(&format!("skill read outside {}: {token}", skills.display())), "{}", run.describe());
+    assert!(
+      stderr(&run).contains(&format!("skill read outside {}: {token}", skills.display())),
+      "{}",
+      run.describe()
+    );
   }
 }
 
@@ -1353,11 +1604,18 @@ fn the_skill_check_passes_a_failed_read_and_counts_every_other_call() {
   let successful = write_event_log(
     &world,
     "successful-read.ndjson",
-    &[tool_call_with_id("toolu_read", "Read", json!({"file_path": outside})), tool_result("toolu_read", false)],
+    &[
+      tool_call_with_id("toolu_read", "Read", json!({"file_path": outside})),
+      tool_result("toolu_read", false),
+    ],
   );
   let run = skill_check(&skills, &[&successful]);
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains(&format!("skill read outside {}: {outside}", skills.display())), "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&format!("skill read outside {}: {outside}", skills.display())),
+    "{}",
+    run.describe()
+  );
 
   let unpaired = write_event_log(
     &world,
@@ -1393,11 +1651,18 @@ fn a_scope_keeps_the_agent_stream_as_the_round_event_log() {
     &[tool_call("Read", json!({"file_path": "/synthetic/evidence/shot.png"}))],
   );
 
-  let run = run_in_scope_with(&world, launch_id, "claude", &[("FAKE_SCOPE_STREAM", stream_file.display().to_string())]);
+  let run = run_in_scope_with(
+    &world,
+    launch_id,
+    "claude",
+    &[("FAKE_SCOPE_STREAM", stream_file.display().to_string())],
+  );
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let logged = fs::read_to_string(world.remote_home.join("improve/launch").join(launch_id).join("round-events.ndjson"))
-    .expect("the round's event log");
+  let logged = fs::read_to_string(
+    world.remote_home.join("improve/launch").join(launch_id).join("round-events.ndjson"),
+  )
+  .expect("the round's event log");
   assert_eq!(logged, fs::read_to_string(&stream_file).expect("the stream"));
   assert_eq!(run.stdout, logged, "the agent's stream did not reach the runner's standard output");
 }
@@ -1412,7 +1677,10 @@ fn the_in_scope_runner_exports_the_member_token_and_no_review_key() {
   let launch = world.stage_launch(launch_id);
   write_member_credential(
     &launch,
-    &[("ANTHROPIC_AUTH_TOKEN", FOCUSED_MEMBER_TOKEN), ("REVIEW_ANTHROPIC_AUTH_TOKEN", FOCUSED_REVIEW_KEY)],
+    &[
+      ("ANTHROPIC_AUTH_TOKEN", FOCUSED_MEMBER_TOKEN),
+      ("REVIEW_ANTHROPIC_AUTH_TOKEN", FOCUSED_REVIEW_KEY),
+    ],
   );
 
   let run = run_in_scope(&world, launch_id, "claude");
@@ -1420,20 +1688,35 @@ fn the_in_scope_runner_exports_the_member_token_and_no_review_key() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let text = fs::read_to_string(world.sandbox.root().join("scope-env.txt"))
     .expect("the stub improve-sandbox recorded its environment");
-  assert!(text.contains(&format!("ANTHROPIC_AUTH_TOKEN_SHA256={}\n", digest(FOCUSED_MEMBER_TOKEN))), "{text}");
-  assert!(!text.contains(&digest(FOCUSED_REVIEW_KEY)), "the round's environment holds the review key:\n{text}");
+  assert!(
+    text.contains(&format!("ANTHROPIC_AUTH_TOKEN_SHA256={}\n", digest(FOCUSED_MEMBER_TOKEN))),
+    "{text}"
+  );
+  assert!(
+    !text.contains(&digest(FOCUSED_REVIEW_KEY)),
+    "the round's environment holds the review key:\n{text}"
+  );
   // The gateway review reads its key from the round's credentials file, and its login file stays empty at mode 600.
-  let credentials =
-    fs::read_to_string(world.remote_home.join("improve/home/credentials.yaml")).expect("the round's credentials file");
-  assert_eq!(credentials, format!("{REVIEW_CREDENTIAL}:\n  api_key: {FOCUSED_REVIEW_KEY}\n"), "{}", run.describe());
+  let credentials = fs::read_to_string(world.remote_home.join("improve/home/credentials.yaml"))
+    .expect("the round's credentials file");
+  assert_eq!(
+    credentials,
+    format!("{REVIEW_CREDENTIAL}:\n  api_key: {FOCUSED_REVIEW_KEY}\n"),
+    "{}",
+    run.describe()
+  );
   let login = launch.join("review/login");
   assert_eq!(fs::read(&login).expect("the review's login file"), b"", "{}", run.describe());
-  assert_eq!(fs::metadata(&login).expect("the review's login file").permissions().mode() & 0o777, 0o600);
+  assert_eq!(
+    fs::metadata(&login).expect("the review's login file").permissions().mode() & 0o777,
+    0o600
+  );
 }
 
 /// The value of the `KEY=` line that the stub improve-sandbox of the last [`run_in_scope`] call recorded.
 fn scope_record(world: &World, key: &str) -> String {
-  let text = fs::read_to_string(world.sandbox.root().join("scope-env.txt")).expect("the stub recorded its environment");
+  let text = fs::read_to_string(world.sandbox.root().join("scope-env.txt"))
+    .expect("the stub recorded its environment");
   let prefix = format!("{key}=");
   let value = text.lines().find_map(|line| line.strip_prefix(prefix.as_str()));
   value.unwrap_or_else(|| panic!("the stub recorded no {key}")).to_string()
@@ -1454,10 +1737,15 @@ fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_
 
   // The earlier round's agent writes a file into the session TMPDIR by its path, which the agent can name.
   let extra = [("FAKE_SCOPE_LEFTOVER", leftover.display().to_string())];
-  let first = run_in_scope_for(&world, "20261202T090000Z-1-320", TMPDIR_DIRECTION, "claude", &extra);
+  let first =
+    run_in_scope_for(&world, "20261202T090000Z-1-320", TMPDIR_DIRECTION, "claude", &extra);
   assert_eq!(first.code, 0, "{}", first.describe());
   let first_tmpdir = scope_tmpdir(&world);
-  assert!(leftover.is_file(), "the earlier round's file is not in the session TMPDIR: {}", leftover.display());
+  assert!(
+    leftover.is_file(),
+    "the earlier round's file is not in the session TMPDIR: {}",
+    leftover.display()
+  );
 
   let second = run_in_scope_for(&world, "20261202T090000Z-1-321", TMPDIR_DIRECTION, "claude", &[]);
   let second_tmpdir = scope_tmpdir(&world);
@@ -1467,9 +1755,18 @@ fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_
   let first_exists = first_tmpdir.exists();
 
   assert_eq!(second.code, 0, "{}", second.describe());
-  assert!(!leftover_exists, "the earlier round's file reached the next round: {}", leftover.display());
-  assert!(!first_exists, "the earlier round's scope directory survived: {}", first_tmpdir.display());
-  let second_name = second_tmpdir.file_name().expect("the scope directory's name").to_string_lossy().into_owned();
+  assert!(
+    !leftover_exists,
+    "the earlier round's file reached the next round: {}",
+    leftover.display()
+  );
+  assert!(
+    !first_exists,
+    "the earlier round's scope directory survived: {}",
+    first_tmpdir.display()
+  );
+  let second_name =
+    second_tmpdir.file_name().expect("the scope directory's name").to_string_lossy().into_owned();
   assert_eq!(
     session_entries, second_name,
     "the session TMPDIR held more than this round's scope when its agent started"
@@ -1491,7 +1788,8 @@ fn a_concurrent_launch_leaves_a_live_rounds_tmpdir_alone() {
   let mut leader = spawn_live_round(&world, LIVE_DIRECTION);
   let cgroup = world.scope_cgroup("live-round");
   fs::create_dir_all(&cgroup).expect("the stand-in cgroup's directory");
-  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", leader.id())).expect("the stand-in cgroup's process list");
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", leader.id()))
+    .expect("the stand-in cgroup's process list");
   let mut env = world.env();
   env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
   let run = world.run(&env);
@@ -1512,7 +1810,8 @@ fn a_failed_removal_of_an_earlier_round_entry_stops_the_round_with_its_path() {
   // A directory without write permission keeps its file: no removal can unlink it, so the earlier round's entry stays.
   fs::create_dir_all(&locked).expect("an earlier round's directory");
   fs::write(locked.join("held.txt"), "held").expect("an earlier round's file");
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("the directory's write permission goes");
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500))
+    .expect("the directory's write permission goes");
 
   let run = run_in_scope_for(&world, "20261202T090000Z-1-330", REFUSAL_DIRECTION, "claude", &[]);
   let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
@@ -1536,7 +1835,8 @@ fn a_session_tmpdir_that_is_a_symlink_stops_the_round_and_keeps_what_it_points_t
   // The runner empties the session TMPDIR, so a link in its place must not send the removal to the directory it names.
   let target = world.sandbox.dir("session-target");
   fs::write(target.join("precious.txt"), "precious").expect("a file outside the session TMPDIR");
-  std::os::unix::fs::symlink(&target, &session_tmpdir).expect("the session TMPDIR as a symbolic link");
+  std::os::unix::fs::symlink(&target, &session_tmpdir)
+    .expect("the session TMPDIR as a symbolic link");
 
   let run = run_in_scope_for(&world, "20261202T090000Z-1-340", REFUSAL_DIRECTION, "claude", &[]);
   let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
@@ -1561,7 +1861,8 @@ fn directory_entries(path: &Path) -> Vec<String> {
 /// The state that the user manager reports for `unit`, such as `active` or `inactive`, read with the bus of the world's
 /// scoped commands. A query that fails names its reason instead, so a bus error never reads as an inactive unit.
 fn user_unit_state(unit: &str) -> String {
-  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", world::own_uid()));
+  let runtime =
+    std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", world::own_uid()));
   let output = Command::new("systemctl")
     .args(["--user", "is-active", unit])
     .env("XDG_RUNTIME_DIR", &runtime)
@@ -1569,7 +1870,11 @@ fn user_unit_state(unit: &str) -> String {
     .output()
     .expect("systemctl --user");
   let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
-  assert!(!state.is_empty(), "the user manager gave no state for {unit}: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    !state.is_empty(),
+    "the user manager gave no state for {unit}: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   state
 }
 
@@ -1601,7 +1906,11 @@ fn a_round_end_empties_the_round_tmpdir_of_what_the_round_left() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   let entries = directory_entries(&world.round_tmpdir(DIRECTION));
-  assert!(entries.is_empty(), "the round's end left entries in the round TMPDIR: {entries:?}\n{}", run.describe());
+  assert!(
+    entries.is_empty(),
+    "the round's end left entries in the round TMPDIR: {entries:?}\n{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1625,9 +1934,17 @@ fn a_round_that_ends_mid_trial_leaves_no_trial_tree_and_no_serve_unit() {
   let unit = format!("charliebot-release-trial-serve-stub-{}.scope", trial_pid.trim());
   let cgroup = assert_round_cgroup_removed(&world);
   let state = user_unit_state(&unit);
-  assert_ne!(state, "active", "the round's end left the serve unit {unit} active:\n{}", run.describe());
+  assert_ne!(
+    state,
+    "active",
+    "the round's end left the serve unit {unit} active:\n{}",
+    run.describe()
+  );
   let entries = directory_entries(&world.round_tmpdir(DIRECTION));
-  assert!(entries.is_empty(), "the round's end left the trial's tree in the round TMPDIR: {entries:?} ({cgroup})");
+  assert!(
+    entries.is_empty(),
+    "the round's end left the trial's tree in the round TMPDIR: {entries:?} ({cgroup})"
+  );
 }
 
 /// Whether process `pid` has ended: its entry is gone, or it is a zombie that its parent has not reaped.
@@ -1690,7 +2007,10 @@ fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: Review
     ReviewStart::RoundJob => {
       let cgroup = make_round_cgroup(launch_id);
       extra.push(("CHARLIEBOT_SESSION_CGROUP", cgroup.display().to_string()));
-      extra.push(("FAKE_ROUND_JOB", harness::repo_root().join("dev/improve/round-job.sh").display().to_string()));
+      extra.push((
+        "FAKE_ROUND_JOB",
+        harness::repo_root().join("dev/improve/round-job.sh").display().to_string(),
+      ));
       (run_in_scope_for(world, launch_id, FOCUS_DIRECTION, "claude", &extra), Some(cgroup))
     }
   };
@@ -1698,7 +2018,9 @@ fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: Review
   // The stub ends before this test does, so no later test's scope holds it.
   fs::write(&release, "").expect("the release file");
   let pid: u32 = fs::read_to_string(&pid_file)
-    .unwrap_or_else(|error| panic!("the stub review wrote no process id ({error}): {}", run.describe()))
+    .unwrap_or_else(|error| {
+      panic!("the stub review wrote no process id ({error}): {}", run.describe())
+    })
     .trim()
     .parse()
     .expect("a process id");
@@ -1708,8 +2030,16 @@ fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: Review
   }
   assert!(ended, "{}: the stub review {pid} did not end", start_name(start));
   assert_eq!(run.code, 1, "{}: the round did not fail\n{}", start_name(start), run.describe());
-  assert!(stderr(&run).contains("charliebot backend run"), "the failure does not name the review: {}", run.describe());
-  assert!(stderr(&run).contains(&format!("pid {pid}")), "the failure does not name pid {pid}: {}", run.describe());
+  assert!(
+    stderr(&run).contains("charliebot backend run"),
+    "the failure does not name the review: {}",
+    run.describe()
+  );
+  assert!(
+    stderr(&run).contains(&format!("pid {pid}")),
+    "the failure does not name pid {pid}: {}",
+    run.describe()
+  );
 }
 
 fn start_name(start: ReviewStart) -> &'static str {
@@ -1727,7 +2057,8 @@ fn make_round_cgroup(launch_id: &str) -> PathBuf {
     uid = world::own_uid(),
     pid = std::process::id(),
   ));
-  fs::create_dir(&path).expect("a round cgroup under the user manager, which needs a systemd user session");
+  fs::create_dir(&path)
+    .expect("a round cgroup under the user manager, which needs a systemd user session");
   path
 }
 
@@ -1735,7 +2066,8 @@ fn make_round_cgroup(launch_id: &str) -> PathBuf {
 fn remove_round_cgroup(path: &Path) {
   fs::write(path.join("cgroup.kill"), "1").expect("the round cgroup's cgroup.kill");
   let emptied = wait_until(Duration::from_secs(10), || {
-    fs::read_to_string(path.join("cgroup.events")).is_ok_and(|events| events.contains("populated 0"))
+    fs::read_to_string(path.join("cgroup.events"))
+      .is_ok_and(|events| events.contains("populated 0"))
   });
   assert!(emptied, "the round cgroup {} still holds processes", path.display());
   fs::remove_dir(path).expect("the round cgroup removed");
@@ -1765,8 +2097,11 @@ fn a_gateway_member_without_its_token_exits_7_before_any_input_is_sent() {
 #[ignore = "integration"]
 fn a_missing_review_key_exits_7_before_any_input_is_sent() {
   let world = World::new();
-  fs::write(world.profile_home.join("credentials.yaml"), "synthetic-decoy:\n  api_key: decoy-value\n")
-    .expect("the profile home's credentials without the review section");
+  fs::write(
+    world.profile_home.join("credentials.yaml"),
+    "synthetic-decoy:\n  api_key: decoy-value\n",
+  )
+  .expect("the profile home's credentials without the review section");
   let run = world.run(&world.env());
   assert_refused_before_input(&world, &run, REVIEW_CREDENTIAL);
 }
@@ -1799,7 +2134,10 @@ fn a_round_without_its_review_login_exits_7_before_inventory_or_scope() {
   let run = harness::run(&mut command);
 
   assert_refused_before_start(&world, &run, "the round has no review login");
-  assert!(!launch.join("inflight-files.txt").exists(), "the runner listed in-flight files before preflight");
+  assert!(
+    !launch.join("inflight-files.txt").exists(),
+    "the runner listed in-flight files before preflight"
+  );
   assert!(!cargo_log.exists(), "the runner built the CLI before preflight");
 }
 
@@ -1815,8 +2153,14 @@ fn a_subscription_claude_without_its_login_exits_7_before_any_input_is_sent() {
 #[ignore = "integration"]
 fn a_codex_member_without_its_login_exits_7_before_any_input_is_sent() {
   let world = World::new();
-  let run = harness::run(&mut world.launcher_command_for(&world.host_login_env(), &world.codex_arguments()));
-  assert_refused_before_input(&world, &run, &world.local_home.join(".codex/auth.json").display().to_string());
+  let run = harness::run(
+    &mut world.launcher_command_for(&world.host_login_env(), &world.codex_arguments()),
+  );
+  assert_refused_before_input(
+    &world,
+    &run,
+    &world.local_home.join(".codex/auth.json").display().to_string(),
+  );
 }
 
 /// A process of this user that runs with CHARLIEBOT_HOME set to a host profile home, as a CharlieBot server on the host
@@ -1892,7 +2236,11 @@ fn a_round_whose_browser_does_not_start_exits_7_naming_its_path_without_starting
   let run = world.run(&world.env());
   assert_eq!(run.code, 7, "{}", run.describe());
   assert!(stderr(&run).contains(&browser.display().to_string()), "{}", run.describe());
-  assert!(world.scope_started(), "the browser check ran outside the claimed scope:\n{}", run.describe());
+  assert!(
+    world.scope_started(),
+    "the browser check ran outside the claimed scope:\n{}",
+    run.describe()
+  );
   assert!(!world.claude_ran(), "the refused round started claude");
   assert!(!world.codex_ran(), "the refused round started codex");
   assert!(
@@ -1916,7 +2264,11 @@ fn a_round_without_its_pinned_browser_exits_7_naming_the_build_and_starts_no_sco
 fn assert_refused_before_input(world: &World, run: &harness::Run, needle: &str) {
   assert_eq!(run.code, 7, "{}", run.describe());
   assert!(stderr(run).contains(needle), "the refusal does not name {needle}: {}", run.describe());
-  assert!(world.ssh_arguments().is_empty(), "the refused launch sent input:\n{}", world.ssh_arguments());
+  assert!(
+    world.ssh_arguments().is_empty(),
+    "the refused launch sent input:\n{}",
+    world.ssh_arguments()
+  );
 }
 
 /// The assertion that the runner refused a round with exit 7, that stderr names `needle`, and that the round
@@ -1924,7 +2276,11 @@ fn assert_refused_before_input(world: &World, run: &harness::Run, needle: &str) 
 fn assert_refused_before_start(world: &World, run: &harness::Run, needle: &str) {
   assert_eq!(run.code, 7, "{}", run.describe());
   assert!(stderr(run).contains(needle), "the refusal does not name {needle}: {}", run.describe());
-  assert!(!world.scope_started(), "the refused round started a scope:\n{}", world.systemctl_calls());
+  assert!(
+    !world.scope_started(),
+    "the refused round started a scope:\n{}",
+    world.systemctl_calls()
+  );
   assert!(!world.claude_ran(), "the refused round started claude");
   assert!(!world.codex_ran(), "the refused round started codex");
 }
@@ -1934,10 +2290,18 @@ fn assert_refused_before_start(world: &World, run: &harness::Run, needle: &str) 
 fn assert_round_cgroup_removed(world: &World) -> String {
   let starts = world.boundary_cgroups();
   let (cgroup, _) = starts.first().expect("the round never started the boundary");
-  assert!(starts.iter().all(|(path, _)| path == cgroup), "the round named more than one cgroup: {starts:?}");
-  assert!(starts.iter().any(|(_, state)| state == "present"), "the boundary never found its round cgroup: {starts:?}");
   assert!(
-    Path::new(cgroup).file_name().is_some_and(|name| name.to_string_lossy().starts_with("charliebot-round-")),
+    starts.iter().all(|(path, _)| path == cgroup),
+    "the round named more than one cgroup: {starts:?}"
+  );
+  assert!(
+    starts.iter().any(|(_, state)| state == "present"),
+    "the boundary never found its round cgroup: {starts:?}"
+  );
+  assert!(
+    Path::new(cgroup)
+      .file_name()
+      .is_some_and(|name| name.to_string_lossy().starts_with("charliebot-round-")),
     "the round named no charliebot-round directory: {cgroup}"
   );
   assert!(!Path::new(cgroup).exists(), "the round cgroup survived the round: {cgroup}");
@@ -1967,7 +2331,11 @@ fn the_round_writes_only_the_evidence_copy_on_this_host() {
     );
   }
   let copied = world.local_evidence().join("claude-argv.txt");
-  assert!(copied.is_file(), "the round's evidence did not arrive: {:?}", world.tree(&evidence_root));
+  assert!(
+    copied.is_file(),
+    "the round's evidence did not arrive: {:?}",
+    world.tree(&evidence_root)
+  );
 }
 
 #[test]
@@ -1985,7 +2353,12 @@ fn a_failed_evidence_copy_reports_the_copys_status_and_the_round_still_starts() 
     "the copy's own status did not reach stderr: {message}"
   );
   // A status other than 255 is the remote command's own failure, so each copy lists once: at the start and at the end.
-  assert_eq!(evidence_listing_calls(&world), 2, "a remote failure was retried:\n{}", world.ssh_arguments());
+  assert_eq!(
+    evidence_listing_calls(&world),
+    2,
+    "a remote failure was retried:\n{}",
+    world.ssh_arguments()
+  );
 }
 
 /// The evidence listings that the launcher's ssh calls made, read from the fake ssh's argument log: the root's listing
@@ -2003,7 +2376,8 @@ fn evidence_transfer_calls(world: &World) -> usize {
 #[ignore = "integration"]
 fn an_evidence_copy_whose_ssh_fails_at_the_transport_retries_and_completes() {
   let world = World::new();
-  let previous = world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
+  let previous =
+    world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
   fs::create_dir_all(&previous).expect("the previous round's evidence directory");
   fs::write(previous.join("measure.txt"), "measurement\n").expect("the previous round's evidence");
   let mut env = world.env();
@@ -2025,7 +2399,11 @@ fn an_evidence_copy_whose_ssh_fails_at_the_transport_retries_and_completes() {
   // which the end copy settles.
   assert_eq!(evidence_listing_calls(&world), 8, "{}", world.ssh_arguments());
   // The start copy's first transfer failed before the one that carried the file.
-  assert!(evidence_transfer_calls(&world) >= 2, "the failed transfer was not retried:\n{}", world.ssh_arguments());
+  assert!(
+    evidence_transfer_calls(&world) >= 2,
+    "the failed transfer was not retried:\n{}",
+    world.ssh_arguments()
+  );
 }
 
 #[test]
@@ -2054,7 +2432,8 @@ fn an_evidence_copy_whose_ssh_always_fails_stops_after_three_attempts_with_statu
 #[ignore = "integration"]
 fn a_second_evidence_copy_leaves_complete_evidence_alone() {
   let world = World::new();
-  let previous = world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
+  let previous =
+    world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
   fs::create_dir_all(&previous).expect("the previous round's evidence directory");
   fs::write(previous.join("measure.txt"), "measurement\n").expect("the previous round's evidence");
 
@@ -2084,11 +2463,14 @@ fn a_second_evidence_copy_leaves_complete_evidence_alone() {
 #[ignore = "integration"]
 fn a_partly_copied_evidence_directory_completes_on_the_next_copy() {
   let world = World::new();
-  let remote_round = world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
+  let remote_round =
+    world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
   fs::create_dir_all(&remote_round).expect("the previous round's evidence directory");
-  for (name, contents) in
-    [("complete.txt", "complete\n"), ("partial.txt", "partial evidence\n"), ("missing.txt", "missing\n")]
-  {
+  for (name, contents) in [
+    ("complete.txt", "complete\n"),
+    ("partial.txt", "partial evidence\n"),
+    ("missing.txt", "missing\n"),
+  ] {
     fs::write(remote_round.join(name), contents).expect("the previous round's evidence");
   }
   // The state a stopped copy leaves: one file complete, one truncated, one absent.
@@ -2100,9 +2482,11 @@ fn a_partly_copied_evidence_directory_completes_on_the_next_copy() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  for (name, contents) in
-    [("complete.txt", "complete\n"), ("partial.txt", "partial evidence\n"), ("missing.txt", "missing\n")]
-  {
+  for (name, contents) in [
+    ("complete.txt", "complete\n"),
+    ("partial.txt", "partial evidence\n"),
+    ("missing.txt", "missing\n"),
+  ] {
     assert_eq!(
       fs::read_to_string(local_round.join(name)).unwrap_or_else(|error| panic!("{name}: {error}")),
       contents,
@@ -2136,7 +2520,10 @@ fn age_tree(root: &Path, when: std::time::SystemTime) {
       age_tree(&entry.expect("a tree entry").path(), when);
     }
   }
-  fs::File::open(root).expect("the entry to age").set_modified(when).expect("the aged modification time");
+  fs::File::open(root)
+    .expect("the entry to age")
+    .set_modified(when)
+    .expect("the aged modification time");
 }
 
 /// The remote evidence directory of round `stamp`.
@@ -2176,7 +2563,11 @@ fn an_interrupted_copy_inside_the_age_line_completes_on_the_next_launch() {
   world.write_disk_sweep_answer(&improve_evidence_section(true));
   let remote = remote_round(&world, "20261101T090000Z");
   fs::create_dir_all(&remote).expect("the recent round's evidence directory");
-  let files = [("complete.txt", "complete\n"), ("partial.txt", "partial evidence\n"), ("missing.txt", "missing\n")];
+  let files = [
+    ("complete.txt", "complete\n"),
+    ("partial.txt", "partial evidence\n"),
+    ("missing.txt", "missing\n"),
+  ];
   for (name, contents) in files {
     fs::write(remote.join(name), contents).expect("the recent round's evidence");
   }
@@ -2209,8 +2600,17 @@ fn a_failing_disk_sweep_read_stops_the_launch_before_any_copy() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains("disk_sweep"), "the failure does not name the read:\n{}", run.describe());
-  assert_eq!(evidence_listing_calls(&world), 0, "the launch listed evidence:\n{}", world.ssh_arguments());
+  assert!(
+    stderr(&run).contains("disk_sweep"),
+    "the failure does not name the read:\n{}",
+    run.describe()
+  );
+  assert_eq!(
+    evidence_listing_calls(&world),
+    0,
+    "the launch listed evidence:\n{}",
+    world.ssh_arguments()
+  );
   assert!(!world.local_evidence().exists(), "the launch copied evidence:\n{}", run.describe());
   assert!(!world.claude_ran(), "the launch started the round:\n{}", run.describe());
 }
@@ -2234,8 +2634,17 @@ fn an_unparsable_disk_sweep_section_stops_the_launch_before_any_copy() {
       "{section}: the failure does not name the section:\n{}",
       run.describe()
     );
-    assert_eq!(evidence_listing_calls(&world), 0, "{section}: the launch listed evidence:\n{}", world.ssh_arguments());
-    assert!(!world.local_evidence().exists(), "{section}: the launch copied evidence:\n{}", run.describe());
+    assert_eq!(
+      evidence_listing_calls(&world),
+      0,
+      "{section}: the launch listed evidence:\n{}",
+      world.ssh_arguments()
+    );
+    assert!(
+      !world.local_evidence().exists(),
+      "{section}: the launch copied evidence:\n{}",
+      run.describe()
+    );
   }
 }
 
@@ -2250,7 +2659,12 @@ fn an_absent_improve_evidence_class_copies_every_round_as_today() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
-  assert_eq!(fs::read_to_string(&copied).expect("the old round arrived"), "measurement\n", "{}", run.describe());
+  assert_eq!(
+    fs::read_to_string(&copied).expect("the old round arrived"),
+    "measurement\n",
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -2270,7 +2684,12 @@ fn a_disabled_improve_evidence_class_copies_every_round_as_today() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
-  assert_eq!(fs::read_to_string(&copied).expect("the old round arrived"), "measurement\n", "{}", run.describe());
+  assert_eq!(
+    fs::read_to_string(&copied).expect("the old round arrived"),
+    "measurement\n",
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -2291,7 +2710,11 @@ fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let copied = world.local_evidence().join("20261101T090000Z");
   for name in ["old.txt", "fresh.txt"] {
-    assert!(copied.join(name).is_file(), "{name} did not arrive with its round:\n{}", run.describe());
+    assert!(
+      copied.join(name).is_file(),
+      "{name} did not arrive with its round:\n{}",
+      run.describe()
+    );
   }
 }
 
@@ -2300,7 +2723,13 @@ fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
 fn settled_rounds_cost_no_listing_or_transfer_on_later_launches() {
   let world = World::new();
   // Earlier rounds whose local copies already match the host: the first launch settles each without a transfer.
-  let earlier = ["20261101T090000Z", "20261102T090000Z", "20261103T090000Z", "20261104T090000Z", "20261105T090000Z"];
+  let earlier = [
+    "20261101T090000Z",
+    "20261102T090000Z",
+    "20261103T090000Z",
+    "20261104T090000Z",
+    "20261105T090000Z",
+  ];
   for stamp in earlier {
     let remote = remote_round(&world, stamp);
     fs::create_dir_all(&remote).expect("an earlier round's evidence directory");
@@ -2334,7 +2763,10 @@ fn settled_rounds_cost_no_listing_or_transfer_on_later_launches() {
   assert_eq!(second.code, 0, "{}", second.describe());
   let second_calls = &world.ssh_arguments()[calls_before..];
   for stamp in earlier {
-    assert!(!second_calls.contains(stamp), "the second launch touched the settled round {stamp}:\n{second_calls}");
+    assert!(
+      !second_calls.contains(stamp),
+      "the second launch touched the settled round {stamp}:\n{second_calls}"
+    );
   }
   let second_launch_pairs = copied.iter().zip(&before);
   for (path, time) in second_launch_pairs {
@@ -2366,7 +2798,11 @@ fn a_round_whose_transfer_was_killed_is_caught_up_by_the_next_launch_and_then_se
     "the stopped copy did not name its step and cause:\n{}",
     killed.describe()
   );
-  assert!(!local.join("measure.txt").exists(), "a killed transfer delivered a file:\n{}", killed.describe());
+  assert!(
+    !local.join("measure.txt").exists(),
+    "a killed transfer delivered a file:\n{}",
+    killed.describe()
+  );
 
   // The next launch lists the round again and transfers what it still lacks.
   remove_newest_round_evidence(&world);
@@ -2408,7 +2844,11 @@ fn a_swept_round_is_not_copied_back_by_a_later_launch() {
   let first = world.run(&world.env());
   assert_eq!(first.code, 0, "{}", first.describe());
   let local = world.local_evidence().join(stamp);
-  assert!(local.join("measure.txt").is_file(), "the first launch did not copy the round:\n{}", first.describe());
+  assert!(
+    local.join("measure.txt").is_file(),
+    "the first launch did not copy the round:\n{}",
+    first.describe()
+  );
 
   // The disk sweep removes the local round at its age line; the host keeps its copy.
   fs::remove_dir_all(&local).expect("the swept round");
@@ -2439,7 +2879,8 @@ fn the_newest_round_is_listed_and_copied_on_every_launch() {
   assert_eq!(fs::read_to_string(local.join("progress.txt")).expect("the current round"), "first\n");
 
   // The round gains a longer line and a file. The next launch lists it again and copies both.
-  fs::write(remote.join("progress.txt"), "first, then a longer second line\n").expect("the current round's progress");
+  fs::write(remote.join("progress.txt"), "first, then a longer second line\n")
+    .expect("the current round's progress");
   fs::write(remote.join("added.txt"), "added\n").expect("the current round's new file");
   remove_launch_rounds(&world, &[current]);
   let second = world.run(&world.env());
@@ -2450,7 +2891,10 @@ fn the_newest_round_is_listed_and_copied_on_every_launch() {
     "the next launch did not copy the current round's change:\n{}",
     second.describe()
   );
-  assert!(local.join("added.txt").is_file(), "the next launch did not copy the current round's new file");
+  assert!(
+    local.join("added.txt").is_file(),
+    "the next launch did not copy the current round's new file"
+  );
 }
 
 #[test]
@@ -2463,7 +2907,11 @@ fn an_aged_round_is_not_listed_by_later_launches() {
 
   let first = world.run(&world.env());
   assert_eq!(first.code, 0, "{}", first.describe());
-  assert!(!world.local_evidence().join(stamp).exists(), "a round past the age line was copied:\n{}", first.describe());
+  assert!(
+    !world.local_evidence().join(stamp).exists(),
+    "a round past the age line was copied:\n{}",
+    first.describe()
+  );
 
   remove_launch_rounds(&world, &[stamp]);
   let calls_before = world.ssh_arguments().len();
@@ -2499,20 +2947,38 @@ fn no_key_value_reaches_an_ssh_argument_or_any_file_but_the_credentials_file() {
   // which the round removed when it ended.
   let credentials = world.remote_home.join("improve/home/credentials.yaml");
   let text = fs::read_to_string(&credentials).expect("the runner wrote the credentials file");
-  assert!(text.contains(REVIEW_KEY) && !text.contains(GATEWAY_TOKEN), "the credentials file holds the wrong keys");
+  assert!(
+    text.contains(REVIEW_KEY) && !text.contains(GATEWAY_TOKEN),
+    "the credentials file holds the wrong keys"
+  );
   let mode = fs::metadata(&credentials).expect("credentials metadata").permissions().mode() & 0o777;
   assert_eq!(mode, 0o600, "{credentials:?} has mode {mode:o}");
-  assert!(files_holding(&world, &world.local_home, GATEWAY_TOKEN).is_empty(), "a key reached this host's files");
-  assert!(files_holding(&world, &world.local_home, REVIEW_KEY).is_empty(), "a key reached this host's files");
+  assert!(
+    files_holding(&world, &world.local_home, GATEWAY_TOKEN).is_empty(),
+    "a key reached this host's files"
+  );
+  assert!(
+    files_holding(&world, &world.local_home, REVIEW_KEY).is_empty(),
+    "a key reached this host's files"
+  );
   assert_eq!(
     files_holding(&world, &world.remote_home, REVIEW_KEY),
     ["improve/home/credentials.yaml"],
     "the review key reached a file other than the credentials file"
   );
-  assert!(files_holding(&world, &world.remote_home, GATEWAY_TOKEN).is_empty(), "the gateway token outlived the round");
+  assert!(
+    files_holding(&world, &world.remote_home, GATEWAY_TOKEN).is_empty(),
+    "the gateway token outlived the round"
+  );
   for key in [world::RUN_TOKEN, world::LOCAL_CLAUDE_OAUTH_TOKEN] {
-    assert!(files_holding(&world, &world.local_home, key).is_empty(), "a key reached this host's files");
-    assert!(files_holding(&world, &world.remote_home, key).is_empty(), "a key reached the remote host's files");
+    assert!(
+      files_holding(&world, &world.local_home, key).is_empty(),
+      "a key reached this host's files"
+    );
+    assert!(
+      files_holding(&world, &world.remote_home, key).is_empty(),
+      "a key reached the remote host's files"
+    );
   }
 }
 
@@ -2522,14 +2988,22 @@ fn assert_short_before_input(world: &World, run: &harness::Run, login: &Path) {
   assert_eq!(run.code, 8, "{}", run.describe());
   let message = stderr(run);
   assert!(
-    message.contains(&login.display().to_string()) && message.contains("min of access-token life left"),
+    message.contains(&login.display().to_string())
+      && message.contains("min of access-token life left"),
     "the refusal does not name the login and its life: {message}"
   );
   // The login's path names the runner's TMPDIR under /dev/shm, which carries the runner's process id, so a substring
   // match fails whenever that id holds 401 or 403. The status codes are matched as whole words instead.
   let words: Vec<&str> = message.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-  assert!(!words.contains(&"401") && !words.contains(&"403"), "the refusal names an auth status: {message}");
-  assert!(world.ssh_arguments().is_empty(), "the short login sent input:\n{}", world.ssh_arguments());
+  assert!(
+    !words.contains(&"401") && !words.contains(&"403"),
+    "the refusal names an auth status: {message}"
+  );
+  assert!(
+    world.ssh_arguments().is_empty(),
+    "the short login sent input:\n{}",
+    world.ssh_arguments()
+  );
 }
 
 #[test]
@@ -2547,8 +3021,11 @@ fn a_subscription_login_that_does_not_parse_exits_7_naming_the_file_before_any_i
 fn a_subscription_login_without_a_numeric_expiry_exits_7_naming_the_file_before_any_input() {
   let world = World::new();
   fs::create_dir_all(&world.claude_login_dir).expect("the Claude login directory");
-  fs::write(world.claude_login_file(), r#"{"claudeAiOauth":{"accessToken":"synthetic","expiresAt":"soon"}}"#)
-    .expect("the login without a numeric expiry");
+  fs::write(
+    world.claude_login_file(),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic","expiresAt":"soon"}}"#,
+  )
+  .expect("the login without a numeric expiry");
   let run = world.run(&world.host_login_env());
   assert_refused_before_input(&world, &run, &world.claude_login_file().display().to_string());
 }
@@ -2568,7 +3045,9 @@ fn a_subscription_login_with_less_than_four_hours_of_token_life_exits_8_before_a
 fn a_codex_login_with_less_than_four_hours_of_token_life_exits_8_before_any_input() {
   let world = World::new();
   world.write_codex_login(world::now_seconds() + 2 * 3600);
-  let run = harness::run(&mut world.launcher_command_for(&world.host_login_env(), &world.codex_arguments()));
+  let run = harness::run(
+    &mut world.launcher_command_for(&world.host_login_env(), &world.codex_arguments()),
+  );
   assert_short_before_input(&world, &run, &world.local_home.join(".codex/auth.json"));
   assert!(!world.codex_ran(), "a short login started codex:\n{}", run.describe());
 }
@@ -2590,7 +3069,8 @@ fn a_missing_token_life_threshold_exits_7_before_any_input() {
 /// The forwarded form of a codex login whose access token expires at `exp`: the refresh token is the empty string,
 /// as the launch sends it.
 fn forwarded_codex_login(exp: i64) -> String {
-  let mut login: Value = serde_json::from_str(&world::codex_login_json(exp)).expect("the fixture login is JSON");
+  let mut login: Value =
+    serde_json::from_str(&world::codex_login_json(exp)).expect("the fixture login is JSON");
   login["tokens"]["refresh_token"] = json!("");
   login.to_string()
 }
@@ -2621,10 +3101,14 @@ fn the_in_scope_codex_round_runs_under_a_codex_home_holding_its_login_at_mode_60
 
   let run = run_in_scope_with(&world, launch_id, "codex", &[("PATH", path)]);
 
-  let scope_env = fs::read_to_string(world.sandbox.root().join("scope-env.txt")).unwrap_or_default();
+  let scope_env =
+    fs::read_to_string(world.sandbox.root().join("scope-env.txt")).unwrap_or_default();
   let found = fs::read_to_string(world.sandbox.root().join("scope-auth.json")).ok();
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(scope_env.contains(&format!("CODEX_HOME={}\n", round_tmp.join("codex-home").display())), "{scope_env}");
+  assert!(
+    scope_env.contains(&format!("CODEX_HOME={}\n", round_tmp.join("codex-home").display())),
+    "{scope_env}"
+  );
   assert!(scope_env.contains("CODEX_AUTH_MODE=600\n"), "the login is not mode 600:\n{scope_env}");
   let found = found.expect("the stub improve-sandbox copied the login");
   assert_eq!(
@@ -2642,12 +3126,20 @@ fn a_codex_round_refuses_a_round_directory_that_is_a_symbolic_link() {
   let target = world.sandbox.dir("elsewhere");
   std::os::unix::fs::symlink(&target, &round_tmp).expect("the symbolic link");
   let launch_id = "20261101T090400Z-1-304";
-  codex_in_scope_fixture(&world, launch_id, &forwarded_codex_login(world::now_seconds() + 200 * 3600));
+  codex_in_scope_fixture(
+    &world,
+    launch_id,
+    &forwarded_codex_login(world::now_seconds() + 200 * 3600),
+  );
 
   let run = run_in_scope(&world, launch_id, "codex");
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains(&format!("{} is a symbolic link", round_tmp.display())), "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&format!("{} is a symbolic link", round_tmp.display())),
+    "{}",
+    run.describe()
+  );
   assert!(!target.join("codex-home").exists(), "a Codex home was made through the link");
 }
 
@@ -2661,12 +3153,20 @@ fn a_codex_round_refuses_a_codex_home_that_is_a_symbolic_link() {
   let codex_home = round_tmp.join("codex-home");
   std::os::unix::fs::symlink(&target, &codex_home).expect("the symbolic link");
   let launch_id = "20261101T090500Z-1-305";
-  codex_in_scope_fixture(&world, launch_id, &forwarded_codex_login(world::now_seconds() + 200 * 3600));
+  codex_in_scope_fixture(
+    &world,
+    launch_id,
+    &forwarded_codex_login(world::now_seconds() + 200 * 3600),
+  );
 
   let run = run_in_scope(&world, launch_id, "codex");
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains(&format!("{} is a symbolic link", codex_home.display())), "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&format!("{} is a symbolic link", codex_home.display())),
+    "{}",
+    run.describe()
+  );
   assert!(!target.join("auth.json").exists(), "a login was written through the link");
 }
 
@@ -2690,13 +3190,21 @@ fi
 "#,
   );
   let launch_id = "20261101T090600Z-1-306";
-  codex_in_scope_fixture(&world, launch_id, &forwarded_codex_login(world::now_seconds() + 200 * 3600));
+  codex_in_scope_fixture(
+    &world,
+    launch_id,
+    &forwarded_codex_login(world::now_seconds() + 200 * 3600),
+  );
   let path = format!("{}:/usr/local/bin:/usr/bin:/bin", stub.display());
 
   let run = run_in_scope_with(&world, launch_id, "codex", &[("PATH", path)]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains("codex-home is not owned by the runner's user"), "{}", run.describe());
+  assert!(
+    stderr(&run).contains("codex-home is not owned by the runner's user"),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -2721,7 +3229,11 @@ fi
     ),
   );
   let launch_id = "20261101T090700Z-1-307";
-  codex_in_scope_fixture(&world, launch_id, &forwarded_codex_login(world::now_seconds() + 200 * 3600));
+  codex_in_scope_fixture(
+    &world,
+    launch_id,
+    &forwarded_codex_login(world::now_seconds() + 200 * 3600),
+  );
   let path = format!("{}:/usr/local/bin:/usr/bin:/bin", stub.display());
 
   let run = run_in_scope_with(&world, launch_id, "codex", &[("PATH", path)]);
@@ -2776,7 +3288,8 @@ fn a_duplicate_codex_fire_leaves_the_live_login_and_removes_its_own_launch_direc
   world.write_codex_login(world::now_seconds() + 200 * 3600);
   let mut leader = spawn_live_round(&world, DIRECTION);
   let live_login = world.codex_home_directory().join("auth.json");
-  fs::create_dir_all(live_login.parent().expect("the Codex home")).expect("the live round's Codex home");
+  fs::create_dir_all(live_login.parent().expect("the Codex home"))
+    .expect("the live round's Codex home");
   fs::write(&live_login, "LIVE-CODEX-LOGIN").expect("the live round's login");
   let mut env = world.host_login_env();
   env.insert("FAKE_SCOPE_STATE".to_string(), "active".to_string());
@@ -2787,11 +3300,16 @@ fn a_duplicate_codex_fire_leaves_the_live_login_and_removes_its_own_launch_direc
   let kept = fs::read_to_string(&live_login);
   let _ = fs::remove_file(&live_login);
   assert_eq!(run.code, 5, "{}", run.describe());
-  assert!(kept.as_ref().is_ok_and(|login| login == "LIVE-CODEX-LOGIN"), "the duplicate fire changed the live login");
+  assert!(
+    kept.as_ref().is_ok_and(|login| login == "LIVE-CODEX-LOGIN"),
+    "the duplicate fire changed the live login"
+  );
   assert!(!world.codex_ran(), "the duplicate fire started codex:\n{}", run.describe());
   let launches: Vec<String> = fs::read_dir(world.remote_home.join("improve/launch"))
     .expect("the launch directories")
-    .map(|entry| entry.expect("a launch directory entry").file_name().to_string_lossy().into_owned())
+    .map(|entry| {
+      entry.expect("a launch directory entry").file_name().to_string_lossy().into_owned()
+    })
     .collect();
   assert_eq!(launches, ["20261103T120000Z-9-900"], "the duplicate fire left its launch directory");
 }
@@ -2815,7 +3333,10 @@ fn a_start_removes_a_dead_launchs_member_credential_and_keeps_a_live_launchs() {
   let live_kept = live.exists();
   stop_live_round(&mut leader);
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(!dead.join("member-credential").exists(), "a start kept a dead launch's member credential");
+  assert!(
+    !dead.join("member-credential").exists(),
+    "a start kept a dead launch's member credential"
+  );
   assert!(live_kept, "a start removed a live launch's member credential");
 }
 
@@ -2880,7 +3401,10 @@ fn a_start_removes_an_idle_directions_codex_login_and_keeps_a_live_rounds() {
     "a start did not refuse the live round:\n{}",
     live_run.describe()
   );
-  assert!(kept.as_ref().is_ok_and(|login| login == "LIVE-CODEX-LOGIN"), "a start removed a live round's login");
+  assert!(
+    kept.as_ref().is_ok_and(|login| login == "LIVE-CODEX-LOGIN"),
+    "a start removed a live round's login"
+  );
 }
 
 #[test]
@@ -2906,12 +3430,18 @@ fn two_launches_prepared_at_once_keep_their_own_member_records_and_the_review_ke
 
   assert!(
     member_records(&launches.join(first).join("member-credential"))
-      == ["ANTHROPIC_AUTH_TOKEN=synthetic-first-gateway-token", "REVIEW_ANTHROPIC_AUTH_TOKEN=synthetic-review-key"],
+      == [
+        "ANTHROPIC_AUTH_TOKEN=synthetic-first-gateway-token",
+        "REVIEW_ANTHROPIC_AUTH_TOKEN=synthetic-review-key"
+      ],
     "the first launch's records changed"
   );
   assert!(
     member_records(&launches.join(second).join("member-credential"))
-      == ["IMPROVE_CODEX_AUTH={\"synthetic\":\"second-launch\"}", "REVIEW_ANTHROPIC_AUTH_TOKEN=synthetic-review-key"],
+      == [
+        "IMPROVE_CODEX_AUTH={\"synthetic\":\"second-launch\"}",
+        "REVIEW_ANTHROPIC_AUTH_TOKEN=synthetic-review-key"
+      ],
     "the second launch's records changed"
   );
   // Prepare writes the launches' records only: the round's credentials file is the scope's to write.
@@ -2929,7 +3459,11 @@ fn two_launches_prepared_at_once_keep_their_own_member_records_and_the_review_ke
 }
 
 /// Start `--prepare` for one launch with its records on standard input, and return the running child.
-fn prepare_in_background(world: &World, launch_id: &str, records: &[(&str, &str)]) -> std::process::Child {
+fn prepare_in_background(
+  world: &World,
+  launch_id: &str,
+  records: &[(&str, &str)],
+) -> std::process::Child {
   let mut env = harness::Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
@@ -2988,7 +3522,10 @@ fn a_round_gh_write_with_a_credential_value_stops_the_round_with_its_kind() {
   assert_eq!(run.code, 3, "{}", run.describe());
   let text = format!("{}{}", run.stdout, run.stderr);
   assert!(text.contains("environment variable"), "the kind is the reason: {text}");
-  assert!(!text.contains(world::LOGIN_TOKEN) && !text.contains(world::GATEWAY_TOKEN), "no value is printed: {text}");
+  assert!(
+    !text.contains(world::LOGIN_TOKEN) && !text.contains(world::GATEWAY_TOKEN),
+    "no value is printed: {text}"
+  );
 }
 
 #[test]
@@ -3003,7 +3540,10 @@ fn the_runner_generates_a_missing_shared_mock_home_before_the_round_starts() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(
     fs::read_to_string(&world.mock_home_log).expect("the mock-home calls"),
-    format!("version\ngenerate {} --shape serve-task-tree\nround {DIRECTION}\n", mock_home.display()),
+    format!(
+      "version\ngenerate {} --shape serve-task-tree\nround {DIRECTION}\n",
+      mock_home.display()
+    ),
     "the runner did not generate the complete mock home before starting the round"
   );
   assert_eq!(
@@ -3023,7 +3563,11 @@ fn a_mock_home_generation_failure_names_the_cause_and_stops_the_round() {
   let run = world.run(&env);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(stderr(&run).contains("synthetic mock-home generation failure: disk full"), "{}", run.describe());
+  assert!(
+    stderr(&run).contains("synthetic mock-home generation failure: disk full"),
+    "{}",
+    run.describe()
+  );
   assert!(stderr(&run).contains(&mock_home.display().to_string()), "{}", run.describe());
   assert!(!world.claude_ran(), "the round started after mock-home generation failed");
   assert!(
@@ -3040,7 +3584,8 @@ fn the_forwarded_variables_reach_the_round_and_the_run_token_and_this_hosts_conf
   let run = world.run(&world.env());
   assert_eq!(run.code, 0, "{}", run.describe());
 
-  let text = fs::read_to_string(&world.claude_env).expect("the fake claude recorded its environment");
+  let text =
+    fs::read_to_string(&world.claude_env).expect("the fake claude recorded its environment");
   let env = world.claude_environment();
   let value = |name: &str| env.get(name).map(String::as_str);
   let remote_home = world.remote_home.display().to_string();
@@ -3129,13 +3674,22 @@ fn an_unreachable_host_names_the_ssh_error_and_no_approval_page() {
   let run = world.run(&env);
   assert_eq!(run.code, 3, "{}", run.describe());
   let text = stderr(&run);
-  assert!(text.contains("failed at the preflight"), "the message does not name the failed ssh call:\n{text}");
+  assert!(
+    text.contains("failed at the preflight"),
+    "the message does not name the failed ssh call:\n{text}"
+  );
   assert!(
     text.contains("ssh: connect to host synthetic-improve-host port 22: Connection timed out"),
     "the message does not quote the ssh error:\n{text}"
   );
-  assert!(!text.contains("did not answer"), "the message claims a cause beyond ssh's error:\n{text}");
-  assert!(!text.contains("/host-auth"), "an unreachable host sent the line manager to the approval page:\n{text}");
+  assert!(
+    !text.contains("did not answer"),
+    "the message claims a cause beyond ssh's error:\n{text}"
+  );
+  assert!(
+    !text.contains("/host-auth"),
+    "an unreachable host sent the line manager to the approval page:\n{text}"
+  );
   assert!(!world.claude_ran(), "the round started although the host did not answer");
 }
 
@@ -3154,8 +3708,14 @@ fn a_publickey_denial_names_the_ssh_error_and_no_approval_page() {
     text.contains("synthetic-user@improve.example.ts.net: Permission denied (publickey)."),
     "the message does not quote the ssh error:\n{text}"
   );
-  assert!(!text.contains("did not answer"), "the message claims an absent host although the host answered:\n{text}");
-  assert!(!text.contains("/host-auth"), "a publickey denial sent the line manager to the approval page:\n{text}");
+  assert!(
+    !text.contains("did not answer"),
+    "the message claims an absent host although the host answered:\n{text}"
+  );
+  assert!(
+    !text.contains("/host-auth"),
+    "a publickey denial sent the line manager to the approval page:\n{text}"
+  );
   assert!(!world.claude_ran(), "the round started although the login was denied");
 }
 
@@ -3170,10 +3730,22 @@ fn a_failed_input_send_names_the_ssh_error_and_no_approval_page() {
   let run = world.run(&env);
   assert_eq!(run.code, 3, "{}", run.describe());
   let text = stderr(&run);
-  assert!(text.contains("failed at the input send"), "the message does not name the failed ssh call:\n{text}");
-  assert!(text.contains("Connection timed out"), "the message does not quote the ssh error:\n{text}");
-  assert!(!text.contains("did not answer"), "the message claims a cause beyond ssh's error:\n{text}");
-  assert!(!text.contains("/host-auth"), "a failed send sent the line manager to the approval page:\n{text}");
+  assert!(
+    text.contains("failed at the input send"),
+    "the message does not name the failed ssh call:\n{text}"
+  );
+  assert!(
+    text.contains("Connection timed out"),
+    "the message does not quote the ssh error:\n{text}"
+  );
+  assert!(
+    !text.contains("did not answer"),
+    "the message claims a cause beyond ssh's error:\n{text}"
+  );
+  assert!(
+    !text.contains("/host-auth"),
+    "a failed send sent the line manager to the approval page:\n{text}"
+  );
   assert!(!world.claude_ran(), "the round started although the input send failed");
 }
 
@@ -3201,8 +3773,10 @@ fn the_direction_comes_from_the_worker_session_and_its_task_file() {
 #[ignore = "integration"]
 fn a_round_without_a_direction_exits_6() {
   let world = World::new();
-  fs::remove_file(world.profile_home.join("config.d/cron.d").join(format!("improve-{DIRECTION}.yaml")))
-    .expect("remove the task file");
+  fs::remove_file(
+    world.profile_home.join("config.d/cron.d").join(format!("improve-{DIRECTION}.yaml")),
+  )
+  .expect("remove the task file");
   let run = world.run(&world.env());
   assert_eq!(run.code, 6, "{}", run.describe());
   assert!(!world.claude_ran(), "the round started without a direction");
@@ -3245,11 +3819,18 @@ fn a_failed_scope_is_reset_and_the_round_starts() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the round did not start after the reset:\n{}", run.describe());
   let calls: Vec<String> = world.systemctl_calls().lines().map(str::to_string).collect();
-  let failed = calls.iter().position(|call| call.contains(&format!("is-failed --quiet improve-{DIRECTION}.scope")));
-  let reset = calls.iter().position(|call| call.contains(&format!("reset-failed improve-{DIRECTION}.scope")));
+  let failed = calls
+    .iter()
+    .position(|call| call.contains(&format!("is-failed --quiet improve-{DIRECTION}.scope")));
+  let reset =
+    calls.iter().position(|call| call.contains(&format!("reset-failed improve-{DIRECTION}.scope")));
   let (failed, reset) = (failed.expect("no is-failed call"), reset.expect("no reset-failed call"));
   assert!(failed < reset, "the reset did not follow the failed report:\n{calls:?}");
-  assert!(stderr(&run).contains(&format!("cleared the failed scope improve-{DIRECTION}.scope")), "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&format!("cleared the failed scope improve-{DIRECTION}.scope")),
+    "{}",
+    run.describe()
+  );
   let scope = fs::read_to_string(&world.systemd_run_log).expect("the scope record");
   assert!(
     scope.contains(&format!("--unit improve-{DIRECTION}")),
@@ -3273,7 +3854,11 @@ fn an_active_scope_whose_round_is_over_is_stopped_and_the_round_starts() {
   env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
   let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.claude_ran(), "the round did not start after the stale scope was stopped:\n{}", run.describe());
+  assert!(
+    world.claude_ran(),
+    "the round did not start after the stale scope was stopped:\n{}",
+    run.describe()
+  );
   let calls = world.systemctl_calls();
   assert!(
     calls.contains(&format!("is-active --quiet improve-{DIRECTION}.scope")),
@@ -3291,8 +3876,14 @@ fn an_active_scope_whose_round_is_over_is_stopped_and_the_round_starts() {
     run.describe()
   );
   for pid in &leftover_pids {
-    assert!(text.contains(pid.as_str()), "the stopped scope's report does not name process {pid}:\n{text}");
-    assert!(process_ended(pid.parse().expect("a pid")), "process {pid} outlived the stop of its scope");
+    assert!(
+      text.contains(pid.as_str()),
+      "the stopped scope's report does not name process {pid}:\n{text}"
+    );
+    assert!(
+      process_ended(pid.parse().expect("a pid")),
+      "process {pid} outlived the stop of its scope"
+    );
   }
   // Any stand-in the stop missed ends here, so no later test sees it.
   for child in &mut leftovers {
@@ -3300,7 +3891,10 @@ fn an_active_scope_whose_round_is_over_is_stopped_and_the_round_starts() {
     let _ = child.wait();
   }
   let scope = fs::read_to_string(&world.systemd_run_log).expect("the scope record");
-  assert!(scope.contains(&format!("--unit improve-{DIRECTION}")), "the round started no scope after the stop: {scope}");
+  assert!(
+    scope.contains(&format!("--unit improve-{DIRECTION}")),
+    "the round started no scope after the stop: {scope}"
+  );
 }
 
 #[test]
@@ -3320,7 +3914,11 @@ fn an_active_scope_with_a_launch_directory_but_no_leader_is_stopped_and_the_roun
   env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
   let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.claude_ran(), "the round did not start after the stale scope was stopped:\n{}", run.describe());
+  assert!(
+    world.claude_ran(),
+    "the round did not start after the stale scope was stopped:\n{}",
+    run.describe()
+  );
   assert!(
     stderr(&run).contains(&format!("stopped the stale scope improve-{DIRECTION}.scope")),
     "the runner did not report the stale scope it stopped:\n{}",
@@ -3340,7 +3938,8 @@ fn an_active_scope_with_a_live_round_still_refuses_with_status_5() {
   fs::create_dir_all(&launch).expect("the live round's launch directory");
   let leader_script = launch.join("remote-runner.sh");
   let leader_started = world.sandbox.root().join("leader-started");
-  fs::write(&leader_script, "#!/usr/bin/env bash\n: >\"$LEADER_STARTED\"\nsleep 30\n").expect("the leader script");
+  fs::write(&leader_script, "#!/usr/bin/env bash\n: >\"$LEADER_STARTED\"\nsleep 30\n")
+    .expect("the leader script");
   let mut command = harness::command("bash", &world.env());
   command.env("LEADER_STARTED", &leader_started);
   command.arg(&leader_script).args(["--in-scope", "20261101T103100Z-1-200", DIRECTION]);
@@ -3354,16 +3953,22 @@ fn an_active_scope_with_a_live_round_still_refuses_with_status_5() {
   fs::remove_dir_all(&launch).expect("the live round's launch directory goes");
   let cgroup = world.scope_cgroup("live-round");
   fs::create_dir_all(&cgroup).expect("the stand-in cgroup's directory");
-  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", leader.id())).expect("the stand-in cgroup's process list");
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", leader.id()))
+    .expect("the stand-in cgroup's process list");
   let mut env = world.env();
   env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
   let run = world.run(&env);
   // The leader's `sleep` survives a lone kill of the bash that started it: stop the children first.
-  let _ = std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
+  let _ =
+    std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
   leader.kill().expect("kill the leader");
   let _ = leader.wait();
   assert_eq!(run.code, 5, "{}", run.describe());
-  assert!(!world.claude_ran(), "a round started inside the live round's scope:\n{}", run.describe());
+  assert!(
+    !world.claude_ran(),
+    "a round started inside the live round's scope:\n{}",
+    run.describe()
+  );
   assert!(stderr(&run).contains("previous round"), "{}", run.describe());
   let calls = world.systemctl_calls();
   assert!(
@@ -3393,7 +3998,9 @@ fn a_finished_round_ends_its_scope_and_leaves_no_process() {
   env.insert("FAKE_CLAUDE_LEFTOVER_PID".to_string(), leftover_pid.display().to_string());
   let run = world.run(&env);
   let pid: u32 = fs::read_to_string(&leftover_pid)
-    .unwrap_or_else(|error| panic!("the member wrote no leftover pid ({error}): {}", run.describe()))
+    .unwrap_or_else(|error| {
+      panic!("the member wrote no leftover pid ({error}): {}", run.describe())
+    })
     .trim()
     .parse()
     .expect("a pid");
@@ -3405,7 +4012,10 @@ fn a_finished_round_ends_its_scope_and_leaves_no_process() {
     "the runner did not report the scope its round ended:\n{}",
     run.describe()
   );
-  assert!(text.contains(&pid.to_string()), "the round's report does not name the process {pid} it left:\n{text}");
+  assert!(
+    text.contains(&pid.to_string()),
+    "the round's report does not name the process {pid} it left:\n{text}"
+  );
   assert!(process_ended(pid), "process {pid} outlived its round's scope");
   let calls = world.systemctl_calls();
   assert!(
@@ -3441,8 +4051,10 @@ fn a_termed_wrapper_ends_its_scope_and_leaves_no_process() {
     "the round never reached its scope:\n{}",
     world.ssh_arguments()
   );
-  let pid: u32 = fs::read_to_string(&leftover_pid).expect("leftover pid").trim().parse().expect("a pid");
-  let launch_script = world.launch_directory().expect("the launch directory").join("remote-runner.sh");
+  let pid: u32 =
+    fs::read_to_string(&leftover_pid).expect("leftover pid").trim().parse().expect("a pid");
+  let launch_script =
+    world.launch_directory().expect("the launch directory").join("remote-runner.sh");
   let launch_script_arg = launch_script.display().to_string();
   let wrapper_pid = fs::read_dir("/proc")
     .expect("/proc")
@@ -3470,13 +4082,21 @@ fn a_termed_wrapper_ends_its_scope_and_leaves_no_process() {
     "the wrapper waited for the scope instead of ending it on SIGTERM ({:?})",
     start.elapsed()
   );
-  assert_eq!(output.status.code(), Some(143), "stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(
+    output.status.code(),
+    Some(143),
+    "stderr:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   let text = String::from_utf8_lossy(&output.stderr);
   assert!(
     text.contains(&format!("ended the round's scope improve-{DIRECTION}.scope")),
     "the termed wrapper did not report ending its scope:\n{text}"
   );
-  assert!(text.contains(&pid.to_string()), "the termed wrapper did not name process {pid}:\n{text}");
+  assert!(
+    text.contains(&pid.to_string()),
+    "the termed wrapper did not name process {pid}:\n{text}"
+  );
   assert!(process_ended(pid), "process {pid} outlived the termed wrapper's scope");
   assert_round_cgroup_removed(&world);
 }
@@ -3493,7 +4113,10 @@ fn an_absent_scope_starts_without_a_reset() {
     calls.contains(&format!("is-failed --quiet improve-{DIRECTION}.scope")),
     "the runner did not ask for the scope's state:\n{calls}"
   );
-  assert!(!calls.contains("reset-failed"), "the runner reset a scope it never found failed:\n{calls}");
+  assert!(
+    !calls.contains("reset-failed"),
+    "the runner reset a scope it never found failed:\n{calls}"
+  );
   assert!(!stderr(&run).contains("cleared the failed scope"), "{}", run.describe());
 }
 
@@ -3506,7 +4129,11 @@ fn a_round_names_one_cgroup_for_its_boundary_and_its_member_and_removes_it_when_
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   let cgroup = assert_round_cgroup_removed(&world);
   let member_cgroup = world.claude_environment().get("CHARLIEBOT_SESSION_CGROUP").cloned();
-  assert_eq!(member_cgroup.as_deref(), Some(cgroup.as_str()), "the member does not run in the round cgroup");
+  assert_eq!(
+    member_cgroup.as_deref(),
+    Some(cgroup.as_str()),
+    "the member does not run in the round cgroup"
+  );
 }
 
 // The subject of this test is the production sandbox on its real paths: it runs the real improve-sandbox, whose
@@ -3514,7 +4141,8 @@ fn a_round_names_one_cgroup_for_its_boundary_and_its_member_and_removes_it_when_
 // leave this test to CI.
 #[test]
 #[ignore = "integration"]
-fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left() {
+fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left()
+ {
   // The round's scope and its guard units are real systemd units, so this test has a direction of its own.
   let direction = "roundcgroup";
   let mut world = World::new_with_direction(direction);
@@ -3544,14 +4172,19 @@ fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_roun
     "the guarded call did not succeed:\n{output}\n{}",
     run.describe()
   );
-  let call = output.lines().find_map(|line| line.strip_prefix("0::")).expect("the call's cgroup line");
+  let call =
+    output.lines().find_map(|line| line.strip_prefix("0::")).expect("the call's cgroup line");
   let (parent, name) = call.rsplit_once('/').expect("the call's cgroup under a parent");
   assert!(name.starts_with("call-"), "the command did not run in a call cgroup: {call}");
   // The real boundary writes no stand-in record, so the round cgroup is the call's parent, which the member's
   // environment must name too.
   let cgroup = format!("/sys/fs/cgroup{parent}");
   let member_cgroup = world.claude_environment().get("CHARLIEBOT_SESSION_CGROUP").cloned();
-  assert_eq!(member_cgroup.as_deref(), Some(cgroup.as_str()), "the call's parent is not the member's round cgroup");
+  assert_eq!(
+    member_cgroup.as_deref(),
+    Some(cgroup.as_str()),
+    "the call's parent is not the member's round cgroup"
+  );
   assert!(!Path::new(&cgroup).exists(), "the round cgroup survived the round: {cgroup}");
   let leftover: u32 = output
     .lines()
@@ -3571,7 +4204,8 @@ fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_roun
 #[ignore = "integration"]
 fn a_missing_direction_clone_exits_4_and_starts_no_claude() {
   let world = World::new();
-  fs::remove_dir_all(world.remote_home.join("improve").join(DIRECTION).join("charlie-bot")).expect("remove the clone");
+  fs::remove_dir_all(world.remote_home.join("improve").join(DIRECTION).join("charlie-bot"))
+    .expect("remove the clone");
   let run = world.run(&world.env());
   assert_eq!(run.code, 4, "{}", run.describe());
   assert!(!world.claude_ran(), "the round started without its clone");
@@ -3592,7 +4226,11 @@ fn a_clone_without_a_hooks_path_gets_the_runner_hooks_before_the_round_starts() 
   assert_eq!(unset.code, 0, "{}", unset.describe());
   let run = world.run(&world.env());
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.claude_ran(), "the round did not start in the clone that named no hooks path:\n{}", run.describe());
+  assert!(
+    world.claude_ran(),
+    "the round did not start in the clone that named no hooks path:\n{}",
+    run.describe()
+  );
   let mut command = harness::command("git", &env);
   command.arg("-C").arg(&clone).args(["config", "--get", "core.hooksPath"]);
   let hooks = harness::run(&mut command);
@@ -3605,7 +4243,8 @@ fn a_failed_in_flight_list_names_its_step_and_exit_status() {
   let world = World::new();
   // The launcher's in-flight list fetches origin/main through the insteadOf rule, which names a bare copy. Removing the
   // copy makes that fetch fail before any call reaches the host.
-  fs::remove_dir_all(world.sandbox.root().join("remotes/runtime.git")).expect("remove the bare copy of origin");
+  fs::remove_dir_all(world.sandbox.root().join("remotes/runtime.git"))
+    .expect("remove the bare copy of origin");
   let run = world.run(&world.env());
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
@@ -3613,8 +4252,16 @@ fn a_failed_in_flight_list_names_its_step_and_exit_status() {
     "the failed list does not name its exit status:\n{}",
     run.describe()
   );
-  assert!(stderr(&run).contains("cannot fetch origin/main"), "the failed fetch is not named:\n{}", run.describe());
-  assert!(!world.scope_started(), "a round started after its in-flight list failed:\n{}", run.describe());
+  assert!(
+    stderr(&run).contains("cannot fetch origin/main"),
+    "the failed fetch is not named:\n{}",
+    run.describe()
+  );
+  assert!(
+    !world.scope_started(),
+    "a round started after its in-flight list failed:\n{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -3638,7 +4285,10 @@ fn a_launch_ended_by_term_names_the_step_it_was_in() {
   let output = launcher.wait_with_output().expect("the launcher's output");
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert_eq!(output.status.code(), Some(143), "the launcher did not end with 143:\n{stderr}");
-  assert!(stderr.contains("exited 143 during the round start"), "the exit names no step:\n{stderr}");
+  assert!(
+    stderr.contains("exited 143 during the round start"),
+    "the exit names no step:\n{stderr}"
+  );
 }
 
 #[test]
@@ -3659,8 +4309,9 @@ fn a_killed_launcher_leaves_its_round_to_finish_on_the_host() {
   let _ = launcher.wait();
   // A launcher whose connections end looks to the host like a dropped connection, and a dropped connection never stops a
   // round: no stop may follow the kill.
-  let stopped =
-    wait_until(Duration::from_secs(3), || world.systemctl_calls().contains(&format!("stop improve-{DIRECTION}.scope")));
+  let stopped = wait_until(Duration::from_secs(3), || {
+    world.systemctl_calls().contains(&format!("stop improve-{DIRECTION}.scope"))
+  });
   assert!(!stopped, "the launcher's end stopped the round's scope: {}", world.systemctl_calls());
   fs::write(&world.round_release, "").expect("release the round");
   // The round then ends its own scope and its wrapper removes the launch directory.
@@ -3699,13 +4350,25 @@ fn a_dropped_connection_reattaches_to_the_round_and_returns_its_status_and_outpu
     "the launch passes on the round's output once, before and after the drop: {}",
     run.describe()
   );
-  assert_eq!(world.cli_runs().len(), 1, "a dropped connection started a second round: {}", world.ssh_arguments());
-  let calls = world.ssh_arguments();
-  assert!(calls.matches("--round-state").count() >= 2, "the launch did not wait for the round's end: {calls}");
-  assert!(calls.contains("--round-output"), "the launch did not fetch the round's output: {calls}");
-  assert!(calls.contains("--round-release"), "the launch did not release the round's record: {calls}");
   assert_eq!(
-    fs::read_to_string(world.local_evidence().join("round-result.txt")).expect("the round's evidence copy"),
+    world.cli_runs().len(),
+    1,
+    "a dropped connection started a second round: {}",
+    world.ssh_arguments()
+  );
+  let calls = world.ssh_arguments();
+  assert!(
+    calls.matches("--round-state").count() >= 2,
+    "the launch did not wait for the round's end: {calls}"
+  );
+  assert!(calls.contains("--round-output"), "the launch did not fetch the round's output: {calls}");
+  assert!(
+    calls.contains("--round-release"),
+    "the launch did not release the round's record: {calls}"
+  );
+  assert_eq!(
+    fs::read_to_string(world.local_evidence().join("round-result.txt"))
+      .expect("the round's evidence copy"),
     "the round result\n",
     "the launch did not copy the round's evidence"
   );
@@ -3749,10 +4412,15 @@ fn a_host_unreachable_past_the_reattach_bound_fails_while_the_round_runs() {
   let records = round_records(&world);
   assert_eq!(records.len(), 1, "the round's record is missing: {}", world.ssh_arguments());
   let status = records[0].join("status");
-  assert!(wait_until(Duration::from_secs(30), || status.exists()), "the round did not end on the host");
+  assert!(
+    wait_until(Duration::from_secs(30), || status.exists()),
+    "the round did not end on the host"
+  );
   assert_eq!(fs::read_to_string(&status).expect("the round's status"), "7\n");
   assert_eq!(
-    fs::read_to_string(records[0].join("output")).expect("the round's output").trim_start_matches('\n'),
+    fs::read_to_string(records[0].join("output"))
+      .expect("the round's output")
+      .trim_start_matches('\n'),
     "first part\nfinal part\n",
     "the round's record lacks the output after the drop"
   );
@@ -3778,7 +4446,8 @@ fn spawn_live_round(world: &World, direction: &str) -> std::process::Child {
   let launch_id = "20261103T120000Z-9-900";
   let launch = world.remote_home.join("improve/launch").join(launch_id);
   fs::create_dir_all(&launch).expect("the live round's launch directory");
-  fs::write(launch.join("remote-runner.sh"), "#!/usr/bin/env bash\nsleep 30\n").expect("the leader script");
+  fs::write(launch.join("remote-runner.sh"), "#!/usr/bin/env bash\nsleep 30\n")
+    .expect("the leader script");
   let mut env = harness::Env::new();
   env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
   let mut command = harness::command("bash", &env);
@@ -3789,7 +4458,8 @@ fn spawn_live_round(world: &World, direction: &str) -> std::process::Child {
 /// The stop of a leader that [`spawn_live_round`] started: the children first, since a lone kill of the
 /// bash that started them leaves them running.
 fn stop_live_round(leader: &mut std::process::Child) {
-  let _ = std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
+  let _ =
+    std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
   leader.kill().expect("stop the fake round's leader");
   let _ = leader.wait();
 }
@@ -3819,7 +4489,8 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
   world.git(&clone, &["switch", "-q", &format!("improve/{OTHER_DIRECTION}/topic")]);
   // The uncommitted change sits in the checkout. The untracked file has no git entry at all.
   fs::write(clone.join(MAIN_FILE), "changed\n").expect("the uncommitted change");
-  fs::write(clone.join("dropped.md"), "uncommitted\n").expect("the dropped path's uncommitted change");
+  fs::write(clone.join("dropped.md"), "uncommitted\n")
+    .expect("the dropped path's uncommitted change");
   fs::write(clone.join("untracked.md"), "new\n").expect("the untracked file");
   // The ux round is running while this perf round builds its list, as a burst's rounds do.
   let mut leader = spawn_live_round(&world, OTHER_DIRECTION);
@@ -3829,7 +4500,8 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
   stop_live_round(&mut leader);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   // Every path the running ux round's clone holds prints with its branch: the committed paths carry
   // unmerged commits, and the uncommitted and untracked paths are uncommitted work. origin lacks the topic
   // branch, so a committed claim carries the branch's tip. dropped.md is both committed and dirty, so it
@@ -3856,14 +4528,16 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
 fn an_open_pull_requests_files_appear_in_the_in_flight_list() {
   let world = World::new();
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n").expect("the open pull requests");
+  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n")
+    .expect("the open pull requests");
   let mut env = world.env();
   env.insert("FAKE_GH_PRS".to_string(), pull_requests.display().to_string());
 
   let run = world.run(&env);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   assert!(
     list.lines().any(|line| line == "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main"),
     "the in-flight list misses an open pull request's file:\n{list}"
@@ -3875,7 +4549,8 @@ fn an_open_pull_requests_files_appear_in_the_in_flight_list() {
 fn a_failing_pull_request_files_api_call_stops_the_list_with_an_error() {
   let world = World::new();
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n").expect("the open pull requests");
+  fs::write(&pull_requests, "12\tcharliebot/task-open\tpr-only.md\n")
+    .expect("the open pull requests");
   let mut env = world.env();
   env.insert("FAKE_GH_PRS".to_string(), pull_requests.display().to_string());
   env.insert("FAKE_GH_FAIL_FILES".to_string(), "1".to_string());
@@ -3897,7 +4572,10 @@ fn a_squash_merged_branch_of_an_unowned_worktree_names_no_landed_path() {
   // A leftover branch of a round that already landed, checked out in its worktree as the host leaves it.
   let checkout = world.sandbox.root().join("stale-checkout");
   world.git(&world.repo, &["branch", "charliebot/stale"]);
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/stale"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/stale"],
+  );
   fs::write(checkout.join("stale.md"), "landed\n").expect("the landed topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", "synthetic stale topic"]);
@@ -3914,10 +4592,14 @@ fn a_squash_merged_branch_of_an_unowned_worktree_names_no_landed_path() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   // The branch stays live through its commit ahead of origin/main, but main carries that commit's patch, so its
   // path is landed work and the list names it in no form.
-  assert!(!lists_path(&list, "stale.md"), "the in-flight list names a landed path of an unowned worktree:\n{list}");
+  assert!(
+    !lists_path(&list, "stale.md"),
+    "the in-flight list names a landed path of an unowned worktree:\n{list}"
+  );
 }
 
 #[test]
@@ -3927,7 +4609,10 @@ fn an_unlanded_branch_names_its_file_even_when_origin_main_has_changed_it() {
   // A leftover branch whose commit never reached origin/main, checked out in its worktree as the host leaves it.
   let checkout = world.sandbox.root().join("unlanded-checkout");
   world.git(&world.repo, &["branch", "charliebot/unlanded"]);
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/unlanded"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/unlanded"],
+  );
   fs::write(checkout.join("shared.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", "synthetic unlanded topic"]);
@@ -3942,9 +4627,13 @@ fn an_unlanded_branch_names_its_file_even_when_origin_main_has_changed_it() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  let unlanded =
-    local_only_line("shared.md", "charliebot/unlanded", &branch_tip(&world, &world.repo, "charliebot/unlanded"));
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let unlanded = local_only_line(
+    "shared.md",
+    "charliebot/unlanded",
+    &branch_tip(&world, &world.repo, "charliebot/unlanded"),
+  );
   assert!(
     list.lines().any(|line| line == unlanded),
     "the in-flight list misses an unlanded branch's file that origin/main changed:\n{list}"
@@ -3960,7 +4649,10 @@ fn a_branch_does_not_claim_a_path_it_restores_to_its_merge_base() {
   world.git(&world.repo, &["commit", "-q", "-m", "add the base file"]);
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
   let checkout = world.sandbox.root().join("restored-checkout");
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/restored"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/restored"],
+  );
 
   fs::write(checkout.join("restored.md"), "temporary change\n").expect("the temporary change");
   world.git(&checkout, &["commit", "-q", "-am", "change the file"]);
@@ -3988,7 +4680,10 @@ fn an_unowned_worktree_branch_keeps_all_changed_paths() {
   world.git(&world.repo, &["commit", "-q", "-m", "add the deletable files"]);
   world.git(&world.repo, &["branch", "charliebot/partial"]);
   let checkout = world.sandbox.root().join("partial-checkout");
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/partial"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/partial"],
+  );
   // Main later lands one added path and one deletion, but the unowned worktree keeps all four changes.
   fs::write(checkout.join("landed.md"), "landed\n").expect("the landed topic's file");
   fs::write(checkout.join("unlanded.md"), "unlanded\n").expect("the unlanded topic's file");
@@ -4011,7 +4706,8 @@ fn an_unowned_worktree_branch_keeps_all_changed_paths() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let mut listed: Vec<String> = list.lines().map(String::from).collect();
   listed.sort_unstable();
   // The branch's one commit carries an unmerged patch, so all four paths it touches print with the
@@ -4035,7 +4731,10 @@ fn an_unowned_rebased_branch_keeps_its_committed_path() {
   // A leftover branch of a round that a rebase landed, checked out in its worktree as the host leaves it.
   let checkout = world.sandbox.root().join("rebased-checkout");
   world.git(&world.repo, &["branch", "charliebot/rebased"]);
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/rebased"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/rebased"],
+  );
   fs::write(checkout.join("rebased.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", "synthetic rebased topic"]);
@@ -4050,12 +4749,19 @@ fn an_unowned_rebased_branch_keeps_its_committed_path() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   // Main's resolved commit is not the branch's patch, so the branch still carries an unmerged
   // commit for the path, and the path prints with that branch.
-  let rebased =
-    local_only_line("rebased.md", "charliebot/rebased", &branch_tip(&world, &world.repo, "charliebot/rebased"));
-  assert!(list.lines().any(|line| line == rebased), "the unowned worktree drops its committed path:\n{list}");
+  let rebased = local_only_line(
+    "rebased.md",
+    "charliebot/rebased",
+    &branch_tip(&world, &world.repo, "charliebot/rebased"),
+  );
+  assert!(
+    list.lines().any(|line| line == rebased),
+    "the unowned worktree drops its committed path:\n{list}"
+  );
 }
 
 #[test]
@@ -4082,10 +4788,17 @@ fn an_idle_clones_branches_name_no_path_and_the_branch_stays() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  assert!(list.trim().is_empty(), "the idle clone still claims paths without a running round:\n{list}");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   assert!(
-    !world.git(&clone, &["branch", "--list", &format!("improve/{OTHER_DIRECTION}/old")]).trim().is_empty(),
+    list.trim().is_empty(),
+    "the idle clone still claims paths without a running round:\n{list}"
+  );
+  assert!(
+    !world
+      .git(&clone, &["branch", "--list", &format!("improve/{OTHER_DIRECTION}/old")])
+      .trim()
+      .is_empty(),
     "the old branch left the clone"
   );
 }
@@ -4119,7 +4832,8 @@ fn a_running_rounds_clone_keeps_all_changed_paths() {
 
   stop_live_round(&mut leader);
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let mut listed: Vec<String> = list.lines().map(String::from).collect();
   listed.sort_unstable();
   // The other direction's clone holds the branch, so its commit comes from that clone.
@@ -4161,14 +4875,18 @@ fn a_process_in_another_directions_clone_keeps_its_checked_out_branchs_paths() {
   process.kill().expect("stop the clone process");
   process.wait().expect("reap the clone process");
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let live = format!("improve/{OTHER_DIRECTION}/live");
   let live_tip = branch_tip(&world, &clone, &live);
   for named in [
     absent_local_only_line("committed.md", &live, &live_tip),
     format!("dirty.md\t{live}\tabsent-on-origin-main,local-only"),
   ] {
-    assert!(list.lines().any(|line| line == named), "the in-flight list drops the process-held path {named}:\n{list}");
+    assert!(
+      list.lines().any(|line| line == named),
+      "the in-flight list drops the process-held path {named}:\n{list}"
+    );
   }
 }
 
@@ -4196,7 +4914,8 @@ fn an_other_directions_clone_that_refuses_the_transfer_stops_the_round_with_exit
 
 #[test]
 #[ignore = "integration"]
-fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clone_takes_the_round_main() {
+fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clone_takes_the_round_main()
+ {
   let world = World::new();
   let unreachable = world.other_direction_clone(OTHER_DIRECTION);
   // The clone's origin is gone, and its checkout holds a committed branch that a process works on. The scan reads that
@@ -4215,7 +4934,8 @@ fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clon
     .expect("the clone process");
   let cwd = format!("/proc/{}/cwd", process.id());
   assert!(
-    wait_until(Duration::from_secs(5), || fs::read_link(&cwd).is_ok_and(|target| target == unreachable)),
+    wait_until(Duration::from_secs(5), || fs::read_link(&cwd)
+      .is_ok_and(|target| target == unreachable)),
     "the clone process did not enter the clone"
   );
   // A reachable clone of the same origin. Both clones must take the round's one main commit.
@@ -4237,15 +4957,21 @@ fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clon
       run.describe()
     );
   }
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let live = format!("improve/{OTHER_DIRECTION}/live");
-  let named = absent_local_only_line("committed.md", &live, &branch_tip(&world, &unreachable, &live));
-  assert!(list.lines().any(|line| line == named), "the in-flight list drops the unreachable clone's branch:\n{list}");
+  let named =
+    absent_local_only_line("committed.md", &live, &branch_tip(&world, &unreachable, &live));
+  assert!(
+    list.lines().any(|line| line == named),
+    "the in-flight list drops the unreachable clone's branch:\n{list}"
+  );
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip() {
+fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip()
+ {
   let world = World::new();
   let clone = world.other_direction_clone(OTHER_DIRECTION);
   let branch = format!("improve/{OTHER_DIRECTION}/topic");
@@ -4258,7 +4984,8 @@ fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref
   let tip = world.git(&clone, &["rev-parse", "HEAD"]);
   // Another checkout force-pushes a different commit to origin's topic. This clone never fetches it.
   let elsewhere = world.sandbox.dir("elsewhere");
-  world.git(&elsewhere, &["clone", "-q", &world.round_origin().display().to_string(), "charlie-bot"]);
+  world
+    .git(&elsewhere, &["clone", "-q", &world.round_origin().display().to_string(), "charlie-bot"]);
   let rewriter = elsewhere.join("charlie-bot");
   world.git(&rewriter, &["switch", "-q", "-c", "rewritten"]);
   fs::write(rewriter.join("rewritten.md"), "other history\n").expect("the rewritten topic's file");
@@ -4278,9 +5005,13 @@ fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref
   process.kill().expect("stop the clone process");
   process.wait().expect("reap the clone process");
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let named = local_only_line(MAIN_FILE, &branch, &tip);
-  assert!(list.lines().any(|line| line == named), "the scan took the stale tracking ref for origin's state:\n{list}");
+  assert!(
+    list.lines().any(|line| line == named),
+    "the scan took the stale tracking ref for origin's state:\n{list}"
+  );
   // The pack must hold the commit's own objects: origin's rewritten topic does not reach them, so the claim check
   // could not read them from origin.
   let pack = fs::File::open(world.claude_local_only.join(format!("{tip}.pack")))
@@ -4330,9 +5061,13 @@ fn the_scan_calls_origin_as_often_with_three_clones_as_with_one() {
     process.wait().expect("reap the clone process");
   }
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   for line in &lines {
-    assert!(list.lines().any(|found| found == line), "the scan did not compare a clone's branch: {line}\n{list}");
+    assert!(
+      list.lines().any(|found| found == line),
+      "the scan did not compare a clone's branch: {line}\n{list}"
+    );
   }
   let with_three = world.origin_calls();
   assert_eq!(
@@ -4365,7 +5100,8 @@ fn the_runners_own_checkout_contributes_no_files() {
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   assert!(
     !list.lines().any(|line| line == "runner-mainline.md"),
     "the in-flight list names the runner's own checkout:\n{list}"
@@ -4399,10 +5135,17 @@ fn the_runner_builds_the_round_tools_with_its_own_cargo_home_and_tmpdir_and_the_
   assert!(recorded.contains(&format!("TMPDIR={}\n", tmp.display())), "{recorded}");
   let runner_bin = world.remote_home.join("improve/runner/bin");
   for tool in ["charliebot", "improve-sandbox", "mock-home"] {
-    assert!(runner_bin.join(format!("{tool}-{commit}")).is_file(), "the runner did not install {tool}");
+    assert!(
+      runner_bin.join(format!("{tool}-{commit}")).is_file(),
+      "the runner did not install {tool}"
+    );
   }
   let clone = world.remote_home.join("improve/runner/charlie-bot");
-  assert_eq!(world.git(&clone, &["remote", "get-url", "origin"]), origin_text, "the runner cloned another origin");
+  assert_eq!(
+    world.git(&clone, &["remote", "get-url", "origin"]),
+    origin_text,
+    "the runner cloned another origin"
+  );
 }
 
 #[test]
@@ -4411,9 +5154,11 @@ fn a_round_reads_and_runs_the_kit_of_its_charliebots_commit_when_origin_main_is_
   let world = World::new();
   // The direction's origin/main moves past the pinned commit, and its posting script gains a line the pinned one lacks.
   let clone = world.remote_home.join("improve").join(DIRECTION).join("charlie-bot");
-  let pinned = fs::read_to_string(world.repo.join("dev/improve/github-post.sh")).expect("the pinned posting script");
+  let pinned = fs::read_to_string(world.repo.join("dev/improve/github-post.sh"))
+    .expect("the pinned posting script");
   let newer = "# A line that only origin/main holds.\n";
-  fs::write(clone.join("dev/improve/github-post.sh"), format!("{pinned}{newer}")).expect("the newer posting script");
+  fs::write(clone.join("dev/improve/github-post.sh"), format!("{pinned}{newer}"))
+    .expect("the newer posting script");
   world.git(&clone, &["commit", "-qam", "newer posting script"]);
   // The pre-push hook checks each push against the profile home's leak patterns, which this fixture does not set up.
   world.git(&clone, &["push", "-q", "--no-verify", "origin", "HEAD:main"]);
@@ -4430,7 +5175,8 @@ fn a_round_reads_and_runs_the_kit_of_its_charliebots_commit_when_origin_main_is_
     "the kit is not the pinned commit's posting script"
   );
   assert_eq!(
-    fs::read_to_string(clone.join("dev/improve/github-post.sh")).expect("the clone's posting script"),
+    fs::read_to_string(clone.join("dev/improve/github-post.sh"))
+      .expect("the clone's posting script"),
     format!("{pinned}{newer}"),
     "the clone is not at origin/main"
   );
@@ -4438,7 +5184,10 @@ fn a_round_reads_and_runs_the_kit_of_its_charliebots_commit_when_origin_main_is_
   assert_eq!(env.get("IMPROVE_KIT_REVISION"), Some(&world.commit));
   assert_eq!(env.get("IMPROVE_KIT_DIR"), Some(&kit.display().to_string()));
   let path = env.get("PATH").expect("the round's PATH");
-  assert!(path.split(':').any(|entry| Path::new(entry) == bin.as_path()), "the PATH holds no tool directory: {path}");
+  assert!(
+    path.split(':').any(|entry| Path::new(entry) == bin.as_path()),
+    "the PATH holds no tool directory: {path}"
+  );
   let charliebot = fs::canonicalize(bin.join("charliebot")).expect("the round's charliebot");
   assert!(charliebot.ends_with(format!("charliebot-{}", world.commit)), "{}", charliebot.display());
 }
@@ -4485,7 +5234,11 @@ fn a_round_loads_the_skills_of_its_charliebots_commit_when_origin_main_is_newer(
     PINNED_RULE,
     "the round's skills are not the skills of its charliebot's revision"
   );
-  assert_eq!(fs::read_to_string(&rule).expect("the clone's rule file"), newer, "the clone is not at origin/main");
+  assert_eq!(
+    fs::read_to_string(&rule).expect("the clone's rule file"),
+    newer,
+    "the clone is not at origin/main"
+  );
 }
 
 #[test]
@@ -4494,7 +5247,8 @@ fn a_launch_whose_skills_name_another_revision_than_its_charliebot_stops_before_
   let world = World::new();
   let launch = world.stage_launch("skills-mismatch");
   let skills_revision = "2".repeat(40);
-  fs::write(launch.join("skills-revision"), format!("{skills_revision}\n")).expect("the launch's skills revision");
+  fs::write(launch.join("skills-revision"), format!("{skills_revision}\n"))
+    .expect("the launch's skills revision");
 
   let run = run_round_wrapper(&world, "skills-mismatch");
 
@@ -4504,7 +5258,11 @@ fn a_launch_whose_skills_name_another_revision_than_its_charliebot_stops_before_
     "the refusal does not name both revisions: {}",
     run.describe()
   );
-  assert!(!world.scope_started(), "the refused round started a scope:\n{}", world.systemctl_calls());
+  assert!(
+    !world.scope_started(),
+    "the refused round started a scope:\n{}",
+    world.systemctl_calls()
+  );
   assert!(!world.claude_ran(), "the refused round started claude");
 }
 
@@ -4514,7 +5272,8 @@ fn a_launch_whose_kit_names_another_revision_than_its_charliebot_stops_before_an
   let world = World::new();
   let launch = world.stage_launch("kit-mismatch");
   let kit_revision = "1".repeat(40);
-  fs::write(launch.join("kit-revision"), format!("{kit_revision}\n")).expect("the launch's kit revision");
+  fs::write(launch.join("kit-revision"), format!("{kit_revision}\n"))
+    .expect("the launch's kit revision");
 
   let run = run_round_wrapper(&world, "kit-mismatch");
 
@@ -4524,7 +5283,11 @@ fn a_launch_whose_kit_names_another_revision_than_its_charliebot_stops_before_an
     "the refusal does not name both revisions: {}",
     run.describe()
   );
-  assert!(!world.scope_started(), "the refused round started a scope:\n{}", world.systemctl_calls());
+  assert!(
+    !world.scope_started(),
+    "the refused round started a scope:\n{}",
+    world.systemctl_calls()
+  );
   assert!(!world.claude_ran(), "the refused round started claude");
 }
 
@@ -4533,7 +5296,10 @@ fn a_launch_whose_kit_names_another_revision_than_its_charliebot_stops_before_an
 fn a_launcher_checkout_whose_dev_improve_differs_from_head_exits_7_before_any_input_is_sent() {
   let world = World::new();
   let script = world.repo.join("dev/improve/clone-check.sh");
-  let edited = format!("{}# An edit that HEAD does not hold.\n", fs::read_to_string(&script).expect("the clone check"));
+  let edited = format!(
+    "{}# An edit that HEAD does not hold.\n",
+    fs::read_to_string(&script).expect("the clone check")
+  );
   fs::write(&script, edited).expect("the edited clone check");
 
   let run = world.run(&world.env());
@@ -4565,7 +5331,8 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
   .expect("the round's credentials file");
   // The round home keeps the pattern file of the previous round, as the host's does. Both
   // runners' copies therefore take the in-place path instead of racing on a fresh file.
-  fs::write(world.remote_home.join("improve/home/skills_leak_patterns.local.txt"), "").expect("the pattern file");
+  fs::write(world.remote_home.join("improve/home/skills_leak_patterns.local.txt"), "")
+    .expect("the pattern file");
 
   // Two directions start in the same second, and both need the commit that the runner bin lacks.
   // Each direction brings its own clone, whose origin the other direction's runner can fetch, and
@@ -4590,19 +5357,32 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     let launch_id = format!("20261102T090000Z-1-40{index}");
     let launch = world.stage_launch(&launch_id);
     // This test's round runs the commit it built, so its launch names that commit as the kit and skills revision.
-    fs::write(launch.join("kit-revision"), format!("{commit}\n")).expect("the launch's kit revision");
-    fs::write(launch.join("skills-revision"), format!("{commit}\n")).expect("the launch's skills revision");
-    harness::copy_file(&harness::repo_root().join("dev/improve/remote-runner.sh"), &launch.join("remote-runner.sh"));
+    fs::write(launch.join("kit-revision"), format!("{commit}\n"))
+      .expect("the launch's kit revision");
+    fs::write(launch.join("skills-revision"), format!("{commit}\n"))
+      .expect("the launch's skills revision");
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/remote-runner.sh"),
+      &launch.join("remote-runner.sh"),
+    );
     // The launcher sends the rule script beside the runner, so the runner's clone scan sources it.
-    harness::copy_file(&harness::repo_root().join("dev/improve/inflight-files.sh"), &launch.join("inflight-files.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/inflight-files.sh"),
+      &launch.join("inflight-files.sh"),
+    );
     fs::write(launch.join("args"), "").expect("the launch arguments");
     write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", GATEWAY_TOKEN)]);
     fs::write(launch.join("env"), "").expect("the launch environment");
     fs::write(launch.join("paths"), "").expect("the launch paths");
     fs::write(launch.join("origin"), format!("{origin_text}\n")).expect("the launch origin");
-    fs::write(launch.join("repository"), format!("{}\n", world::GITHUB_REPOSITORY)).expect("the launch repository");
-    harness::copy_file(&harness::repo_root().join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
-    fs::write(launch.join("skills_leak_patterns.local.txt"), "fictionalmarker\n").expect("the leak patterns");
+    fs::write(launch.join("repository"), format!("{}\n", world::GITHUB_REPOSITORY))
+      .expect("the launch repository");
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/github-repo.sh"),
+      &launch.join("github-repo.sh"),
+    );
+    fs::write(launch.join("skills_leak_patterns.local.txt"), "fictionalmarker\n")
+      .expect("the leak patterns");
     fs::create_dir_all(world.round_tmpdir(direction)).expect("the round's TMPDIR");
     let records = world.sandbox.dir(&format!("records-{direction}"));
     let mut env = harness::Env::new();
@@ -4616,7 +5396,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
         world.remote_home.join(".local/bin").display()
       ),
     );
-    env.insert("FAKE_CLAUDE_ARGV".to_string(), records.join("claude-argv.txt").display().to_string());
+    env.insert(
+      "FAKE_CLAUDE_ARGV".to_string(),
+      records.join("claude-argv.txt").display().to_string(),
+    );
     env.insert("FAKE_CLAUDE_ENV".to_string(), records.join("claude-env.txt").display().to_string());
     env.insert("FAKE_SYSTEMCTL_LOG".to_string(), world.systemctl_log.display().to_string());
     env.insert("FAKE_SYSTEMD_RUN_LOG".to_string(), world.systemd_run_log.display().to_string());
@@ -4627,7 +5410,12 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     env.insert("FAKE_MOCK_HOME_FIXTURE".to_string(), world.mock_home_fixture.display().to_string());
     env.insert(
       "FAKE_MOCK_HOME_DIR".to_string(),
-      world.remote_home.join("improve/mock-home").join(world::MOCK_HOME_VERSION).display().to_string(),
+      world
+        .remote_home
+        .join("improve/mock-home")
+        .join(world::MOCK_HOME_VERSION)
+        .display()
+        .to_string(),
     );
     env.insert("FAKE_CLAUDE_BARRIER".to_string(), mock_home_barrier.display().to_string());
     env.insert("FAKE_VENDOR_ROOT".to_string(), world.vendor_root.display().to_string());
@@ -4666,19 +5454,29 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
   }
   let mock_home = world.remote_home.join("improve/mock-home").join(world::MOCK_HOME_VERSION);
   let mock_home_calls = fs::read_to_string(&world.mock_home_log).expect("the mock-home calls");
-  assert_eq!(mock_home_calls.lines().filter(|line| line.starts_with("generate ")).count(), 1, "{mock_home_calls}");
+  assert_eq!(
+    mock_home_calls.lines().filter(|line| line.starts_with("generate ")).count(),
+    1,
+    "{mock_home_calls}"
+  );
   assert_eq!(
     fs::read_to_string(mock_home.join("manifest.json")).expect("the shared mock-home manifest"),
     "synthetic complete mock home\n"
   );
   for direction in [DIRECTION, OTHER_DIRECTION] {
-    assert!(mock_home_barrier.join(direction).is_file(), "the {direction} round did not read alongside its peer");
+    assert!(
+      mock_home_barrier.join(direction).is_file(),
+      "the {direction} round did not read alongside its peer"
+    );
   }
   let builds = fs::read_to_string(&cargo_log).unwrap_or_default();
   assert_eq!(builds.lines().count(), 1, "the runners built the commit more than once");
   let runner_bin = world.remote_home.join("improve/runner/bin");
   for tool in ["charliebot", "improve-sandbox", "mock-home"] {
-    assert!(runner_bin.join(format!("{tool}-{commit}")).is_file(), "the runners did not install {tool}");
+    assert!(
+      runner_bin.join(format!("{tool}-{commit}")).is_file(),
+      "the runners did not install {tool}"
+    );
     assert_eq!(
       fs::read_link(runner_bin.join(tool)).expect("the runner's tool link"),
       std::path::PathBuf::from(format!("{tool}-{commit}")),
@@ -4688,13 +5486,19 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
   for (direction, run) in std::iter::zip([DIRECTION, OTHER_DIRECTION], &runs) {
     let records = world.sandbox.dir(&format!("records-{direction}"));
     let ran = records.join("claude-argv.txt");
-    assert!(ran.is_file(), "the {direction} round did not run the tools of the commit:\n{}", run.describe());
+    assert!(
+      ran.is_file(),
+      "the {direction} round did not run the tools of the commit:\n{}",
+      run.describe()
+    );
     let env = fs::read_to_string(records.join("claude-env.txt")).expect("the round's environment");
     // The round's PATH starts with its member CLI's bin, then the review CLI's bin, then the tools of this commit. The
     // member and the review are both claude at the launcher's version here, so their bins are the same directory.
     let commit_bin = runner_bin.join(&commit).display().to_string();
-    let cli_bin =
-      runner_bin.parent().expect("the runner root").join(format!("members/claude-{}/bin", world::LOCAL_CLAUDE_VERSION));
+    let cli_bin = runner_bin
+      .parent()
+      .expect("the runner root")
+      .join(format!("members/claude-{}/bin", world::LOCAL_CLAUDE_VERSION));
     let pinned = format!("PATH={}:{}:{commit_bin}:", cli_bin.display(), cli_bin.display());
     assert!(env.contains(&pinned), "the {direction} round did not pin its tools:\n{env}");
   }
@@ -4732,7 +5536,8 @@ fn another_clones_locked_origin_main_ref_does_not_stop_the_rounds_in_flight_read
   assert_eq!(run.code, 0, "{}", run.describe());
   // The clone's checked-out topic branch claims nothing: no ux round runs, so the scan reads only the
   // transfer of origin/main into the clone, which the locked origin/main ref must not stop.
-  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let list =
+    fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   assert!(list.trim().is_empty(), "the locked clone still claimed paths:\n{list}");
   assert!(
     !clone.join(".git/FETCH_HEAD").exists(),
@@ -4756,7 +5561,10 @@ fn a_locked_origin_main_ref_does_not_stop_the_launchers_in_flight_list() {
   // A worktree branch whose work origin/main does not hold, as a live line's checkout is.
   let checkout = world.sandbox.root().join("locked-checkout");
   world.git(&world.repo, &["branch", "charliebot/locked"]);
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/locked"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "charliebot/locked"],
+  );
   fs::write(checkout.join("locked.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", "synthetic locked topic"]);
@@ -4769,7 +5577,9 @@ fn a_locked_origin_main_ref_does_not_stop_the_launchers_in_flight_list() {
 
   let mut command = harness::command("bash", &world.env());
   // The launcher runs the script out of its checkout, so this run does too.
-  command.arg(world.repo.join("dev/improve/inflight-files.sh")).arg(format!("improve/{DIRECTION}/"));
+  command
+    .arg(world.repo.join("dev/improve/inflight-files.sh"))
+    .arg(format!("improve/{DIRECTION}/"));
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -4778,7 +5588,11 @@ fn a_locked_origin_main_ref_does_not_stop_the_launchers_in_flight_list() {
     absent_local_only_line("locked.md", "charliebot/locked", &locked_tip),
     "dirty.md\tcharliebot/locked\tabsent-on-origin-main,local-only".to_string(),
   ] {
-    assert!(run.stdout.lines().any(|line| line == listed), "the in-flight list misses {listed}:\n{}", run.describe());
+    assert!(
+      run.stdout.lines().any(|line| line == listed),
+      "the in-flight list misses {listed}:\n{}",
+      run.describe()
+    );
   }
   assert!(!fetch_head.exists(), "the launcher's in-flight list wrote the shared FETCH_HEAD");
 }
@@ -4794,7 +5608,10 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
   world.git(&world.repo, &["commit", "-q", "-m", "add the fixture files"]);
   // A worktree branch that changes both paths, as a live line's checkout is.
   let checkout = world.sandbox.root().join("renamed-checkout");
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/renamed"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/renamed"],
+  );
   fs::write(checkout.join("old.md"), "topic\n").expect("the old path's topic change");
   fs::write(checkout.join("live.md"), "topic\n").expect("the live path's topic change");
   world.git(&checkout, &["add", "-A"]);
@@ -4809,12 +5626,15 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
   fs::write(checkout.join("live.md"), "uncommitted\n").expect("the live path's uncommitted change");
   fs::write(checkout.join("fresh.md"), "untracked\n").expect("the untracked file");
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "13\tcharliebot/task-open\tpr-only.md\n").expect("the open pull requests");
+  fs::write(&pull_requests, "13\tcharliebot/task-open\tpr-only.md\n")
+    .expect("the open pull requests");
   let mut env = world.env();
   env.insert("FAKE_GH_PRS".to_string(), pull_requests.display().to_string());
 
   let mut command = harness::command("bash", &env);
-  command.arg(world.repo.join("dev/improve/inflight-files.sh")).arg(format!("improve/{DIRECTION}/"));
+  command
+    .arg(world.repo.join("dev/improve/inflight-files.sh"))
+    .arg(format!("improve/{DIRECTION}/"));
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -4839,7 +5659,12 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
     "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main".to_string(),
   ];
   expected.sort_unstable();
-  assert_eq!(listed, expected, "the in-flight list drops a path from an unowned worktree:\n{}", run.describe());
+  assert_eq!(
+    listed,
+    expected,
+    "the in-flight list drops a path from an unowned worktree:\n{}",
+    run.describe()
+  );
 }
 
 /// One task lifecycle state written to the profile home's task store.
@@ -4847,7 +5672,8 @@ fn write_task_state(world: &World, task_id: &str, open: bool) -> std::path::Path
   let session_dir = world.profile_home.join(format!("sessions/{task_id}"));
   fs::create_dir_all(session_dir.join("data")).expect("the task session directory");
   let metadata = serde_json::json!({"id": task_id});
-  fs::write(session_dir.join("metadata.json"), format!("{metadata:#}\n")).expect("the task metadata");
+  fs::write(session_dir.join("metadata.json"), format!("{metadata:#}\n"))
+    .expect("the task metadata");
   let event = if open {
     serde_json::json!({"id": format!("{task_id}-state"), "type": "task_reopened"})
   } else {
@@ -4900,7 +5726,14 @@ fn a_branch_whose_commit_origin_does_not_carry_names_its_claim_local_only() {
   for (checkout, name) in [(&pushed, "pushed"), (&unpushed, "unpushed")] {
     world.git(
       &world.repo,
-      &["worktree", "add", "-q", &checkout.display().to_string(), "-b", &format!("charliebot/{name}")],
+      &[
+        "worktree",
+        "add",
+        "-q",
+        &checkout.display().to_string(),
+        "-b",
+        &format!("charliebot/{name}"),
+      ],
     );
     fs::write(checkout.join("shared.md"), format!("{name} edit\n")).expect("the branch's edit");
     world.git(checkout, &["add", "-A"]);
@@ -4914,7 +5747,11 @@ fn a_branch_whose_commit_origin_does_not_carry_names_its_claim_local_only() {
   let unpushed_tip = branch_tip(&world, &world.repo, "charliebot/unpushed");
   let unpushed = local_only_line("shared.md", "charliebot/unpushed", &unpushed_tip);
   for listed in ["shared.md\tcharliebot/pushed".to_string(), unpushed] {
-    assert!(run.stdout.lines().any(|line| line == listed), "the in-flight list misses {listed}:\n{}", run.describe());
+    assert!(
+      run.stdout.lines().any(|line| line == listed),
+      "the in-flight list misses {listed}:\n{}",
+      run.describe()
+    );
   }
 }
 
@@ -4930,7 +5767,10 @@ fn a_local_only_commit_is_listed_with_its_id_and_its_pack_leaves_out_what_origin
   world.git(&world.repo, &["commit", "-q", "-m", "add the pushed file on main"]);
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
   let checkout = world.sandbox.root().join("partial-checkout");
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/partial-pack"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/partial-pack"],
+  );
   fs::write(checkout.join("pushed.md"), "pushed\n").expect("the pushed commit's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", "synthetic pushed commit"]);
@@ -4945,7 +5785,11 @@ fn a_local_only_commit_is_listed_with_its_id_and_its_pack_leaves_out_what_origin
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let line = local_only_line("pushed.md", "charliebot/partial-pack", &unpushed);
-  assert!(run.stdout.lines().any(|listed| listed == line), "the in-flight list misses {line}:\n{}", run.describe());
+  assert!(
+    run.stdout.lines().any(|listed| listed == line),
+    "the in-flight list misses {line}:\n{}",
+    run.describe()
+  );
   let local_only = world.sandbox.root().join("local-only");
   let pack = local_only.join(format!("{unpushed}.pack"));
   let index = world.git(&local_only, &["index-pack", &pack.display().to_string()]);
@@ -4972,7 +5816,10 @@ fn a_stale_worktree_branch_is_not_local_only_when_origin_contains_its_commit() {
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
 
   let stale = world.sandbox.root().join("stale");
-  world.git(&world.repo, &["worktree", "add", "-q", &stale.display().to_string(), "-b", "charliebot/stale"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &stale.display().to_string(), "-b", "charliebot/stale"],
+  );
   fs::write(stale.join("shared.md"), "claim edit\n").expect("the claim's edit");
   world.git(&stale, &["add", "-A"]);
   world.git(&stale, &["commit", "-q", "-m", "synthetic claim edit"]);
@@ -4981,7 +5828,15 @@ fn a_stale_worktree_branch_is_not_local_only_when_origin_contains_its_commit() {
   let advanced = world.sandbox.root().join("advanced");
   world.git(
     &world.repo,
-    &["worktree", "add", "-q", &advanced.display().to_string(), "-b", "charliebot/stale-advanced", "charliebot/stale"],
+    &[
+      "worktree",
+      "add",
+      "-q",
+      &advanced.display().to_string(),
+      "-b",
+      "charliebot/stale-advanced",
+      "charliebot/stale",
+    ],
   );
   fs::write(advanced.join("advanced.md"), "origin advanced\n").expect("the origin-only change");
   world.git(&advanced, &["add", "-A"]);
@@ -5002,14 +5857,24 @@ fn a_stale_worktree_branch_is_not_local_only_when_origin_contains_its_commit() {
 /// One landed branch with dirty, staged and untracked paths, as a task worktree can hold after its commits land.
 fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
   let checkout = world.sandbox.root().join(name);
-  world
-    .git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", &format!("charliebot/{name}")]);
+  world.git(
+    &world.repo,
+    &[
+      "worktree",
+      "add",
+      "-q",
+      &checkout.display().to_string(),
+      "-b",
+      &format!("charliebot/{name}"),
+    ],
+  );
   fs::write(checkout.join("topic.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", &format!("synthetic {name} topic")]);
   fs::write(world.repo.join("topic.md"), "topic\n").expect("the squash commit's content");
   world.git(&world.repo, &["add", "-A"]);
-  world.git(&world.repo, &["commit", "-q", "-m", &format!("synthetic {name} topic, retitled (#9)")]);
+  world
+    .git(&world.repo, &["commit", "-q", "-m", &format!("synthetic {name} topic, retitled (#9)")]);
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
   fs::write(checkout.join("topic.md"), "uncommitted\n").expect("the uncommitted change");
   fs::write(checkout.join("staged.md"), "staged\n").expect("the staged change");
@@ -5021,8 +5886,17 @@ fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::pat
 /// One unlanded branch with both a committed path and a dirty path.
 fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
   let checkout = world.sandbox.root().join(name);
-  world
-    .git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", &format!("charliebot/{name}")]);
+  world.git(
+    &world.repo,
+    &[
+      "worktree",
+      "add",
+      "-q",
+      &checkout.display().to_string(),
+      "-b",
+      &format!("charliebot/{name}"),
+    ],
+  );
   fs::write(checkout.join("topic.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
   world.git(&checkout, &["commit", "-q", "-m", &format!("synthetic {name} topic")]);
@@ -5033,7 +5907,9 @@ fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::p
 /// The in-flight list's run out of its checkout, as the launcher does.
 fn run_inflight_list_with_env(world: &World, env: &harness::Env) -> harness::Run {
   let mut command = harness::command("bash", env);
-  command.arg(world.repo.join("dev/improve/inflight-files.sh")).arg(format!("improve/{DIRECTION}/"));
+  command
+    .arg(world.repo.join("dev/improve/inflight-files.sh"))
+    .arg(format!("improve/{DIRECTION}/"));
   harness::run(&mut command)
 }
 
@@ -5113,7 +5989,8 @@ fn an_open_pull_request_keeps_a_closed_tasks_worktree_paths_claimed() {
   write_task_state(&world, "task-closed-pr", false);
   write_run_record(&world, "task-closed-pr", "run-closed-pr", &checkout);
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "17\tcharliebot/closed-pr\tpr-only.md\n").expect("the open pull request");
+  fs::write(&pull_requests, "17\tcharliebot/closed-pr\tpr-only.md\n")
+    .expect("the open pull request");
   let mut env = world.env();
   env.insert("FAKE_GH_PRS".to_string(), pull_requests.display().to_string());
 
@@ -5180,7 +6057,9 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
     .expect("the worktree process");
   let cwd = format!("/proc/{}/cwd", process.id());
   assert!(
-    wait_until(std::time::Duration::from_secs(5), || { fs::read_link(&cwd).is_ok_and(|target| target == checkout) }),
+    wait_until(std::time::Duration::from_secs(5), || {
+      fs::read_link(&cwd).is_ok_and(|target| target == checkout)
+    }),
     "the worktree process did not enter the worktree"
   );
 
@@ -5210,14 +6089,16 @@ fn an_unreadable_task_state_stops_the_list_with_an_error() {
   let checkout = unlanded_worktree_with_uncommitted_state(&world, "unreadable-task");
   let events = write_task_state(&world, "task-unreadable", false);
   write_run_record(&world, "task-unreadable", "run-unreadable", &checkout);
-  fs::set_permissions(&events, fs::Permissions::from_mode(0o000)).expect("the unreadable task state");
+  fs::set_permissions(&events, fs::Permissions::from_mode(0o000))
+    .expect("the unreadable task state");
   assert!(fs::File::open(&events).is_err(), "the test needs task state this user cannot read");
 
   let run = run_inflight_list(&world);
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("cannot read the task-state condition") && run.stderr.contains(&events.display().to_string()),
+    run.stderr.contains("cannot read the task-state condition")
+      && run.stderr.contains(&events.display().to_string()),
     "the in-flight list does not name the unreadable task state:\n{}",
     run.describe()
   );
@@ -5276,7 +6157,8 @@ fn a_launch_record_naming_the_worktree_claims_nothing() {
   // A trigger launch record beside the task records names the worktree as its worktree_path. The store
   // writes no such field there, and only the run and task records own a worktree. The record therefore
   // names no owner, and the worktree stays unrecorded.
-  let launch_dir = world.profile_home.join("sessions/record-owner-launch/launches/20261113T000000-abcdef");
+  let launch_dir =
+    world.profile_home.join("sessions/record-owner-launch/launches/20261113T000000-abcdef");
   fs::create_dir_all(&launch_dir).expect("the launch record directory");
   let record = serde_json::json!({
     "launch_id": "20261113T000000-abcdef",
@@ -5308,8 +6190,17 @@ fn worktree_at_main_with_uncommitted_edits(world: &World, name: &str) -> std::pa
   world.git(&world.repo, &["commit", "-q", "-m", "add the tracked fixture file"]);
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
   let checkout = world.sandbox.root().join(name);
-  world
-    .git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", &format!("charliebot/{name}")]);
+  world.git(
+    &world.repo,
+    &[
+      "worktree",
+      "add",
+      "-q",
+      &checkout.display().to_string(),
+      "-b",
+      &format!("charliebot/{name}"),
+    ],
+  );
   fs::write(checkout.join("tracked.md"), "edited\n").expect("the uncommitted edit");
   fs::write(checkout.join("untracked.md"), "untracked\n").expect("the untracked file");
   checkout
@@ -5332,7 +6223,8 @@ fn set_change_time(path: &Path, when: std::time::SystemTime) {
 
 /// `when` in the UTC form that the in-flight list's notice prints, formatted by the same `date`.
 fn utc_timestamp(when: std::time::SystemTime) -> String {
-  let seconds = when.duration_since(std::time::UNIX_EPOCH).expect("a time after the epoch").as_secs();
+  let seconds =
+    when.duration_since(std::time::UNIX_EPOCH).expect("a time after the epoch").as_secs();
   let output = std::process::Command::new("date")
     .args(["-u", "-d", &format!("@{seconds}"), "+%Y-%m-%dT%H:%M:%SZ"])
     .output()
@@ -5345,7 +6237,10 @@ fn utc_timestamp(when: std::time::SystemTime) -> String {
 fn dropped_worktree_notices_reach_the_remote_round() {
   let world = World::new();
   let checkout = world.sandbox.root().join("old-edits");
-  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/old-edits"]);
+  world.git(
+    &world.repo,
+    &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/old-edits"],
+  );
   let tracked = checkout.join("dev/improve/remote-launch.sh");
   let contents = fs::read_to_string(&tracked).expect("the tracked launcher script");
   fs::write(&tracked, format!("{contents}# stale edit\n")).expect("the tracked stale edit");
@@ -5360,8 +6255,12 @@ fn dropped_worktree_notices_reach_the_remote_round() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   let files = fs::read_to_string(&world.claude_inflight).expect("the round's in-flight files list");
-  assert!(!lists_path(&files, "dev/improve/remote-launch.sh"), "the stale path remained claimed:\n{files}");
-  let notices = fs::read_to_string(&world.claude_inflight_notices).expect("the round's dropped worktree notices");
+  assert!(
+    !lists_path(&files, "dev/improve/remote-launch.sh"),
+    "the stale path remained claimed:\n{files}"
+  );
+  let notices = fs::read_to_string(&world.claude_inflight_notices)
+    .expect("the round's dropped worktree notices");
   assert!(
     notices.contains(&checkout.display().to_string())
       && notices.contains("charliebot/old-edits")
@@ -5447,7 +6346,11 @@ fn a_no_record_worktree_with_a_commit_ahead_claims_its_paths_whatever_their_age(
 
 /// The path that a fake member CLI records when the round or a probe runs the member's copy of `kind` at `version`.
 fn member_path(world: &World, kind: &str, version: &str) -> String {
-  world.remote_home.join(format!("improve/runner/members/{kind}-{version}/bin/{kind}")).display().to_string()
+  world
+    .remote_home
+    .join(format!("improve/runner/members/{kind}-{version}/bin/{kind}"))
+    .display()
+    .to_string()
 }
 
 #[test]
@@ -5463,7 +6366,9 @@ fn a_codex_round_runs_the_version_the_launcher_reads_not_the_hosts_copy() {
   assert_eq!(world.cli_runs(), [member_path(&world, "codex", "9.9.9")], "{}", run.describe());
   // Tool calls start the helpers beside the executable, so the install keeps the vendor's layout whole.
   let member = world.remote_home.join("improve/runner/members/codex-9.9.9");
-  for helper in ["bin/codex-code-mode-host", "bin/codex-exec-server", "codex-path/rg", "codex-resources/bwrap"] {
+  for helper in
+    ["bin/codex-code-mode-host", "bin/codex-exec-server", "codex-path/rg", "codex-resources/bwrap"]
+  {
     assert!(member.join(helper).is_file(), "the install lacks {helper}:\n{}", run.describe());
   }
 }
@@ -5489,10 +6394,15 @@ fn a_codex_package_that_differs_from_its_published_digest_exits_7_and_installs_n
   assert!(!members.join("codex-9.9.9").exists(), "a package that failed its digest was installed");
   let stages: Vec<String> = fs::read_dir(&members)
     .map(|entries| {
-      entries.map(|entry| entry.expect("a member entry").file_name().to_string_lossy().into_owned()).collect()
+      entries
+        .map(|entry| entry.expect("a member entry").file_name().to_string_lossy().into_owned())
+        .collect()
     })
     .unwrap_or_default();
-  assert!(stages.iter().all(|name| !name.starts_with(".stage-")), "a failed install left a stage: {stages:?}");
+  assert!(
+    stages.iter().all(|name| !name.starts_with(".stage-")),
+    "a failed install left a stage: {stages:?}"
+  );
 }
 
 #[test]
@@ -5501,7 +6411,12 @@ fn a_claude_round_runs_the_vendor_claude_at_the_launchers_version() {
   let world = World::new();
   let run = world.run(&world.env());
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.cli_runs(), [member_path(&world, "claude", world::LOCAL_CLAUDE_VERSION)], "{}", run.describe());
+  assert_eq!(
+    world.cli_runs(),
+    [member_path(&world, "claude", world::LOCAL_CLAUDE_VERSION)],
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5570,14 +6485,31 @@ fn concurrent_installs_of_one_member_cli_version_fetch_once_and_both_succeed() {
   first.env("FAKE_CURL_SLEEP", "1");
   let mut second = world.member_cli_command("codex", "9.9.9");
   second.env("FAKE_CURL_SLEEP", "1");
-  let first = first.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the first install starts");
-  let second = second.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the second install starts");
+  let first =
+    first.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the first install starts");
+  let second = second
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("the second install starts");
   let first = first.wait_with_output().expect("the first install ends");
   let second = second.wait_with_output().expect("the second install ends");
   assert!(first.status.success(), "the first install: {}", String::from_utf8_lossy(&first.stderr));
-  assert!(second.status.success(), "the second install: {}", String::from_utf8_lossy(&second.stderr));
-  assert_eq!(world.curl_calls().len(), 2, "two installs of one version fetched {:?}", world.curl_calls());
-  assert!(Path::new(&member_path(&world, "codex", "9.9.9")).is_file(), "the installed CLI is missing");
+  assert!(
+    second.status.success(),
+    "the second install: {}",
+    String::from_utf8_lossy(&second.stderr)
+  );
+  assert_eq!(
+    world.curl_calls().len(),
+    2,
+    "two installs of one version fetched {:?}",
+    world.curl_calls()
+  );
+  assert!(
+    Path::new(&member_path(&world, "codex", "9.9.9")).is_file(),
+    "the installed CLI is missing"
+  );
 }
 
 #[test]
@@ -5588,9 +6520,11 @@ fn the_member_cache_keeps_the_live_and_last_used_versions_and_prunes_the_rest() 
   for name in ["codex-0.100.0", "codex-0.101.0", "codex-0.102.0", ".stage-codex-0.90.0.abcdef"] {
     fs::create_dir_all(members.join(name).join("bin")).expect("a member directory");
   }
-  std::os::unix::fs::symlink("codex-0.102.0", members.join(".current-codex")).expect("the current pointer");
+  std::os::unix::fs::symlink("codex-0.102.0", members.join(".current-codex"))
+    .expect("the current pointer");
   let stop = world.sandbox.root().join("stop-live-round");
-  let mut live = world.spawn_live_runner(&stop, &["launch", DIRECTION, "0123456789abcdef", "codex", "0.101.0"]);
+  let mut live =
+    world.spawn_live_runner(&stop, &["launch", DIRECTION, "0123456789abcdef", "codex", "0.101.0"]);
   let run = harness::run(&mut world.member_cli_command("codex", world::LOCAL_CODEX_VERSION));
   fs::write(&stop, "").expect("the stop file");
   live.wait().expect("the live runner stand-in ends");
@@ -5620,17 +6554,25 @@ fn a_round_prunes_the_tools_of_commits_that_no_live_process_names() {
     }
   }
   let stop = world.sandbox.root().join("stop-live-round");
-  let mut live =
-    world.spawn_live_runner(&stop, &["launch", DIRECTION, live_commit, "claude", world::LOCAL_CLAUDE_VERSION]);
+  let mut live = world.spawn_live_runner(
+    &stop,
+    &["launch", DIRECTION, live_commit, "claude", world::LOCAL_CLAUDE_VERSION],
+  );
   let run = world.run(&world.env());
   fs::write(&stop, "").expect("the stop file");
   live.wait().expect("the live runner stand-in ends");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(bin.join(live_commit).is_dir(), "a live round's commit directory was pruned");
-  assert!(bin.join(format!("charliebot-{live_commit}")).exists(), "a live round's tools were pruned");
+  assert!(
+    bin.join(format!("charliebot-{live_commit}")).exists(),
+    "a live round's tools were pruned"
+  );
   assert!(!bin.join(dead_commit).exists(), "a dead commit's directory stayed");
   assert!(!bin.join(format!("charliebot-{dead_commit}")).exists(), "a dead commit's tools stayed");
-  assert!(bin.join(format!("charliebot-{}", world.commit)).exists(), "the round's own tools were pruned");
+  assert!(
+    bin.join(format!("charliebot-{}", world.commit)).exists(),
+    "the round's own tools were pruned"
+  );
 }
 
 // The production scan (dev/improve/rust-production-scan.mjs), which the rounds scan Rust production code with.
@@ -5640,7 +6582,8 @@ fn a_round_prunes_the_tools_of_commits_that_no_live_process_names() {
 fn write_fixtures(sandbox: &Sandbox, files: &[(&str, &str)]) {
   for (relative, text) in files {
     let path = sandbox.root().join(relative);
-    fs::create_dir_all(path.parent().expect("a fixture path has a parent")).expect("the fixture directory");
+    fs::create_dir_all(path.parent().expect("a fixture path has a parent"))
+      .expect("the fixture directory");
     fs::write(&path, text).expect("the fixture file");
   }
   for args in [["init", "-q"], ["add", "--all"]] {
@@ -5731,7 +6674,11 @@ fn production_scan_keeps_production_code_after_test_elements_and_names_its_revis
   );
   // The summary line names the tool's revision: twelve hex digits, then a colon.
   let revision = run.stderr.strip_prefix("rust-production-scan ").and_then(|rest| rest.get(..12));
-  assert!(revision.is_some_and(|hex| hex.chars().all(|c| c.is_ascii_hexdigit())), "{}", run.describe());
+  assert!(
+    revision.is_some_and(|hex| hex.chars().all(|c| c.is_ascii_hexdigit())),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -5756,10 +6703,18 @@ test_item!();
 pub fn after() {}
 ";
   let sandbox = Sandbox::new();
-  write_fixtures(&sandbox, &[("src/lib.rs", MACROS), (".private/private.rs", "pub fn hidden() {}\n")]);
+  write_fixtures(
+    &sandbox,
+    &[("src/lib.rs", MACROS), (".private/private.rs", "pub fn hidden() {}\n")],
+  );
   let run = production_scan(&sandbox, &["."]);
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(scanned_lines(&run.stdout, "src/lib.rs"), (1..=13).chain([16]).collect::<Vec<_>>(), "{}", run.describe());
+  assert_eq!(
+    scanned_lines(&run.stdout, "src/lib.rs"),
+    (1..=13).chain([16]).collect::<Vec<_>>(),
+    "{}",
+    run.describe()
+  );
   assert_eq!(scanned_lines(&run.stdout, ".private/private.rs"), vec![1], "{}", run.describe());
 }
 
@@ -5811,7 +6766,11 @@ fn production_scan_leaves_out_external_test_modules_and_tests_directories() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(scanned_lines(&run.stdout, "src/lib.rs"), vec![6], "{}", run.describe());
   assert_eq!(scanned_lines(&run.stdout, "src/real.rs"), vec![1, 2, 3], "{}", run.describe());
-  assert!(!run.stdout.contains("helper") && !run.stdout.contains("deep") && !run.stdout.contains("by_path"));
+  assert!(
+    !run.stdout.contains("helper")
+      && !run.stdout.contains("deep")
+      && !run.stdout.contains("by_path")
+  );
 
   // A scan with no production file fails: an empty result would read as "no finding".
   let tests_only = production_scan(&sandbox, &["tests/integration.rs"]);
@@ -5835,6 +6794,10 @@ fn production_scan_fails_with_the_file_and_line_of_input_it_cannot_parse() {
     let run = production_scan(&sandbox, &["src/bad.rs"]);
     assert_eq!(run.code, 1, "{case}: {}", run.describe());
     assert!(run.stdout.is_empty(), "{case} printed production lines: {}", run.describe());
-    assert!(run.stderr.contains(&format!("src/bad.rs:{line}:")), "{case} did not name its line: {}", run.describe());
+    assert!(
+      run.stderr.contains(&format!("src/bad.rs:{line}:")),
+      "{case} did not name its line: {}",
+      run.describe()
+    );
   }
 }

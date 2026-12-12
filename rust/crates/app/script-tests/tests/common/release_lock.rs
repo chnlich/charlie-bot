@@ -21,7 +21,8 @@ const RECORD_WAIT: Duration = Duration::from_secs(10);
 /// The paths of the host release lock and of the holder record beside it, read from the lock definition at
 /// `lock_sh`, so no test copies the paths.
 pub fn paths(lock_sh: &Path, env: &Env) -> (PathBuf, PathBuf) {
-  let script = "source \"$1\" && printf '%s\\n%s\\n' \"$RELEASE_LOCK_FILE\" \"$RELEASE_LOCK_RECORD\"";
+  let script =
+    "source \"$1\" && printf '%s\\n%s\\n' \"$RELEASE_LOCK_FILE\" \"$RELEASE_LOCK_RECORD\"";
   let mut command = harness::command("bash", env);
   command.args(["-c", script, "bash"]).arg(lock_sh);
   let run = harness::run(&mut command);

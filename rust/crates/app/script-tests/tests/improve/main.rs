@@ -39,7 +39,9 @@ fn session_dirs(output: &Path) -> Vec<PathBuf> {
   fs::read_dir(output)
     .expect("the output directory")
     .map(|entry| entry.expect("a directory entry").path())
-    .filter(|path| path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')))
+    .filter(|path| {
+      path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'))
+    })
     .collect()
 }
 
@@ -74,7 +76,11 @@ fn pinned_output(sandbox: &Sandbox, version: &str) -> PathBuf {
     .expect("the sandbox root is shorter than the pinned output path");
   let output = sandbox.dir(&format!("{}/{version}", "p".repeat(padding)));
   let canonical = fs::canonicalize(&output).expect("the pinned output directory");
-  assert_eq!(canonical.as_os_str().len(), PINNED_OUTPUT_PATH_BYTES, "the pinned output path length");
+  assert_eq!(
+    canonical.as_os_str().len(),
+    PINNED_OUTPUT_PATH_BYTES,
+    "the pinned output path length"
+  );
   output
 }
 
@@ -121,7 +127,12 @@ fn test_generate_one_seed_gives_byte_identical_output_twice() {
   let second_files = files(&home);
   assert_eq!(first_files.keys().collect::<Vec<_>>(), second_files.keys().collect::<Vec<_>>());
   for (path, bytes) in &first_files {
-    assert_eq!(second_files.get(path), Some(bytes), "{} differs between two runs of one seed", path.display());
+    assert_eq!(
+      second_files.get(path),
+      Some(bytes),
+      "{} differs between two runs of one seed",
+      path.display()
+    );
   }
 }
 
@@ -141,7 +152,8 @@ fn test_generate_mid_size_non_reply_event_logs_follow_the_production_shape() {
       log
         .split_inclusive('\n')
         .filter(|line| {
-          let event: serde_json::Value = serde_json::from_str(line).expect("one JSON event per line");
+          let event: serde_json::Value =
+            serde_json::from_str(line).expect("one JSON event per line");
           event["type"] != "web_reply"
         })
         .map(str::len)
@@ -170,7 +182,8 @@ fn assert_within(name: &str, measured: f64, declared: f64, tolerance: f64) {
 
 /// Whether an event is a plain user message rather than a tool result.
 fn is_plain_user(event: &serde_json::Value) -> bool {
-  event.get("type").and_then(serde_json::Value::as_str) == Some("user") && event.get("content").is_some()
+  event.get("type").and_then(serde_json::Value::as_str) == Some("user")
+    && event.get("content").is_some()
 }
 
 #[test]
@@ -183,16 +196,24 @@ fn test_generate_separates_every_finished_turn_with_a_master_done() {
   let mut separators = 0;
   for session in session_dirs(&output) {
     let text = fs::read_to_string(session.join("data/chat_events.jsonl")).expect("an event log");
-    let events: Vec<serde_json::Value> =
-      text.lines().map(|line| serde_json::from_str(line).expect("one JSON event per line")).collect();
-    assert!(is_plain_user(events.last().expect("a log ends with an event")), "a log ends with its checkpoint");
+    let events: Vec<serde_json::Value> = text
+      .lines()
+      .map(|line| serde_json::from_str(line).expect("one JSON event per line"))
+      .collect();
+    assert!(
+      is_plain_user(events.last().expect("a log ends with an event")),
+      "a log ends with its checkpoint"
+    );
     let indexed_events = events.iter().enumerate();
     for (index, event) in indexed_events {
       if event.get("type").and_then(serde_json::Value::as_str) != Some("master_done") {
         continue;
       }
       separators += 1;
-      assert!(index > 0 && !is_plain_user(&events[index - 1]), "a separator closes a turn with content");
+      assert!(
+        index > 0 && !is_plain_user(&events[index - 1]),
+        "a separator closes a turn with content"
+      );
       assert!(
         events.get(index + 1).is_some_and(is_plain_user),
         "a separator is followed by the user message that opens the next turn"
@@ -219,15 +240,18 @@ fn test_generate_default_home_writes_cron_tasks_that_bind_manager_sessions() {
     let tasks = manifest["cron_tasks"].as_array().expect("the manifest lists cron_tasks");
     let task_files = fs::read_dir(output.join(".cron.d")).expect("the cron directory").count();
     assert_eq!(task_files, tasks.len(), "the manifest lists every task file");
-    let bound: BTreeSet<&str> = tasks.iter().map(|task| task["session_id"].as_str().expect("a session id")).collect();
+    let bound: BTreeSet<&str> =
+      tasks.iter().map(|task| task["session_id"].as_str().expect("a session id")).collect();
     assert_eq!(bound.len(), expected_bound, "the fixture binds {expected_bound} sessions");
     for task in tasks {
       let name = task["name"].as_str().expect("a task name");
       let session_id = task["session_id"].as_str().expect("a session id");
-      let body = fs::read_to_string(output.join(".cron.d").join(format!("{name}.yaml"))).expect("a task file");
+      let body = fs::read_to_string(output.join(".cron.d").join(format!("{name}.yaml")))
+        .expect("a task file");
       assert!(body.contains(&format!("session_id: {session_id}\n")), "{name} binds its session");
       let metadata: serde_json::Value = serde_json::from_slice(
-        &fs::read(output.join(session_id).join("metadata.json")).expect("the bound session's metadata"),
+        &fs::read(output.join(session_id).join("metadata.json"))
+          .expect("the bound session's metadata"),
       )
       .expect("the metadata is JSON");
       assert_eq!(metadata["profile"], "manager", "{name} binds a manager");

@@ -45,7 +45,11 @@ fn a_panicking_version_wait_stops_the_stand_in_server() {
 fn the_stand_in_server_ends_with_a_killed_test_process() {
   let mut held_test = hold::HeldTest::start("cleanup::hold_a_stand_in_server_subprocess_entry");
   let held = Held::read(&held_test.recorded());
-  assert!(held.pids.iter().all(|pid| !hold::has_ended(*pid)), "recorded pids do not run: {:?}", held.pids);
+  assert!(
+    held.pids.iter().all(|pid| !hold::has_ended(*pid)),
+    "recorded pids do not run: {:?}",
+    held.pids
+  );
   held_test.kill_and_reap();
 
   assert!(
@@ -54,7 +58,11 @@ fn the_stand_in_server_ends_with_a_killed_test_process() {
     held.root.display(),
     hold::processes_under(&held.root)
   );
-  assert!(hold::all_ended_within(hold::END_WAIT, &held.pids), "recorded pids still run: {:?}", held.pids);
+  assert!(
+    hold::all_ended_within(hold::END_WAIT, &held.pids),
+    "recorded pids still run: {:?}",
+    held.pids
+  );
   remove_killed_test_root(&held.root);
 }
 
@@ -64,7 +72,11 @@ fn the_stand_in_server_ends_with_a_killed_test_process() {
 fn the_pane_server_ends_with_a_killed_test_process() {
   let mut held_test = hold::HeldTest::start("cleanup::hold_a_pane_subprocess_entry");
   let held = Held::read(&held_test.recorded());
-  assert!(held.pids.iter().all(|pid| !hold::has_ended(*pid)), "recorded pids do not run: {:?}", held.pids);
+  assert!(
+    held.pids.iter().all(|pid| !hold::has_ended(*pid)),
+    "recorded pids do not run: {:?}",
+    held.pids
+  );
   held_test.kill_and_reap();
 
   assert!(
@@ -73,7 +85,11 @@ fn the_pane_server_ends_with_a_killed_test_process() {
     held.root.display(),
     hold::processes_under(&held.root)
   );
-  assert!(hold::all_ended_within(hold::END_WAIT, &held.pids), "recorded pids still run: {:?}", held.pids);
+  assert!(
+    hold::all_ended_within(hold::END_WAIT, &held.pids),
+    "recorded pids still run: {:?}",
+    held.pids
+  );
   remove_killed_test_root(&held.root);
 }
 

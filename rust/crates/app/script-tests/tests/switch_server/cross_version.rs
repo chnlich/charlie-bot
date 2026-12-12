@@ -24,7 +24,8 @@ fn target_script_reads_the_target_helper_after_an_interface_change() {
   KEY="$(printf '%s\n' "$CONFIG" | sed -n 2p)"
   [ -n "$KEY" ] || fail "the old config interface returned no access key"
 "#;
-  fs::write(&runtime_script, format!("{}{}{}", &script[..start], old_parser, &script[end..])).unwrap();
+  fs::write(&runtime_script, format!("{}{}{}", &script[..start], old_parser, &script[end..]))
+    .unwrap();
   let git = |args: &[&str]| {
     let mut command = harness::command("git", &world.env);
     command.arg("-C").arg(&world.clone).args(args);
@@ -33,7 +34,15 @@ fn target_script_reads_the_target_helper_after_an_interface_change() {
     run.stdout.trim().to_owned()
   };
   git(&["add", "scripts"]);
-  git(&["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "old interface"]);
+  git(&[
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "old interface",
+  ]);
   let runtime = git(&["rev-parse", "HEAD"]);
   write_executable(
     &scripts.join("switch-server.sh"),
@@ -49,7 +58,15 @@ printf '%s\n' "$INTERFACE" > "$CHARLIEBOT_HOME/used-interface"
   );
   fs::write(scripts.join("switch/interface.sh"), "INTERFACE=target-file-interface\n").unwrap();
   git(&["add", "scripts"]);
-  git(&["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "target interface"]);
+  git(&[
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "target interface",
+  ]);
   let target = git(&["rev-parse", "HEAD"]);
   git(&["checkout", "-q", &runtime]);
   let release = world.releases.join(&target);
@@ -83,7 +100,10 @@ esac
   let run = world.switch(&["rust", &target]);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(fs::read_to_string(world.home.join("used-interface")).unwrap(), "target-file-interface\n");
+  assert_eq!(
+    fs::read_to_string(world.home.join("used-interface")).unwrap(),
+    "target-file-interface\n"
+  );
   assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "the exported tree must be removed");
 }
 
@@ -114,30 +134,36 @@ printf '%s\n' "$INTERFACE" > "$CHARLIEBOT_HOME/used-interface"
   world.git(&world.clone, &["checkout", "-q", &world.old_sha]);
   let release = world.releases.join(&target);
   fs::create_dir(&release).unwrap();
-  write_executable(&release.join("charliebot"), "#!/usr/bin/env bash\nprintf '18498\\nfixture-key\\n'\n");
+  write_executable(
+    &release.join("charliebot"),
+    "#!/usr/bin/env bash\nprintf '18498\\nfixture-key\\n'\n",
+  );
   let temp = world.sandbox.dir("switch-temp");
   world.env.insert("TMPDIR".to_owned(), temp.display().to_string());
 
   let run = world.switch(&["rust", &target]);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(fs::read_to_string(world.home.join("used-interface")).unwrap(), "legacy-two-line-interface\n");
-  assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "the exported tree must be removed");
-  assert!(
-    fs::read_dir(&world.clone)
-      .unwrap()
-      .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-") })
+  assert_eq!(
+    fs::read_to_string(world.home.join("used-interface")).unwrap(),
+    "legacy-two-line-interface\n"
   );
+  assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "the exported tree must be removed");
+  assert!(fs::read_dir(&world.clone).unwrap().all(|entry| {
+    !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-")
+  }));
 
   fs::write(world.home.join("fail-target"), "").unwrap();
   let failed = world.switch(&["rust", &target]);
   assert_eq!(failed.code, 23, "{}", world.report(&failed));
-  assert_eq!(fs::read_dir(temp).unwrap().count(), 0, "a failed target must remove the exported tree");
-  assert!(
-    fs::read_dir(&world.clone)
-      .unwrap()
-      .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-") })
+  assert_eq!(
+    fs::read_dir(temp).unwrap().count(),
+    0,
+    "a failed target must remove the exported tree"
   );
+  assert!(fs::read_dir(&world.clone).unwrap().all(|entry| {
+    !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-")
+  }));
 }
 
 #[test]
@@ -187,13 +213,18 @@ fn adopt_real_scripts(world: &mut World, rev: &str) -> String {
   let extract = harness::run(&mut extract);
   assert_eq!(extract.code, 0, "{}", extract.describe());
   world.git(&world.clone, &["add", "-A", "scripts"]);
-  world
-    .git(&world.clone, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", rev]);
+  world.git(
+    &world.clone,
+    &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", rev],
+  );
   let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
   let release = world.releases.join(&sha);
   install_release(&world.releases, &sha);
   if rev == E2FE661EA {
-    charliebot_shell_harness::copy_file(&release.join("charliebot"), &release.join("charliebot-real"));
+    charliebot_shell_harness::copy_file(
+      &release.join("charliebot"),
+      &release.join("charliebot-real"),
+    );
     replace_charliebot(&release, TWO_LINE_HELPER);
   }
   fs::remove_file(world.releases.join("current")).unwrap();
@@ -212,11 +243,9 @@ fn switch_from_runtime_entry(world: &mut World, target: &str) -> Run {
   command.arg(harness::repo_root().join("scripts/switch-server.sh")).args(["rust", target]);
   let run = harness::run(&mut command);
   assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "the exported tree must be removed");
-  assert!(
-    fs::read_dir(&world.clone)
-      .unwrap()
-      .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-") })
-  );
+  assert!(fs::read_dir(&world.clone).unwrap().all(|entry| {
+    !entry.unwrap().file_name().to_string_lossy().starts_with(".charliebot-switch-")
+  }));
   run
 }
 
@@ -239,11 +268,18 @@ fn real_e2fe661ea_clone_switches_forward_by_the_target_tree() {
   world.env.insert("TMPDIR".to_owned(), legacy_temp.display().to_string());
   let legacy = world.switch(&["rust", &target]);
   let legacy_report = world.report(&legacy);
-  assert_ne!(legacy.code, 0, "the old runtime entry should reject the one-line helper config: {legacy_report}");
+  assert_ne!(
+    legacy.code, 0,
+    "the old runtime entry should reject the one-line helper config: {legacy_report}"
+  );
   assert!(legacy_report.contains("no charliebot.access_key"), "{legacy_report}");
   assert!(world.serves_release(&old), "{legacy_report}");
   assert_eq!(clone_head(&world), old);
-  assert_eq!(fs::read_dir(&legacy_temp).unwrap().count(), 0, "the old switch must clean its work directory");
+  assert_eq!(
+    fs::read_dir(&legacy_temp).unwrap().count(),
+    0,
+    "the old switch must clean its work directory"
+  );
 
   let run = switch_from_runtime_entry(&mut world, &target);
 
@@ -264,7 +300,11 @@ fn real_e2fe661ea_is_the_switch_back_when_the_forward_switch_fails_after_ready()
   let target = world.new_sha.clone();
   write_behavior(
     &world.releases.join(&target),
-    &[("task_state", json!("failed")), ("worktree", json!("missing")), ("task_error", json!(SPAWN_ERROR))],
+    &[
+      ("task_state", json!("failed")),
+      ("worktree", json!("missing")),
+      ("task_error", json!(SPAWN_ERROR)),
+    ],
   );
   // The old script's preflight runs `scripts/start-server.sh --preflight` of the runtime clone, which at the back run's
   // start holds the target's checkout, and that launcher runs `scripts/systemd-user.sh` from the same checkout. Those two
@@ -273,9 +313,20 @@ fn real_e2fe661ea_is_the_switch_back_when_the_forward_switch_fails_after_ready()
   // commit, so the back run's success below covers that directory.
   let moved = world.git(
     &world.clone,
-    &["diff", "--name-only", &old, &target, "--", "scripts/start-server.sh", "scripts/systemd-user.sh"],
+    &[
+      "diff",
+      "--name-only",
+      &old,
+      &target,
+      "--",
+      "scripts/start-server.sh",
+      "scripts/systemd-user.sh",
+    ],
   );
-  assert_eq!(moved, "", "the launcher files the old preflight runs differ from e2fe661ea's: {moved}");
+  assert_eq!(
+    moved, "",
+    "the launcher files the old preflight runs differ from e2fe661ea's: {moved}"
+  );
 
   let run = switch_from_runtime_entry(&mut world, &target);
 
@@ -285,7 +336,10 @@ fn real_e2fe661ea_is_the_switch_back_when_the_forward_switch_fails_after_ready()
   // The preflight line names the release its script ran for and the commit the clone held: only a preflight of the old
   // script, run for e2fe661ea, prints this line during a switch back.
   assert!(report.contains(&format!("-> rust {old}; clone at {target}")), "{report}");
-  assert!(report.contains(&format!("switched back: rust {old} serves port {}", world.port)), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {old} serves port {}", world.port)),
+    "{report}"
+  );
   assert!(world.serves_release(&old), "{report}");
   assert_eq!(clone_head(&world), old);
 }

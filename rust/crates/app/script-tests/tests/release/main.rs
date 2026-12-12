@@ -49,15 +49,18 @@ fn test_preflight_refuses_an_argument_that_is_not_a_full_sha() {
 #[ignore = "integration"]
 fn test_preflight_refuses_when_the_user_manager_does_not_answer_and_names_the_bus_address() {
   let world = World::new();
-  world
-    .sandbox
-    .stub("systemctl", "printf '%s\\t%s\\n' \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\" >> \"$UNIT_CALLS\"; exit 1\n");
+  world.sandbox.stub(
+    "systemctl",
+    "printf '%s\\t%s\\n' \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\" >> \"$UNIT_CALLS\"; exit 1\n",
+  );
 
   let run = world.release(&world.on_main);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run.stderr.contains(&format!("DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus", world.runtime.display())),
+    run
+      .stderr
+      .contains(&format!("DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus", world.runtime.display())),
     "{}",
     run.describe()
   );
@@ -69,7 +72,10 @@ fn test_preflight_refuses_when_the_user_manager_does_not_answer_and_names_the_bu
   );
   assert!(!world.releases.join(&world.on_main).exists(), "{}", run.describe());
   assert!(!world.logs.exists(), "the refusal wrote {}", world.logs.display());
-  assert!(!world.sandbox.root().join("user-units/charliebot-agents.slice").exists(), "the preflight installed a unit");
+  assert!(
+    !world.sandbox.root().join("user-units/charliebot-agents.slice").exists(),
+    "the preflight installed a unit"
+  );
 }
 
 #[test]
@@ -146,7 +152,10 @@ fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
       .to_string();
     }
     "release-build-failed" => {
-      behavior.jobs.insert("7".to_string(), json!([{"name": "release-build", "conclusion": "failure"}]).to_string());
+      behavior.jobs.insert(
+        "7".to_string(),
+        json!([{"name": "release-build", "conclusion": "failure"}]).to_string(),
+      );
     }
     "run-failed" => {
       behavior.runs = json!([{
@@ -164,7 +173,11 @@ fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
   let run = world.release(&world.on_main);
 
   world.assert_refused_and_wrote_nothing(&run);
-  assert!(run.stderr.contains("CI has no successful push run of release-build"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("CI has no successful push run of release-build"),
+    "{}",
+    run.describe()
+  );
 }
 
 /// The stub gh refuses the display name CI, which two workflows share, so this release passes only when the lookup
@@ -184,7 +197,8 @@ fn test_a_release_finds_the_ci_run_by_its_workflow_file_when_two_workflows_share
 #[ignore = "integration"]
 fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
   let world = World::new();
-  let gh_error = "HTTP 502: Bad Gateway (https://api.github.com/repos/example/charlie-bot/actions/runs)";
+  let gh_error =
+    "HTTP 502: Bad Gateway (https://api.github.com/repos/example/charlie-bot/actions/runs)";
   let mut behavior = world.gh_defaults();
   behavior.runs_error = Some(gh_error.to_string());
   world.write_gh(&behavior);
@@ -193,7 +207,11 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
 
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains(gh_error), "{}", run.describe());
-  assert!(!run.stderr.contains("CI has no successful push run of release-build"), "{}", run.describe());
+  assert!(
+    !run.stderr.contains("CI has no successful push run of release-build"),
+    "{}",
+    run.describe()
+  );
 }
 
 // ---- the required checks: every check green passes, a running one is waited for, a red, cancelled or missing one
@@ -232,7 +250,9 @@ fn test_a_running_required_check_is_waited_for_and_passes_when_it_succeeds() {
   });
   behavior.check_runs = vec![
     check_runs_json(running.collect()),
-    check_runs_json(names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect()),
+    check_runs_json(
+      names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect(),
+    ),
   ];
   world.write_gh(&behavior);
 
@@ -240,8 +260,12 @@ fn test_a_running_required_check_is_waited_for_and_passes_when_it_succeeds() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
-  let calls = fs::read_to_string(world.bin().join("gh_behavior/api_calls")).expect("the call count reads");
-  assert!(calls.trim().parse::<u32>().expect("a count") >= 2, "the gate read the checks again: {calls}");
+  let calls =
+    fs::read_to_string(world.bin().join("gh_behavior/api_calls")).expect("the call count reads");
+  assert!(
+    calls.trim().parse::<u32>().expect("a count") >= 2,
+    "the gate read the checks again: {calls}"
+  );
 }
 
 /// A required check that was skipped passes the gate, as the landing verdict counts it: a job whose `if` leaves it out
@@ -298,8 +322,11 @@ fn preflight_refuses_a_required_check_that_did_not_succeed(conclusion: &str) {
   let run = world.release(&world.on_main);
 
   world.assert_refused_and_wrote_nothing(&run);
-  let expected =
-    format!("required check rust-lint concluded {conclusion} on {}: {}", world.on_main, check_url("rust-lint"));
+  let expected = format!(
+    "required check rust-lint concluded {conclusion} on {}: {}",
+    world.on_main,
+    check_url("rust-lint")
+  );
   assert!(run.stderr.contains(&expected), "{}", run.describe());
 }
 
@@ -323,7 +350,9 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
   world.assert_refused_and_wrote_nothing(&run);
   let page = format!("https://github.com/{SLUG}/commit/{}/checks", world.on_main);
   assert!(
-    run.stderr.contains(&format!("required check contract-check has no passing run on {}", world.on_main)),
+    run
+      .stderr
+      .contains(&format!("required check contract-check has no passing run on {}", world.on_main)),
     "{}",
     run.describe()
   );
@@ -334,7 +363,8 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
 #[ignore = "integration"]
 fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_check_runs() {
   let world = World::new();
-  let gh_error = "HTTP 502: Bad Gateway (https://api.github.com/repos/example/charlie-bot/commits/check-runs)";
+  let gh_error =
+    "HTTP 502: Bad Gateway (https://api.github.com/repos/example/charlie-bot/commits/check-runs)";
   let mut behavior = world.gh_defaults();
   behavior.check_runs_error = Some(gh_error.to_string());
   world.write_gh(&behavior);
@@ -352,7 +382,12 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_check_runs() {
 #[ignore = "integration"]
 fn test_a_release_that_finds_the_host_lock_held_refuses_at_once_and_names_the_holder() {
   let world = World::new();
-  let holder = LockHolder::start(&world.repo.join("scripts/release/lock.sh"), &world.env, "release.sh", &world.on_main);
+  let holder = LockHolder::start(
+    &world.repo.join("scripts/release/lock.sh"),
+    &world.env,
+    "release.sh",
+    &world.on_main,
+  );
   let started = Instant::now();
 
   let run = world.release(&world.on_main);
@@ -370,8 +405,12 @@ fn test_a_release_that_finds_the_host_lock_held_refuses_at_once_and_names_the_ho
 #[ignore = "integration"]
 fn test_a_holder_that_is_killed_leaves_the_lock_free_for_the_next_release() {
   let world = World::new();
-  let mut holder =
-    LockHolder::start(&world.repo.join("scripts/release/lock.sh"), &world.env, "release.sh", &world.on_main);
+  let mut holder = LockHolder::start(
+    &world.repo.join("scripts/release/lock.sh"),
+    &world.env,
+    "release.sh",
+    &world.on_main,
+  );
   holder.kill();
   assert!(holder.record().exists(), "the killed holder left no stale record");
 
@@ -388,14 +427,20 @@ fn test_a_holder_that_is_killed_leaves_the_lock_free_for_the_next_release() {
 fn test_a_failed_stage_exits_1_names_the_stage_and_installs_nothing() {
   let world = World::new();
   // The units stage reloads the user manager. A refused reload fails it.
-  world.sandbox.stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
+  world
+    .sandbox
+    .stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
 
   let run = world.release(&world.on_main);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("stage units failed"), "{}", run.describe());
   let log = world.stage_log("units.log");
-  assert!(run.stderr.contains(&format!("stage units failed: {}", log.display())), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("stage units failed: {}", log.display())),
+    "{}",
+    run.describe()
+  );
   assert!(!world.releases.join(&world.on_main).exists(), "{}", run.describe());
   assert!(!world.has_temporary_release(), "{}", run.describe());
   assert_eq!(world.current_link(), PathBuf::from("prior"));
@@ -435,7 +480,10 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
     assert!(!names.contains(&name.to_string()), "the log directory holds {name}: {names:?}");
   }
   let copied = fs::read_to_string(world.stage_log("sha256sums.txt")).expect("the copied checksums");
-  assert_eq!(copied, fs::read_to_string(world.artifact.join("sha256sums.txt")).expect("the artifact checksums"));
+  assert_eq!(
+    copied,
+    fs::read_to_string(world.artifact.join("sha256sums.txt")).expect("the artifact checksums")
+  );
   // The artifact temporary directory is gone.
   assert!(
     world.artifact_temp_entries().is_empty(),
@@ -443,22 +491,34 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
     world.artifact_temp_entries()
   );
   // The release directory still holds both installed binaries.
-  assert!(world.releases.join(&world.on_main).join("charliebot-server").is_file(), "{}", run.describe());
+  assert!(
+    world.releases.join(&world.on_main).join("charliebot-server").is_file(),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn test_a_stage_that_fails_after_the_download_leaves_no_binary_and_no_artifact_directory() {
   let world = World::new();
-  world.sandbox.stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
+  world
+    .sandbox
+    .stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
 
   let run = world.release(&world.on_main);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("stage units failed"), "{}", run.describe());
   let names = world.log_names();
-  assert!(names.contains(&"sha256sums.txt".to_string()), "the download's checksums did not stay: {names:?}");
-  assert!(names.contains(&"units.log".to_string()), "the failed stage's log did not stay: {names:?}");
+  assert!(
+    names.contains(&"sha256sums.txt".to_string()),
+    "the download's checksums did not stay: {names:?}"
+  );
+  assert!(
+    names.contains(&"units.log".to_string()),
+    "the failed stage's log did not stay: {names:?}"
+  );
   for name in ["charliebot", "charliebot-server", "artifact"] {
     assert!(!names.contains(&name.to_string()), "the log directory holds {name}: {names:?}");
   }
@@ -495,7 +555,10 @@ exit 1
     world.artifact_temp_entries()
   );
   let names = world.log_names();
-  assert!(names.contains(&"units.log".to_string()), "the interrupted stage's log did not stay: {names:?}");
+  assert!(
+    names.contains(&"units.log".to_string()),
+    "the interrupted stage's log did not stay: {names:?}"
+  );
   for name in ["install.log", "charliebot", "charliebot-server", "artifact"] {
     assert!(!names.contains(&name.to_string()), "the log directory holds {name}: {names:?}");
   }
@@ -518,9 +581,12 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
     .collect();
   names.sort();
   assert_eq!(names, ["charliebot", "charliebot-server", "release.log", "sha256sums.txt"]);
-  let cli_mode = fs::metadata(release.join("charliebot")).expect("the installed CLI").permissions().mode() & 0o777;
+  let cli_mode =
+    fs::metadata(release.join("charliebot")).expect("the installed CLI").permissions().mode()
+      & 0o777;
   assert_eq!(cli_mode, 0o755);
-  let checksums = fs::read_to_string(release.join("sha256sums.txt")).expect("the installed checksums");
+  let checksums =
+    fs::read_to_string(release.join("sha256sums.txt")).expect("the installed checksums");
   assert!(checksums.contains("  charliebot\n"), "{checksums}");
   assert!(checksums.contains("  charliebot-server\n"), "{checksums}");
   let mut command = harness::command("sha256sum", &world.env);
@@ -534,7 +600,11 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
   assert!(!release_log.contains("stage=trial"), "the release ran a trial: {release_log}");
   assert!(!release_log.contains("stage=rehearsal"), "the release ran a rehearsal: {release_log}");
   assert_eq!(world.current_link(), PathBuf::from("prior"));
-  assert!(run.stdout.contains(&format!("scripts/switch-server.sh rust {}", world.on_main)), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("scripts/switch-server.sh rust {}", world.on_main)),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -557,10 +627,17 @@ fn test_a_release_installs_the_commits_slice_units_before_it_installs_the_releas
     run.describe()
   );
   let installed =
-    fs::read_to_string(world.sandbox.root().join("user-units/charliebot-agents.slice")).expect("the installed unit");
-  let committed = committed_text(&world.env, &world.repo, &world.on_main, "scripts/systemd/charliebot-agents.slice");
+    fs::read_to_string(world.sandbox.root().join("user-units/charliebot-agents.slice"))
+      .expect("the installed unit");
+  let committed = committed_text(
+    &world.env,
+    &world.repo,
+    &world.on_main,
+    "scripts/systemd/charliebot-agents.slice",
+  );
   assert_eq!(installed, committed);
-  let release_log = fs::read_to_string(world.releases.join(&world.on_main).join("release.log")).expect("the log");
+  let release_log =
+    fs::read_to_string(world.releases.join(&world.on_main).join("release.log")).expect("the log");
   let units_at = release_log.find("stage=units verdict=pass").expect("the units stage");
   let install_at = release_log.find("stage=install verdict=pass").expect("the install stage");
   assert!(units_at < install_at, "the install ran before the units: {release_log}");
@@ -609,7 +686,11 @@ fn test_a_release_keeps_the_ten_newest_installs_deletes_the_oldest_and_logs_the_
 
   assert_eq!(run.code, 0, "{}", run.describe());
   for index in 1..=9 {
-    assert!(world.releases.join(fixture_commit(index)).is_dir(), "version {index} was deleted: {}", run.describe());
+    assert!(
+      world.releases.join(fixture_commit(index)).is_dir(),
+      "version {index} was deleted: {}",
+      run.describe()
+    );
   }
   let oldest = world.releases.join(fixture_commit(10));
   assert!(!oldest.exists(), "the oldest install stayed: {}", run.describe());
@@ -628,16 +709,25 @@ fn test_a_failed_release_deletes_no_version_directory() {
   let world = World::new();
   ten_fixture_versions(&world);
   // The units stage fails before the install, so the prune never runs.
-  world.sandbox.stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
+  world
+    .sandbox
+    .stub("systemctl", r#"case "$*" in *show-environment*) exit 0 ;; *) exit 1 ;; esac"#);
 
   let run = world.release(&world.on_main);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("stage units failed"), "{}", run.describe());
   for index in 1..=10 {
-    assert!(world.releases.join(fixture_commit(index)).is_dir(), "version {index} was deleted: {}", run.describe());
+    assert!(
+      world.releases.join(fixture_commit(index)).is_dir(),
+      "version {index} was deleted: {}",
+      run.describe()
+    );
   }
-  assert!(!world.log_names().contains(&"prune.log".to_string()), "the prune ran after a failed release");
+  assert!(
+    !world.log_names().contains(&"prune.log".to_string()),
+    "the prune ran after a failed release"
+  );
 }
 
 #[test]
@@ -668,7 +758,11 @@ fn test_a_current_target_outside_the_ten_newest_installs_stays_and_eleven_remain
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(version_names(&world.releases).len(), 11, "{}", run.describe());
-  assert!(world.releases.join(fixture_commit(10)).is_dir(), "the live version was deleted: {}", run.describe());
+  assert!(
+    world.releases.join(fixture_commit(10)).is_dir(),
+    "the live version was deleted: {}",
+    run.describe()
+  );
   assert_eq!(world.current_link(), PathBuf::from(fixture_commit(10)));
   let prune_log = fs::read_to_string(world.stage_log("prune.log")).expect("the prune log");
   assert!(prune_log.is_empty(), "{prune_log}");
@@ -688,16 +782,26 @@ fn test_a_re_released_old_commit_counts_as_the_newest_install() {
   let old = git(&env, &world.repo, &["rev-parse", "HEAD"]);
   git(&world.env, &world.repo, &["update-ref", "refs/remotes/origin/main", &old]);
   let mut behavior = world.gh_defaults();
-  behavior.runs = json!([{"databaseId": 7, "event": "push", "headSha": old, "conclusion": "success"}]).to_string();
+  behavior.runs =
+    json!([{"databaseId": 7, "event": "push", "headSha": old, "conclusion": "success"}])
+      .to_string();
   world.write_gh(&behavior);
 
   let run = world.release(&old);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.releases.join(&old).is_dir(), "the re-released commit was deleted: {}", run.describe());
+  assert!(
+    world.releases.join(&old).is_dir(),
+    "the re-released commit was deleted: {}",
+    run.describe()
+  );
   assert!(!world.releases.join(fixture_commit(10)).exists(), "{}", run.describe());
   for index in 1..=9 {
-    assert!(world.releases.join(fixture_commit(index)).is_dir(), "version {index} was deleted: {}", run.describe());
+    assert!(
+      world.releases.join(fixture_commit(index)).is_dir(),
+      "version {index} was deleted: {}",
+      run.describe()
+    );
   }
 }
 
@@ -749,7 +853,8 @@ fn sweep_check_reports_each_removed_name_against_the_home(log_text: &str, expect
   let sandbox = Sandbox::new();
   let sessions = sandbox.dir("sessions");
   fs::create_dir(sessions.join("aaaaaaaa-1111-4111-8111-111111111111")).expect("the first session");
-  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222")).expect("the second session");
+  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222"))
+    .expect("the second session");
   let log = sandbox.root().join("server.log");
   fs::write(&log, log_text).expect("the server log");
 
@@ -768,9 +873,12 @@ fn sweep_check_reports_each_removed_name_against_the_home(log_text: &str, expect
 /// The text of the function `name` as trial.sh holds it, from its definition to its closing brace. trial.sh runs its
 /// serve trial when it is sourced, so the test runs the function alone.
 fn trial_function(name: &str) -> String {
-  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
-  let start = script.find(&format!("{name}() {{\n")).unwrap_or_else(|| panic!("trial.sh defines {name}"));
-  let end = start + script[start..].find("\n}\n").expect("the function closes at column 0") + "\n}\n".len();
+  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh"))
+    .expect("the trial script");
+  let start =
+    script.find(&format!("{name}() {{\n")).unwrap_or_else(|| panic!("trial.sh defines {name}"));
+  let end =
+    start + script[start..].find("\n}\n").expect("the function closes at column 0") + "\n}\n".len();
   script[start..end].to_string()
 }
 
@@ -779,7 +887,8 @@ fn trial_function(name: &str) -> String {
 fn run_check_sweep_names(sandbox: &Sandbox, cli: &Path, log_text: Option<&str>) -> Run {
   let sessions = sandbox.dir("sessions");
   fs::create_dir(sessions.join("aaaaaaaa-1111-4111-8111-111111111111")).expect("the first session");
-  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222")).expect("the second session");
+  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222"))
+    .expect("the second session");
   let log = sandbox.root().join("server.log");
   if let Some(text) = log_text {
     fs::write(&log, text).expect("the server log");
@@ -856,7 +965,8 @@ const SETTLED_SESSION: &str = "bbbbbbbb-2222-4222-8222-222222222222";
 /// Writes the run record `run_dir/metadata.json` with `ended_at` as its value: `null` for an unsettled run.
 fn write_run_record(run_dir: &Path, ended_at: &str) {
   fs::create_dir_all(run_dir).expect("the run directory");
-  fs::write(run_dir.join("metadata.json"), format!("{{\n  \"ended_at\": {ended_at}\n}}\n")).expect("the run record");
+  fs::write(run_dir.join("metadata.json"), format!("{{\n  \"ended_at\": {ended_at}\n}}\n"))
+    .expect("the run record");
 }
 
 /// Runs trial.sh's `serve_home_live_run_sessions` over `sessions`, a trial home's sessions directory. Its stdout is the
@@ -864,8 +974,11 @@ fn write_run_record(run_dir: &Path, ended_at: &str) {
 fn run_serve_home_live_run_sessions(sandbox: &Sandbox, sessions: &Path) -> Run {
   let http = sandbox.dir("http");
   let driver = sandbox.root().join("live-run-sessions.sh");
-  fs::write(&driver, format!("{}serve_home_live_run_sessions\n", trial_function("serve_home_live_run_sessions")))
-    .expect("the driver script");
+  fs::write(
+    &driver,
+    format!("{}serve_home_live_run_sessions\n", trial_function("serve_home_live_run_sessions")),
+  )
+  .expect("the driver script");
 
   let mut env = sandbox.env();
   env.insert("SESSIONS_DIR".to_string(), sessions.display().to_string());
@@ -883,7 +996,10 @@ fn test_serve_home_live_run_sessions_reads_no_nested_home_inside_a_run_scratch_t
   let session = sessions.join(LIVE_SESSION);
   write_run_record(&session.join("data/runs/run-1"), "null");
   // A nested home inside a run's scratch tree: its unsettled record belongs to that home, not to this store.
-  write_run_record(&session.join("data/runs/run-2/scratch/fixtures/a/nested/data/runs/run-3"), "null");
+  write_run_record(
+    &session.join("data/runs/run-2/scratch/fixtures/a/nested/data/runs/run-3"),
+    "null",
+  );
 
   let run = run_serve_home_live_run_sessions(&sandbox, &sessions);
 
@@ -897,7 +1013,10 @@ fn test_serve_home_live_run_sessions_names_a_session_with_a_top_level_unsettled_
   let sandbox = Sandbox::new();
   let sessions = sandbox.dir("sessions");
   write_run_record(&sessions.join(LIVE_SESSION).join("data/runs/run-1"), "null");
-  write_run_record(&sessions.join(SETTLED_SESSION).join("data/runs/run-1"), "\"2026-11-30T10:00:00Z\"");
+  write_run_record(
+    &sessions.join(SETTLED_SESSION).join("data/runs/run-1"),
+    "\"2026-11-30T10:00:00Z\"",
+  );
 
   let run = run_serve_home_live_run_sessions(&sandbox, &sessions);
 
@@ -1092,12 +1211,14 @@ impl ServeWorld {
     copy.arg("-r").arg(source_repo.join("prompts/cron")).arg(repo.join("prompts"));
     let copied = harness::run(&mut copy);
     assert_eq!(copied.code, 0, "{}", copied.describe());
-    fs::create_dir_all(repo.join("rust/crates/runtime/agents/gh_wrapper")).expect("the gh wrapper directory");
+    fs::create_dir_all(repo.join("rust/crates/runtime/agents/gh_wrapper"))
+      .expect("the gh wrapper directory");
     harness::copy_file(
       &source_repo.join("rust/crates/runtime/agents/gh_wrapper/gh"),
       &repo.join("rust/crates/runtime/agents/gh_wrapper/gh"),
     );
-    fs::create_dir_all(repo.join("rust/crates/runtime/agents/ssh_guard")).expect("the ssh guard directory");
+    fs::create_dir_all(repo.join("rust/crates/runtime/agents/ssh_guard"))
+      .expect("the ssh guard directory");
     harness::copy_file(
       &source_repo.join("rust/crates/runtime/agents/ssh_guard/ssh"),
       &repo.join("rust/crates/runtime/agents/ssh_guard/ssh"),
@@ -1118,7 +1239,8 @@ impl ServeWorld {
     git(&env, &repo, &["update-ref", "refs/remotes/origin/main", &commit]);
 
     let release = sandbox.dir("release");
-    symlink(harness::built_binary("charliebot-server"), release.join("charliebot-server")).expect("the server link");
+    symlink(harness::built_binary("charliebot-server"), release.join("charliebot-server"))
+      .expect("the server link");
     symlink(harness::built_binary("charliebot"), release.join("charliebot")).expect("the CLI link");
     symlink(mock_home(), release.join("mock-home")).expect("the mock-home link");
     let live_home = sandbox.dir("live-home");
@@ -1148,7 +1270,9 @@ impl ServeWorld {
     .expect("the live config");
     fs::write(
       live_home.join("credentials.yaml"),
-      format!("serve-test:\n  api_key: not-a-real-key\ncharliebot:\n  access_key: {LIVE_ACCESS_KEY}\n"),
+      format!(
+        "serve-test:\n  api_key: not-a-real-key\ncharliebot:\n  access_key: {LIVE_ACCESS_KEY}\n"
+      ),
     )
     .expect("the credentials");
     sandbox.stub("charlie-code", "exit 0\n");
@@ -1171,7 +1295,10 @@ impl ServeWorld {
     env.insert("TRIAL_PORT_MIN".to_string(), trial_ports.to_string());
     env.insert("TRIAL_PORT_MAX".to_string(), (trial_ports + TRIAL_PORT_SPAN - 1).to_string());
     env.insert("CHARLIEBOT_HOME".to_string(), live_home.display().to_string());
-    env.insert("CHARLIEBOT_RELEASE_RUN_DIR".to_string(), sandbox.dir("evidence").display().to_string());
+    env.insert(
+      "CHARLIEBOT_RELEASE_RUN_DIR".to_string(),
+      sandbox.dir("evidence").display().to_string(),
+    );
     Self { sandbox, repo, release, commit, env, trees, _live: live }
   }
 
@@ -1190,7 +1317,14 @@ impl ServeWorld {
   fn seed_home_of_shape(&self, name: &str, sessions: &str, shape: &str) -> PathBuf {
     let seed = self.sandbox.dir(name);
     let mut command = harness::command(mock_home(), &self.env);
-    command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--shape", shape]);
+    command.arg("generate").arg(&seed).args([
+      "--sessions",
+      sessions,
+      "--seed",
+      "3",
+      "--shape",
+      shape,
+    ]);
     let run = harness::run(&mut command);
     assert_eq!(run.code, 0, "{}", run.describe());
     seed
@@ -1201,7 +1335,14 @@ impl ServeWorld {
   fn seed_home_of_version(&self, name: &str, sessions: &str, version: &str) -> PathBuf {
     let seed = self.sandbox.dir(name);
     let mut command = harness::command(mock_home(), &self.env);
-    command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--data-version", version]);
+    command.arg("generate").arg(&seed).args([
+      "--sessions",
+      sessions,
+      "--seed",
+      "3",
+      "--data-version",
+      version,
+    ]);
     let run = harness::run(&mut command);
     assert_eq!(run.code, 0, "{}", run.describe());
     seed
@@ -1215,7 +1356,14 @@ impl ServeWorld {
   fn seed_task_tree_home(&self, name: &str, sessions: &str) -> PathBuf {
     let seed = self.sandbox.dir(name);
     let mut command = harness::command(mock_home(), &self.env);
-    command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--shape", "task-tree"]);
+    command.arg("generate").arg(&seed).args([
+      "--sessions",
+      sessions,
+      "--seed",
+      "3",
+      "--shape",
+      "task-tree",
+    ]);
     let run = harness::run(&mut command);
     assert_eq!(run.code, 0, "{}", run.describe());
     edit_unsettled_run(&seed, |object| {
@@ -1229,7 +1377,8 @@ impl ServeWorld {
   /// answers. The command reads the seed path from MOCK_HOME_SEED.
   fn serve(&self, tree_root: &Path, seed: &Path, command: &[&str]) -> Run {
     let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let arguments = self.serve_arguments(tree_root, seed, &self.release.join("charliebot-server"), command);
+    let arguments =
+      self.serve_arguments(tree_root, seed, &self.release.join("charliebot-server"), command);
     let mut trial = harness::command("bash", &self.env);
     trial.env("MOCK_HOME_SEED", seed).env("MOCK_HOME_TOOL", mock_home()).args(arguments);
     harness::run(&mut trial)
@@ -1246,7 +1395,8 @@ impl ServeWorld {
     // The side's binary check reads this record: the binary is built from the side's own commit.
     fs::write(self.release.join("charliebot-server.source-commit"), format!("{}\n", self.commit))
       .expect("the server's source record");
-    let mut arguments: Vec<OsString> = vec!["--serve".into(), "--tree-root".into(), self.tree_root().into()];
+    let mut arguments: Vec<OsString> =
+      vec!["--serve".into(), "--tree-root".into(), self.tree_root().into()];
     if let Some(seed) = seed {
       arguments.push("--seed-home".into());
       arguments.push(seed.into());
@@ -1260,7 +1410,10 @@ impl ServeWorld {
     arguments.extend(command.iter().map(OsString::from));
     let mut env = self.env.clone();
     env.insert("IMPROVE_DIRECTION".to_string(), direction);
-    env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.dir("bench").join("bench.lock").display().to_string());
+    env.insert(
+      "BENCH_LOCK_FILE".to_string(),
+      self.sandbox.dir("bench").join("bench.lock").display().to_string(),
+    );
     // The served checkout is this world's repository. The kit CLI is the release's charliebot: the kit directory's
     // parent, which must exist for the `..` of the path to resolve.
     let kit = self.release.join("kit");
@@ -1274,7 +1427,13 @@ impl ServeWorld {
 
   /// The arguments of one serve trial in the caller's scope: the script's path, then the tree root, the seed, the
   /// commit, the server and the command after `--`. The program that runs them is bash.
-  fn serve_arguments(&self, tree_root: &Path, seed: &Path, server: &Path, command: &[&str]) -> Vec<OsString> {
+  fn serve_arguments(
+    &self,
+    tree_root: &Path,
+    seed: &Path,
+    server: &Path,
+    command: &[&str],
+  ) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = vec![
       self.repo.join("scripts/release/trial.sh").into_os_string(),
       "--serve".into(),
@@ -1293,7 +1452,13 @@ impl ServeWorld {
 
   /// One serve trial started without waiting for it: its port range is `port` alone, and `server` is its server binary,
   /// with the CLI beside it. The caller reads the output once the trial ends.
-  fn spawn_serve_on_port(&self, tree_root: &Path, port: u16, server: &Path, command: &[&str]) -> Child {
+  fn spawn_serve_on_port(
+    &self,
+    tree_root: &Path,
+    port: u16,
+    server: &Path,
+    command: &[&str],
+  ) -> Child {
     self.spawn_serve_on_ports(tree_root, port, port, server, command)
   }
 
@@ -1304,7 +1469,14 @@ impl ServeWorld {
     self.spawn_serve_on_ports(tree_root, min, max, server, command)
   }
 
-  fn spawn_serve_on_ports(&self, tree_root: &Path, min: u16, max: u16, server: &Path, command: &[&str]) -> Child {
+  fn spawn_serve_on_ports(
+    &self,
+    tree_root: &Path,
+    min: u16,
+    max: u16,
+    server: &Path,
+    command: &[&str],
+  ) -> Child {
     let mut trial = harness::command("bash", &self.env);
     trial
       .env("TRIAL_PORT_MIN", min.to_string())
@@ -1337,7 +1509,10 @@ impl ServeWorld {
 }
 
 /// Applies `edit` to the object of the one run record of the seed that has no `ended_at`, then writes the record back.
-fn edit_unsettled_run(seed: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+fn edit_unsettled_run(
+  seed: &Path,
+  edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) {
   let mut unsettled = Vec::new();
   for session in fs::read_dir(seed).expect("the seed's session directories") {
     let runs = session.expect("a session directory entry").path().join("data").join("runs");
@@ -1347,7 +1522,8 @@ fn edit_unsettled_run(seed: &Path, edit: impl FnOnce(&mut serde_json::Map<String
     for run in fs::read_dir(&runs).expect("a session's run directory") {
       let metadata = run.expect("a run directory entry").path().join("metadata.json");
       let record: serde_json::Value =
-        serde_json::from_slice(&fs::read(&metadata).expect("a run record")).expect("a run record JSON");
+        serde_json::from_slice(&fs::read(&metadata).expect("a run record"))
+          .expect("a run record JSON");
       if record["ended_at"].is_null() {
         unsettled.push((metadata, record));
       }
@@ -1356,7 +1532,8 @@ fn edit_unsettled_run(seed: &Path, edit: impl FnOnce(&mut serde_json::Map<String
   assert_eq!(unsettled.len(), 1, "the seed's unsettled run records");
   let (metadata, mut record) = unsettled.remove(0);
   edit(record.as_object_mut().expect("a run record object"));
-  fs::write(&metadata, serde_json::to_vec_pretty(&record).expect("the run record JSON")).expect("the run record");
+  fs::write(&metadata, serde_json::to_vec_pretty(&record).expect("the run record JSON"))
+    .expect("the run record");
 }
 
 /// The default tree of a trial of `commit` by this user under `tmp`: the user's id and the commit's first 12 hex.
@@ -1367,8 +1544,12 @@ fn default_tree(tmp: &Path, commit: &str) -> PathBuf {
 
 /// The socket-path limit that trial.sh enforces; the script owns the budget.
 fn trial_socket_path_limit() -> usize {
-  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
-  let limits: Vec<_> = script.lines().filter_map(|line| line.trim().strip_prefix("readonly SUN_PATH_LIMIT=")).collect();
+  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh"))
+    .expect("the trial script");
+  let limits: Vec<_> = script
+    .lines()
+    .filter_map(|line| line.trim().strip_prefix("readonly SUN_PATH_LIMIT="))
+    .collect();
   assert_eq!(limits.len(), 1, "trial.sh owns one socket-path limit");
   limits[0].parse().expect("a numeric trial socket-path limit")
 }
@@ -1454,14 +1635,21 @@ impl PreflightWorld {
       "[[ $* == -u ]] || { echo \"id stub: unexpected arguments: $*\" >&2; exit 1; }\necho \"$PREFLIGHT_UID\"\n",
     );
     env.insert("CHARLIEBOT_HOME".to_string(), sandbox.dir("live-home").display().to_string());
-    env.insert("CHARLIEBOT_RELEASE_RUN_DIR".to_string(), sandbox.dir("evidence").display().to_string());
+    env.insert(
+      "CHARLIEBOT_RELEASE_RUN_DIR".to_string(),
+      sandbox.dir("evidence").display().to_string(),
+    );
     let server = release.join("charliebot-server");
     Self { sandbox, repo, env, commit, server }
   }
 
   /// Commits an empty change on the world's HEAD and returns its sha: a second commit that origin/main does not name.
   fn commit_again(&self) -> String {
-    git(&self.env, &self.repo, &["commit", "-q", "--allow-empty", "-m", "the second preflight commit"]);
+    git(
+      &self.env,
+      &self.repo,
+      &["commit", "-q", "--allow-empty", "-m", "the second preflight commit"],
+    );
     git(&self.env, &self.repo, &["rev-parse", "HEAD"])
   }
 
@@ -1482,7 +1670,14 @@ impl PreflightWorld {
     self.trial_in(&self.commit, PREFLIGHT_UID, tmpdir, options, extra)
   }
 
-  fn trial_in(&self, commit: &str, uid: &str, tmpdir: &Path, options: &[&str], extra: &[(&str, &str)]) -> Run {
+  fn trial_in(
+    &self,
+    commit: &str,
+    uid: &str,
+    tmpdir: &Path,
+    options: &[&str],
+    extra: &[(&str, &str)],
+  ) -> Run {
     let mut env = self.env.clone();
     env.insert("TMPDIR".to_string(), tmpdir.display().to_string());
     env.insert("PREFLIGHT_UID".to_string(), uid.to_string());
@@ -1513,7 +1708,9 @@ const CHROME_SOCKET_SUFFIX: &str = "/org.chromium.Chromium.XXXXXX/SingletonSocke
 /// The temp root that a Chrome socket path names under `parent`: `<parent>/t-` and 12 hex digits, the name that
 /// trial.sh gives the default temp root.
 fn temp_root_of(socket: &str, parent: &Path) -> String {
-  let root = socket.strip_suffix(CHROME_SOCKET_SUFFIX).unwrap_or_else(|| panic!("not a Chrome socket path: {socket}"));
+  let root = socket
+    .strip_suffix(CHROME_SOCKET_SUFFIX)
+    .unwrap_or_else(|| panic!("not a Chrome socket path: {socket}"));
   let key = root
     .strip_prefix(&format!("{}/t-", parent.display()))
     .unwrap_or_else(|| panic!("the temp root is not t-<key> under {}: {socket}", parent.display()));
@@ -1549,9 +1746,14 @@ impl RoundScope {
       tempfile::Builder::new().prefix("improve-").rand_bytes(direction.len()).suffix("-tmp"),
       Path::new("/tmp"),
     );
-    let scope = TempRoot::in_dir(tempfile::Builder::new().prefix("scope.").rand_bytes(8), round_dir.path());
-    let expected_path = format!("/tmp/improve-{}-tmp/scope.{}", "x".repeat(direction.len()), "x".repeat(8));
-    assert_eq!(scope.path().to_str().expect("the round TMPDIR is UTF-8").len(), expected_path.len());
+    let scope =
+      TempRoot::in_dir(tempfile::Builder::new().prefix("scope.").rand_bytes(8), round_dir.path());
+    let expected_path =
+      format!("/tmp/improve-{}-tmp/scope.{}", "x".repeat(direction.len()), "x".repeat(8));
+    assert_eq!(
+      scope.path().to_str().expect("the round TMPDIR is UTF-8").len(),
+      expected_path.len()
+    );
     Self { scope, _round_dir: round_dir }
   }
 
@@ -1583,7 +1785,10 @@ fn test_trial_preflight_passes_under_each_round_scope_tmpdir() {
     );
     assert!(!run.stderr.contains("preflight failed"), "{direction}: {}", run.describe());
     let tree = scope.path().join(format!("charliebot-release-trial-{PREFLIGHT_UID}-{hex}"));
-    assert!(!Path::new(&temp).exists() && !tree.exists(), "{direction}: the trial left its tree or temp root");
+    assert!(
+      !Path::new(&temp).exists() && !tree.exists(),
+      "{direction}: the trial left its tree or temp root"
+    );
   }
 }
 
@@ -1596,15 +1801,22 @@ fn test_trial_default_temp_root_separates_users_and_commits() {
   let world = PreflightWorld::new();
   let second_commit = world.commit_again();
   let scope = RoundScope::new("ux");
-  let trials =
-    [(world.commit.as_str(), "999999"), (world.commit.as_str(), "888888"), (second_commit.as_str(), "999999")];
+  let trials = [
+    (world.commit.as_str(), "999999"),
+    (world.commit.as_str(), "888888"),
+    (second_commit.as_str(), "999999"),
+  ];
 
   let roots: Vec<String> = trials
     .iter()
     .map(|(commit, uid)| {
       let run = world.trial_of(commit, uid, scope.path(), &["--in-caller-scope"]);
       assert_eq!(run.code, 1, "uid {uid} at {commit}: {}", run.describe());
-      assert!(run.stdout.contains("FAIL serve Startup"), "uid {uid} at {commit}: {}", run.describe());
+      assert!(
+        run.stdout.contains("FAIL serve Startup"),
+        "uid {uid} at {commit}: {}",
+        run.describe()
+      );
       temp_root_of(&passed_chrome_socket(&run), scope.path())
     })
     .collect();
@@ -1638,7 +1850,12 @@ fn test_trial_preflight_refuses_a_long_tmpdir_and_names_the_chrome_socket() {
   // The socket is the default temp root's Chrome socket under the base: `<base>/t-<12 hex>` and the suffix.
   temp_root_of(socket, &base);
   assert_eq!(count, format!("{} bytes)", socket.len()), "{}", run.describe());
-  assert_eq!(fs::read_dir(&base).expect("the base").count(), 0, "the refused run wrote into {}", base.display());
+  assert_eq!(
+    fs::read_dir(&base).expect("the base").count(),
+    0,
+    "the refused run wrote into {}",
+    base.display()
+  );
 }
 
 /// A --tree-root trial keeps both sockets under its temp root, inside its tree, and removes its tree when it ends.
@@ -1654,8 +1871,15 @@ fn test_trial_preflight_with_tree_root_puts_both_sockets_under_its_temp_root() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert_socket_passes(&run, &format!("{}/tmux/tmux-{PREFLIGHT_UID}/charliebot", temp.display()));
-  assert_socket_passes(&run, &format!("{}/org.chromium.Chromium.XXXXXX/SingletonSocket", temp.display()));
-  assert_eq!(fs::read_dir(tree_root.path()).expect("the tree root").count(), 0, "the tree root kept its tree");
+  assert_socket_passes(
+    &run,
+    &format!("{}/org.chromium.Chromium.XXXXXX/SingletonSocket", temp.display()),
+  );
+  assert_eq!(
+    fs::read_dir(tree_root.path()).expect("the tree root").count(),
+    0,
+    "the tree root kept its tree"
+  );
 }
 
 /// The probe answer that a round's launcher ships with its launch: the option of `backends.calls.probe`, with the
@@ -1682,7 +1906,11 @@ fn test_trial_preflight_takes_the_probe_from_the_shipped_answer_when_no_server_r
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(!run.stderr.contains("preflight failed"), "{}", run.describe());
   passed_chrome_socket(&run);
-  assert!(run.stdout.contains("FAIL serve Startup"), "the trial did not reach its server start: {}", run.describe());
+  assert!(
+    run.stdout.contains("FAIL serve Startup"),
+    "the trial did not reach its server start: {}",
+    run.describe()
+  );
 }
 
 /// A trial with neither a shipped answer nor a server refuses at the probe step with exit 2: the refusal names the
@@ -1698,13 +1926,23 @@ fn test_trial_preflight_refuses_the_probe_step_without_a_shipped_answer_or_a_ser
   let run = world.trial_with(scope.path(), &["--in-caller-scope"], &[("PREFLIGHT_SERVER", "down")]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("Connection refused"), "the server's reason is missing: {}", run.describe());
   assert!(
-    run.stderr.contains("preflight failed: no probe answer: CHARLIEBOT_TRIAL_PROBE_ANSWER is unset"),
+    run.stderr.contains("Connection refused"),
+    "the server's reason is missing: {}",
+    run.describe()
+  );
+  assert!(
+    run
+      .stderr
+      .contains("preflight failed: no probe answer: CHARLIEBOT_TRIAL_PROBE_ANSWER is unset"),
     "the refusal names no missing answer: {}",
     run.describe()
   );
-  assert_eq!(fs::read_dir(scope.path()).expect("the TMPDIR").count(), 0, "the refused run wrote into its TMPDIR");
+  assert_eq!(
+    fs::read_dir(scope.path()).expect("the TMPDIR").count(),
+    0,
+    "the refused run wrote into its TMPDIR"
+  );
 
   let missing = world.sandbox.dir("launch").join("missing-probe-option.json");
   let missing_path = missing.display().to_string();
@@ -1716,11 +1954,17 @@ fn test_trial_preflight_refuses_the_probe_step_without_a_shipped_answer_or_a_ser
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
-    run.stderr.contains(&format!("CHARLIEBOT_TRIAL_PROBE_ANSWER names a file that cannot be read: {missing_path}")),
+    run.stderr.contains(&format!(
+      "CHARLIEBOT_TRIAL_PROBE_ANSWER names a file that cannot be read: {missing_path}"
+    )),
     "the refusal names no unreadable answer file: {}",
     run.describe()
   );
-  assert_eq!(fs::read_dir(scope.path()).expect("the TMPDIR").count(), 0, "the refused run wrote into its TMPDIR");
+  assert_eq!(
+    fs::read_dir(scope.path()).expect("the TMPDIR").count(),
+    0,
+    "the refused run wrote into its TMPDIR"
+  );
 }
 
 fn mock_home() -> PathBuf {
@@ -1774,7 +2018,12 @@ fn test_trial_serve_side_without_seed_home_exits_1_and_names_improve_mock_home()
 
   let run = world.trial_side(
     None,
-    &["bash", shoot_side.to_str().expect("the shoot side's path is UTF-8"), "label", evidence.to_str().expect("UTF-8")],
+    &[
+      "bash",
+      shoot_side.to_str().expect("the shoot side's path is UTF-8"),
+      "label",
+      evidence.to_str().expect("UTF-8"),
+    ],
   );
 
   assert_eq!(run.code, 1, "{}", run.describe());
@@ -1799,11 +2048,19 @@ fn test_trial_helper_cli_without_xattr_refuses_by_name() {
     ),
   );
   let tmpdir = world.sandbox.dir("tmp");
-  let run = world.trial_with(&tmpdir, &["--helper-cli", helper.to_str().expect("the helper path is UTF-8")], &[]);
+  let run = world.trial_with(
+    &tmpdir,
+    &["--helper-cli", helper.to_str().expect("the helper path is UTF-8")],
+    &[],
+  );
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("lacks the kit-role verb xattr"), "{}", run.describe());
-  assert!(!run.stdout.contains("FAIL serve Startup"), "the trial reached its server start: {}", run.describe());
+  assert!(
+    !run.stdout.contains("FAIL serve Startup"),
+    "the trial reached its server start: {}",
+    run.describe()
+  );
 }
 
 /// A serve trial on a seed with no cron fixture (the bench's view shape) binds each seeded default to the seed's first
@@ -1826,12 +2083,20 @@ fn test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let manifest: serde_json::Value =
-    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest")).expect("the manifest JSON");
-  assert!(manifest.get("cron_tasks").is_none(), "a view seed's manifest lists no cron fixture: {manifest}");
+    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
+      .expect("the manifest JSON");
+  assert!(
+    manifest.get("cron_tasks").is_none(),
+    "a view seed's manifest lists no cron fixture: {manifest}"
+  );
   let bound = manifest["sessions"][0]["id"].as_str().expect("the seed's first session");
   for task in ["memory-curator", "storage-cool", "proactive-agent"] {
-    let text = fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
-    assert!(text.lines().any(|line| line == format!("session_id: {bound}")), "{task} binds the seed session: {text}");
+    let text =
+      fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
+    assert!(
+      text.lines().any(|line| line == format!("session_id: {bound}")),
+      "{task} binds the seed session: {text}"
+    );
   }
 }
 
@@ -1878,7 +2143,8 @@ fn test_trial_serve_v16_seed_refuses_the_usage_page_for_its_unpriced_model() {
   let run = world.serve(tree_root, &seed, &["sh", "-c", FETCH_USAGE_PAGE, "sh", &page_text]);
 
   assert_eq!(run.code, 22, "curl -f fails on the page's server error: {}", run.describe());
-  let weeks = fs::read_to_string(world.sandbox.dir("evidence").join("usage-ledger-weeks")).expect("the week shift");
+  let weeks = fs::read_to_string(world.sandbox.dir("evidence").join("usage-ledger-weeks"))
+    .expect("the week shift");
   assert!(weeks.trim().parse::<i64>().is_ok(), "the evidence names a whole week shift: {weeks:?}");
 }
 
@@ -1918,13 +2184,18 @@ fn test_trial_serve_stops_with_the_cause_when_the_usage_ledger_copy_fails() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Seed: the usage ledger of"), "{}", run.describe());
-  assert!(run.stdout.contains("CAUSE serve: stub cause: the ledger is unreadable"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("CAUSE serve: stub cause: the ledger is unreadable"),
+    "{}",
+    run.describe()
+  );
   assert!(!run.stdout.contains("COMMAND_RAN"), "{}", run.describe());
 }
 
 /// The first line of trial.sh that starts with `prefix`.
 fn trial_line(prefix: &str) -> String {
-  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
+  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh"))
+    .expect("the trial script");
   script
     .lines()
     .find(|line| line.starts_with(prefix))
@@ -1936,7 +2207,9 @@ fn trial_line(prefix: &str) -> String {
 fn sorted_names(dir: &Path) -> Vec<String> {
   let mut names: Vec<String> = fs::read_dir(dir)
     .expect("the directory")
-    .map(|entry| entry.expect("a directory entry").file_name().into_string().expect("a UTF-8 entry name"))
+    .map(|entry| {
+      entry.expect("a directory entry").file_name().into_string().expect("a UTF-8 entry name")
+    })
     .collect();
   names.sort();
   names
@@ -1970,15 +2243,22 @@ fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
 /// this test. It runs in every pull request's test pass: a change to DIR_NAME alone selects no integration suite.
 #[test]
 fn test_trial_request_dir_name_matches_the_server_constant() {
-  let store = fs::read_to_string(harness::repo_root().join("rust/crates/features/host_auth/src/sudo_store.rs"))
-    .expect("the sudo store source");
-  let server_line =
-    store.lines().find(|line| line.starts_with("pub const DIR_NAME: &str = ")).expect("sudo_store.rs defines DIR_NAME");
+  let store = fs::read_to_string(
+    harness::repo_root().join("rust/crates/features/host_auth/src/sudo_store.rs"),
+  )
+  .expect("the sudo store source");
+  let server_line = store
+    .lines()
+    .find(|line| line.starts_with("pub const DIR_NAME: &str = "))
+    .expect("sudo_store.rs defines DIR_NAME");
   let server_name = server_line.split('"').nth(1).expect("DIR_NAME is a string literal");
   let script_line = trial_line("readonly HOST_AUTH_REQUESTS_DIR_NAME=");
   let script_name = script_line.split('=').nth(1).expect("the script's request directory name");
 
-  assert_eq!(script_name, server_name, "trial.sh and sudo_store.rs name the request directory differently");
+  assert_eq!(
+    script_name, server_name,
+    "trial.sh and sudo_store.rs name the request directory differently"
+  );
 }
 
 /// A seed with two session directories and its dot-prefixed request directory `.host_auth_requests`. The sessions
@@ -2035,7 +2315,8 @@ fn test_trial_seed_copy_places_the_request_dir_at_the_profile_home_root() {
 fn test_trial_config_carries_the_live_weight_switches_and_an_absent_one_takes_its_default() {
   let world = ServeWorld::new();
   // The live config switches the cpu weight off and leaves the io weight absent.
-  let live_config = PathBuf::from(world.env.get("CHARLIEBOT_HOME").expect("the live home")).join("config.yaml");
+  let live_config =
+    PathBuf::from(world.env.get("CHARLIEBOT_HOME").expect("the live home")).join("config.yaml");
   let live = fs::read_to_string(&live_config).expect("the live config");
   let live = live.replacen("server:\n", "server:\n  enable_session_cpu_weight: false\n", 1);
   fs::write(&live_config, live).expect("the live config");
@@ -2044,8 +2325,11 @@ fn test_trial_config_carries_the_live_weight_switches_and_an_absent_one_takes_it
   let copied = world.sandbox.root().join("trial-config.yaml");
   let copied_text = copied.display().to_string();
 
-  let run =
-    world.serve(tree_root, &seed, &["sh", "-c", "cp \"$CHARLIEBOT_HOME/config.yaml\" \"$1\"", "sh", &copied_text]);
+  let run = world.serve(
+    tree_root,
+    &seed,
+    &["sh", "-c", "cp \"$CHARLIEBOT_HOME/config.yaml\" \"$1\"", "sh", &copied_text],
+  );
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let config = fs::read_to_string(&copied).expect("the trial config");
@@ -2070,7 +2354,8 @@ fn page_value(page: &str, name: &str) -> serde_json::Value {
       if rest.starts_with('=') {
         return None;
       }
-      let value = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>().next()?;
+      let value =
+        serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>().next()?;
       value.ok()
     })
     .unwrap_or_else(|| panic!("the chat page assigns {name} a JSON value"))
@@ -2079,10 +2364,13 @@ fn page_value(page: &str, name: &str) -> serde_json::Value {
 /// The text of one `backends` entry of a trial config, from its `- id:` line through the six-space field lines under it.
 fn config_entry<'a>(config: &'a str, id: &str) -> &'a str {
   let head = format!("\n    - id: {id}\n");
-  let start = config.find(&head).unwrap_or_else(|| panic!("the trial config holds {id}: {config}")) + 1;
+  let start =
+    config.find(&head).unwrap_or_else(|| panic!("the trial config holds {id}: {config}")) + 1;
   let rest = &config[start..];
-  let end =
-    rest.match_indices('\n').find(|(at, _)| !rest[at + 1..].starts_with("      ")).map_or(rest.len(), |(at, _)| at + 1);
+  let end = rest
+    .match_indices('\n')
+    .find(|(at, _)| !rest[at + 1..].starts_with("      "))
+    .map_or(rest.len(), |(at, _)| at + 1);
   &rest[..end]
 }
 
@@ -2097,7 +2385,8 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "2");
   let manifest: serde_json::Value =
-    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest")).expect("the manifest JSON");
+    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
+      .expect("the manifest JSON");
   let session = manifest["sessions"][0]["id"].as_str().expect("the seed's first session");
   let tree_root = world.tree_root();
   let copied = world.sandbox.root().join("trial-config.yaml");
@@ -2116,7 +2405,8 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let config = fs::read_to_string(&copied).expect("the trial config");
-  let entry = format!("\n    - id: mock-backend\n      label: {MOCK_BACKEND_LABEL}\n      rule: rotate\n");
+  let entry =
+    format!("\n    - id: mock-backend\n      label: {MOCK_BACKEND_LABEL}\n      rule: rotate\n");
   assert!(config.contains(&entry), "the trial config configures mock-backend as a pool: {config}");
   let pool = config_entry(&config, "mock-backend");
   assert!(
@@ -2124,8 +2414,14 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
     "mock-backend's only member is the refusing option: {pool}"
   );
   let refuse = config_entry(&config, "charlie-code-release-refuse");
-  assert!(refuse.contains("      type: charlie-code\n"), "the refusing option is a charlie-code option: {refuse}");
-  assert!(refuse.contains("      api_base: http://127.0.0.1:9/v1\n"), "the refusing option refuses at once: {refuse}");
+  assert!(
+    refuse.contains("      type: charlie-code\n"),
+    "the refusing option is a charlie-code option: {refuse}"
+  );
+  assert!(
+    refuse.contains("      api_base: http://127.0.0.1:9/v1\n"),
+    "the refusing option refuses at once: {refuse}"
+  );
   assert!(!refuse.contains("credential"), "the refusing option holds no credential: {refuse}");
   // The option id appears once as its entry and once as mock-backend's member: no other pool or call names it.
   assert_eq!(config.matches("charlie-code-release-refuse").count(), 2, "{config}");
@@ -2176,7 +2472,11 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
   assert_eq!(run.code, 0, "{}", run.describe());
   let disabled_at = run.stdout.find("SERVE PASS CronDisabled: ").expect("the pre-start cron check");
   let startup_at = run.stdout.find("SERVE PASS Startup ").expect("the ready trial server");
-  assert!(disabled_at < startup_at, "cron tasks were disabled after the server started: {}", run.describe());
+  assert!(
+    disabled_at < startup_at,
+    "cron tasks were disabled after the server started: {}",
+    run.describe()
+  );
   let mut names = Vec::new();
   for entry in fs::read_dir(&copied).expect("the copied cron tasks") {
     let path = entry.expect("a copied cron task").path();
@@ -2186,15 +2486,23 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     names.push(path.file_stem().expect("a task name").to_string_lossy().into_owned());
   }
   for task in ["memory-curator", "storage-cool", "proactive-agent", "mock-yearly-review"] {
-    assert!(names.iter().any(|name| name == task), "{task} is a cron task of the trial home: {names:?}");
+    assert!(
+      names.iter().any(|name| name == task),
+      "{task} is a cron task of the trial home: {names:?}"
+    );
   }
   // Each default the trial seeded binds the seed's first bound session, so the scheduler binds it to no new session.
   let manifest: serde_json::Value =
-    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest")).expect("the manifest JSON");
+    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
+      .expect("the manifest JSON");
   let bound = manifest["cron_tasks"][0]["session_id"].as_str().expect("a bound session");
   for task in ["memory-curator", "storage-cool", "proactive-agent"] {
-    let text = fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
-    assert!(text.lines().any(|line| line == format!("session_id: {bound}")), "{task} binds the seed session: {text}");
+    let text =
+      fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
+    assert!(
+      text.lines().any(|line| line == format!("session_id: {bound}")),
+      "{task} binds the seed session: {text}"
+    );
   }
   // The server logs each default it seeds at its start. None was seeded, so the trial's files predated the start.
   // The evidence directory holds the trial's own directory and, for a seed with a usage ledger, the week shift file.
@@ -2205,7 +2513,10 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     .expect("the trial's evidence");
   let log = fs::read_to_string(trial_evidence.join("server-1.log")).expect("the server log");
   assert!(log.contains("server_ready"), "{log}");
-  assert!(!log.contains("cron_default_task_seeded"), "the server seeded a default at its start: {log}");
+  assert!(
+    !log.contains("cron_default_task_seeded"),
+    "the server seeded a default at its start: {log}"
+  );
 }
 
 #[test]
@@ -2214,7 +2525,8 @@ fn test_trial_serve_check_exits_1_and_names_a_session_whose_event_log_is_corrupt
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "30");
   let manifest: serde_json::Value =
-    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest")).expect("the manifest JSON");
+    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
+      .expect("the manifest JSON");
   // The check always reads the largest session, so the corruption goes there.
   let largest = manifest["sessions"]
     .as_array()
@@ -2226,8 +2538,7 @@ fn test_trial_serve_check_exits_1_and_names_a_session_whose_event_log_is_corrupt
   // A newest event that the manifest does not name: the served newest message then differs from the manifest.
   let log = seed.join(&session_id).join("data/chat_events.jsonl");
   let mut file = fs::OpenOptions::new().append(true).open(&log).expect("the event log");
-  let foreign =
-    json!({"type": "user", "content": "tampered after the manifest was written", "timestamp": "2026-10-01T00:00:00Z"});
+  let foreign = json!({"type": "user", "content": "tampered after the manifest was written", "timestamp": "2026-10-01T00:00:00Z"});
   writeln!(file, "{foreign}").expect("the appended event");
   let tree_root = world.tree_root();
 
@@ -2235,8 +2546,16 @@ fn test_trial_serve_check_exits_1_and_names_a_session_whose_event_log_is_corrupt
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains(&format!("MISMATCH session {session_id}:")), "{}", run.describe());
-  assert!(run.stderr.contains(&format!("Checkpoint {session_id}:")), "the manifest value: {}", run.describe());
-  assert!(run.stderr.contains("tampered after the manifest was written"), "the served value: {}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("Checkpoint {session_id}:")),
+    "the manifest value: {}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("tampered after the manifest was written"),
+    "the served value: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -2256,9 +2575,16 @@ fn test_trial_serve_stops_the_tmux_server_it_started_and_removes_its_tree() {
   let run = world.serve(tree_root, &seed, &["sh", "-c", script.as_str()]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let tmux_pid: i32 =
-    fs::read_to_string(&pid_file).expect("the tmux server pid").trim().parse().expect("a numeric tmux server pid");
-  assert!(!process_is_running(tmux_pid), "the trial left tmux server {tmux_pid} running: {}", run.describe());
+  let tmux_pid: i32 = fs::read_to_string(&pid_file)
+    .expect("the tmux server pid")
+    .trim()
+    .parse()
+    .expect("a numeric tmux server pid");
+  assert!(
+    !process_is_running(tmux_pid),
+    "the trial left tmux server {tmux_pid} running: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -2279,9 +2605,16 @@ fn test_trial_serve_stops_the_tmux_server_even_when_its_socket_was_removed() {
   let run = world.serve(tree_root, &seed, &["sh", "-c", script.as_str()]);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  let tmux_pid: i32 =
-    fs::read_to_string(&pid_file).expect("the tmux server pid").trim().parse().expect("a numeric tmux server pid");
-  assert!(!process_is_running(tmux_pid), "the trial left tmux server {tmux_pid} running: {}", run.describe());
+  let tmux_pid: i32 = fs::read_to_string(&pid_file)
+    .expect("the tmux server pid")
+    .trim()
+    .parse()
+    .expect("a numeric tmux server pid");
+  assert!(
+    !process_is_running(tmux_pid),
+    "the trial left tmux server {tmux_pid} running: {}",
+    run.describe()
+  );
   assert!(run.stdout.contains("SERVE PASS ChildProcess:"), "{}", run.describe());
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
@@ -2311,14 +2644,23 @@ fn test_trial_serve_fails_and_names_a_leftover_process_that_carries_the_trial_en
   while process_is_running(leftover) && Instant::now() < deadline {
     thread::sleep(Duration::from_millis(10));
   }
-  assert!(!process_is_running(leftover), "the test did not stop its leftover {leftover}: {}", run.describe());
+  assert!(
+    !process_is_running(leftover),
+    "the test did not stop its leftover {leftover}: {}",
+    run.describe()
+  );
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("SERVE command exit=0"), "{}", run.describe());
-  let fail_line = format!("FAIL serve ChildProcess: processes of the trial tree or temp root remain: {pid}");
+  let fail_line =
+    format!("FAIL serve ChildProcess: processes of the trial tree or temp root remain: {pid}");
   assert!(run.stdout.lines().any(|line| line == fail_line), "{}", run.describe());
   let cause_prefix = format!("CAUSE serve: pid {pid} ");
-  let cause = run.stdout.lines().find(|line| line.starts_with(&cause_prefix)).expect("the leftover's CAUSE line");
+  let cause = run
+    .stdout
+    .lines()
+    .find(|line| line.starts_with(&cause_prefix))
+    .expect("the leftover's CAUSE line");
   assert!(cause.contains("comm sleep"), "{}", cause);
   assert!(cause.contains("cmdline \"sleep 300"), "{}", cause);
   let parent_pid = cause
@@ -2351,14 +2693,22 @@ fn test_trial_serve_ignores_environment_values_that_only_prefix_match_the_trial_
 
   let run = world.serve(tree_root, &seed, &["sh", "-c", script.as_str()]);
 
-  let pid: i32 = fs::read_to_string(&pid_file).expect("the prefix process pid").trim().parse().expect("a numeric pid");
+  let pid: i32 = fs::read_to_string(&pid_file)
+    .expect("the prefix process pid")
+    .trim()
+    .parse()
+    .expect("a numeric pid");
   // SAFETY: the background process is the sleep this test started; killing it needs no other process.
   unsafe { libc::kill(pid, libc::SIGKILL) };
   let deadline = Instant::now() + Duration::from_secs(10);
   while process_is_running(pid) && Instant::now() < deadline {
     thread::sleep(Duration::from_millis(10));
   }
-  assert!(!process_is_running(pid), "the test did not stop the prefix process {pid}: {}", run.describe());
+  assert!(
+    !process_is_running(pid),
+    "the test did not stop the prefix process {pid}: {}",
+    run.describe()
+  );
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("SERVE PASS ChildProcess:"), "{}", run.describe());
@@ -2375,8 +2725,10 @@ fn test_trial_serve_passes_when_its_launcher_names_the_tree_path_in_its_command_
   let seed = world.seed_home("seed", "1");
   let tree_root = world.tree_root();
   let tree = tree_root.join(format!("trial-{}", &world.commit[..12]));
-  let arguments = world.serve_arguments(tree_root, &seed, &world.release.join("charliebot-server"), &["true"]);
-  let quoted: Vec<String> = arguments.iter().map(|argument| format!("'{}'", argument.to_string_lossy())).collect();
+  let arguments =
+    world.serve_arguments(tree_root, &seed, &world.release.join("charliebot-server"), &["true"]);
+  let quoted: Vec<String> =
+    arguments.iter().map(|argument| format!("'{}'", argument.to_string_lossy())).collect();
   // The trailing `:` keeps the shell alive while the trial runs, with the tree path in its own command line.
   let script = format!(": '{}'; bash {}; :", tree.display(), quoted.join(" "));
   let mut trial = harness::command("sh", &world.env);
@@ -2424,8 +2776,13 @@ fn started_server_pid(run: &Run) -> String {
 
 /// The port the trial reports after its helper has bound and handed over the listener.
 fn started_server_port(run: &Run) -> u16 {
-  let line = run.stdout.lines().find(|line| line.starts_with("SERVE PASS Startup")).expect("the startup line");
-  let url = line.split_whitespace().find_map(|field| field.strip_prefix("url=")).expect("the startup URL");
+  let line = run
+    .stdout
+    .lines()
+    .find(|line| line.starts_with("SERVE PASS Startup"))
+    .expect("the startup line");
+  let url =
+    line.split_whitespace().find_map(|field| field.strip_prefix("url=")).expect("the startup URL");
   url
     .strip_prefix("http://127.0.0.1:")
     .expect("the startup URL uses the trial's loopback address")
@@ -2445,7 +2802,12 @@ fn test_trial_serve_ends_within_a_minute_when_its_server_stops_as_the_command_ex
   let tree_root = world.tree_root();
   let server = world.release.join("charliebot-server");
   let mut trial = harness::command("bash", &world.env);
-  trial.args(world.serve_arguments(tree_root, &seed, &server, &["sh", "-c", "kill -TERM \"$CHARLIEBOT_SERVE_PID\""]));
+  trial.args(world.serve_arguments(
+    tree_root,
+    &seed,
+    &server,
+    &["sh", "-c", "kill -TERM \"$CHARLIEBOT_SERVE_PID\""],
+  ));
 
   let run = run_within(&mut trial, Duration::from_secs(60));
 
@@ -2491,7 +2853,11 @@ fn test_trial_serve_fails_when_the_server_is_gone_after_a_live_first_read() {
   let run = run_within(&mut trial, Duration::from_secs(120));
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(lied.exists(), "the first liveness read after the command was not forced: {}", run.describe());
+  assert!(
+    lied.exists(),
+    "the first liveness read after the command was not forced: {}",
+    run.describe()
+  );
   assert!(run.stdout.contains("FAIL serve RunWait:"), "{}", run.describe());
   assert!(!run.stdout.contains("SERVE PASS RunWait"), "{}", run.describe());
 }
@@ -2543,8 +2909,12 @@ impl Killer {
   /// lines and its kernel lines.
   fn journals(self) -> (String, String, String) {
     match self {
-      Killer::Oomd => (format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new(), String::new()),
-      Killer::OomdSystem => (String::new(), format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new()),
+      Killer::Oomd => {
+        (format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new(), String::new())
+      }
+      Killer::OomdSystem => {
+        (String::new(), format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new())
+      }
       Killer::Kernel => (String::new(), String::new(), format!("{KERNEL_KILL_LINE}\n")),
       Killer::Unrecorded | Killer::Unread => (String::new(), String::new(), String::new()),
     }
@@ -2558,7 +2928,9 @@ impl Killer {
   /// The CAUSE text that names this killer for the scope `unit` (the unit name without its suffix).
   fn cause_text(self, unit: &str) -> String {
     match self {
-      Killer::Oomd | Killer::OomdSystem => format!("killer: {}", OOMD_KILL_LINE.replace("@UNIT@", unit)),
+      Killer::Oomd | Killer::OomdSystem => {
+        format!("killer: {}", OOMD_KILL_LINE.replace("@UNIT@", unit))
+      }
       Killer::Kernel => format!("killer: {}", KERNEL_KILL_LINE.replace("@UNIT@", unit)),
       Killer::Unrecorded => "killer not recorded".to_string(),
       Killer::Unread => format!("killer unread: system journal not readable by {}", current_user()),
@@ -2653,7 +3025,8 @@ fn stub_oom_serve_scope(world: &ServeWorld, peak: u64, killer: Killer) -> PathBu
   if killer.system_journal_readable() {
     let machine = world.sandbox.dir("journal").join("machine");
     fs::create_dir_all(&machine).expect("the journal machine directory");
-    fs::write(machine.join("system.journal"), "journal fixture\n").expect("the system journal file");
+    fs::write(machine.join("system.journal"), "journal fixture\n")
+      .expect("the system journal file");
   }
   stub_serve_scope_with(
     world,
@@ -2680,10 +3053,14 @@ fn scope_counters_dir(world: &ServeWorld) -> PathBuf {
 /// Writes the memory counters of the test scope: the given peak, and fixed current, file, anon and pressure readings.
 fn write_scope_counters(world: &ServeWorld, peak: u64) {
   let dir = scope_counters_dir(world);
-  fs::write(dir.join("memory.current"), format!("{SCOPE_CURRENT_BYTES}\n")).expect("the current counter");
+  fs::write(dir.join("memory.current"), format!("{SCOPE_CURRENT_BYTES}\n"))
+    .expect("the current counter");
   fs::write(dir.join("memory.peak"), format!("{peak}\n")).expect("the peak counter");
-  fs::write(dir.join("memory.stat"), format!("anon {SCOPE_ANON_BYTES}\nfile {SCOPE_FILE_BYTES}\nfile_mapped 1\n"))
-    .expect("the stat counter");
+  fs::write(
+    dir.join("memory.stat"),
+    format!("anon {SCOPE_ANON_BYTES}\nfile {SCOPE_FILE_BYTES}\nfile_mapped 1\n"),
+  )
+  .expect("the stat counter");
   fs::write(
     dir.join("memory.pressure"),
     "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
@@ -2708,8 +3085,14 @@ fn serve_scope_env_without_oomd_avoid(world: &ServeWorld) -> Env {
 fn scope_env(world: &ServeWorld, oomd_avoid: bool) -> Env {
   let mut env = world.env.clone();
   env.insert("XDG_RUNTIME_DIR".to_string(), world.sandbox.dir("run").display().to_string());
-  env.insert("CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(), scope_cgroup_root(world, oomd_avoid).display().to_string());
-  env.insert("CHARLIEBOT_TRIAL_JOURNAL_ROOT".to_string(), world.sandbox.dir("journal").display().to_string());
+  env.insert(
+    "CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(),
+    scope_cgroup_root(world, oomd_avoid).display().to_string(),
+  );
+  env.insert(
+    "CHARLIEBOT_TRIAL_JOURNAL_ROOT".to_string(),
+    world.sandbox.dir("journal").display().to_string(),
+  );
   env
 }
 
@@ -2731,7 +3114,8 @@ fn set_user_xattr(path: &Path, name: &str, value: &[u8]) {
   let path = CString::new(path.as_os_str().as_bytes()).expect("a path without NUL");
   let name = CString::new(name).expect("an attribute name without NUL");
   // SAFETY: both strings are NUL-terminated and outlive the call, and `value` is valid for its length.
-  let set = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+  let set =
+    unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
   assert_eq!(set, 0, "set {name:?}: {}", std::io::Error::last_os_error());
 }
 
@@ -2757,10 +3141,16 @@ fn assert_memory_cap_failure(run: &Run, log: &Path) -> String {
   let failure = run
     .stdout
     .lines()
-    .find(|line| line.starts_with("FAIL serve MemoryCap: the scope charliebot-release-trial-serve-"))
+    .find(|line| {
+      line.starts_with("FAIL serve MemoryCap: the scope charliebot-release-trial-serve-")
+    })
     .unwrap_or_else(|| panic!("no MemoryCap failure: {}", run.describe()));
   assert!(!run.stdout.contains("FAIL serve RunWait"), "{}", run.describe());
-  assert!(fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
+  assert!(
+    fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"),
+    "{}",
+    run.describe()
+  );
   // The line is `FAIL serve MemoryCap: the scope <unit>.scope ended the trial server ...`.
   failure.split_whitespace().nth(5).expect("the scope name").trim_end_matches(".scope").to_string()
 }
@@ -2784,7 +3174,10 @@ fn assert_oom_cause(run: &Run, world: &ServeWorld, unit: &str, peak: u64, killer
   assert!(cause.ends_with(&killer.cause_text(unit)), "{}", run.describe());
   let samples = recorded_scope_samples(world);
   let sample = format!("\t{SCOPE_CURRENT_BYTES}\t{peak}\t{SCOPE_FILE_BYTES}\t{SCOPE_ANON_BYTES}\t");
-  assert!(samples.lines().any(|line| line.contains(&sample)), "the sample file lacks the scope's counters: {samples}");
+  assert!(
+    samples.lines().any(|line| line.contains(&sample)),
+    "the sample file lacks the scope's counters: {samples}"
+  );
 }
 
 /// The text of the serve trial's sample file: `serve-memory-samples.tsv` of the one trial in the sandbox's evidence.
@@ -2878,9 +3271,12 @@ fn kill_serve_server_after_runs_request(
   world: &ServeWorld,
   env: &Env,
 ) -> (PathBuf, mpsc::Sender<()>, thread::JoinHandle<bool>) {
-  let request_path = PathBuf::from(env.get("CHARLIEBOT_TRIAL_RUN_REQUEST").expect("the runs request path"));
-  let release_path = PathBuf::from(env.get("CHARLIEBOT_TRIAL_RUN_RELEASE").expect("the runs release path"));
-  let pid_path = PathBuf::from(env.get("CHARLIEBOT_TRIAL_SERVER_PID_FILE").expect("the server pid path"));
+  let request_path =
+    PathBuf::from(env.get("CHARLIEBOT_TRIAL_RUN_REQUEST").expect("the runs request path"));
+  let release_path =
+    PathBuf::from(env.get("CHARLIEBOT_TRIAL_RUN_RELEASE").expect("the runs release path"));
+  let pid_path =
+    PathBuf::from(env.get("CHARLIEBOT_TRIAL_SERVER_PID_FILE").expect("the server pid path"));
   let error_path = world.sandbox.dir("scope").join("controller-error");
   let controller_error_path = error_path.clone();
   let (cancel_sender, cancel_receiver) = mpsc::channel();
@@ -2896,14 +3292,16 @@ fn kill_serve_server_after_runs_request(
     let pid: libc::pid_t = pid_text.trim().parse().expect("a numeric server pid");
     // SAFETY: `kill` takes the pid and the signal by value and reads no memory.
     if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
-      fs::write(&controller_error_path, std::io::Error::last_os_error().to_string()).expect("the controller error");
+      fs::write(&controller_error_path, std::io::Error::last_os_error().to_string())
+        .expect("the controller error");
     } else {
       let deadline = Instant::now() + Duration::from_secs(10);
       while process_is_running(pid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
       }
       if process_is_running(pid) {
-        fs::write(&controller_error_path, "the server stayed alive after SIGKILL").expect("the controller error");
+        fs::write(&controller_error_path, "the server stayed alive after SIGKILL")
+          .expect("the controller error");
       }
     }
     fs::write(release_path, "").expect("release the curl stub");
@@ -2953,7 +3351,8 @@ fn test_trial_serve_reports_memory_cap_failure_when_the_server_dies_during_its_r
   let env = stub_serve_runs_read_failure(&world, "connection");
   let mut trial = harness::command("bash", &env);
   let command = r#"printf '%s\n' "$CHARLIEBOT_SERVE_PID" > "$CHARLIEBOT_TRIAL_SERVER_PID_FILE""#;
-  let (controller_error, cancel_controller, controller) = kill_serve_server_after_runs_request(&world, &env);
+  let (controller_error, cancel_controller, controller) =
+    kill_serve_server_after_runs_request(&world, &env);
   trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", command]));
 
   let run = run_within(&mut trial, Duration::from_secs(120));
@@ -2971,8 +3370,13 @@ fn test_trial_serve_reports_memory_cap_failure_when_the_server_dies_during_its_r
     server_pid
   );
   assert!(controller_saw_request, "the trial ended before the runs request started");
-  for marker in ["CHARLIEBOT_TRIAL_RUN_REQUEST", "CHARLIEBOT_TRIAL_RUN_RELEASE", "CHARLIEBOT_TRIAL_RUN_FAILURE"] {
-    assert!(Path::new(env.get(marker).expect("a run-read marker path")).exists(), "the marker {marker} is missing");
+  for marker in
+    ["CHARLIEBOT_TRIAL_RUN_REQUEST", "CHARLIEBOT_TRIAL_RUN_RELEASE", "CHARLIEBOT_TRIAL_RUN_FAILURE"]
+  {
+    assert!(
+      Path::new(env.get(marker).expect("a run-read marker path")).exists(),
+      "the marker {marker} is missing"
+    );
   }
   assert!(!controller_error.exists(), "the server did not die before the runs read failed");
 }
@@ -3012,7 +3416,10 @@ fn test_trial_serve_reports_memory_cap_failure_when_the_runs_read_fails_before_t
     "CHARLIEBOT_TRIAL_RUN_FAILURE",
     "CHARLIEBOT_TRIAL_SERVER_KILLED",
   ] {
-    assert!(Path::new(env.get(marker).expect("a run-read marker path")).exists(), "the marker {marker} is missing");
+    assert!(
+      Path::new(env.get(marker).expect("a run-read marker path")).exists(),
+      "the marker {marker} is missing"
+    );
   }
 }
 
@@ -3105,7 +3512,8 @@ fn test_trial_serve_fails_the_side_when_a_scope_memory_sample_cannot_be_read() {
   let seed = world.seed_home("seed", "1");
   let log = stub_serve_scope_with(&world, "success", 0, SCOPE_CONTROL_GROUP, ("", "", ""));
   write_scope_counters(&world, 1_048_576);
-  fs::remove_file(scope_counters_dir(&world).join("memory.pressure")).expect("the pressure counter");
+  fs::remove_file(scope_counters_dir(&world).join("memory.pressure"))
+    .expect("the pressure counter");
   let env = serve_scope_env(&world);
   let mut trial = harness::command("bash", &env);
   trial.args(serve_scope_arguments(&world, &seed, &["true"]));
@@ -3115,14 +3523,20 @@ fn test_trial_serve_fails_the_side_when_a_scope_memory_sample_cannot_be_read() {
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
     run.stdout.lines().any(|line| {
-      line.starts_with("FAIL serve MemorySample: the memory sample of scope charliebot-release-trial-serve-")
+      line.starts_with(
+        "FAIL serve MemorySample: the memory sample of scope charliebot-release-trial-serve-",
+      )
     }),
     "{}",
     run.describe()
   );
   assert!(run.stdout.contains("SERVE PASS MemoryPeak"), "{}", run.describe());
   assert!(!run.stdout.contains("MemoryCap"), "{}", run.describe());
-  assert!(fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
+  assert!(
+    fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"),
+    "{}",
+    run.describe()
+  );
 }
 
 /// A serve trial whose scope stays active after its server is gone. The command SIGKILLs the server, and the scope
@@ -3187,11 +3601,21 @@ fn test_trial_serve_reads_its_scope_memory_peak() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("memory_max=17179869184"), "{}", run.describe());
-  let peak =
-    run.stdout.lines().find(|line| line.starts_with("SERVE PASS MemoryPeak: scope=charliebot-release-trial-serve-"));
-  assert!(peak.is_some_and(|line| line.ends_with(" peak=1048576 max=17179869184")), "{}", run.describe());
+  let peak = run
+    .stdout
+    .lines()
+    .find(|line| line.starts_with("SERVE PASS MemoryPeak: scope=charliebot-release-trial-serve-"));
+  assert!(
+    peak.is_some_and(|line| line.ends_with(" peak=1048576 max=17179869184")),
+    "{}",
+    run.describe()
+  );
   assert!(run.stdout.contains("SERVE PASS RunWait"), "{}", run.describe());
-  assert!(fs::read_to_string(&log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
+  assert!(
+    fs::read_to_string(&log).expect("the scope log").contains("-p MemoryMax=16G"),
+    "{}",
+    run.describe()
+  );
 }
 
 /// A serve trial starts its probe scope and its serve scope with ManagedOOMPreference=avoid beside MemoryMax=16G. The
@@ -3215,7 +3639,10 @@ fn test_trial_serve_starts_its_scope_with_managed_oom_preference_avoid_and_memor
     calls.lines().filter(|line| line.contains("--unit=charliebot-release-trial-serve-")).collect();
   assert_eq!(scopes.len(), 2, "the probe scope and the serve scope start: {calls}");
   for scope in scopes {
-    assert!(scope.contains("-p MemoryMax=16G") && scope.contains("-p ManagedOOMPreference=avoid"), "{scope}");
+    assert!(
+      scope.contains("-p MemoryMax=16G") && scope.contains("-p ManagedOOMPreference=avoid"),
+      "{scope}"
+    );
   }
 }
 
@@ -3237,7 +3664,9 @@ fn test_trial_serve_refuses_a_scope_cgroup_without_the_oomd_avoid_attribute() {
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("missing attribute: user.oomd_avoid on "), "{}", run.describe());
   assert!(
-    run.stderr.contains("preflight failed: the serve scope probe reads user.oomd_avoid on its own cgroup"),
+    run
+      .stderr
+      .contains("preflight failed: the serve scope probe reads user.oomd_avoid on its own cgroup"),
     "{}",
     run.describe()
   );
@@ -3304,11 +3733,18 @@ fn test_trial_oomd_preflight_passes_on_one_and_refuses_any_other_value() {
   let (passed, calls) = run_oomd_preflight(b"1");
   assert_eq!(passed.code, 0, "{}", passed.describe());
   assert!(passed.stdout.contains("oomd preflight passed"), "{}", passed.describe());
-  assert!(calls.contains("-p ManagedOOMPreference=avoid"), "the probe carries the module's preference: {calls}");
+  assert!(
+    calls.contains("-p ManagedOOMPreference=avoid"),
+    "the probe carries the module's preference: {calls}"
+  );
 
   let (refused, _) = run_oomd_preflight(b"0");
   assert_eq!(refused.code, 2, "{}", refused.describe());
-  assert!(refused.stderr.contains("user.oomd_avoid on the serve scope's cgroup"), "{}", refused.describe());
+  assert!(
+    refused.stderr.contains("user.oomd_avoid on the serve scope's cgroup"),
+    "{}",
+    refused.describe()
+  );
   assert!(refused.stderr.contains("reads '0', not 1"), "{}", refused.describe());
   assert!(!refused.stdout.contains("oomd preflight passed"), "{}", refused.describe());
 }
@@ -3328,7 +3764,8 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
   symlink(harness::built_binary("term-ignoring-server"), stub_release.join("charliebot-server"))
     .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
-  symlink(world.release.join("mock-home"), stub_release.join("mock-home")).expect("the mock-home link");
+  symlink(world.release.join("mock-home"), stub_release.join("mock-home"))
+    .expect("the mock-home link");
   let lock = world.sandbox.root().join("bench.lock");
   let mut trial = harness::command("sh", &world.env);
   trial
@@ -3336,7 +3773,12 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
     .arg("exec 9>\"$0\"; flock -n 9 || exit 75; exec \"$@\"")
     .arg(&lock)
     .arg("bash")
-    .args(world.serve_arguments(tree_root, &seed, &stub_release.join("charliebot-server"), &["true"]));
+    .args(world.serve_arguments(
+      tree_root,
+      &seed,
+      &stub_release.join("charliebot-server"),
+      &["true"],
+    ));
 
   let run = run_within(&mut trial, Duration::from_secs(120));
 
@@ -3345,10 +3787,16 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
   let pid = started_server_pid(&run);
   assert!(run.stdout.contains("SERVE command exit=0"), "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Stop:"), "{}", run.describe());
-  let cause = format!("CAUSE serve: server pid {pid} did not exit within 20000 ms of SIGTERM; the trial sent SIGKILL");
+  let cause = format!(
+    "CAUSE serve: server pid {pid} did not exit within 20000 ms of SIGTERM; the trial sent SIGKILL"
+  );
   assert!(run.stdout.contains(&cause), "{}", run.describe());
   let server_pid: i32 = pid.parse().expect("a numeric server pid");
-  assert!(!process_is_running(server_pid), "the server {pid} outlived the trial: {}", run.describe());
+  assert!(
+    !process_is_running(server_pid),
+    "the server {pid} outlived the trial: {}",
+    run.describe()
+  );
   // A process of the trial that still holds fd 9 keeps the lock, and the test's own flock on a new descriptor fails.
   let file = fs::File::open(&lock).expect("the bench lock file");
   // SAFETY: flock takes a descriptor this test owns and two flag values, and reads no memory.
@@ -3382,12 +3830,16 @@ fn serve_trial_against_trial_holder(
 ) -> (Run, u32, u16, PathBuf) {
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
-  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
-  let trial =
-    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+  let trial = world.spawn_serve_in_world_range(
+    tree_root,
+    &stub_release.join("charliebot-server"),
+    &["sh", "-c", touch.as_str()],
+  );
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let port = wait_for_server_ready(&server_log);
@@ -3425,7 +3877,8 @@ fn test_trial_serve_names_a_port_holder_of_an_ended_trial_as_a_teardown_defect()
   while process_is_running(ended as i32) && Instant::now() < deadline {
     thread::sleep(Duration::from_millis(10));
   }
-  let stat = fs::read_to_string(format!("/proc/{ended}/stat")).expect("the ended trial remains a zombie");
+  let stat =
+    fs::read_to_string(format!("/proc/{ended}/stat")).expect("the ended trial remains a zombie");
   let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
   assert_eq!(state, Some("Z"), "the ended trial did not remain a zombie: {stat}");
 
@@ -3435,13 +3888,23 @@ fn test_trial_serve_names_a_port_holder_of_an_ended_trial_as_a_teardown_defect()
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Startup"), "{}", run.describe());
   assert!(
-    run.stdout.contains(&format!("CAUSE serve: teardown defect: port {port} is held by pid {holder}, binary ")),
+    run.stdout.contains(&format!(
+      "CAUSE serve: teardown defect: port {port} is held by pid {holder}, binary "
+    )),
     "{}",
     run.describe()
   );
-  assert!(run.stdout.contains(&format!("the server of trial pid {ended}, which has ended")), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("the server of trial pid {ended}, which has ended")),
+    "{}",
+    run.describe()
+  );
   assert!(!run.stdout.contains("another process"), "{}", run.describe());
-  assert!(!marker.exists(), "a command ran on a side whose port a teardown defect holds: {}", run.describe());
+  assert!(
+    !marker.exists(),
+    "a command ran on a side whose port a teardown defect holds: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -3454,18 +3917,27 @@ fn test_trial_serve_names_a_port_holder_of_a_running_trial_as_a_concurrent_side(
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
 
-  let (run, holder, port, marker) = serve_trial_against_trial_holder(&world, |_| std::process::id());
+  let (run, holder, port, marker) =
+    serve_trial_against_trial_holder(&world, |_| std::process::id());
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  let cause = format!("CAUSE serve: port {port} is held by another process, so this trial's server cannot bind it:");
+  let cause = format!(
+    "CAUSE serve: port {port} is held by another process, so this trial's server cannot bind it:"
+  );
   assert!(run.stdout.contains(&format!("{cause} pid {holder}, binary ")), "{}", run.describe());
   assert!(
-    run.stdout.contains(&format!("the server of trial pid {}, which still runs", std::process::id())),
+    run
+      .stdout
+      .contains(&format!("the server of trial pid {}, which still runs", std::process::id())),
     "{}",
     run.describe()
   );
   assert!(!run.stdout.contains("teardown defect"), "{}", run.describe());
-  assert!(!marker.exists(), "a command ran on a side whose port a running side holds: {}", run.describe());
+  assert!(
+    !marker.exists(),
+    "a command ran on a side whose port a running side holds: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -3485,7 +3957,11 @@ fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server
   assert!(run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
   assert!(!run.stdout.contains("another process"), "{}", run.describe());
   assert!(!run.stdout.contains("FAIL serve"), "{}", run.describe());
-  assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
+  assert!(
+    marker.exists(),
+    "the command did not run on the side that accepted its own server: {}",
+    run.describe()
+  );
 }
 
 /// A serve trial whose own server holds the listener the release helper handed it, while the trial's fd proof does not
@@ -3500,7 +3976,8 @@ fn test_trial_serve_passes_when_the_fd_proof_misses_its_own_server_holding_the_l
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
-  symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
   world.sandbox.stub(
     "ls",
@@ -3527,8 +4004,11 @@ exec /usr/bin/ss "$@"
   );
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
-  let trial =
-    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+  let trial = world.spawn_serve_in_world_range(
+    tree_root,
+    &stub_release.join("charliebot-server"),
+    &["sh", "-c", touch.as_str()],
+  );
 
   let output = trial.wait_with_output().expect("the trial ends");
   let run = Run {
@@ -3540,8 +4020,16 @@ exec /usr/bin/ss "$@"
   assert!(run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
   assert!(!run.stdout.contains("another process"), "{}", run.describe());
   assert!(!run.stdout.contains("FAIL serve"), "{}", run.describe());
-  assert!(ss_calls(&owner_reads) >= 3, "the owner was not read until the server named it: {}", run.describe());
-  assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
+  assert!(
+    ss_calls(&owner_reads) >= 3,
+    "the owner was not read until the server named it: {}",
+    run.describe()
+  );
+  assert!(
+    marker.exists(),
+    "the command did not run on the side that accepted its own server: {}",
+    run.describe()
+  );
 }
 
 /// A serve trial of the real server whose fd proof shows no listener: an `ls` stub lists no fd table, so every poll
@@ -3581,7 +4069,8 @@ fn test_trial_serve_refuses_a_side_whose_charliebot_predates_serve_on_free_port(
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
   let side = world.sandbox.dir("old-side");
-  symlink(harness::built_binary("serve-stub"), side.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-stub"), side.join("charliebot-server"))
+    .expect("the stub link");
   let calls_log = world.sandbox.root().join("old-cli-calls");
   let script = format!(
     r#"#!/bin/sh
@@ -3600,8 +4089,11 @@ exit 1
     .expect("the side's commit record");
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
-  let trial =
-    world.spawn_serve_in_world_range(tree_root, &side.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+  let trial = world.spawn_serve_in_world_range(
+    tree_root,
+    &side.join("charliebot-server"),
+    &["sh", "-c", touch.as_str()],
+  );
 
   let output = trial.wait_with_output().expect("the trial ends");
   let run = Run {
@@ -3610,7 +4102,11 @@ exit 1
     stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
   };
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stdout.contains("FAIL serve SideCli: the side predates serve-on-free-port"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("FAIL serve SideCli: the side predates serve-on-free-port"),
+    "{}",
+    run.describe()
+  );
   assert!(
     run.stdout.contains(&format!("CAUSE serve: the side was built from commit {}; ", world.commit)),
     "{}",
@@ -3619,7 +4115,10 @@ exit 1
   assert!(!run.stdout.contains("FAIL serve Startup"), "{}", run.describe());
   assert!(!marker.exists(), "a command ran on a side that predates the verb: {}", run.describe());
   let calls = fs::read_to_string(&calls_log).expect("the old CLI's calls");
-  assert!(!calls.contains("serve-on-free-port"), "the trial called the verb the side lacks: {calls}");
+  assert!(
+    !calls.contains("serve-on-free-port"),
+    "the trial called the verb the side lacks: {calls}"
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -3634,16 +4133,21 @@ fn test_trial_serve_fails_the_side_when_another_process_holds_its_port() {
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
-  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
-  let trial =
-    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+  let trial = world.spawn_serve_in_world_range(
+    tree_root,
+    &stub_release.join("charliebot-server"),
+    &["sh", "-c", touch.as_str()],
+  );
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let port = wait_for_server_ready(&server_log);
-  let holder = TcpListener::bind(("127.0.0.1", port)).expect("the test takes the port the trial picked");
+  let holder =
+    TcpListener::bind(("127.0.0.1", port)).expect("the test takes the port the trial picked");
   thread::spawn(move || answer_probes(holder));
 
   let output = trial.wait_with_output().expect("the trial ends");
@@ -3654,21 +4158,31 @@ fn test_trial_serve_fails_the_side_when_another_process_holds_its_port() {
   };
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Startup"), "{}", run.describe());
-  assert!(run.stdout.contains(&format!("CAUSE serve: port {port} is held by another process")), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("CAUSE serve: port {port} is held by another process")),
+    "{}",
+    run.describe()
+  );
   assert!(
     run.stdout.contains(&format!("pid {}", std::process::id())),
     "the holder is this process: {}",
     run.describe()
   );
   assert!(!run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
-  assert!(!marker.exists(), "a command ran on a side whose port another process holds: {}", run.describe());
+  assert!(
+    !marker.exists(),
+    "a command ran on a side whose port another process holds: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
 /// The program `name` on the test process's PATH, by its absolute path.
 fn real_program(name: &str) -> PathBuf {
   std::env::var_os("PATH")
-    .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()))
+    .and_then(|path| {
+      std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+    })
     .unwrap_or_else(|| panic!("{name} resolves on PATH"))
 }
 
@@ -3721,17 +4235,22 @@ fn test_trial_serve_fails_the_side_when_an_unnamed_process_holds_its_port() {
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
-  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
-  let trial =
-    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+  let trial = world.spawn_serve_in_world_range(
+    tree_root,
+    &stub_release.join("charliebot-server"),
+    &["sh", "-c", touch.as_str()],
+  );
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let port = wait_for_server_ready(&server_log);
-  let mut holder =
-    harness::spawn(harness::command(harness::built_binary("port-holder"), &world.env).arg(port.to_string()));
+  let mut holder = harness::spawn(
+    harness::command(harness::built_binary("port-holder"), &world.env).arg(port.to_string()),
+  );
 
   let output = trial.wait_with_output().expect("the trial ends");
   holder.kill().expect("the holder stops");
@@ -3743,10 +4262,18 @@ fn test_trial_serve_fails_the_side_when_an_unnamed_process_holds_its_port() {
   };
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Startup"), "{}", run.describe());
-  assert!(run.stdout.contains(&format!("CAUSE serve: port {port} is held by another process")), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("CAUSE serve: port {port} is held by another process")),
+    "{}",
+    run.describe()
+  );
   assert!(run.stdout.contains("a process this user cannot name"), "{}", run.describe());
   assert!(!run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
-  assert!(!marker.exists(), "a command ran on a side whose port an unnamed process holds: {}", run.describe());
+  assert!(
+    !marker.exists(),
+    "a command ran on a side whose port an unnamed process holds: {}",
+    run.describe()
+  );
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
@@ -3763,7 +4290,8 @@ fn test_trial_serve_reads_the_port_again_after_a_listener_closes_before_its_hold
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
-  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
   let calls = world.sandbox.dir("ss").join("calls");
   // The stub logs one line per call. Its first call lists a listener that no process of the trial holds.
@@ -3803,8 +4331,16 @@ fn test_trial_serve_reads_the_port_again_after_a_listener_closes_before_its_hold
     stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
     stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
   };
-  assert!(!run.stdout.contains("FAIL serve"), "the side failed on a listener that had closed: {}", run.describe());
-  assert!(ss_calls(&calls) >= 4, "the trial did not read the port again after the listener closed: {}", run.describe());
+  assert!(
+    !run.stdout.contains("FAIL serve"),
+    "the side failed on a listener that had closed: {}",
+    run.describe()
+  );
+  assert!(
+    ss_calls(&calls) >= 4,
+    "the trial did not read the port again after the listener closed: {}",
+    run.describe()
+  );
 }
 
 /// The number of calls that the stub `ss` has answered, one line each in its log.
@@ -3829,7 +4365,11 @@ fn wait_for_server_ready(log: &Path) -> u16 {
         .parse()
         .expect("the helper logged a numeric listener port");
     }
-    assert!(Instant::now() < deadline, "the trial's server log never logged server_ready: {}", log.display());
+    assert!(
+      Instant::now() < deadline,
+      "the trial's server log never logged server_ready: {}",
+      log.display()
+    );
     thread::sleep(Duration::from_millis(10));
   }
 }
@@ -3841,7 +4381,9 @@ fn answer_probes(listener: TcpListener) {
     let mut request = [0u8; 1024];
     let read = stream.read(&mut request).expect("the probe request");
     assert!(read > 0, "the probe closed before it sent a request");
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("the probe answer");
+    stream
+      .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .expect("the probe answer");
   }
 }
 
@@ -3850,7 +4392,8 @@ fn process_is_running(pid: i32) -> bool {
   let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
     return false;
   };
-  let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).unwrap_or("");
+  let state =
+    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).unwrap_or("");
   state != "Z"
 }
 
@@ -3861,8 +4404,12 @@ fn test_trial_serve_refuses_a_tmux_socket_path_at_the_trial_limit() {
   let seed = world.seed_home("seed", "1");
   let tree_root = world.sandbox.dir(&format!("tree-root-{}", "long-directory-name-".repeat(3)));
   let uid = fs::metadata(&tree_root).expect("the tree root").uid();
-  let socket = format!("{}/trial-{}/tmp/tmux/tmux-{uid}/charliebot", tree_root.display(), &world.commit[..12]);
-  assert!(socket.len() >= trial_socket_path_limit(), "the fixture socket path is too short: {socket}");
+  let socket =
+    format!("{}/trial-{}/tmp/tmux/tmux-{uid}/charliebot", tree_root.display(), &world.commit[..12]);
+  assert!(
+    socket.len() >= trial_socket_path_limit(),
+    "the fixture socket path is too short: {socket}"
+  );
 
   let run = world.serve(&tree_root, &seed, &["true"]);
 
@@ -3885,7 +4432,8 @@ fn test_trial_default_tree_refuses_an_existing_unwritable_tree_and_names_its_pat
   world.env.insert("TMPDIR".to_string(), tmp.display().to_string());
   let tree = default_tree(&tmp, &world.commit);
   fs::create_dir(&tree).expect("the existing tree path");
-  fs::set_permissions(&tree, fs::Permissions::from_mode(0o500)).expect("the tree path made unwritable");
+  fs::set_permissions(&tree, fs::Permissions::from_mode(0o500))
+    .expect("the tree path made unwritable");
   let mut id = harness::command("id", &world.env);
   id.arg("-un");
   let owner = harness::run(&mut id);

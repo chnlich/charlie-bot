@@ -39,8 +39,8 @@ use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, PARENT_SESSION_ID, REPO_PATH_FIELD};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH, RUN_EVENTS_NAME,
-  event_line, read_run_metadata,
+  ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH,
+  RUN_EVENTS_NAME, event_line, read_run_metadata,
 };
 use charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT;
 use charliebot_tasks::routes as task_routes;
@@ -68,10 +68,13 @@ const FAILOVER_RUN: &str = "failover-run";
 const TERMINAL: [&str; 4] = ["success", "failed", "interrupted", "stopped"];
 const ACCEPTED: u16 = 202;
 
-static MESSAGE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/api/chat/[^/]+/message$").expect("regex"));
-static RUNS_LISTING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/api/sessions/[^/]+/runs\?.*$").expect("regex"));
-static PROBE_CANCEL: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^/api/sessions/probe-session/runs/([^/]+)/cancel$").expect("regex"));
+static MESSAGE_PATH: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"^/api/chat/[^/]+/message$").expect("regex"));
+static RUNS_LISTING: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"^/api/sessions/[^/]+/runs\?.*$").expect("regex"));
+static PROBE_CANCEL: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^/api/sessions/probe-session/runs/([^/]+)/cancel$").expect("regex")
+});
 
 /// What one test sets for this server. Every field is required: the test writes the full set.
 #[derive(Deserialize)]
@@ -174,9 +177,10 @@ fn main() {
 
 fn serve() -> io::Result<()> {
   let program = env::current_exe()?;
-  let dir = program.parent().ok_or_else(|| io::Error::other("the program has no directory"))?.to_path_buf();
-  let behavior: Behavior =
-    serde_json::from_str(&fs::read_to_string(dir.join("behavior.json"))?).map_err(io::Error::other)?;
+  let dir =
+    program.parent().ok_or_else(|| io::Error::other("the program has no directory"))?.to_path_buf();
+  let behavior: Behavior = serde_json::from_str(&fs::read_to_string(dir.join("behavior.json"))?)
+    .map_err(io::Error::other)?;
   if env::args().any(|arg| arg == "--check-config") {
     if behavior.check_config == "fail" {
       eprintln!("config error: unknown key server.bogus");
@@ -193,7 +197,8 @@ fn serve() -> io::Result<()> {
       }
     }
     if !behavior.check_config_requires.is_empty() {
-      let root = env::var_os(REPO_ROOT_ENV).ok_or_else(|| io::Error::other(format!("{REPO_ROOT_ENV} is not set")))?;
+      let root = env::var_os(REPO_ROOT_ENV)
+        .ok_or_else(|| io::Error::other(format!("{REPO_ROOT_ENV} is not set")))?;
       let required = PathBuf::from(root).join(&behavior.check_config_requires);
       if !required.exists() {
         eprintln!("config error: {} is missing", required.display());
@@ -207,9 +212,12 @@ fn serve() -> io::Result<()> {
     unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
   }
   let home = PathBuf::from(
-    env::var_os(CHARLIEBOT_HOME_ENV).ok_or_else(|| io::Error::other(format!("{CHARLIEBOT_HOME_ENV} is not set")))?,
+    env::var_os(CHARLIEBOT_HOME_ENV)
+      .ok_or_else(|| io::Error::other(format!("{CHARLIEBOT_HOME_ENV} is not set")))?,
   );
-  if !behavior.start_requires_config_key.is_empty() && !config_names_key(&home, &behavior.start_requires_config_key)? {
+  if !behavior.start_requires_config_key.is_empty()
+    && !config_names_key(&home, &behavior.start_requires_config_key)?
+  {
     return Err(io::Error::other("required start config key is missing"));
   }
   let config = fs::read_to_string(home.join(CONFIG_FILENAME))?;
@@ -238,7 +246,9 @@ fn serve() -> io::Result<()> {
   };
   let address = listener.local_addr()?;
   if address.ip().to_string() != "127.0.0.1" || address.port() != port {
-    return Err(io::Error::other(format!("the handed listener serves {address}, not 127.0.0.1:{port}")));
+    return Err(io::Error::other(format!(
+      "the handed listener serves {address}, not 127.0.0.1:{port}"
+    )));
   }
   log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
   let server = Arc::new(Server { dir, home, key, behavior, state: Mutex::new(State::default()) });
@@ -258,14 +268,17 @@ fn serve() -> io::Result<()> {
 /// Connects to the handoff socket that the fixture named: `@name` is an abstract-namespace socket, any other value a path.
 fn connect_handoff(name: &OsStr) -> io::Result<UnixStream> {
   match name.to_str().and_then(|text| text.strip_prefix('@')) {
-    Some(abstract_name) => UnixStream::connect_addr(&SocketAddr::from_abstract_name(abstract_name)?),
+    Some(abstract_name) => {
+      UnixStream::connect_addr(&SocketAddr::from_abstract_name(abstract_name)?)
+    }
     None => UnixStream::connect(name),
   }
 }
 
 fn capture(pattern: &str, text: &str) -> io::Result<String> {
   let regex = Regex::new(pattern).map_err(io::Error::other)?;
-  let found = regex.captures(text).ok_or_else(|| io::Error::other(format!("no match for {pattern}")))?;
+  let found =
+    regex.captures(text).ok_or_else(|| io::Error::other(format!("no match for {pattern}")))?;
   Ok(found[1].to_string())
 }
 
@@ -291,9 +304,15 @@ fn recovery_logs(home: &Path, adopt: bool) -> io::Result<()> {
       .ok_or_else(|| io::Error::other(format!("{} has no {ENDED_AT_FIELD}", path.display())))?;
     if ended_at.is_null() {
       if adopt {
-        log("task_recovery_resume", json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}));
+        log(
+          "task_recovery_resume",
+          json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}),
+        );
       }
-      log(MASTER_CC_RESUMING_EVENT, json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}));
+      log(
+        MASTER_CC_RESUMING_EVENT,
+        json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}),
+      );
     }
   }
   Ok(())
@@ -303,7 +322,9 @@ fn sorted_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
   if !dir.is_dir() {
     return Ok(Vec::new());
   }
-  let mut paths = fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
+  let mut paths = fs::read_dir(dir)?
+    .map(|entry| entry.map(|entry| entry.path()))
+    .collect::<io::Result<Vec<_>>>()?;
   paths.sort();
   Ok(paths)
 }
@@ -348,8 +369,11 @@ impl Server {
     };
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let request: Value =
-      if body.is_empty() { json!({}) } else { serde_json::from_slice(&body).map_err(io::Error::other)? };
+    let request: Value = if body.is_empty() {
+      json!({})
+    } else {
+      serde_json::from_slice(&body).map_err(io::Error::other)?
+    };
     // The access key opens the routes. Any other bearer is a run token, which this stand-in refuses with the detail the
     // server gives a token whose run is not active: the tests send a token of a finished run.
     let (status, reply) = match headers.get(&AUTHORIZATION.to_ascii_lowercase()) {
@@ -377,7 +401,8 @@ impl Server {
       return self.delegation(method, path, request);
     }
     if method == "POST" && path == session_routes::SESSIONS_PATH {
-      let session = if request["name"] == "switch delegation" { PARENT_SESSION } else { PROBE_SESSION };
+      let session =
+        if request["name"] == "switch delegation" { PARENT_SESSION } else { PROBE_SESSION };
       self.log_body_field("create", request)?;
       return Ok((200, json!({"id": session})));
     }
@@ -390,7 +415,9 @@ impl Server {
       }
       {
         let mut state = self.lock();
-        state.runs.push(RunRecord { id: "probe-run".to_string(), state: self.behavior.run_state.clone() });
+        state
+          .runs
+          .push(RunRecord { id: "probe-run".to_string(), state: self.behavior.run_state.clone() });
         state.probe_sent_at = Some(Instant::now());
       }
       self.write_probe_error()?;
@@ -400,7 +427,9 @@ impl Server {
     if method == "GET" && RUNS_LISTING.is_match(path) {
       return Ok(self.run_listing(path));
     }
-    if method == "GET" && path == route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[PROBE_SESSION]) {
+    if method == "GET"
+      && path == route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[PROBE_SESSION])
+    {
       return Ok((200, self.bootstrap()));
     }
     if method == "POST"
@@ -408,7 +437,8 @@ impl Server {
     {
       return Ok(self.cancel_probe_run(&found[1]));
     }
-    if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PROBE_SESSION]) {
+    if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PROBE_SESSION])
+    {
       return Ok(self.archive_probe_session(request));
     }
     Ok((404, json!({"detail": "not found"})))
@@ -419,7 +449,8 @@ impl Server {
     if self.behavior.probe_error.is_empty() {
       return Ok(());
     }
-    let run_dir = layout::runs_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION)).join("probe-run");
+    let run_dir =
+      layout::runs_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION)).join("probe-run");
     fs::create_dir_all(&run_dir)?;
     fs::write(
       run_dir.join(RUN_EVENTS_NAME),
@@ -458,7 +489,8 @@ impl Server {
   }
 
   fn log_call(&self, method: &str, path: &str) -> io::Result<()> {
-    let mut calls = OpenOptions::new().create(true).append(true).open(self.dir.join("calls.log"))?;
+    let mut calls =
+      OpenOptions::new().create(true).append(true).open(self.dir.join("calls.log"))?;
     writeln!(calls, "{method} {path}")
   }
 
@@ -477,7 +509,8 @@ impl Server {
       }
     }
     let mut state = self.lock();
-    let mut items: Vec<Value> = state.runs.iter().map(|run| json!({"id": run.id, "state": run.state})).collect();
+    let mut items: Vec<Value> =
+      state.runs.iter().map(|run| json!({"id": run.id, "state": run.state})).collect();
     if newest_first {
       items.reverse();
     }
@@ -495,8 +528,9 @@ impl Server {
       state.bootstrap_reads += 1;
       state.bootstrap_reads
     };
-    let mut messages =
-      vec![json!({"role": "user", "content": "Reply with the single word HELLO.", "id": "probe-user"})];
+    let mut messages = vec![
+      json!({"role": "user", "content": "Reply with the single word HELLO.", "id": "probe-user"}),
+    ];
     let mut draft = Value::Null;
     if reads > self.behavior.output_after_polls {
       if self.behavior.output == "message" {
@@ -520,7 +554,9 @@ impl Server {
   /// passed when the behavior sets one. A run that already ended keeps its state.
   fn settle_probe_run(&self, state: &mut State) {
     let due = if self.behavior.probe_run_ends_after_s > 0.0 {
-      state.probe_sent_at.is_some_and(|sent| sent.elapsed().as_secs_f64() >= self.behavior.probe_run_ends_after_s)
+      state
+        .probe_sent_at
+        .is_some_and(|sent| sent.elapsed().as_secs_f64() >= self.behavior.probe_run_ends_after_s)
     } else {
       self.behavior.probe_run_settles
     };
@@ -542,7 +578,10 @@ impl Server {
     if self.behavior.cancel == "settles" && !TERMINAL.contains(&run.state.as_str()) {
       run.state = "interrupted".to_string();
     }
-    (200, json!({(event_types::RUN_ID): run_id, (event_types::STOP_REQUESTED): true, "outcome": null}))
+    (
+      200,
+      json!({(event_types::RUN_ID): run_id, (event_types::STOP_REQUESTED): true, "outcome": null}),
+    )
   }
 
   /// The archive is refused while a run is unfinished. The follow-up run starts at the first archive, as the web reply
@@ -561,7 +600,12 @@ impl Server {
     (200, json!({"archived": [PROBE_SESSION]}))
   }
 
-  fn delegation(&self, method: &str, path_and_query: &str, request: &Value) -> io::Result<(u16, Value)> {
+  fn delegation(
+    &self,
+    method: &str,
+    path_and_query: &str,
+    request: &Value,
+  ) -> io::Result<(u16, Value)> {
     let path = path_and_query.split('?').next().unwrap_or_default();
     if method == "POST" && path == task_routes::DELEGATE_PATH {
       if self.behavior.delegate == "refused" {
@@ -581,26 +625,37 @@ impl Server {
         }),
       ));
     }
-    if method == "GET" && path == route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[CHILD_SESSION]) {
+    if method == "GET"
+      && path == route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[CHILD_SESSION])
+    {
       return Ok((200, self.task_bootstrap()));
     }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[CHILD_SESSION]) {
       return Ok(self.child_runs(path_and_query));
     }
-    if method == "POST" && path == route::fill(task_routes::RUN_CANCEL_PATH, &[CHILD_SESSION, TASK_RUN]) {
+    if method == "POST"
+      && path == route::fill(task_routes::RUN_CANCEL_PATH, &[CHILD_SESSION, TASK_RUN])
+    {
       let mut state = self.lock();
       let Some(task) = state.task.as_mut() else {
         return Ok((404, json!({"detail": "run not found"})));
       };
-      if self.behavior.cancel == "settles" && !TERMINAL.contains(&task["state"].as_str().unwrap_or_default()) {
+      if self.behavior.cancel == "settles"
+        && !TERMINAL.contains(&task["state"].as_str().unwrap_or_default())
+      {
         task["state"] = json!("interrupted");
       }
-      return Ok((200, json!({(event_types::RUN_ID): TASK_RUN, (event_types::STOP_REQUESTED): true, "outcome": null})));
+      return Ok((
+        200,
+        json!({(event_types::RUN_ID): TASK_RUN, (event_types::STOP_REQUESTED): true, "outcome": null}),
+      ));
     }
-    if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[PARENT_SESSION]) {
+    if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[PARENT_SESSION])
+    {
       return Ok((200, json!({"items": [], (paging::NEXT_CURSOR): null})));
     }
-    if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PARENT_SESSION]) {
+    if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PARENT_SESSION])
+    {
       return Ok((200, json!({"archived": [PARENT_SESSION]})));
     }
     Ok((404, json!({"detail": "not found"})))
@@ -628,7 +683,8 @@ impl Server {
           state.failover = Some(failover);
         }
         "unreadable" => {
-          state.child_broken_answer = Some((500, json!({"detail": "the session's runs cannot be read"})));
+          state.child_broken_answer =
+            Some((500, json!({"detail": "the session's runs cannot be read"})));
         }
         "garbled" => state.child_broken_answer = Some((200, json!("not a runs page"))),
         _ => {}
@@ -699,7 +755,8 @@ impl Server {
     let cwd = task[OBSERVATION_WORKTREE_PATH].as_str().unwrap_or(repo).to_string();
     let run_dir = layout::runs_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION)).join(TASK_RUN);
     fs::create_dir_all(&run_dir)?;
-    let metadata = json!({"id": TASK_RUN, "backend": "fake-backend", (ENDED_AT_FIELD): "2026-11-03T00:00:00Z"});
+    let metadata =
+      json!({"id": TASK_RUN, "backend": "fake-backend", (ENDED_AT_FIELD): "2026-11-03T00:00:00Z"});
     fs::write(layout::metadata_path(&run_dir), metadata.to_string())?;
     let mut events = event_line(&json!({"type": "system", "subtype": "init", "cwd": cwd}));
     events.extend(first_command_lines(&self.behavior.first_command)?);
@@ -769,12 +826,15 @@ fn request_id_missing(request: &Value) -> bool {
 }
 
 fn string_field<'a>(request: &'a Value, name: &str) -> io::Result<&'a str> {
-  request[name].as_str().ok_or_else(|| io::Error::other(format!("the request has no string {name}")))
+  request[name]
+    .as_str()
+    .ok_or_else(|| io::Error::other(format!("the request has no string {name}")))
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, body: &Value) -> io::Result<()> {
   let data = serde_json::to_vec(body).map_err(io::Error::other)?;
-  let reason = StatusCode::from_u16(status).map_err(io::Error::other)?.canonical_reason().unwrap_or("Unknown");
+  let reason =
+    StatusCode::from_u16(status).map_err(io::Error::other)?.canonical_reason().unwrap_or("Unknown");
   write!(
     stream,
     "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

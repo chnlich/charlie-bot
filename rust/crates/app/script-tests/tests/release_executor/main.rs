@@ -44,7 +44,9 @@ impl FakeServer {
         let (mut stream, _) = loop {
           match listener.accept() {
             Ok(accepted) => break accepted,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+            Err(error)
+              if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
               thread::sleep(Duration::from_millis(1));
             }
             Err(error) => panic!("accept a /runs request: {error}"),
@@ -57,7 +59,10 @@ impl FakeServer {
           assert_ne!(count, 0, "the /runs request ended before its headers");
           request.extend_from_slice(&buffer[..count]);
         }
-        captured.lock().expect("the request lock").push(String::from_utf8_lossy(&request).into_owned());
+        captured
+          .lock()
+          .expect("the request lock")
+          .push(String::from_utf8_lossy(&request).into_owned());
         let reason = if reply.status == 200 { "OK" } else { "Error" };
         write!(
           stream,
@@ -106,7 +111,9 @@ impl World {
   fn new() -> Self {
     let world = Self::with_scripts(&ENTRY_POINT_SCRIPTS);
     world._sandbox.stub("systemctl", "printf 'systemctl\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 0\n");
-    world._sandbox.stub("systemd-run", "printf 'systemd-run\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
+    world
+      ._sandbox
+      .stub("systemd-run", "printf 'systemd-run\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
     world._sandbox.stub("gh", "printf 'gh\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
     world._sandbox.stub("git", "printf 'git\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
     world
@@ -127,8 +134,10 @@ impl World {
     let marker = sandbox.root().join("side-effects.log");
     for path in paths {
       let copy = sandbox.root().join("repo").join(path);
-      fs::create_dir_all(copy.parent().expect("a script path has a directory")).expect("the script directory");
-      fs::copy(harness::repo_root().join(path), &copy).unwrap_or_else(|error| panic!("copy {path}: {error}"));
+      fs::create_dir_all(copy.parent().expect("a script path has a directory"))
+        .expect("the script directory");
+      fs::copy(harness::repo_root().join(path), &copy)
+        .unwrap_or_else(|error| panic!("copy {path}: {error}"));
     }
 
     let old_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -146,11 +155,17 @@ impl World {
     env.insert("HOME".into(), sandbox.root().join("operator-home").display().to_string());
     env.insert("CHARLIEBOT_HOME".into(), home.display().to_string());
     env.insert("CHARLIEBOT_RELEASES_DIR".into(), releases.display().to_string());
-    env.insert("CHARLIEBOT_RELEASE_LOG_DIR".into(), sandbox.root().join("release-logs").display().to_string());
+    env.insert(
+      "CHARLIEBOT_RELEASE_LOG_DIR".into(),
+      sandbox.root().join("release-logs").display().to_string(),
+    );
     env.insert("CHARLIEBOT_RELEASE_LOCK".into(), release_lock.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".into(), switch_logs.display().to_string());
     env.insert("CHARLIEBOT_REPO_ROOT".into(), sandbox.root().join("repo").display().to_string());
-    env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".into(), sandbox.root().join("user-units").display().to_string());
+    env.insert(
+      "CHARLIEBOT_SYSTEMD_USER_DIR".into(),
+      sandbox.root().join("user-units").display().to_string(),
+    );
     env.insert("XDG_RUNTIME_DIR".into(), sandbox.root().join("runtime").display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into());
     env.insert("CALLER_CHECK_MARKER".into(), marker.display().to_string());
@@ -290,7 +305,8 @@ fn worker_run_is_refused_by_switch_before_side_effects() {
 fn assert_worker_run_is_refused_by_entry_point(script: &str) {
   let world = World::new();
   let token = token(WORKER_SESSION, WORKER_RUN, "worker");
-  let server = FakeServer::start(vec![runs_page(json!([run_record(WORKER_RUN, "work")]), Value::Null)]);
+  let server =
+    FakeServer::start(vec![runs_page(json!([run_record(WORKER_RUN, "work")]), Value::Null)]);
 
   let run = world.run(script, &world.env_for(server.port, Some(&token)));
 
@@ -299,10 +315,18 @@ fn assert_worker_run_is_refused_by_entry_point(script: &str) {
   assert!(output.contains("kind 'work'"), "{}", run.describe());
   assert!(output.contains("prompts/master.md (release executor sentence)"), "{}", run.describe());
   assert!(output.contains("prompts/worker.md line 69"), "{}", run.describe());
-  assert!(!world.has_side_effects(), "the entry point ran a git, build, or switch command: {}", run.describe());
+  assert!(
+    !world.has_side_effects(),
+    "the entry point ran a git, build, or switch command: {}",
+    run.describe()
+  );
   let requests = server.finish();
   assert_eq!(requests.len(), 1, "{}", run.describe());
-  assert!(requests[0].contains("GET /api/sessions/worker-session/runs?limit=500 HTTP/1.1"), "{:?}", requests);
+  assert!(
+    requests[0].contains("GET /api/sessions/worker-session/runs?limit=500 HTTP/1.1"),
+    "{:?}",
+    requests
+  );
   assert!(requests[0].contains(&format!("Authorization: Bearer {token}")), "{:?}", requests);
 }
 
@@ -314,13 +338,20 @@ fn manager_run_is_allowed_by_release() {
 fn assert_manager_run_is_allowed_by_entry_point(script: &str) {
   let world = World::new();
   let token = token(MANAGER_SESSION, MANAGER_RUN, "manager");
-  let server = FakeServer::start(vec![runs_page(json!([run_record(MANAGER_RUN, "manager_turn")]), Value::Null)]);
+  let server = FakeServer::start(vec![runs_page(
+    json!([run_record(MANAGER_RUN, "manager_turn")]),
+    Value::Null,
+  )]);
 
   let run = world.run(script, &world.env_for(server.port, Some(&token)));
 
   let output = format!("{}{}", run.stdout, run.stderr);
   assert!(!output.contains("prompts/master.md (release executor sentence)"), "{}", run.describe());
-  assert!(world.has_side_effects(), "the manager run passed the check but no later preflight ran: {}", run.describe());
+  assert!(
+    world.has_side_effects(),
+    "the manager run passed the check but no later preflight ran: {}",
+    run.describe()
+  );
   let requests = server.finish();
   assert_eq!(requests.len(), 1, "{}", run.describe());
   assert!(requests[0].contains("/runs?limit=500 HTTP/1.1"), "{:?}", requests);
@@ -342,8 +373,16 @@ fn manager_run_is_found_after_following_the_runs_cursor() {
   let requests = server.finish();
   assert_eq!(requests.len(), 2, "{}", run.describe());
   assert!(requests[0].contains("/runs?limit=500 HTTP/1.1"), "{:?}", requests);
-  assert!(requests[1].contains("/runs?limit=500&cursor=cursor%20%2F%20%2B HTTP/1.1"), "{:?}", requests);
-  assert!(requests.iter().all(|request| request.contains(&format!("Authorization: Bearer {token}"))), "{:?}", requests);
+  assert!(
+    requests[1].contains("/runs?limit=500&cursor=cursor%20%2F%20%2B HTTP/1.1"),
+    "{:?}",
+    requests
+  );
+  assert!(
+    requests.iter().all(|request| request.contains(&format!("Authorization: Bearer {token}"))),
+    "{:?}",
+    requests
+  );
 }
 
 #[test]

@@ -69,13 +69,24 @@ fn a_push_to_main_that_alters_a_page_needs_the_landing_record() {
     let run = push_head(&env, &clone, "refs/heads/main", landing);
     let case = format!("class {class}, landing {landing:?}, exit {landing_exit}");
     assert_eq!(run.code == 0, pushed, "{case}: {}", run.describe());
-    assert_eq!(ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")), pushed, "{case}");
+    assert_eq!(
+      ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")),
+      pushed,
+      "{case}"
+    );
     if !pushed && class != "none" && landing.is_none() {
-      assert!(run.stderr.contains("charliebot land"), "{case}: the refusal names the route: {}", run.describe());
+      assert!(
+        run.stderr.contains("charliebot land"),
+        "{case}: the refusal names the route: {}",
+        run.describe()
+      );
     }
     let calls = std::fs::read_to_string(&shot_log).unwrap_or_default();
     if let Some(record) = landing {
-      assert!(calls.contains(&format!("--landing {record}")), "{case}: the record is not checked: {calls}");
+      assert!(
+        calls.contains(&format!("--landing {record}")),
+        "{case}: the record is not checked: {calls}"
+      );
     }
   }
 }
@@ -142,8 +153,15 @@ fn a_record_that_misses_a_named_screenshot_refuses_the_push_to_main() {
 
   let run = push_head(&env, &clone, "refs/heads/main", Some(&record));
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stderr.contains("shot-0-1.png"), "the refusal names the missing screenshot: {}", run.describe());
-  assert!(!ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")), "the push reached main");
+  assert!(
+    run.stderr.contains("shot-0-1.png"),
+    "the refusal names the missing screenshot: {}",
+    run.describe()
+  );
+  assert!(
+    !ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")),
+    "the push reached main"
+  );
 }
 
 /// A record that confirms a logging-only change passes the real landing reading, and the same confirmation does not
@@ -168,6 +186,10 @@ fn a_confirmed_logging_only_push_to_main_passes_and_display_code_under_the_confi
     let run = push_head(&env, &clone, "refs/heads/main", Some(&record));
     let case = format!("the line {line:?}");
     assert_eq!(run.code == 0, pushed, "{case}: {}", run.describe());
-    assert_eq!(ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")), pushed, "{case}");
+    assert_eq!(
+      ls_remote(&env, &clone).contains(&format!("{head}\trefs/heads/main")),
+      pushed,
+      "{case}"
+    );
   }
 }

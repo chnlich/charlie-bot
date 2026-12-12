@@ -50,7 +50,8 @@ fn refuse_sh() -> PathBuf {
 }
 
 /// The CharlieBot home's config that the runner reads on each run: the build host, and the address the stop text links.
-const CONFIG: &str = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  host: build-host\n";
+const CONFIG: &str =
+  "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  host: build-host\n";
 
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
@@ -214,7 +215,10 @@ fn recording_env(sandbox: &Sandbox) -> Env {
 /// `root` changes this list.
 fn tree_state(root: &Path) -> Vec<(PathBuf, SystemTime)> {
   fn collect(path: &Path, state: &mut Vec<(PathBuf, SystemTime)>) {
-    let modified = fs::symlink_metadata(path).expect("stat the entry").modified().expect("read the modification time");
+    let modified = fs::symlink_metadata(path)
+      .expect("stat the entry")
+      .modified()
+      .expect("read the modification time");
     state.push((path.to_path_buf(), modified));
     if path.is_dir() {
       for entry in fs::read_dir(path).expect("read the directory") {
@@ -322,7 +326,11 @@ fn a_host_written_after_the_start_reaches_the_next_run() {
   fs::write(sandbox.root().join("home/config.yaml"), CONFIG).expect("write the config");
   let run = run_runner(&env, &project, &["echo", "remote"]);
   assert_ne!(run.code, 2, "{}", run.describe());
-  assert!(ssh_log(&sandbox).contains(HOST), "the next run did not reach the written host: {}", run.describe());
+  assert!(
+    ssh_log(&sandbox).contains(HOST),
+    "the next run did not reach the written host: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -342,7 +350,10 @@ fn a_passing_check_leaves_a_remote_255_unchanged() {
     log.lines().any(|line| line.contains(" exec ") && line.contains("/remote-exec-")),
     "the remote command never ran this checkout's remote-exec copy: {log}"
   );
-  assert!(log.lines().any(|line| line.contains(HOST) && line.ends_with(" true")), "the check named no host: {log}");
+  assert!(
+    log.lines().any(|line| line.contains(HOST) && line.ends_with(" true")),
+    "the check named no host: {log}"
+  );
 }
 
 /// Runs one command through the runner from `project`. The fake ssh returns `remote_status` for the command, and
@@ -431,7 +442,12 @@ fn a_help_flag_prints_the_usage_and_touches_nothing() {
     assert!(run.stderr.is_empty(), "{flag} wrote to stderr: {}", run.describe());
     assert!(cli_log(&sandbox).is_empty(), "{flag} read the config: {}", run.describe());
     assert!(ssh_log(&sandbox).is_empty(), "{flag} reached ssh: {}", run.describe());
-    assert_eq!(tree_state(sandbox.root()), before, "{flag} changed the sandbox: {}", run.describe());
+    assert_eq!(
+      tree_state(sandbox.root()),
+      before,
+      "{flag} changed the sandbox: {}",
+      run.describe()
+    );
   }
 }
 
@@ -458,7 +474,12 @@ fn an_unknown_option_is_refused_before_any_remote_call() {
     assert!(run.stdout.is_empty(), "{label} wrote to stdout: {}", run.describe());
     assert!(cli_log(&sandbox).is_empty(), "{label} read the config: {}", run.describe());
     assert!(ssh_log(&sandbox).is_empty(), "{label} reached ssh: {}", run.describe());
-    assert_eq!(tree_state(sandbox.root()), before, "{label} changed the sandbox: {}", run.describe());
+    assert_eq!(
+      tree_state(sandbox.root()),
+      before,
+      "{label} changed the sandbox: {}",
+      run.describe()
+    );
   }
 }
 
@@ -481,7 +502,8 @@ fn a_command_keeps_its_dashed_arguments_on_the_build_host() {
   // The remote command ends with the base64 payload: the NUL-separated tree root, relative directory, Python version,
   // then the command and its arguments.
   let payload = exec_line.rsplit('"').nth(1).expect("the remote command ends with the payload");
-  let decoded = base64::engine::general_purpose::STANDARD.decode(payload).expect("the payload is base64");
+  let decoded =
+    base64::engine::general_purpose::STANDARD.decode(payload).expect("the payload is base64");
   let text = String::from_utf8(decoded).expect("the payload is UTF-8");
   let fields: Vec<&str> = text.trim_end_matches('\0').split('\0').collect();
   assert_eq!(&fields[3..], &["echo", "--help"], "{}", run.describe());
@@ -514,7 +536,8 @@ fn install_fake_build_home(sandbox: &Sandbox) -> PathBuf {
   let base = sandbox.root().join("build-home/scripts/remote-run");
   std::fs::create_dir_all(base.join("trees")).expect("the tree directory");
   std::fs::create_dir_all(base.join("tree-owners")).expect("the owner records");
-  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("make the remote base private");
+  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+    .expect("make the remote base private");
   base
 }
 
@@ -527,7 +550,11 @@ fn owner_record(host: &str, root: &Path) -> String {
 fn tree_name(project: &Path) -> String {
   let root = fs::canonicalize(project).expect("canonicalize the project");
   let digest = sha256_digest(owner_record("host-a", &root).as_bytes());
-  format!("{}-{}", project.file_name().expect("the project has a name").to_string_lossy(), &digest[..12])
+  format!(
+    "{}-{}",
+    project.file_name().expect("the project has a name").to_string_lossy(),
+    &digest[..12]
+  )
 }
 
 fn set_tree_old(tree: &Path) {
@@ -563,13 +590,25 @@ fn make_git_repo(tree: &Path) {
     vec!["config", "maintenance.auto", "false"],
   ] {
     let result = Command::new("git").current_dir(tree).args(args).output().expect("run git setup");
-    assert!(result.status.success(), "git setup failed: {}", String::from_utf8_lossy(&result.stderr));
+    assert!(
+      result.status.success(),
+      "git setup failed: {}",
+      String::from_utf8_lossy(&result.stderr)
+    );
   }
-  let add = Command::new("git").current_dir(tree).args(["add", "-A"]).output().expect("stage tree files");
+  let add =
+    Command::new("git").current_dir(tree).args(["add", "-A"]).output().expect("stage tree files");
   assert!(add.status.success(), "git add failed: {}", String::from_utf8_lossy(&add.stderr));
-  let commit =
-    Command::new("git").current_dir(tree).args(["commit", "-q", "-m", "initial"]).output().expect("commit tree files");
-  assert!(commit.status.success(), "git commit failed: {}", String::from_utf8_lossy(&commit.stderr));
+  let commit = Command::new("git")
+    .current_dir(tree)
+    .args(["commit", "-q", "-m", "initial"])
+    .output()
+    .expect("commit tree files");
+  assert!(
+    commit.status.success(),
+    "git commit failed: {}",
+    String::from_utf8_lossy(&commit.stderr)
+  );
 }
 
 fn install_sweep_tree(sandbox: &Sandbox, name: &str, record: &str) -> (PathBuf, Env) {
@@ -577,15 +616,19 @@ fn install_sweep_tree(sandbox: &Sandbox, name: &str, record: &str) -> (PathBuf, 
   let tree = base.join("trees").join(name);
   fs::create_dir_all(&tree).expect("create tree for sweep test");
   fs::create_dir_all(base.join("tree-owners")).expect("create owner records for sweep test");
-  fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("make sweep test base private");
+  fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+    .expect("make sweep test base private");
   fs::write(tree.join("content.txt"), "tree contents\n").expect("write sweep test content");
   fs::write(base.join("tree-owners").join(name), record).expect("write sweep test owner record");
   (tree, remote_exec_env(sandbox))
 }
 
 fn sha256_digest(bytes: &[u8]) -> String {
-  let mut child =
-    Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start sha256sum");
+  let mut child = Command::new("sha256sum")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()
+    .expect("start sha256sum");
   child.stdin.take().expect("sha256sum stdin").write_all(bytes).expect("write sha256sum input");
   let output = child.wait_with_output().expect("wait for sha256sum");
   assert!(output.status.success(), "sha256sum failed: {}", String::from_utf8_lossy(&output.stderr));
@@ -619,7 +662,10 @@ fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
     let file = tree.join(relative);
     let metadata = fs::symlink_metadata(&file);
     let path_b64 = base64::engine::general_purpose::STANDARD.encode(path);
-    if metadata.as_ref().map_or(true, |metadata| metadata.file_type().is_symlink() || !metadata.is_file()) {
+    if metadata
+      .as_ref()
+      .map_or(true, |metadata| metadata.file_type().is_symlink() || !metadata.is_file())
+    {
       entries.push(format!("U - {path_b64}"));
     } else {
       let bytes = fs::read(&file).expect("read the tree entry for its digest");
@@ -630,7 +676,13 @@ fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
   Some(sha256_digest(entries.join("\n").as_bytes()))
 }
 
-fn sweep_tree(env: &Env, tree: &Path, root_state: &str, retention_days: &str, dry_run: bool) -> harness::Run {
+fn sweep_tree(
+  env: &Env,
+  tree: &Path,
+  root_state: &str,
+  retention_days: &str,
+  dry_run: bool,
+) -> harness::Run {
   let listing_digest = if root_state == "gone" {
     tree_entry_listing_digest(tree).unwrap_or_else(|| "-".to_string())
   } else {
@@ -672,7 +724,11 @@ fn hold_tree_activity_lock(tree: &Path) -> fs::File {
     .open(lock_dir.join(format!("{name}.lock")))
     .expect("open tree activity lock");
   // SAFETY: `lock` is open in this function, so its descriptor is valid; `flock` reads no memory.
-  assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "lock tree activity");
+  assert_eq!(
+    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+    0,
+    "lock tree activity"
+  );
   lock
 }
 
@@ -684,13 +740,17 @@ fn write_last_use(sandbox: &Sandbox, name: &str, epoch: u64) {
 }
 
 fn now_epoch() -> u64 {
-  SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is after 1970").as_secs()
+  SystemTime::now()
+    .duration_since(SystemTime::UNIX_EPOCH)
+    .expect("the clock is after 1970")
+    .as_secs()
 }
 
 /// The fake build home, with the hourly switch at 0: a command's call sweeps before it runs, as these tests expect.
 fn fake_build_home_env(sandbox: &Sandbox) -> Env {
   let mut env = run_env(sandbox, CONFIG);
-  env.insert("FAKE_BUILD_HOME".to_string(), sandbox.root().join("build-home").display().to_string());
+  env
+    .insert("FAKE_BUILD_HOME".to_string(), sandbox.root().join("build-home").display().to_string());
   env.insert("ENABLE_HOURLY_TREE_SWEEP".to_string(), "0".to_string());
   env
 }
@@ -726,12 +786,19 @@ fn a_same_name_tree_whose_recorded_directory_is_gone_is_removed_and_the_run_succ
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains(&format!("sweep: removed build host tree {name} because its recorded local directory is gone")),
+    run.stderr.contains(&format!(
+      "sweep: removed build host tree {name} because its recorded local directory is gone"
+    )),
     "{}",
     run.describe()
   );
-  assert!(!stale_tree.join("leftover.txt").exists(), "the stale tree survived the sweep: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the new owner record");
+  assert!(
+    !stale_tree.join("leftover.txt").exists(),
+    "the stale tree survived the sweep: {}",
+    run.describe()
+  );
+  let record =
+    fs::read_to_string(base.join("tree-owners").join(&name)).expect("the new owner record");
   assert_eq!(record, owner_record("host-a", &project), "the run did not record the current owner");
 }
 
@@ -749,13 +816,17 @@ fn a_sweep_keeps_a_tree_owned_by_another_caller_host() {
   std::fs::create_dir_all(&remote_tree).expect("the host B tree");
   let host_b_root = sandbox.root().join("host-b/missing-root");
   let host_b_record = owner_record("host-b", &host_b_root);
-  std::fs::write(base.join("tree-owners/host-b-tree"), &host_b_record).expect("the host B owner record");
+  std::fs::write(base.join("tree-owners/host-b-tree"), &host_b_record)
+    .expect("the host B owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(remote_tree.exists(), "the host B tree was swept: {}", run.describe());
-  assert_eq!(fs::read_to_string(base.join("tree-owners/host-b-tree")).expect("the host B owner record"), host_b_record);
+  assert_eq!(
+    fs::read_to_string(base.join("tree-owners/host-b-tree")).expect("the host B owner record"),
+    host_b_record
+  );
   assert!(run.stderr.contains("owned by caller host host-b"), "{}", run.describe());
 }
 
@@ -781,7 +852,9 @@ fn an_aged_legacy_owner_record_uses_the_age_selection() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("sweep: removed build host tree legacy-tree because it was last used more than 1 days ago"),
+    run.stderr.contains(
+      "sweep: removed build host tree legacy-tree because it was last used more than 1 days ago"
+    ),
     "{}",
     run.describe()
   );
@@ -808,20 +881,31 @@ fn the_runner_dry_run_reports_aged_trees_without_deleting_them() {
   set_tree_old(&remote_tree);
   let local_root = sandbox.dir("legacy-root");
   let legacy_record = format!("{}\n", local_root.display());
-  fs::write(base.join("tree-owners/dry-run-legacy"), &legacy_record).expect("write legacy owner record");
+  fs::write(base.join("tree-owners/dry-run-legacy"), &legacy_record)
+    .expect("write legacy owner record");
   let mut env = fake_build_home_env(&sandbox);
   env.insert("REMOTE_RUN_TREE_RETENTION_DAYS".to_string(), "1".to_string());
 
   let run = run_runner(&env, &project, &["--dry-run"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stdout.contains("dry-run: selected build host tree dry-run-legacy"), "{}", run.describe());
-  assert!(run.stdout.contains("allocated bytes"), "the selection omitted allocated size: {}", run.describe());
+  assert!(
+    run.stdout.contains("dry-run: selected build host tree dry-run-legacy"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stdout.contains("allocated bytes"),
+    "the selection omitted allocated size: {}",
+    run.describe()
+  );
   assert!(run.stdout.contains("dry-run: selected 1 trees,"), "{}", run.describe());
   assert!(remote_tree.exists(), "the runner dry run removed the tree: {}", run.describe());
   assert_eq!(fs::read_to_string(base.join("tree-owners/dry-run-legacy")).unwrap(), legacy_record);
   assert!(
-    !ssh_log(&sandbox).lines().any(|line| line.starts_with("rsync ") && line.contains("trees/dry-run-legacy/")),
+    !ssh_log(&sandbox)
+      .lines()
+      .any(|line| line.starts_with("rsync ") && line.contains("trees/dry-run-legacy/")),
     "the dry run uploaded to a tree: {}",
     run.describe()
   );
@@ -931,9 +1015,11 @@ fn install_build_tree(base: &Path, name: &str, root: &Path, last_use: u64) -> Pa
   let tree = base.join("trees").join(name);
   fs::create_dir_all(&tree).expect("the tree");
   fs::write(tree.join("leftover.txt"), "stale\n").expect("the tree file");
-  fs::write(base.join("tree-owners").join(name), owner_record("host-a", root)).expect("the owner record");
+  fs::write(base.join("tree-owners").join(name), owner_record("host-a", root))
+    .expect("the owner record");
   fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
-  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n")).expect("the last-use record");
+  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n"))
+    .expect("the last-use record");
   tree
 }
 
@@ -960,9 +1046,16 @@ fn a_closed_task_tree_is_removed_at_the_next_sweep_even_when_it_is_young() {
     "{}",
     run.describe()
   );
-  assert!(!tree.join("leftover.txt").exists(), "the closed task's tree survived: {}", run.describe());
+  assert!(
+    !tree.join("leftover.txt").exists(),
+    "the closed task's tree survived: {}",
+    run.describe()
+  );
   let log = ssh_log(&sandbox);
-  assert!(!log.contains("--claim-tree") && !log.contains("--run-tree"), "--sweep synced or ran a command: {log}");
+  assert!(
+    !log.contains("--claim-tree") && !log.contains("--run-tree"),
+    "--sweep synced or ran a command: {log}"
+  );
 }
 
 /// `ENABLE_HOURLY_TREE_SWEEP` unset leaves a command's call without a sweep: the closed task's tree waits for the
@@ -988,7 +1081,11 @@ fn an_unset_hourly_switch_leaves_the_command_call_without_a_sweep() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!run.stderr.contains("sweep:"), "the call swept: {}", run.describe());
   assert!(!ssh_log(&sandbox).contains("--sweep-tree"), "the call made a sweep call");
-  assert!(tree.join("leftover.txt").exists(), "the call removed the closed task's tree: {}", run.describe());
+  assert!(
+    tree.join("leftover.txt").exists(),
+    "the call removed the closed task's tree: {}",
+    run.describe()
+  );
 }
 
 /// A switch value other than 1, true, 0 or false stops every run with exit 2, before any config read or ssh call.
@@ -1003,7 +1100,11 @@ fn an_unknown_hourly_switch_value_is_refused_before_any_remote_call() {
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("ENABLE_HOURLY_TREE_SWEEP must be 1, true, 0 or false: 2"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("ENABLE_HOURLY_TREE_SWEEP must be 1, true, 0 or false: 2"),
+    "{}",
+    run.describe()
+  );
   assert!(cli_log(&sandbox).is_empty(), "the run read the config: {}", run.describe());
   assert!(ssh_log(&sandbox).is_empty(), "the run reached ssh: {}", run.describe());
 }
@@ -1026,7 +1127,11 @@ fn an_open_task_tree_is_kept_by_the_sweep() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!run.stderr.contains("removed build host tree open-task"), "{}", run.describe());
-  assert!(tree.join("leftover.txt").exists(), "the open task's tree was removed: {}", run.describe());
+  assert!(
+    tree.join("leftover.txt").exists(),
+    "the open task's tree was removed: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1053,8 +1158,16 @@ fn a_closed_task_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() 
     "{}",
     run.describe()
   );
-  assert!(tree.join("only-here.txt").exists(), "the untracked file was removed: {}", run.describe());
-  assert!(tree.join("leftover.txt").exists(), "the closed task's tree was removed: {}", run.describe());
+  assert!(
+    tree.join("only-here.txt").exists(),
+    "the untracked file was removed: {}",
+    run.describe()
+  );
+  assert!(
+    tree.join("leftover.txt").exists(),
+    "the closed task's tree was removed: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1081,7 +1194,11 @@ fn a_gone_root_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() {
     "{}",
     run.describe()
   );
-  assert!(tree.join("only-here.txt").exists(), "the unique remote file was removed: {}", run.describe());
+  assert!(
+    tree.join("only-here.txt").exists(),
+    "the unique remote file was removed: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1101,7 +1218,11 @@ fn a_missing_closed_task_tree_drops_its_owner_record() {
   let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(!base.join("tree-owners/missing-tree").exists(), "the stale owner record survived: {}", run.describe());
+  assert!(
+    !base.join("tree-owners/missing-tree").exists(),
+    "the stale owner record survived: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1123,7 +1244,11 @@ fn a_closed_task_untracked_file_with_an_identical_local_copy_lets_the_tree_go() 
   let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(!tree.join("leftover.txt").exists(), "the closed task's tree survived: {}", run.describe());
+  assert!(
+    !tree.join("leftover.txt").exists(),
+    "the closed task's tree survived: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -1257,7 +1382,8 @@ fn a_held_tree_activity_lock_keeps_an_old_tree() {
 #[ignore = "integration"]
 fn a_pre_sync_check_keeps_a_tree_with_a_held_activity_lock() {
   let sandbox = Sandbox::new();
-  let (tree, env) = install_sweep_tree(&sandbox, "sync-locked", &owner_record("host-a", Path::new("/")));
+  let (tree, env) =
+    install_sweep_tree(&sandbox, "sync-locked", &owner_record("host-a", Path::new("/")));
   let _lock = hold_tree_activity_lock(&tree);
 
   let run = check_tree_before_sync(&env, &tree, "Lw==");
@@ -1271,8 +1397,10 @@ fn a_pre_sync_check_keeps_a_tree_with_a_held_activity_lock() {
 #[ignore = "integration"]
 fn a_pre_sync_check_keeps_a_tree_used_by_a_live_process() {
   let sandbox = Sandbox::new();
-  let (tree, env) = install_sweep_tree(&sandbox, "sync-busy", &owner_record("host-a", Path::new("/")));
-  let mut process = Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start tree process");
+  let (tree, env) =
+    install_sweep_tree(&sandbox, "sync-busy", &owner_record("host-a", Path::new("/")));
+  let mut process =
+    Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start tree process");
   let pid = process.id();
 
   let run = check_tree_before_sync(&env, &tree, "Lw==");
@@ -1310,7 +1438,8 @@ fn a_process_working_directory_keeps_an_old_tree() {
   let root = sandbox.dir("owner-root");
   let (tree, env) = install_sweep_tree(&sandbox, "cwd-tree", &owner_record("host-a", &root));
   set_tree_old(&tree);
-  let mut process = Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start tree process");
+  let mut process =
+    Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start tree process");
   let pid = process.id();
 
   let run = sweep_tree(&env, &tree, "live", "1", false);
@@ -1395,9 +1524,13 @@ fn a_running_remote_driver_holds_its_tree_lock_and_names_its_tree() {
   let env = remote_exec_env(&sandbox);
   let tree = sandbox.root().join("scripts/remote-run/trees/proj");
   let owner_root = sandbox.dir("owner-root");
-  fs::create_dir_all(sandbox.root().join("scripts/remote-run/tree-owners")).expect("the owner-record directory");
-  fs::write(sandbox.root().join("scripts/remote-run/tree-owners/proj"), owner_record("host-a", &owner_root))
-    .expect("write the driver owner record");
+  fs::create_dir_all(sandbox.root().join("scripts/remote-run/tree-owners"))
+    .expect("the owner-record directory");
+  fs::write(
+    sandbox.root().join("scripts/remote-run/tree-owners/proj"),
+    owner_record("host-a", &owner_root),
+  )
+  .expect("write the driver owner record");
   fs::write(tree.join("content.txt"), "tree\n").expect("write tree content");
   set_tree_old(&tree);
   let pid_file = sandbox.root().join("driver-child.pid");
@@ -1405,7 +1538,8 @@ fn a_running_remote_driver_holds_its_tree_lock_and_names_its_tree() {
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut driver = spawn_remote_exec(&env, &encoded);
   let child_pid = wait_for_pid_file(&pid_file);
-  let driver_cmdline = fs::read(format!("/proc/{}/cmdline", driver.id())).expect("read driver command line");
+  let driver_cmdline =
+    fs::read(format!("/proc/{}/cmdline", driver.id())).expect("read driver command line");
   assert!(
     driver_cmdline
       .windows(tree.as_os_str().as_encoded_bytes().len())
@@ -1433,9 +1567,13 @@ fn a_gone_root_sweep_keeps_a_running_driver_and_its_tree() {
   let env = remote_exec_env(&sandbox);
   let tree = sandbox.root().join("scripts/remote-run/trees/proj");
   let gone_root = sandbox.root().join("gone-owner-root");
-  fs::create_dir_all(sandbox.root().join("scripts/remote-run/tree-owners")).expect("the owner-record directory");
-  fs::write(sandbox.root().join("scripts/remote-run/tree-owners/proj"), owner_record("host-a", &gone_root))
-    .expect("write the driver owner record");
+  fs::create_dir_all(sandbox.root().join("scripts/remote-run/tree-owners"))
+    .expect("the owner-record directory");
+  fs::write(
+    sandbox.root().join("scripts/remote-run/tree-owners/proj"),
+    owner_record("host-a", &gone_root),
+  )
+  .expect("write the driver owner record");
   fs::write(tree.join("content.txt"), "tree\n").expect("write tree content");
   let pid_file = sandbox.root().join("driver-child.pid");
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
@@ -1447,9 +1585,16 @@ fn a_gone_root_sweep_keeps_a_running_driver_and_its_tree() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(run.stdout.trim(), "kept-locked", "{}", run.describe());
-  assert!(tree.exists(), "the gone-root tree with a running driver was removed: {}", run.describe());
+  assert!(
+    tree.exists(),
+    "the gone-root tree with a running driver was removed: {}",
+    run.describe()
+  );
   assert!(driver.try_wait().expect("check the driver").is_none(), "the sweep stopped the driver");
-  assert!(Path::new(&format!("/proc/{child_pid}")).exists(), "the sweep stopped the driver's child");
+  assert!(
+    Path::new(&format!("/proc/{child_pid}")).exists(),
+    "the sweep stopped the driver's child"
+  );
   signal::kill(Pid::from_raw(driver.id() as i32), Signal::SIGTERM).expect("stop remote driver");
   driver.wait().expect("wait for remote driver");
 }
@@ -1460,9 +1605,14 @@ fn a_gone_root_sweep_keeps_a_running_driver_and_its_tree() {
 fn a_gone_root_tree_with_a_held_lock_keeps_the_tree_and_its_process() {
   let sandbox = Sandbox::new();
   let gone_root = sandbox.root().join("gone-owner");
-  let (tree, env) = install_sweep_tree(&sandbox, "gone-locked", &owner_record("host-a", &gone_root));
+  let (tree, env) =
+    install_sweep_tree(&sandbox, "gone-locked", &owner_record("host-a", &gone_root));
   let _lock = hold_tree_activity_lock(&tree);
-  let mut process = Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start the process in the tree");
+  let mut process = Command::new("sleep")
+    .arg("30")
+    .current_dir(&tree)
+    .spawn()
+    .expect("start the process in the tree");
 
   let run = sweep_tree(&env, &tree, "gone", "3", false);
 
@@ -1486,7 +1636,11 @@ fn a_gone_root_tree_with_a_live_process_is_kept_and_the_process_survives() {
   let sandbox = Sandbox::new();
   let gone_root = sandbox.root().join("gone-owner");
   let (tree, env) = install_sweep_tree(&sandbox, "gone-busy", &owner_record("host-a", &gone_root));
-  let mut process = Command::new("sleep").arg("30").current_dir(&tree).spawn().expect("start the process in the tree");
+  let mut process = Command::new("sleep")
+    .arg("30")
+    .current_dir(&tree)
+    .spawn()
+    .expect("start the process in the tree");
   let pid = process.id();
 
   let run = sweep_tree(&env, &tree, "gone", "3", false);
@@ -1530,8 +1684,10 @@ fn a_legacy_record_whose_root_is_gone_takes_only_the_age_rule() {
 #[ignore = "integration"]
 fn a_tree_without_an_owner_record_is_removed_by_the_age_rule() {
   let sandbox = Sandbox::new();
-  let (tree, env) = install_sweep_tree(&sandbox, "recordless", &owner_record("host-a", &sandbox.dir("owner-root")));
-  fs::remove_file(sandbox.root().join("scripts/remote-run/tree-owners/recordless")).expect("remove the owner record");
+  let (tree, env) =
+    install_sweep_tree(&sandbox, "recordless", &owner_record("host-a", &sandbox.dir("owner-root")));
+  fs::remove_file(sandbox.root().join("scripts/remote-run/tree-owners/recordless"))
+    .expect("remove the owner record");
   set_tree_old(&tree);
 
   let dry = sweep_tree(&env, &tree, "live", "1", true);
@@ -1582,23 +1738,29 @@ fn a_dry_run_and_a_real_sweep_select_the_same_trees() {
   let live_root = sandbox.dir("owner-root");
   let legacy = format!("{}\n", sandbox.root().join("gone-legacy-root").display());
 
-  let (gone_clean, env) = install_sweep_tree(&sandbox, "gone-clean", &owner_record("host-a", &gone_root));
-  let (gone_locked, _) = install_sweep_tree(&sandbox, "gone-locked", &owner_record("host-a", &gone_root));
+  let (gone_clean, env) =
+    install_sweep_tree(&sandbox, "gone-clean", &owner_record("host-a", &gone_root));
+  let (gone_locked, _) =
+    install_sweep_tree(&sandbox, "gone-locked", &owner_record("host-a", &gone_root));
   make_git_repo(&gone_clean);
   make_git_repo(&gone_locked);
   let _lock = hold_tree_activity_lock(&gone_locked);
-  let (aged_clean, _) = install_sweep_tree(&sandbox, "aged-clean", &owner_record("host-a", &live_root));
+  let (aged_clean, _) =
+    install_sweep_tree(&sandbox, "aged-clean", &owner_record("host-a", &live_root));
   write_last_use(&sandbox, "aged-clean", 0);
   let (young, _) = install_sweep_tree(&sandbox, "young", &owner_record("host-a", &live_root));
   write_last_use(&sandbox, "young", now_epoch());
-  let (aged_dirty, _) = install_sweep_tree(&sandbox, "aged-dirty", &owner_record("host-a", &live_root));
+  let (aged_dirty, _) =
+    install_sweep_tree(&sandbox, "aged-dirty", &owner_record("host-a", &live_root));
   make_git_repo(&aged_dirty);
   fs::write(aged_dirty.join("content.txt"), "uncommitted change\n").expect("make the tree dirty");
   write_last_use(&sandbox, "aged-dirty", 0);
   let (legacy_aged, _) = install_sweep_tree(&sandbox, "legacy-aged", &legacy);
   set_tree_old(&legacy_aged);
-  let (recordless, _) = install_sweep_tree(&sandbox, "recordless", &owner_record("host-a", &live_root));
-  fs::remove_file(sandbox.root().join("scripts/remote-run/tree-owners/recordless")).expect("remove the owner record");
+  let (recordless, _) =
+    install_sweep_tree(&sandbox, "recordless", &owner_record("host-a", &live_root));
+  fs::remove_file(sandbox.root().join("scripts/remote-run/tree-owners/recordless"))
+    .expect("remove the owner record");
   set_tree_old(&recordless);
 
   // Each case: the tree, its root state, and its dry-run outcome.
@@ -1678,17 +1840,27 @@ fn a_record_less_aged_tree_of_the_current_name_is_removed_and_the_run_succeeds()
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run
-      .stderr
-      .contains(&format!("sweep: removed build host tree {name} because it was last used more than 1 days ago")),
+    run.stderr.contains(&format!(
+      "sweep: removed build host tree {name} because it was last used more than 1 days ago"
+    )),
     "{}",
     run.describe()
   );
-  assert!(!remote_tree.join("leftover.txt").exists(), "the record-less tree survived: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
+  assert!(
+    !remote_tree.join("leftover.txt").exists(),
+    "the record-less tree survived: {}",
+    run.describe()
+  );
+  let record =
+    fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
   assert_eq!(record, owner_record("host-a", &project), "{}", run.describe());
-  let last_use = fs::read_to_string(base.join("tree-last-use").join(&name)).expect("the last-use record");
-  assert!(last_use.trim().parse::<u64>().expect("the last-use epoch") + 60 >= now_epoch(), "{}", run.describe());
+  let last_use =
+    fs::read_to_string(base.join("tree-last-use").join(&name)).expect("the last-use record");
+  assert!(
+    last_use.trim().parse::<u64>().expect("the last-use epoch") + 60 >= now_epoch(),
+    "{}",
+    run.describe()
+  );
 }
 
 /// A tree whose last-use record is young gets no sweep call from the sync: the record alone keeps it. An aged tree of
@@ -1706,10 +1878,12 @@ fn a_young_last_use_record_keeps_its_tree_without_a_build_host_sweep() {
   let aged_root = sandbox.dir("aged-owner");
   for (name, root) in [("young-tree", &young_root), ("aged-tree", &aged_root)] {
     fs::create_dir_all(base.join("trees").join(name)).expect("the tree");
-    fs::write(base.join("tree-owners").join(name), owner_record("host-a", root)).expect("the owner record");
+    fs::write(base.join("tree-owners").join(name), owner_record("host-a", root))
+      .expect("the owner record");
   }
   fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
-  fs::write(base.join("tree-last-use/young-tree"), format!("{}\n", now_epoch())).expect("the young record");
+  fs::write(base.join("tree-last-use/young-tree"), format!("{}\n", now_epoch()))
+    .expect("the young record");
   fs::write(base.join("tree-last-use/aged-tree"), "0\n").expect("the aged record");
   let mut env = fake_build_home_env(&sandbox);
   env.insert("REMOTE_RUN_TREE_RETENTION_DAYS".to_string(), "1".to_string());
@@ -1747,9 +1921,21 @@ fn a_sweep_drops_a_record_whose_tree_and_local_root_are_gone() {
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("dropped the owner record of build host tree stale-tree"), "{}", run.describe());
-  assert!(!base.join("tree-owners/stale-tree").exists(), "the stale record survived the sweep: {}", run.describe());
-  assert!(!base.join("trees/stale-tree").exists(), "the sweep created the stale tree: {}", run.describe());
+  assert!(
+    run.stderr.contains("dropped the owner record of build host tree stale-tree"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    !base.join("tree-owners/stale-tree").exists(),
+    "the stale record survived the sweep: {}",
+    run.describe()
+  );
+  assert!(
+    !base.join("trees/stale-tree").exists(),
+    "the sweep created the stale tree: {}",
+    run.describe()
+  );
 }
 
 /// A record whose tree is missing while its local root exists is dropped, and the sync of that root claims the name
@@ -1764,15 +1950,29 @@ fn a_missing_tree_with_a_live_local_root_is_recreated_by_the_next_sync() {
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
   let name = tree_name(&project);
-  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &project)).expect("the owner record");
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &project))
+    .expect("the owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains(&format!("dropped the owner record of build host tree {name}")), "{}", run.describe());
-  assert!(base.join("trees").join(&name).is_dir(), "the sync did not recreate the tree: {}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("dropped the owner record of build host tree {name}")),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    base.join("trees").join(&name).is_dir(),
+    "the sync did not recreate the tree: {}",
+    run.describe()
+  );
   let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the owner record");
-  assert_eq!(record, owner_record("host-a", &project), "the sync did not reclaim the name: {}", run.describe());
+  assert_eq!(
+    record,
+    owner_record("host-a", &project),
+    "the sync did not reclaim the name: {}",
+    run.describe()
+  );
 }
 
 /// A current-format record for another host stays untouched. A path-only legacy record with no tree is dropped.
@@ -1786,20 +1986,29 @@ fn a_sweep_keeps_foreign_records_and_drops_missing_legacy_trees() {
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
   let host_b_record = owner_record("host-b", &sandbox.root().join("host-b/missing-root"));
-  std::fs::write(base.join("tree-owners/host-b-stale"), &host_b_record).expect("the host B owner record");
+  std::fs::write(base.join("tree-owners/host-b-stale"), &host_b_record)
+    .expect("the host B owner record");
   let legacy_record = sandbox.root().join("missing-legacy-root").display().to_string();
-  std::fs::write(base.join("tree-owners/legacy-stale"), &legacy_record).expect("the legacy owner record");
+  std::fs::write(base.join("tree-owners/legacy-stale"), &legacy_record)
+    .expect("the legacy owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(fs::read_to_string(base.join("tree-owners/host-b-stale")).expect("the host B record"), host_b_record);
+  assert_eq!(
+    fs::read_to_string(base.join("tree-owners/host-b-stale")).expect("the host B record"),
+    host_b_record
+  );
   assert!(
     !base.join("tree-owners/legacy-stale").exists(),
     "the missing legacy tree's record survived: {}",
     run.describe()
   );
-  assert!(run.stderr.contains("dropped the owner record of build host tree legacy-stale"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("dropped the owner record of build host tree legacy-stale"),
+    "{}",
+    run.describe()
+  );
 }
 
 /// A tree that a concurrent run removes after this sweep listed it: the sweep drops the record it finds, and the run
@@ -1826,7 +2035,11 @@ fn a_tree_removed_after_the_listing_drops_its_record_and_the_run_succeeds() {
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("dropped the owner record of build host tree vanishing-tree"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("dropped the owner record of build host tree vanishing-tree"),
+    "{}",
+    run.describe()
+  );
   assert!(!base.join("tree-owners/vanishing-tree").exists(), "{}", run.describe());
 }
 
@@ -1851,9 +2064,19 @@ fn a_tree_and_record_removed_after_the_listing_allow_the_current_sync_to_reclaim
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(base.join("trees").join(&name).is_dir(), "the run did not recreate the tree: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
-  assert_eq!(record, owner_record("host-a", &project), "the run did not reclaim the name: {}", run.describe());
+  assert!(
+    base.join("trees").join(&name).is_dir(),
+    "the run did not recreate the tree: {}",
+    run.describe()
+  );
+  let record =
+    fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
+  assert_eq!(
+    record,
+    owner_record("host-a", &project),
+    "the run did not reclaim the name: {}",
+    run.describe()
+  );
 }
 
 /// A record entry that is not a regular file fails the sweep: a dangling symlink is never skipped as absent.
@@ -1888,7 +2111,8 @@ fn a_symlink_to_a_regular_owner_record_fails_the_sweep() {
   std::fs::create_dir_all(base.join("trees/linked-tree")).expect("the linked tree");
   let source = base.join("owner-record-source");
   std::fs::write(&source, owner_record("host-a", &project)).expect("the owner record target");
-  std::os::unix::fs::symlink(&source, base.join("tree-owners/linked-tree")).expect("the symlinked owner record");
+  std::os::unix::fs::symlink(&source, base.join("tree-owners/linked-tree"))
+    .expect("the symlinked owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
@@ -1907,15 +2131,25 @@ fn a_claim_whose_tree_cannot_be_created_leaves_no_owner_record() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o500)).expect("make the trees read-only");
+  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o500))
+    .expect("make the trees read-only");
 
   let run = run_with_fake_build_home(&sandbox, &project);
-  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o700)).expect("restore the trees directory");
+  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o700))
+    .expect("restore the trees directory");
 
   let name = tree_name(&project);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(!base.join("tree-owners").join(&name).exists(), "a failed claim left its owner record: {}", run.describe());
-  assert!(!base.join("trees").join(&name).exists(), "a failed claim created its tree: {}", run.describe());
+  assert!(
+    !base.join("tree-owners").join(&name).exists(),
+    "a failed claim left its owner record: {}",
+    run.describe()
+  );
+  assert!(
+    !base.join("trees").join(&name).exists(),
+    "a failed claim created its tree: {}",
+    run.describe()
+  );
 }
 
 /// An upload that fails after its claim keeps the claimed tree and its owner record together.
@@ -1935,10 +2169,15 @@ fn a_failed_upload_keeps_the_claimed_tree_with_its_owner_record() {
 
   assert_eq!(run.code, 23, "{}", run.describe());
   let name = tree_name(&project);
-  assert!(base.join("trees").join(&name).is_dir(), "the claimed tree is missing: {}", run.describe());
   assert!(
-    ssh_log(&sandbox)
-      .contains(&format!("--rsync-path=flock -n -x -- \"$HOME/scripts/remote-run/tree-locks/{name}.lock\" rsync")),
+    base.join("trees").join(&name).is_dir(),
+    "the claimed tree is missing: {}",
+    run.describe()
+  );
+  assert!(
+    ssh_log(&sandbox).contains(&format!(
+      "--rsync-path=flock -n -x -- \"$HOME/scripts/remote-run/tree-locks/{name}.lock\" rsync"
+    )),
     "the upload did not use the claimed tree's activity lock: {}",
     run.describe()
   );
@@ -2001,11 +2240,20 @@ fn two_directories_with_one_basename_get_distinct_trees_past_an_ownerless_leftov
   let second_name = tree_name(&second);
   assert_ne!(first_name, second_name, "two directories named web share one tree name");
   for (name, directory) in [(&first_name, &first), (&second_name, &second)] {
-    assert!(base.join("trees").join(name).is_dir(), "no tree for {}: {}", name, first_run.describe());
+    assert!(
+      base.join("trees").join(name).is_dir(),
+      "no tree for {}: {}",
+      name,
+      first_run.describe()
+    );
     let record = fs::read_to_string(base.join("tree-owners").join(name)).expect("the owner record");
     assert_eq!(record, owner_record("host-a", directory), "{}", first_run.describe());
   }
-  assert!(leftover.join("leftover.txt").exists(), "the run touched the ownerless leftover: {}", first_run.describe());
+  assert!(
+    leftover.join("leftover.txt").exists(),
+    "the run touched the ownerless leftover: {}",
+    first_run.describe()
+  );
 }
 
 /// An upload checks that no process or run holds the tree first.
@@ -2029,7 +2277,8 @@ fn a_sync_checks_the_existing_tree_before_uploading_replacements() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = ssh_log(&sandbox);
-  let check_index = log.lines().position(|line| line.contains("--check-tree")).expect("tree check call");
+  let check_index =
+    log.lines().position(|line| line.contains("--check-tree")).expect("tree check call");
   let upload_index = log
     .lines()
     .position(|line| line.starts_with("rsync ") && line.contains(&format!("trees/{name}/")))
@@ -2063,9 +2312,15 @@ fn a_failed_sync_tree_check_keeps_the_tree_and_skips_upload() {
     "{}",
     run.describe()
   );
-  assert!(remote_tree.exists(), "the tree was removed after its pre-sync check failed: {}", run.describe());
   assert!(
-    !ssh_log(&sandbox).lines().any(|line| line.starts_with("rsync ") && line.contains(&format!("trees/{name}/")))
+    remote_tree.exists(),
+    "the tree was removed after its pre-sync check failed: {}",
+    run.describe()
+  );
+  assert!(
+    !ssh_log(&sandbox)
+      .lines()
+      .any(|line| line.starts_with("rsync ") && line.contains(&format!("trees/{name}/")))
   );
 }
 
@@ -2102,7 +2357,12 @@ fn the_refusal_prints_in_full_and_names_the_key_while_the_host_is_unset() {
   assert!(run.stderr.contains("refused: cargo"), "{}", run.describe());
   assert!(run.stderr.contains("remote_run.host"), "{}", run.describe());
   assert!(run.stderr.contains("dev/remote-run/run.sh"), "{}", run.describe());
-  assert_eq!(run.stderr.lines().count(), 4, "the refusal is not the four-line text: {}", run.describe());
+  assert_eq!(
+    run.stderr.lines().count(),
+    4,
+    "the refusal is not the four-line text: {}",
+    run.describe()
+  );
 }
 
 /// The payload run.sh sends: NUL-separated tree, directory, Python version, and command words,
@@ -2111,7 +2371,11 @@ fn payload(relative: &str, python: &str, argv: &[&str]) -> String {
   let tree = "~/scripts/remote-run/trees/proj".to_string();
   let mut fields: Vec<String> = vec![tree, relative.to_string(), python.to_string()];
   fields.extend(argv.iter().map(|word| word.to_string()));
-  let script = fields.iter().map(|field| format!("'{}'", field.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ");
+  let script = fields
+    .iter()
+    .map(|field| format!("'{}'", field.replace('\'', "'\\''")))
+    .collect::<Vec<_>>()
+    .join(" ");
   let mut command = Command::new("bash");
   command.arg("-c").arg(format!("printf '%s\\0' {script} | base64 -w0"));
   let output = command.output().expect("base64 runs");
@@ -2132,7 +2396,8 @@ fn install_remote_state(sandbox: &Sandbox) {
   harness::write_executable(&base.join("bin/sccache"), "#!/usr/bin/env bash\nexit 0\n");
   let tree = sandbox.root().join("scripts/remote-run/trees/proj");
   std::fs::create_dir_all(&tree).expect("the synced tree");
-  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("make remote state private");
+  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+    .expect("make remote state private");
 }
 
 fn remote_exec_env(sandbox: &Sandbox) -> Env {
@@ -2204,7 +2469,8 @@ fn a_command_leaving_a_daemon_does_not_hold_the_runner() {
   let sandbox = Sandbox::new();
   install_remote_state(&sandbox);
   let env = remote_exec_env(&sandbox);
-  let payload = payload(".", "", &["sh", "-c", "setsid sh -c 'sleep 30' >/dev/null 2>&1 <&- & sleep 0.2"]);
+  let payload =
+    payload(".", "", &["sh", "-c", "setsid sh -c 'sleep 30' >/dev/null 2>&1 <&- & sleep 0.2"]);
   let started = Instant::now();
   let run = run_remote_exec(&env, &payload);
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -2224,13 +2490,22 @@ fn a_signal_to_remote_exec_stops_the_command_tree() {
   let mut remote_exec = spawn_remote_exec(&env, &encoded);
   let child_pid = wait_for_pid_file(&pid_file);
 
-  signal::kill(Pid::from_raw(remote_exec.id() as i32), Signal::SIGTERM).expect("signal remote-exec");
+  signal::kill(Pid::from_raw(remote_exec.id() as i32), Signal::SIGTERM)
+    .expect("signal remote-exec");
   let status = remote_exec.wait().expect("wait for remote-exec");
   let mut stderr = String::new();
-  remote_exec.stderr.take().expect("remote-exec stderr").read_to_string(&mut stderr).expect("read stderr");
+  remote_exec
+    .stderr
+    .take()
+    .expect("remote-exec stderr")
+    .read_to_string(&mut stderr)
+    .expect("read stderr");
 
   assert_eq!(status.code(), Some(143), "{stderr}");
-  assert!(!Path::new(&format!("/proc/{child_pid}")).exists(), "the command child survived: {stderr}");
+  assert!(
+    !Path::new(&format!("/proc/{child_pid}")).exists(),
+    "the command child survived: {stderr}"
+  );
 }
 
 #[test]
@@ -2248,10 +2523,18 @@ fn a_closed_ssh_output_channel_stops_the_command_tree() {
 
   let status = remote_exec.wait().expect("wait for remote-exec after SSH loss");
   let mut stderr = String::new();
-  remote_exec.stderr.take().expect("remote-exec stderr").read_to_string(&mut stderr).expect("read stderr");
+  remote_exec
+    .stderr
+    .take()
+    .expect("remote-exec stderr")
+    .read_to_string(&mut stderr)
+    .expect("read stderr");
 
   assert_eq!(status.code(), Some(143), "{stderr}");
-  assert!(!Path::new(&format!("/proc/{child_pid}")).exists(), "the command child survived SSH loss: {stderr}");
+  assert!(
+    !Path::new(&format!("/proc/{child_pid}")).exists(),
+    "the command child survived SSH loss: {stderr}"
+  );
 }
 
 #[test]
@@ -2259,7 +2542,8 @@ fn a_closed_ssh_output_channel_stops_the_command_tree() {
 fn a_cargo_command_without_slots_is_refused() {
   let sandbox = Sandbox::new();
   install_remote_state(&sandbox);
-  std::fs::remove_dir_all(sandbox.root().join("scripts/remote-run/slots")).expect("remove the slots");
+  std::fs::remove_dir_all(sandbox.root().join("scripts/remote-run/slots"))
+    .expect("remove the slots");
   let env = remote_exec_env(&sandbox);
   let payload = payload(".", "", &["cargo", "test"]);
   let run = run_remote_exec(&env, &payload);
@@ -2269,14 +2553,16 @@ fn a_cargo_command_without_slots_is_refused() {
 
 /// `dev/poor-network/lock.sh` at `e9ba1d6535^`, the commit before the run-wide lock. It is the file verbatim from git
 /// history: the bench host's synced tree carries no history to read it from.
-const POOR_NETWORK_LOCK_BEFORE_RUN_LOCK: &str = include_str!("fixtures/poor-network-lock-before-e9ba1d6535.sh");
+const POOR_NETWORK_LOCK_BEFORE_RUN_LOCK: &str =
+  include_str!("fixtures/poor-network-lock-before-e9ba1d6535.sh");
 
 /// A git worktree in `sandbox` with one commit of `files` (relative path and content), as the project to sync.
 fn committed_project(sandbox: &Sandbox, files: &[(&str, &str)]) -> PathBuf {
   let project = sandbox.dir("project");
   for (path, content) in files {
     let file = project.join(path);
-    fs::create_dir_all(file.parent().expect("a project file has a parent")).expect("create the file's directory");
+    fs::create_dir_all(file.parent().expect("a project file has a parent"))
+      .expect("create the file's directory");
     fs::write(&file, content).expect("write the project file");
   }
   make_git_repo(&project);
@@ -2284,8 +2570,11 @@ fn committed_project(sandbox: &Sandbox, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn head_commit(project: &Path) -> String {
-  let output =
-    Command::new("git").current_dir(project).args(["rev-parse", "HEAD"]).output().expect("run git rev-parse");
+  let output = Command::new("git")
+    .current_dir(project)
+    .args(["rev-parse", "HEAD"])
+    .output()
+    .expect("run git rev-parse");
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   String::from_utf8(output.stdout).expect("the commit id is UTF-8").trim().to_string()
 }
@@ -2297,11 +2586,16 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_before_any_remo
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
-  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
+  let project =
+    committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
   let env = run_env(&sandbox, CONFIG);
   let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(&head_commit(&project)), "the refusal names the tree's commit: {}", run.describe());
+  assert!(
+    run.stderr.contains(&head_commit(&project)),
+    "the refusal names the tree's commit: {}",
+    run.describe()
+  );
   assert!(
     run.stderr.contains("e9ba1d6535"),
     "the refusal names the commit that added the run lock: {}",
@@ -2341,7 +2635,11 @@ fn a_poor_network_run_whose_lock_file_cannot_be_read_stops_with_its_error() {
   let env = run_env(&sandbox, CONFIG);
   let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("dev/poor-network/lock.sh"), "the error names the unreadable file: {}", run.describe());
+  assert!(
+    run.stderr.contains("dev/poor-network/lock.sh"),
+    "the error names the unreadable file: {}",
+    run.describe()
+  );
   assert_eq!(ssh_log(&sandbox), "", "the run made a remote call after its check failed");
 }
 
@@ -2352,16 +2650,24 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_from_inside_its
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
-  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
+  let project =
+    committed_project(&sandbox, &[("dev/poor-network/lock.sh", POOR_NETWORK_LOCK_BEFORE_RUN_LOCK)]);
   let inside = project.join("dev/poor-network");
   let script_path = project.join("dev/poor-network/run.sh");
   let absolute = script_path.to_str().expect("the project path is UTF-8");
   let head = head_commit(&project);
   let env = run_env(&sandbox, CONFIG);
-  let spellings: [(&PathBuf, &str); 3] = [(&inside, "./run.sh"), (&inside, "run.sh"), (&project, absolute)];
+  let spellings: [(&PathBuf, &str); 3] =
+    [(&inside, "./run.sh"), (&inside, "run.sh"), (&project, absolute)];
   for (directory, script) in spellings {
     let run = run_runner(&env, directory, &[script, "--side", "after"]);
-    assert_eq!(run.code, 2, "a run of {script} from {} is refused: {}", directory.display(), run.describe());
+    assert_eq!(
+      run.code,
+      2,
+      "a run of {script} from {} is refused: {}",
+      directory.display(),
+      run.describe()
+    );
     assert!(run.stderr.contains(&head), "the refusal names the tree's commit: {}", run.describe());
   }
   assert_eq!(ssh_log(&sandbox), "", "a refused run made a remote call");
@@ -2370,7 +2676,11 @@ fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_from_inside_its
 /// The standard output of one git command in `dir`, without its trailing newline.
 fn git_stdout(dir: &Path, args: &[&str]) -> String {
   let output = Command::new("git").current_dir(dir).args(args).output().expect("run git");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   String::from_utf8(output.stdout).expect("git output is UTF-8").trim().to_string()
 }
 
@@ -2421,5 +2731,8 @@ fn a_run_that_names_origin_main_gives_its_build_tree_the_merge_base_as_the_base(
     "a run that names no origin/main did not point origin/main at HEAD: {}",
     run.describe()
   );
-  assert!(!logged_by_plain_run.contains("commit-tree"), "a run that names no origin/main took the base path");
+  assert!(
+    !logged_by_plain_run.contains("commit-tree"),
+    "a run that names no origin/main took the base path"
+  );
 }

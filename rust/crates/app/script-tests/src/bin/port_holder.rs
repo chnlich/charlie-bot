@@ -21,6 +21,8 @@ fn main() {
     let mut request = [0u8; 1024];
     let read = stream.read(&mut request).expect("the probe request");
     assert!(read > 0, "the probe closed before it sent a request");
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("the probe answer");
+    stream
+      .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .expect("the probe answer");
   }
 }

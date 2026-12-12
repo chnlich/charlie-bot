@@ -50,7 +50,12 @@ fn reuseport_socket() -> io::Result<OwnedFd> {
   Ok(fd)
 }
 
-fn set_int(fd: &OwnedFd, level: libc::c_int, name: libc::c_int, value: libc::c_int) -> io::Result<()> {
+fn set_int(
+  fd: &OwnedFd,
+  level: libc::c_int,
+  name: libc::c_int,
+  value: libc::c_int,
+) -> io::Result<()> {
   // SAFETY: the option value is a live c_int of the length given, and fd is an open socket.
   let status = unsafe {
     libc::setsockopt(
@@ -87,7 +92,9 @@ fn local_port(fd: &OwnedFd) -> io::Result<u16> {
   let mut raw: libc::sockaddr_in = unsafe { zeroed() };
   let mut length = size_of::<libc::sockaddr_in>() as libc::socklen_t;
   // SAFETY: the out-pointer and length describe the sockaddr_in above, and fd is an open socket.
-  let status = unsafe { libc::getsockname(fd.as_raw_fd(), (&mut raw as *mut libc::sockaddr_in).cast(), &mut length) };
+  let status = unsafe {
+    libc::getsockname(fd.as_raw_fd(), (&mut raw as *mut libc::sockaddr_in).cast(), &mut length)
+  };
   if status == -1 {
     return Err(io::Error::last_os_error());
   }

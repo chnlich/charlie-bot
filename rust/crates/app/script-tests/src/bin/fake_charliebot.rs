@@ -51,19 +51,23 @@ fn screenshots(args: &[OsString]) -> ! {
           println!("{size}");
         }
       } else {
-        let desktop = window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
+        let desktop =
+          window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
         println!("{desktop}");
       }
       0
     }
     Some(["resolve", view])
-      if std::env::var("KNOWN_VIEW")
-        .is_ok_and(|known| known.lines().any(|line| line == view.split_once(": ").map_or(*view, |(_, url)| url))) =>
+      if std::env::var("KNOWN_VIEW").is_ok_and(|known| {
+        known.lines().any(|line| line == view.split_once(": ").map_or(*view, |(_, url)| url))
+      }) =>
     {
       0
     }
     Some(["resolve", view]) => {
-      eprintln!("the View line `{view}` must name a view on the live server, but the live server does not know it");
+      eprintln!(
+        "the View line `{view}` must name a view on the live server, but the live server does not know it"
+      );
       1
     }
     _ => {
@@ -162,8 +166,11 @@ fn backend(args: &[OsString]) -> ! {
     fs::write(record_dir.join("cwd_entries.txt"), entries.join("\n")).expect("cwd_entries.txt");
   }
 
-  fs::write(cwd.join(backend_run::RAW_EVENTS_FILE_NAME), "{\"type\":\"result\",\"result\":\"recorded\"}\n")
-    .expect("write the raw event stream");
+  fs::write(
+    cwd.join(backend_run::RAW_EVENTS_FILE_NAME),
+    "{\"type\":\"result\",\"result\":\"recorded\"}\n",
+  )
+  .expect("write the raw event stream");
 
   if let Ok(stderr) = std::env::var("FAKE_JUDGE_STDERR") {
     eprintln!("{stderr}");

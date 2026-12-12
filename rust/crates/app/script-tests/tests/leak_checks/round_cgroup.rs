@@ -26,9 +26,13 @@ impl RoundCgroup {
   pub fn new() -> RoundCgroup {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let uid = fs::metadata("/proc/self").expect("the test process's proc entry").uid();
-    let name = format!("charliebot-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-    let path = PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/{name}"));
-    fs::create_dir(&path).expect("a round cgroup under the user manager, which needs a systemd user session");
+    let name =
+      format!("charliebot-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let path = PathBuf::from(format!(
+      "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/{name}"
+    ));
+    fs::create_dir(&path)
+      .expect("a round cgroup under the user manager, which needs a systemd user session");
     RoundCgroup { path }
   }
 

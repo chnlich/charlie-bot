@@ -49,7 +49,12 @@ fn test_disk_preflight_proceeds_at_once_on_a_quiet_disk() {
   let world = World::new();
   let (walks, probe) = walk_probe(&world);
   let prepend = format!("{probe}disk_read_rate_mb() {{ echo 3; }}\n");
-  let run = world.stubbed_preflight_with(&format!("rust {}", world.rust_sha), "rust", &world.rust_sha, &prepend);
+  let run = world.stubbed_preflight_with(
+    &format!("rust {}", world.rust_sha),
+    "rust",
+    &world.rust_sha,
+    &prepend,
+  );
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let quiet = "root disk read 3 MB/s over 0s, at or below 40 MB/s; proceeding";
@@ -65,7 +70,12 @@ fn test_disk_preflight_proceeds_after_a_busy_disk_falls_under_the_threshold() {
   let world = World::new();
   let (walks, probe) = walk_probe(&world);
   let prepend = format!("{probe}{}", sequence_sampler(&world, &[100, 5]));
-  let run = world.stubbed_preflight_with(&format!("rust {}", world.rust_sha), "rust", &world.rust_sha, &prepend);
+  let run = world.stubbed_preflight_with(
+    &format!("rust {}", world.rust_sha),
+    "rust",
+    &world.rust_sha,
+    &prepend,
+  );
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let waiting = "waiting for the root disk: 100 MB/s read over 0s, above 40 MB/s; up to 5s";
@@ -105,12 +115,20 @@ fn test_disk_preflight_times_out_and_names_the_heaviest_cgroup_and_process() {
   );
   world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "0".to_string());
 
-  let run = world.stubbed_preflight_with(&format!("rust {}", world.rust_sha), "rust", &world.rust_sha, &sampler);
+  let run = world.stubbed_preflight_with(
+    &format!("rust {}", world.rust_sha),
+    "rust",
+    &world.rust_sha,
+    &sampler,
+  );
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
   let logged = world.report(&run);
   assert!(logged.contains("waiting for the root disk: 100 MB/s"), "{logged}");
-  assert!(logged.contains("preflight failed: the root disk read stayed above 40 MB/s within 0s"), "{logged}");
+  assert!(
+    logged.contains("preflight failed: the root disk read stayed above 40 MB/s within 0s"),
+    "{logged}"
+  );
   assert!(logged.contains("cgroup charliebot-sess-aaaa 1000 bytes (io.stat)"), "{logged}");
   assert!(logged.contains("process 1234 (grep) 4000 bytes"), "{logged}");
   // The switch's own log is its stdout; the prior switch's seeded record holds a stop line of its own.
@@ -150,8 +168,10 @@ fn test_switch_records_session_reads_before_the_stop_and_after_the_new_server_is
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let logged = world.report(&run);
-  let before = "session reads before the old server stops: charliebot-sess-cccc 4096 bytes from io.stat";
-  let after = "session reads after the new server is ready: charliebot-sess-cccc 4096 bytes from io.stat";
+  let before =
+    "session reads before the old server stops: charliebot-sess-cccc 4096 bytes from io.stat";
+  let after =
+    "session reads after the new server is ready: charliebot-sess-cccc 4096 bytes from io.stat";
   assert!(logged.contains(before), "{logged}");
   assert!(logged.contains(after), "{logged}");
   let stopped = logged.find("old server stopped").unwrap_or_else(|| panic!("{logged}"));
@@ -181,8 +201,11 @@ fn resolved_root_disk(world: &mut World, diskstats: &str, root_dev: &str) -> Str
   let diskstats_path = world.root().join("root-disk-diskstats");
   let mountinfo_path = world.root().join("root-disk-mountinfo");
   fs::write(&diskstats_path, diskstats).expect("the fake diskstats");
-  fs::write(&mountinfo_path, format!("28 1 {root_dev} / / rw,relatime shared:1 - ext4 /dev/root rw\n"))
-    .expect("the fake mountinfo");
+  fs::write(
+    &mountinfo_path,
+    format!("28 1 {root_dev} / / rw,relatime shared:1 - ext4 /dev/root rw\n"),
+  )
+  .expect("the fake mountinfo");
   world.env.insert("CHARLIEBOT_SWITCH_DISKSTATS".to_string(), diskstats_path.display().to_string());
   world.env.insert("CHARLIEBOT_SWITCH_MOUNTINFO".to_string(), mountinfo_path.display().to_string());
   let run = world.disk_command("root_disk_name");
@@ -235,7 +258,12 @@ fn test_disk_preflight_names_a_process_that_started_inside_the_last_sample() {
   );
   world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "0".to_string());
 
-  let run = world.stubbed_preflight_with(&format!("rust {}", world.rust_sha), "rust", &world.rust_sha, &sampler);
+  let run = world.stubbed_preflight_with(
+    &format!("rust {}", world.rust_sha),
+    "rust",
+    &world.rust_sha,
+    &sampler,
+  );
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
   let logged = world.report(&run);
@@ -253,6 +281,9 @@ fn test_session_rbytes_table_fails_when_the_cgroup_root_is_missing() {
   let run = world.disk_command("session_rbytes_table");
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  let row = format!("unavailable\tunavailable\t-\tcannot list the session cgroups under {}", missing.display());
+  let row = format!(
+    "unavailable\tunavailable\t-\tcannot list the session cgroups under {}",
+    missing.display()
+  );
   assert!(run.stdout.contains(&row), "{}", run.describe());
 }

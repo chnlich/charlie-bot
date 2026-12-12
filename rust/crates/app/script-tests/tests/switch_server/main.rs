@@ -37,8 +37,8 @@ use release_lock::LockHolder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use world::{
-  SESSION, World, fake_charliebot, fake_pane_server, install_release, pid_start, quote, replace_charliebot, sha1_hex,
-  stop, wait_until, write_behavior,
+  SESSION, World, fake_charliebot, fake_pane_server, install_release, pid_start, quote,
+  replace_charliebot, sha1_hex, stop, wait_until, write_behavior,
 };
 
 // ---- home helper: the config's port -------------------------------------------------------------------------------
@@ -64,9 +64,11 @@ fn home_helper_config_uses_server_default(config: &str) {
 
   // Owner: default_port of ServerConfig in rust/crates/infra/core/src/config.rs.
   let rust_config =
-    fs::read_to_string(harness::repo_root().join("rust/crates/infra/core/src/config.rs")).expect("the config source");
+    fs::read_to_string(harness::repo_root().join("rust/crates/infra/core/src/config.rs"))
+      .expect("the config source");
   let pattern = Regex::new(r"fn default_port\(\) -> u16 \{\n\s*(\d+)").expect("the pattern");
-  let default_port: u16 = pattern.captures(&rust_config).expect("default_port")[1].parse().expect("a port");
+  let default_port: u16 =
+    pattern.captures(&rust_config).expect("default_port")[1].parse().expect("a port");
   assert_eq!(first_line_port(&run), default_port, "{}", world.report(&run));
 }
 
@@ -202,13 +204,18 @@ fn live_backend_switch_directions(running_carries: bool, target_carries: bool, b
     "claude-opus" => Some("cc-claude"),
     _ => None,
   };
-  let allowed = backend_type.is_some() && (backend_type == Some("cc-claude") || (running_carries && target_carries));
+  let allowed = backend_type.is_some()
+    && (backend_type == Some("cc-claude") || (running_carries && target_carries));
   assert_eq!(run.code, if allowed { 0 } else { 1 }, "{}", world.report(&run));
   if !allowed {
     assert!(run.stdout.contains(backend), "{}", world.report(&run));
     assert!(run.stdout.contains("run-direction"), "{}", world.report(&run));
     if backend != "oc-retired" {
-      assert!(run.stdout.contains("cannot be re-attached after a restart"), "{}", world.report(&run));
+      assert!(
+        run.stdout.contains("cannot be re-attached after a restart"),
+        "{}",
+        world.report(&run)
+      );
       let lacking = if running_carries { "target" } else { "running" };
       let marker = format!("{lacking} build {} marks restart_reattach = false", world.old_sha);
       assert!(run.stdout.contains(&marker), "{}", world.report(&run));
@@ -279,14 +286,24 @@ fn test_backend_registration_reads_the_layout_of_each_build_split_back_to_pre_gr
 
 /// A switch between builds reads each build's registration where that build's tree keeps it. The order is the
 /// backend's own crate after the split, the runtime/agents module before it, and the agents crate before the grouping.
-fn backend_registration_reads_the_layout_of_each_build(running: &str, target: &str, reported: &str, detail: &str) {
+fn backend_registration_reads_the_layout_of_each_build(
+  running: &str,
+  target: &str,
+  reported: &str,
+  detail: &str,
+) {
   let mut world = World::new();
   world.seed_live_run("run-layout", Some("agy-gemini-flash"));
 
-  let run = world.stubbed_preflight(&format!("rust {}", build_sha(&world, running)), "rust", build_sha(&world, target));
+  let run = world.stubbed_preflight(
+    &format!("rust {}", build_sha(&world, running)),
+    "rust",
+    build_sha(&world, target),
+  );
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
-  let sha = if reported == "running" { build_sha(&world, running) } else { build_sha(&world, target) };
+  let sha =
+    if reported == "running" { build_sha(&world, running) } else { build_sha(&world, target) };
   let marker = format!("{reported} build {sha} marks restart_reattach = false ({detail})");
   assert!(run.stdout.contains(&marker), "{}", world.report(&run));
   world.assert_live_running();
@@ -310,7 +327,10 @@ fn test_preflight_refuses_a_probe_backend_no_backend_entry_names() {
   let world = World::new();
   fs::write(
     world.home.join("config.yaml"),
-    format!("server:\n  host: 127.0.0.1\n  port: {}\nbackends:\n  calls:\n    probe: retired-id\n", world.port),
+    format!(
+      "server:\n  host: 127.0.0.1\n  port: {}\nbackends:\n  calls:\n    probe: retired-id\n",
+      world.port
+    ),
   )
   .expect("the config");
 
@@ -330,13 +350,20 @@ fn test_preflight_refuses_a_probe_backend_no_backend_entry_names() {
 #[ignore = "integration"]
 fn test_preflight_refuses_a_config_that_names_no_probe_backend() {
   let world = World::new();
-  fs::write(world.home.join("config.yaml"), format!("server:\n  host: 127.0.0.1\n  port: {}\n", world.port))
-    .expect("the config");
+  fs::write(
+    world.home.join("config.yaml"),
+    format!("server:\n  host: 127.0.0.1\n  port: {}\n", world.port),
+  )
+  .expect("the config");
 
   let run = world.stubbed_preflight(&format!("rust {}", world.old_sha), "rust", &world.rust_sha);
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("preflight failed: backends.calls.probe is unset in"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("preflight failed: backends.calls.probe is unset in"),
+    "{}",
+    run.describe()
+  );
 }
 
 // ---- preflight: a live run from the build before the grouping -------------------------------------------------------
@@ -359,7 +386,8 @@ fn pre_grouping_build_passes_the_preflight_with_a_live_run(target: &str) {
   let mut world = World::new();
   world.seed_live_run("run-pre-grouping", Some("claude-opus"));
 
-  let run = world.stubbed_preflight(&format!("rust {}", world.pre_sha), "rust", build_sha(&world, target));
+  let run =
+    world.stubbed_preflight(&format!("rust {}", world.pre_sha), "rust", build_sha(&world, target));
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let passed = format!("preflight passed: rust {}", world.pre_sha);
@@ -520,13 +548,20 @@ fn test_a_switch_reaches_its_end_after_a_kill_of_its_caller_process_group() {
   let mut caller = world.spawn_switch(&["rust", &target]);
 
   // The caller's group dies while the switch waits on the stop of the old server.
-  wait_until(|| world.switch_logs_text().contains("stopping the old server"), Duration::from_secs(60));
+  wait_until(
+    || world.switch_logs_text().contains("stopping the old server"),
+    Duration::from_secs(60),
+  );
   killpg(Pid::from_raw(caller.id() as i32), Signal::SIGKILL).expect("the caller's process group");
   let status = caller.wait().expect("the caller's exit status");
   assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
 
   wait_until(|| world.switch_logs_text().contains("SWITCH COMPLETE"), Duration::from_secs(120));
-  assert!(world.serves_release(&target), "the target release does not serve: {}", world.switch_logs_text());
+  assert!(
+    world.serves_release(&target),
+    "the target release does not serve: {}",
+    world.switch_logs_text()
+  );
   // The switch process exits after its last line. Its exit is reaped by the test's runner, which counts a child that
   // outlives the test as a leak, so the test waits for the process to be gone.
   let unit = world.switch_unit_pid();
@@ -568,7 +603,11 @@ fn test_a_foreground_switch_runs_its_target_launcher_unchanged() {
   let run = world.switch(&["rust", &target]);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(run.stdout.contains("probe: the export holds scripts/ and the target-tree files"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("probe: the export holds scripts/ and the target-tree files"),
+    "{}",
+    world.report(&run)
+  );
 }
 
 // ---- preflight: check A, the prior switch accounted for every run ------------------------------------------------
@@ -592,14 +631,18 @@ fn test_prior_switch_that_accounted_for_every_run_passes_the_preflight() {
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_stopped_at_the_end_of_a_second_accounts_for_the_run_in_the_server_launched_after_it() {
+fn test_prior_switch_stopped_at_the_end_of_a_second_accounts_for_the_run_in_the_server_launched_after_it()
+ {
   // The old server stopped at .999 of a second. Another server launched earlier in that second, at .687, is not the
   // server the switch started and holds no resume record. The server launched in the next second, at .081, resumed the
   // run, so check A takes that one.
   let world = World::new();
   world.seed_prior_switch_stopped_at("2025-01-01 00:00:01.999", &[], &["run-resumed"]);
   world.seed_server_log_launched_at("2025-01-01 00:00:01.687", &[]);
-  world.seed_server_log_launched_at("2025-01-01 00:00:02.081", &[("task_recovery_resume", "run-resumed")]);
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:00:02.081",
+    &[("task_recovery_resume", "run-resumed")],
+  );
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
@@ -614,7 +657,10 @@ fn test_prior_switch_accounts_for_the_run_in_a_server_launched_later_in_its_stop
   // A server launched in the stop's own second, after the stop, is the server the switch started.
   let world = World::new();
   world.seed_prior_switch(&[], &["run-resumed"]);
-  world.seed_server_log_launched_at("2025-01-01 00:00:01.500", &[("task_recovery_resume", "run-resumed")]);
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:00:01.500",
+    &[("task_recovery_resume", "run-resumed")],
+  );
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
@@ -625,14 +671,18 @@ fn test_prior_switch_accounts_for_the_run_in_a_server_launched_later_in_its_stop
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_accounts_for_the_run_in_a_server_restored_into_the_log_its_stopped_server_began() {
+fn test_prior_switch_accounts_for_the_run_in_a_server_restored_into_the_log_its_stopped_server_began()
+ {
   // A switch back stops the server it started at .531 and restores the previous one at .600, in the same second. The
   // launcher names both logs for that second and appends the restored launch to the log the stopped server began at
   // .208, so the log's first launch precedes the stop and the launch after the stop is a later line of that log.
   let world = World::new();
   world.seed_prior_switch_stopped_at("2025-01-01 00:00:01.531", &[], &["run-resumed"]);
   world.seed_server_log_launched_at("2025-01-01 00:00:01.208", &[]);
-  world.seed_server_log_launched_at("2025-01-01 00:00:01.600", &[("task_recovery_resume", "run-resumed")]);
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:00:01.600",
+    &[("task_recovery_resume", "run-resumed")],
+  );
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
@@ -686,7 +736,10 @@ fn test_prior_switch_names_the_gap_when_only_a_server_from_before_its_stop_is_lo
   // not reattach the run.
   let world = World::new();
   world.seed_prior_switch(&[], &["run-resumed"]);
-  world.seed_server_log_launched_at("2024-12-31 23:59:59.000", &[("task_recovery_resume", "run-resumed")]);
+  world.seed_server_log_launched_at(
+    "2024-12-31 23:59:59.000",
+    &[("task_recovery_resume", "run-resumed")],
+  );
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
@@ -694,7 +747,11 @@ fn test_prior_switch_names_the_gap_when_only_a_server_from_before_its_stop_is_lo
   assert_eq!(run.code, 1, "{}", world.report(&run));
   assert!(run.stdout.contains("unaccounted: run-resumed;"), "{}", world.report(&run));
   assert!(run.stdout.contains("no server log in"), "{}", world.report(&run));
-  assert!(run.stdout.contains("last server stop at 2025-01-01 00:00:01.000"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("last server stop at 2025-01-01 00:00:01.000"),
+    "{}",
+    world.report(&run)
+  );
 }
 
 #[test]
@@ -788,7 +845,11 @@ fn test_prior_switch_approval_flag_passes_the_run_it_names() {
   let run = world.stubbed_preflight_approved(&running, "rust", &world.rust_sha);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(run.stdout.contains("proceeding on --approve-unaccounted-runs"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("proceeding on --approve-unaccounted-runs"),
+    "{}",
+    world.report(&run)
+  );
   assert!(run.stdout.contains("unaccounted: run-silent"), "{}", world.report(&run));
 }
 
@@ -801,7 +862,10 @@ fn test_prior_switch_accepts_a_run_that_failed_over_on_its_quota_end() {
   world.seed_failed_run("run-failover");
   world.seed_quota_rejection("run-failover");
   world.seed_retry("run-failover", "run-retry");
-  world.seed_prior_switch(&["readback: run run-failover died during the switch: outcome failed"], &["run-failover"]);
+  world.seed_prior_switch(
+    &["readback: run run-failover died during the switch: outcome failed"],
+    &["run-failover"],
+  );
   world.seed_new_server_log(&[]);
   let running = format!("rust {}", world.old_sha);
 
@@ -821,7 +885,10 @@ fn test_prior_switch_refuses_a_run_the_switch_interrupted_that_ended_on_quota_wi
   let world = World::new();
   world.seed_failed_run("run-stranded");
   world.seed_quota_rejection("run-stranded");
-  world.seed_prior_switch(&["readback: run run-stranded died during the switch: outcome failed"], &["run-stranded"]);
+  world.seed_prior_switch(
+    &["readback: run run-stranded died during the switch: outcome failed"],
+    &["run-stranded"],
+  );
   world.seed_new_server_log(&[]);
   let running = format!("rust {}", world.old_sha);
 
@@ -883,8 +950,12 @@ fn test_a_process_that_only_quotes_the_switch_script_does_not_block_the_prefligh
 fn test_a_switch_that_finds_the_release_lock_held_refuses_at_once_and_names_the_holder() {
   let world = World::new();
   let commit = world.rust_sha.clone();
-  let mut holder =
-    LockHolder::start(&world.clone.join("scripts/release/lock.sh"), &world.env, "switch-server.sh", &commit);
+  let mut holder = LockHolder::start(
+    &world.clone.join("scripts/release/lock.sh"),
+    &world.env,
+    "switch-server.sh",
+    &commit,
+  );
   let started = Instant::now();
 
   let run = world.switch(&["rust", &commit]);
@@ -904,7 +975,11 @@ fn test_a_switch_that_finds_the_release_lock_held_refuses_at_once_and_names_the_
   drop(world.take_port_listener());
   thread::sleep(Duration::from_secs(1));
   let run = world.switch(&["rust", &commit]);
-  assert!(!run.stdout.contains("is held"), "the stale record blocked the next switch: {}", world.report(&run));
+  assert!(
+    !run.stdout.contains("is held"),
+    "the stale record blocked the next switch: {}",
+    world.report(&run)
+  );
   assert!(
     run.stdout.contains("expected one server listening"),
     "the switch did not get past the lock: {}",
@@ -953,7 +1028,10 @@ fn test_switch_passes_a_config_check_that_needs_a_file_only_the_target_commit_ad
   let mut world = World::new();
   let target = commit_agent_gh_wrapper(&world);
   install_release(&world.releases, &target);
-  write_behavior(&world.releases.join(&target), &[("check_config_requires", json!(AGENT_GH_WRAPPER))]);
+  write_behavior(
+    &world.releases.join(&target),
+    &[("check_config_requires", json!(AGENT_GH_WRAPPER))],
+  );
   let pane = world.start_pane();
   world.start_server(&pane);
   let tmp = switch_tmpdir(&mut world);
@@ -973,7 +1051,10 @@ fn test_a_refusal_by_the_target_config_check_changes_nothing() {
   let mut world = World::new();
   // The target's own commit lacks the wrapper, so the refusal is real: the check reads that commit, not the clone.
   let target = world.rust_sha.clone();
-  write_behavior(&world.releases.join(&target), &[("check_config_requires", json!(AGENT_GH_WRAPPER))]);
+  write_behavior(
+    &world.releases.join(&target),
+    &[("check_config_requires", json!(AGENT_GH_WRAPPER))],
+  );
   let pane = world.start_pane();
   world.start_server(&pane);
   let tmp = switch_tmpdir(&mut world);
@@ -986,7 +1067,12 @@ fn test_a_refusal_by_the_target_config_check_changes_nothing() {
   assert!(run.stdout.contains("rejects the home"), "{}", world.report(&run));
   world.assert_untouched();
   assert_eq!(world.git(&world.clone, &["status", "--porcelain"]), "", "{}", world.report(&run));
-  assert_eq!(world.git(&world.clone, &["ls-files", "--stage"]), index_before, "{}", world.report(&run));
+  assert_eq!(
+    world.git(&world.clone, &["ls-files", "--stage"]),
+    index_before,
+    "{}",
+    world.report(&run)
+  );
   assert_eq!(world.git(&world.clone, &["worktree", "list", "--porcelain"]), worktrees_before);
   assert_no_temporary_directory_left(&tmp);
 }
@@ -1008,10 +1094,15 @@ fn test_switch_with_config_installs_and_restores_on_failure() {
   world.seed_live_run("run-config", Some("claude-opus"));
   write_behavior(
     &world.releases.join(&world.new_sha),
-    &[("refuses_config_key", json!("legacy")), ("start_requires_config_key", json!("github")), ("adopt", json!(false))],
+    &[
+      ("refuses_config_key", json!("legacy")),
+      ("start_requires_config_key", json!("github")),
+      ("adopt", json!(false)),
+    ],
   );
 
-  let run = world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+  let run =
+    world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
   assert!(world.serves_release(&world.old_sha), "{}", world.report(&run));
@@ -1033,13 +1124,17 @@ fn test_switch_with_config_refuses_target_config_without_changes() {
   let config = world.home.join("config.yaml");
   let old = fs::read(&config).expect("old config");
   let input = world.root().join("target.yaml");
-  fs::write(&input, format!("{}github:\n  enabled: true\n", String::from_utf8(old.clone()).expect("utf8")))
-    .expect("target config");
+  fs::write(
+    &input,
+    format!("{}github:\n  enabled: true\n", String::from_utf8(old.clone()).expect("utf8")),
+  )
+  .expect("target config");
   write_behavior(&world.releases.join(&world.new_sha), &[("refuses_config_key", json!("github"))]);
   let pane = world.start_pane();
   world.start_server(&pane);
 
-  let run = world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+  let run =
+    world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
   assert_eq!(fs::read(&config).expect("unchanged config"), old);
@@ -1182,7 +1277,10 @@ fn test_preflight_refuses_when_the_old_release_rejects_the_config_and_stops_noth
   let mut text = fs::read_to_string(&config).expect("the config");
   text.push_str(UNKNOWN_SECTION_TEXT);
   fs::write(&config, text).expect("the config");
-  write_behavior(&world.releases.join(&world.old_sha), &[("refuses_config_key", json!(UNKNOWN_SECTION))]);
+  write_behavior(
+    &world.releases.join(&world.old_sha),
+    &[("refuses_config_key", json!(UNKNOWN_SECTION))],
+  );
 
   let run = world.switch(&["rust", &world.rust_sha]);
 
@@ -1199,11 +1297,18 @@ fn test_switch_back_keeps_the_serving_new_release_when_the_old_release_rejects_t
   let pane = world.start_pane();
   world.start_server(&pane);
   let new_sha = world.new_sha.clone();
-  write_behavior(&world.releases.join(&world.old_sha), &[("refuses_config_key", json!(UNKNOWN_SECTION))]);
+  write_behavior(
+    &world.releases.join(&world.old_sha),
+    &[("refuses_config_key", json!(UNKNOWN_SECTION))],
+  );
   // The new release adds the section as it starts, after the preflight, and its delegation check then fails.
   write_behavior(
     &world.releases.join(&new_sha),
-    &[("adds_config_key", json!(UNKNOWN_SECTION)), ("task_state", json!("running")), ("first_command", json!("none"))],
+    &[
+      ("adds_config_key", json!(UNKNOWN_SECTION)),
+      ("task_state", json!("running")),
+      ("first_command", json!("none")),
+    ],
   );
   let config = world.home.join("config.yaml");
   let before_new_release = fs::read(&config).expect("the config");
@@ -1225,21 +1330,33 @@ fn test_switch_back_keeps_the_serving_new_release_when_the_old_release_rejects_t
     "{report}"
   );
   assert!(world.serves_release(&new_sha), "{}", world.report(&run));
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&new_sha));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&new_sha)
+  );
   // The switch wrote no config: the file holds what the new release added as it started, and nothing more.
   let mut written = before_new_release;
   written.extend_from_slice(UNKNOWN_SECTION_TEXT.as_bytes());
-  assert_eq!(sha256_of(&fs::read(&config).expect("the config")), sha256_of(&written), "{}", world.report(&run));
+  assert_eq!(
+    sha256_of(&fs::read(&config).expect("the config")),
+    sha256_of(&written),
+    "{}",
+    world.report(&run)
+  );
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_back_exits_3_without_starting_the_old_release_when_the_old_release_rejects_the_config() {
+fn test_switch_back_exits_3_without_starting_the_old_release_when_the_old_release_rejects_the_config()
+ {
   let world = World::new();
   let pane = world.start_pane();
   world.start_server(&pane);
   let new_sha = world.new_sha.clone();
-  write_behavior(&world.releases.join(&world.old_sha), &[("refuses_config_key", json!(UNKNOWN_SECTION))]);
+  write_behavior(
+    &world.releases.join(&world.old_sha),
+    &[("refuses_config_key", json!(UNKNOWN_SECTION))],
+  );
   // The new release adds the section and exits before server_ready, so no server serves the port when the switch
   // checks the old release.
   write_behavior(
@@ -1253,7 +1370,8 @@ fn test_switch_back_exits_3_without_starting_the_old_release_when_the_old_releas
   assert_eq!(run.code, 3, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(
-    report.contains(&format!("preflight failed: --check-config of {} rejects the home", world.old_sha))
+    report
+      .contains(&format!("preflight failed: --check-config of {} rejects the home", world.old_sha))
       && report.contains("unknown config key(s) 'github'"),
     "{report}"
   );
@@ -1279,7 +1397,10 @@ fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_re
   let report = world.report(&run);
   assert_eq!(run.code, 2, "{report}");
   assert!(report.contains("switch back: the new server did not reach server_ready"), "{report}");
-  assert!(report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
   world.assert_untouched();
 }
 
@@ -1296,7 +1417,11 @@ fn test_the_switch_port_refuses_another_process_once_the_old_server_stops() {
   wait_until(|| world.listener_pids().is_empty(), Duration::from_secs(10));
 
   let foreign = TcpListener::bind(("127.0.0.1", world.port));
-  assert!(foreign.is_err(), "another process bound port {} once the old server stopped", world.port);
+  assert!(
+    foreign.is_err(),
+    "another process bound port {} once the old server stopped",
+    world.port
+  );
 }
 
 // ---- preflight: the session-weight controllers ------------------------------------------------------
@@ -1310,9 +1435,17 @@ fn test_preflight_stops_when_the_cpu_switch_is_on_and_cpu_is_missing_from_the_ag
   let run = world.stubbed_preflight(&format!("rust {}", world.old_sha), "rust", &world.rust_sha);
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("preflight failed: the cpu weight cannot reach the sessions"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("preflight failed: the cpu weight cannot reach the sessions"),
+    "{}",
+    world.report(&run)
+  );
   assert!(run.stdout.contains("'cpu' is missing from"), "{}", world.report(&run));
-  assert!(run.stdout.contains("server.enable_session_cpu_weight = false"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("server.enable_session_cpu_weight = false"),
+    "{}",
+    world.report(&run)
+  );
 }
 
 #[test]
@@ -1325,7 +1458,11 @@ fn test_preflight_stops_when_the_io_switch_is_on_and_io_is_missing_from_the_agen
   let run = world.stubbed_preflight(&format!("rust {}", world.old_sha), "rust", &world.rust_sha);
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("preflight failed: the io weight cannot reach the sessions"), "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("preflight failed: the io weight cannot reach the sessions"),
+    "{}",
+    world.report(&run)
+  );
   assert!(run.stdout.contains("'io' is missing from"), "{}", world.report(&run));
   assert!(run.stdout.contains("server.enable_session_io_weight = false"), "{}", world.report(&run));
   assert!(run.stdout.contains("setup-io-share.sh"), "{}", world.report(&run));
@@ -1406,8 +1543,10 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       world.start_release();
     }
     "dirty-clone" => {
-      fs::write(world.clone.join("scripts/start-server.sh"), "# local edit\n").expect("the local edit");
-      fs::write(world.clone.join("untracked-worker-file"), "local content\n").expect("the untracked local file");
+      fs::write(world.clone.join("scripts/start-server.sh"), "# local edit\n")
+        .expect("the local edit");
+      fs::write(world.clone.join("untracked-worker-file"), "local content\n")
+        .expect("the untracked local file");
     }
     "feature-branch" => {
       world.git(&world.clone, &["checkout", "-q", "-b", WORKER_BRANCH]);
@@ -1442,8 +1581,18 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
   let run = world.switch(&["rust", &rust_sha]);
 
   assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert_eq!(readlink_opt(&world.releases.join("current")), current_before, "{}", world.report(&run));
-  assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), world.old_sha, "{}", world.report(&run));
+  assert_eq!(
+    readlink_opt(&world.releases.join("current")),
+    current_before,
+    "{}",
+    world.report(&run)
+  );
+  assert_eq!(
+    world.git(&world.clone, &["rev-parse", "HEAD"]),
+    world.old_sha,
+    "{}",
+    world.report(&run)
+  );
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
   world.assert_live_running();
   if case == "launcher-preflight" {
@@ -1453,8 +1602,15 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
   if case == "feature-branch" {
     let output = format!("{}{}", run.stdout, run.stderr);
     assert!(output.contains(WORKER_BRANCH), "{}", world.report(&run));
-    assert_eq!(world.git(&world.clone, &["symbolic-ref", "HEAD"]), format!("refs/heads/{WORKER_BRANCH}"));
-    assert!(!helper_selection_marker.exists(), "release helper selected before branch refusal: {}", world.report(&run));
+    assert_eq!(
+      world.git(&world.clone, &["symbolic-ref", "HEAD"]),
+      format!("refs/heads/{WORKER_BRANCH}")
+    );
+    assert!(
+      !helper_selection_marker.exists(),
+      "release helper selected before branch refusal: {}",
+      world.report(&run)
+    );
   }
   if case == "dirty-clone" {
     let output = format!("{}{}", run.stdout, run.stderr);
@@ -1472,7 +1628,11 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
     let runtime = world.sandbox.root().join("runtime");
     let bus_address = format!("DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus", runtime.display());
     assert!(output.contains(&bus_address), "{}", world.report(&run));
-    assert!(world.systemctl_records().is_empty(), "the switch reloaded units: {}", world.report(&run));
+    assert!(
+      world.systemctl_records().is_empty(),
+      "the switch reloaded units: {}",
+      world.report(&run)
+    );
     assert!(
       !world.user_units().join("charliebot-agents.slice").exists(),
       "the switch installed units: {}",
@@ -1493,14 +1653,19 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
     let live_pid = world.live[0].id();
     let backend_name = backend.unwrap_or("None");
     let live: Vec<&String> = lines.iter().filter(|line| line.starts_with("live\t")).collect();
-    let expected_live = format!("live\t{SESSION}\trun-blocked\t{backend_name}\t{live_pid}\t{}", pid_start(live_pid));
+    let expected_live =
+      format!("live\t{SESSION}\trun-blocked\t{backend_name}\t{live_pid}\t{}", pid_start(live_pid));
     assert_eq!(live, vec![&expected_live]);
     let blocks: Vec<&String> = lines.iter().filter(|line| line.starts_with("block\t")).collect();
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert!(blocks[0].contains("run-blocked"), "{}", blocks[0]);
     assert!(blocks[0].contains(backend_name), "{}", blocks[0]);
     if case == "opencode-run" || case == "antigravity-run" {
-      assert!(blocks[0].contains(case.strip_suffix("-run").expect("a -run suffix")), "{}", blocks[0]);
+      assert!(
+        blocks[0].contains(case.strip_suffix("-run").expect("a -run suffix")),
+        "{}",
+        blocks[0]
+      );
       assert!(blocks[0].contains(&live_pid.to_string()), "{}", blocks[0]);
     }
   }
@@ -1518,7 +1683,13 @@ fn seed_improve_loop(world: &World, controller_pid: u32, status: &str) {
 
 /// The scan's block lines over the test home.
 fn scan_blocks(world: &World) -> Vec<String> {
-  world.home_helper("scan").stdout.lines().filter(|line| line.starts_with("block\t")).map(String::from).collect()
+  world
+    .home_helper("scan")
+    .stdout
+    .lines()
+    .filter(|line| line.starts_with("block\t"))
+    .map(String::from)
+    .collect()
 }
 
 /// A loop that `charliebot improve stop` marked stopped keeps its controller and its active lock while the current
@@ -1607,18 +1778,31 @@ fn readlink_opt(path: &Path) -> Option<PathBuf> {
 /// Its resume line is the one the check wants instead for a run whose process still runs.
 fn drain_line(run_id: &str) -> String {
   let fields = [("session".to_string(), json!(SESSION)), ("run_id".to_string(), json!(run_id))];
-  logline::render("2026-10-26 02:15:04.200Z", "warning", "tasks/recovery.rs:542", "task_recovery_drain", &fields)
+  logline::render(
+    "2026-10-26 02:15:04.200Z",
+    "warning",
+    "tasks/recovery.rs:542",
+    "task_recovery_drain",
+    &fields,
+  )
 }
 
 /// A task_recovery_resume record for `run_id`, as the launch's log holds it when the restarted server reattaches a run.
 fn resume_line(run_id: &str) -> String {
   let fields = [("session_id".to_string(), json!(SESSION)), ("run_id".to_string(), json!(run_id))];
-  logline::render("2026-10-26 02:15:04.300Z", "info", "tasks/recovery.rs:1020", "task_recovery_resume", &fields)
+  logline::render(
+    "2026-10-26 02:15:04.300Z",
+    "info",
+    "tasks/recovery.rs:1020",
+    "task_recovery_resume",
+    &fields,
+  )
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_the_next_check_a_accounts_for_it() {
+fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_the_next_check_a_accounts_for_it()
+ {
   // The run that starts in the gap between the first scan and the old server's SIGTERM is not in the runs file the
   // first scan wrote. The switch's second read, right before the SIGTERM, records it, and the next switch's check A
   // reads that file and accounts for the run in the server the stop led to.
@@ -1630,7 +1814,8 @@ fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_t
   let run = world.switch_forward_with_gap_run("run-gap", &gap_record, &launch);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
+  let runs =
+    fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
   let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
   assert_eq!(recorded, ["run-first", "run-gap"], "the runs file: {runs}");
 
@@ -1666,12 +1851,14 @@ fn test_a_run_that_starts_during_the_rescan_is_recorded_before_the_stop() {
   let run = world.switch_forward_with_run_during_rescan("run-gap", &gap_record, &launch);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
+  let runs =
+    fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
   let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
   assert_eq!(recorded, ["run-first", "run-gap"], "the runs file: {runs}");
 
   // The re-scan logs each run it reads and each run it adds, so a later switch report can show them.
-  let switch_log = fs::read_to_string(world.logs.join("switch_test.log")).expect("the switch's log");
+  let switch_log =
+    fs::read_to_string(world.logs.join("switch_test.log")).expect("the switch's log");
   for run_id in ["run-first", "run-gap"] {
     assert!(
       switch_log.lines().any(|line| line.contains("re-scan") && line.contains(run_id)),
@@ -1686,8 +1873,11 @@ fn test_adoption_passes_when_the_recorded_run_ended_during_the_switch() {
   let mut world = World::new();
   let run_id = "run-ended";
   world.seed_live_run(run_id, Some("claude-opus"));
-  let run_path = world.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("metadata.json");
-  let mut run: Value = serde_json::from_str(&fs::read_to_string(&run_path).expect("the run record")).expect("a record");
+  let run_path =
+    world.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("metadata.json");
+  let mut run: Value =
+    serde_json::from_str(&fs::read_to_string(&run_path).expect("the run record"))
+      .expect("a record");
   run["kind"] = json!("manager_turn");
   fs::write(&run_path, run.to_string()).expect("the manager-turn record");
   let events_path = world.home.join("sessions").join(SESSION).join("data/chat_events.jsonl");
@@ -1706,7 +1896,10 @@ fn test_adoption_passes_when_the_recorded_run_ended_during_the_switch() {
   });
   let run = world.adopted(&runs_file, &drain_line(run_id));
 
-  assert!(done_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "the outcome writer did not finish");
+  assert!(
+    done_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+    "the outcome writer did not finish"
+  );
   assert_eq!(run.code, 0, "{}", run.describe());
   let outcome = format!("readback: run {run_id} ended during the switch: outcome success");
   assert!(run.stdout.contains(&outcome), "{}", run.describe());
@@ -1729,8 +1922,10 @@ fn test_adoption_fails_only_for_a_recorded_run_that_still_runs() {
   world.live[0].wait().expect("reap the ended run's process");
   world.record_outcome("run-ended", "success");
   let events = world.home.join("sessions").join(SESSION).join("data/chat_events.jsonl");
-  let archive = world.home.join("sessions").join(SESSION).join("data/archives/chat_events.2026-W01.jsonl");
-  fs::create_dir_all(archive.parent().expect("the archive directory")).expect("the archive directory");
+  let archive =
+    world.home.join("sessions").join(SESSION).join("data/archives/chat_events.2026-W01.jsonl");
+  fs::create_dir_all(archive.parent().expect("the archive directory"))
+    .expect("the archive directory");
   fs::rename(&events, &archive).expect("archive the chat events");
 
   let run = world.adopted(&runs_file, "");
@@ -1749,7 +1944,8 @@ fn test_adoption_treats_a_reused_pid_as_an_ended_run() {
   let pid = world.live[0].id();
   // This pid now belongs to a process with another start time, so the recorded run ended.
   let start: u64 = pid_start(pid).parse().expect("a start time");
-  let runs_file = world.runs_file(&[format!("live\t{SESSION}\trun-reused\tclaude-opus\t{pid}\t{}", start + 1)]);
+  let runs_file =
+    world.runs_file(&[format!("live\t{SESSION}\trun-reused\tclaude-opus\t{pid}\t{}", start + 1)]);
   world.record_outcome("run-reused", "success");
 
   let run = world.adopted(&runs_file, "");
@@ -1828,8 +2024,10 @@ fn switch_exits_by_the_recorded_outcome_of_a_run_the_stop_ended(outcome: Option<
     assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
   } else {
     assert_eq!(run.code, 4, "{}", world.report(&run));
-    let died =
-      format!("readback: run run-stopped died during the switch: outcome {}", outcome.unwrap_or("none recorded"));
+    let died = format!(
+      "readback: run run-stopped died during the switch: outcome {}",
+      outcome.unwrap_or("none recorded")
+    );
     assert!(run.stdout.contains(&died), "{}", world.report(&run));
     assert!(
       run.stdout.contains("SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH"),
@@ -1854,7 +2052,8 @@ fn test_switch_completes_when_a_run_failed_over_on_its_quota_end() {
   let run = world.switch_forward(pid, &drain_line("run-failover"), ":");
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  let named = "readback: run run-failover ended on its own failure during the switch: outcome failed";
+  let named =
+    "readback: run run-failover ended on its own failure during the switch: outcome failed";
   assert!(run.stdout.contains(named), "{}", world.report(&run));
   assert!(run.stdout.contains("SWITCH COMPLETE: "), "{}", world.report(&run));
   assert!(!run.stdout.contains("RECORDED RUN DIED"), "{}", world.report(&run));
@@ -1876,13 +2075,16 @@ fn test_switch_forward_installs_the_slice_units_and_reloads_before_the_new_serve
   // The clone moved to the target release, so the installed text is the release's.
   for unit in ["charliebot.slice", "charliebot-agents.slice"] {
     let installed = fs::read_to_string(world.user_units().join(unit)).expect("the installed unit");
-    let release = fs::read_to_string(world.clone.join("scripts/systemd").join(unit)).expect("the release's unit file");
+    let release = fs::read_to_string(world.clone.join("scripts/systemd").join(unit))
+      .expect("the release's unit file");
     assert_eq!(installed, release, "the installed {unit} is not the release's text");
   }
   // The reload precedes the server start: the records hold the reload, then the launch's marker.
   let records = world.systemctl_records();
-  let reload = records.iter().position(|line| line == "daemon-reload").expect("no daemon-reload ran");
-  let start = records.iter().position(|line| line == "server-start").expect("the server did not start");
+  let reload =
+    records.iter().position(|line| line == "daemon-reload").expect("no daemon-reload ran");
+  let start =
+    records.iter().position(|line| line == "server-start").expect("the server did not start");
   assert!(reload < start, "the reload ran after the server start: {records:?}");
 }
 
@@ -1898,15 +2100,22 @@ fn test_a_switch_to_a_release_whose_checkout_predates_the_slice_install_owner_in
   let run = world.switch(&["rust", &target]);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&target));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&target)
+  );
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), target);
   assert!(world.serves_release(&target), "the target release does not serve");
   // The clone is at the target, whose checkout holds no owner, so the install could only run from the copy kept
   // outside the checkout.
-  assert!(!world.clone.join("scripts/install-slice-units.sh").exists(), "the target's checkout holds the owner");
-  let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice")).expect("the installed unit");
-  let target_text =
-    fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice")).expect("the target's unit file");
+  assert!(
+    !world.clone.join("scripts/install-slice-units.sh").exists(),
+    "the target's checkout holds the owner"
+  );
+  let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice"))
+    .expect("the installed unit");
+  let target_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
+    .expect("the target's unit file");
   assert_eq!(installed, target_text, "{}", world.report(&run));
 }
 
@@ -1945,7 +2154,11 @@ impl Pane {
   /// The stand-in server forked under the pane shell, once exec has run and its argv names charliebot-server.
   pub(crate) fn server_under(&self) -> u32 {
     wait_until(
-      || children_of(&self.env, self.pid()).iter().any(|child| cmdline_contains(*child, "charliebot-server")),
+      || {
+        children_of(&self.env, self.pid())
+          .iter()
+          .any(|child| cmdline_contains(*child, "charliebot-server"))
+      },
       Duration::from_secs(10),
     );
     children_of(&self.env, self.pid())[0]
@@ -1972,13 +2185,21 @@ fn require_setpriv(env: &Env) {
     .expect("the test environment sets PATH")
     .split(':')
     .map(|dir| Path::new(dir).join("setpriv"))
-    .any(|candidate| candidate.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0));
+    .any(|candidate| {
+      candidate
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    });
   assert!(on_path, "the missing command is setpriv: the pane's shell starts its server through it");
   let mut command = harness::command("setpriv", env);
   command.arg("--help");
   let run = harness::run(&mut command);
   assert_eq!(run.code, 0, "setpriv --help failed: {}", run.describe());
-  assert!(run.stdout.contains("--pdeathsig"), "setpriv has no --pdeathsig option: {}", run.describe());
+  assert!(
+    run.stdout.contains("--pdeathsig"),
+    "setpriv has no --pdeathsig option: {}",
+    run.describe()
+  );
 }
 
 /// The pids of the processes whose parent is `pid`, from pgrep. pgrep exits 1 when none matches, which is no child.
@@ -2067,8 +2288,18 @@ fn test_preflight_exits_2_when_the_target_has_no_switch_helper() {
   let run = world.switch(&["rust", &rust_sha]);
 
   assert_eq!(run.code, 2, "{}", world.report(&run));
-  assert_eq!(readlink_opt(&world.releases.join("current")), current_before, "{}", world.report(&run));
-  assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), world.old_sha, "{}", world.report(&run));
+  assert_eq!(
+    readlink_opt(&world.releases.join("current")),
+    current_before,
+    "{}",
+    world.report(&run)
+  );
+  assert_eq!(
+    world.git(&world.clone, &["rev-parse", "HEAD"]),
+    world.old_sha,
+    "{}",
+    world.report(&run)
+  );
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
   assert!(world.report(&run).contains("lacks the switch-helper"), "{}", world.report(&run));
 }
@@ -2095,8 +2326,10 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   world.assert_server_scope_records(3);
   world.assert_untouched();
   // The failed switch installed the new release's units first, so the restore must put the old release's text back.
-  let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice")).expect("the installed unit");
-  let old_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice")).expect("the old unit");
+  let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice"))
+    .expect("the installed unit");
+  let old_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
+    .expect("the old unit");
   assert_eq!(installed, old_text, "{}", world.report(&run));
 
   // With a passing readback the live run is adopted, and the clone moves to the new release's commit. This release
@@ -2105,12 +2338,19 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   let run = world.switch(&["rust", &new_sha]);
   assert_eq!(run.code, 0, "{}", world.report(&run));
   world.assert_server_scope_records(4);
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&new_sha));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&new_sha)
+  );
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), new_sha);
   assert!(world.serves_release(&new_sha), "the new release does not serve");
   assert_eq!(world.version_status(), 200);
   assert!(
-    world.latest_log().lines().filter_map(logline::parse).any(|row| row.field("run_id") == Some("run-live")),
+    world
+      .latest_log()
+      .lines()
+      .filter_map(logline::parse)
+      .any(|row| row.field("run_id") == Some("run-live")),
     "{}",
     world.latest_log()
   );
@@ -2119,7 +2359,10 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   let run = world.switch(&["rust", &old_sha]);
   assert_eq!(run.code, 0, "{}", world.report(&run));
   world.assert_server_scope_records(5);
-  assert_eq!(fs::read_link(world.releases.join("current")).expect("current"), PathBuf::from(&old_sha));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&old_sha)
+  );
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), old_sha);
   assert!(world.serves_release(&old_sha), "the old release does not serve");
 
@@ -2142,7 +2385,14 @@ fn git_in(clone: &Path, args: &[&str]) -> String {
   let output = std::process::Command::new("git")
     .arg("-C")
     .arg(clone)
-    .args(["-c", "user.name=CharlieBot Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+    .args([
+      "-c",
+      "user.name=CharlieBot Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+    ])
     .args(args)
     .output()
     .expect("git runs");
@@ -2169,8 +2419,11 @@ fn clone_with_renamed_prompt(sandbox: &Sandbox) -> (PathBuf, String, String) {
 /// A cron directory with two task files that name the triage prompt: one at the task level and one in a step.
 fn write_cron_tasks_naming_triage_prompt(sandbox: &Sandbox) -> PathBuf {
   let cron = sandbox.dir("home/config.d/cron.d");
-  fs::write(cron.join("failure-triage.yaml"), "cron: 7 8 * * *\nprompt_file: prompts/cron/failure_triage.md\n")
-    .expect("the task file");
+  fs::write(
+    cron.join("failure-triage.yaml"),
+    "cron: 7 8 * * *\nprompt_file: prompts/cron/failure_triage.md\n",
+  )
+  .expect("the task file");
   fs::write(
     cron.join("steps-task.yaml"),
     "cron: 0 9 * * *\nsteps:\n- name: select\n  prompt_file: prompts/cron/failure_triage.md\n",
@@ -2196,7 +2449,12 @@ fn test_cron_prompt_gate_refuses_a_task_whose_prompt_the_target_commit_lacks() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   let missing = format!("prompt_file prompts/cron/failure_triage.md is not in {second}");
-  assert_eq!(run.stdout, format!("failure-triage.yaml: {missing}\nsteps-task.yaml: {missing}\n"), "{}", run.describe());
+  assert_eq!(
+    run.stdout,
+    format!("failure-triage.yaml: {missing}\nsteps-task.yaml: {missing}\n"),
+    "{}",
+    run.describe()
+  );
 }
 
 #[test]

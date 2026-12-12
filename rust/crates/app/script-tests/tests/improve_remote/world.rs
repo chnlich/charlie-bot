@@ -427,7 +427,9 @@ fi
 
 /// A member CLI as the vendor publishes it: `--version` prints `line`, and any other call runs `body`.
 fn cli_script(body: &str, line: &str) -> String {
-  format!("#!/usr/bin/env bash\nif [[ ${{1-}} == --version ]]; then\n  printf '%s\\n' '{line}'\n  exit 0\nfi\n{body}")
+  format!(
+    "#!/usr/bin/env bash\nif [[ ${{1-}} == --version ]]; then\n  printf '%s\\n' '{line}'\n  exit 0\nfi\n{body}"
+  )
 }
 
 /// The fake codex as a CLI script with its `--version` line; its `debug prompt-input` answer lists no skills.
@@ -808,7 +810,8 @@ pub fn own_uid() -> u32 {
 /// of its own.
 pub fn scoped_command(env: &Env) -> Command {
   let mut scoped = env.clone();
-  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", own_uid()));
+  let runtime =
+    std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", own_uid()));
   scoped.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), format!("unix:path={runtime}/bus"));
   scoped.insert("XDG_RUNTIME_DIR".to_string(), runtime);
   let mut command = harness::command("/usr/bin/systemd-run", &scoped);
@@ -818,14 +821,20 @@ pub fn scoped_command(env: &Env) -> Command {
 
 /// The current time in whole seconds since the epoch.
 pub fn now_seconds() -> i64 {
-  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after the epoch").as_secs()
-    as i64
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .expect("the clock is after the epoch")
+    .as_secs() as i64
 }
 
 /// A synthetic ChatGPT access token whose payload carries `exp`. The launcher reads only that claim.
 pub fn codex_access_token(exp: i64) -> String {
   let encode = |text: String| URL_SAFE_NO_PAD.encode(text);
-  format!("{}.{}.synthetic-signature", encode(r#"{"alg":"none"}"#.to_string()), encode(format!(r#"{{"exp":{exp}}}"#)))
+  format!(
+    "{}.{}.synthetic-signature",
+    encode(r#"{"alg":"none"}"#.to_string()),
+    encode(format!(r#"{{"exp":{exp}}}"#))
+  )
 }
 
 /// The host's `auth.json` for a codex login whose access token expires at `exp`. It holds a refresh token, which the
@@ -985,23 +994,33 @@ impl World {
       &harness::repo_root().join("dev/check-skills-host-leak.sh"),
       &repo.join("dev/check-skills-host-leak.sh"),
     );
-    harness::copy_file(&harness::repo_root().join("dev/leak-patterns.sh"), &repo.join("dev/leak-patterns.sh"));
-    harness::copy_file(&harness::repo_root().join("dev/push-text-lists.sh"), &repo.join("dev/push-text-lists.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("dev/leak-patterns.sh"),
+      &repo.join("dev/leak-patterns.sh"),
+    );
+    harness::copy_file(
+      &harness::repo_root().join("dev/push-text-lists.sh"),
+      &repo.join("dev/push-text-lists.sh"),
+    );
     // The kit carries scripts/release/ beside dev/, and the runner installs that tree from the commit, so the commit
     // carries every script of the real directory.
     let release = sandbox.dir("repo/scripts/release");
-    for entry in fs::read_dir(harness::repo_root().join("scripts/release")).expect("the release scripts") {
+    for entry in
+      fs::read_dir(harness::repo_root().join("scripts/release")).expect("the release scripts")
+    {
       let entry = entry.expect("a release script entry");
       harness::copy_file(&entry.path(), &release.join(entry.file_name()));
     }
     let local_home = sandbox.dir("local");
     let remote_home = sandbox.dir("remote");
     // The round's browser is the pinned build's Chrome under the runner's home, which the start check runs once.
-    let browser_dir = sandbox.dir(&format!("remote/.cache/ms-playwright/{BROWSER_BUILD}/{BROWSER_LAYOUT}"));
+    let browser_dir =
+      sandbox.dir(&format!("remote/.cache/ms-playwright/{BROWSER_BUILD}/{BROWSER_LAYOUT}"));
     harness::write_executable(&browser_dir.join("chrome"), BROWSER_PAGE);
     let profile_home = sandbox.dir("profile");
     let scratch_root = sandbox.dir("scratch");
-    let git_env: Env = IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    let git_env: Env =
+      IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
     git(&sandbox, &git_env, &repo, &["init", "-q", "-b", "main"]);
     // The round loads the rule files of the commit's skills/ tree, so the commit carries one of them.
     let genres = sandbox.dir("repo/skills/writing-style/genres");
@@ -1023,7 +1042,12 @@ impl World {
     let runtime_origin = sandbox.dir("remotes/runtime.git");
     let runtime_origin_text = runtime_origin.display().to_string();
     git(&sandbox, &git_env, &repo, &["clone", "-q", "--bare", ".", &runtime_origin_text]);
-    git(&sandbox, &git_env, &repo, &["config", &format!("url.{runtime_origin_text}.insteadOf"), GITHUB_ORIGIN]);
+    git(
+      &sandbox,
+      &git_env,
+      &repo,
+      &["config", &format!("url.{runtime_origin_text}.insteadOf"), GITHUB_ORIGIN],
+    );
     git(&sandbox, &git_env, &repo, &["remote", "add", "origin", GITHUB_ORIGIN]);
     git(&sandbox, &git_env, &repo, &["fetch", "-q", "origin"]);
 
@@ -1048,8 +1072,11 @@ impl World {
       ),
     )
     .expect("the cron task file");
-    fs::write(profile_home.join("skills_leak_patterns.local.txt"), "# local patterns\nfictionalmarker\n")
-      .expect("the leak pattern file");
+    fs::write(
+      profile_home.join("skills_leak_patterns.local.txt"),
+      "# local patterns\nfictionalmarker\n",
+    )
+    .expect("the leak pattern file");
     // A section before the review credential, so a test that reads the first api_key line reads the wrong key.
     fs::write(
       profile_home.join("credentials.yaml"),
@@ -1091,15 +1118,24 @@ impl World {
     let origin_call_log = sandbox.root().join("origin-calls.log");
     let claude_local_only = evidence.join("claude-local-only");
     let cli_runs = sandbox.root().join("cli-runs.log");
-    for (name, body) in
-      [("curl", CURL), ("git", GIT), ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL), ("cargo", CARGO)]
-    {
+    for (name, body) in [
+      ("curl", CURL),
+      ("git", GIT),
+      ("systemd-run", SYSTEMD_RUN),
+      ("systemctl", SYSTEMCTL),
+      ("cargo", CARGO),
+    ] {
       write_executable(&remote_bin.join(name), format!("#!/usr/bin/env bash\n{body}"));
     }
     // The round tools of this commit are already built, so the runner skips its build for them.
     let runner_bin = sandbox.dir("remote/improve/runner/bin");
-    for (name, body) in [("charliebot", REVIEW_CHARLIEBOT), ("improve-sandbox", SANDBOX), ("mock-home", MOCK_HOME)] {
-      write_executable(&runner_bin.join(format!("{name}-{commit}")), format!("#!/usr/bin/env bash\n{body}"));
+    for (name, body) in
+      [("charliebot", REVIEW_CHARLIEBOT), ("improve-sandbox", SANDBOX), ("mock-home", MOCK_HOME)]
+    {
+      write_executable(
+        &runner_bin.join(format!("{name}-{commit}")),
+        format!("#!/usr/bin/env bash\n{body}"),
+      );
     }
 
     let world = Self {
@@ -1155,7 +1191,8 @@ impl World {
     // The disk sweep section of a host that has no improve_evidence class yet: the launch copies as it always has.
     world.write_disk_sweep_answer(r#"{"classes": {}}"#);
     // The live server of a launch starts with no active session: its tree is empty.
-    fs::write(world.live_tree.join("roots.json"), r#"{"items": [], "next_cursor": null}"#).expect("the live roots");
+    fs::write(world.live_tree.join("roots.json"), r#"{"items": [], "next_cursor": null}"#)
+      .expect("the live roots");
     world
   }
 
@@ -1168,7 +1205,8 @@ impl World {
   /// prints it: the option's record with no key. A subscription option also names its account directory, and that
   /// directory's login file carries `REVIEW_LOGIN_TOKEN`, expiring at `expires_at_ms` (milliseconds since the epoch).
   pub fn write_review_answer(&self, option_type: &str, expires_at_ms: i64) {
-    let mut option = serde_json::json!({"id": SYNTHETIC_REVIEW_ID, "type": option_type, "model": REVIEW_MODEL});
+    let mut option =
+      serde_json::json!({"id": SYNTHETIC_REVIEW_ID, "type": option_type, "model": REVIEW_MODEL});
     let mut answer = serde_json::json!({});
     if option_type == GATEWAY_REVIEW_TYPE {
       option["api_base"] = REVIEW_API_BASE.into();
@@ -1186,7 +1224,8 @@ impl World {
           "scopes": ["user:inference"],
         }
       });
-      fs::write(account.join(".credentials.json"), login.to_string()).expect("the review account's login file");
+      fs::write(account.join(".credentials.json"), login.to_string())
+        .expect("the review account's login file");
       answer["claude_config_dir"] = account.display().to_string().into();
     }
     fs::write(&self.resolve_answer, answer.to_string()).expect("the resolve answer");
@@ -1210,18 +1249,31 @@ impl World {
         }
         fs::create_dir_all(stage.join("codex-path")).expect("the package's path directory");
         write_executable(&stage.join("codex-path/rg"), "#!/usr/bin/env bash\nexit 0\n");
-        fs::create_dir_all(stage.join("codex-resources")).expect("the package's resource directory");
+        fs::create_dir_all(stage.join("codex-resources"))
+          .expect("the package's resource directory");
         write_executable(&stage.join("codex-resources/bwrap"), "#!/usr/bin/env bash\nexit 0\n");
-        fs::write(stage.join("codex-package.json"), "{\"version\":\"synthetic\"}\n").expect("the package manifest");
+        fs::write(stage.join("codex-package.json"), "{\"version\":\"synthetic\"}\n")
+          .expect("the package manifest");
         let asset = format!("codex-package-{arch}-unknown-linux-musl.tar.gz");
-        let package =
-          self.vendor_root.join(format!("github.com/openai/codex/releases/download/rust-v{version}/{asset}"));
-        fs::create_dir_all(package.parent().expect("a package directory")).expect("the package directory");
-        let status =
-          Command::new("tar").arg("-czf").arg(&package).arg("-C").arg(&stage).arg(".").status().expect("tar runs");
+        let package = self
+          .vendor_root
+          .join(format!("github.com/openai/codex/releases/download/rust-v{version}/{asset}"));
+        fs::create_dir_all(package.parent().expect("a package directory"))
+          .expect("the package directory");
+        let status = Command::new("tar")
+          .arg("-czf")
+          .arg(&package)
+          .arg("-C")
+          .arg(&stage)
+          .arg(".")
+          .status()
+          .expect("tar runs");
         assert!(status.success(), "tar could not write the fake package {}", package.display());
-        let release = self.vendor_root.join(format!("api.github.com/repos/openai/codex/releases/tags/rust-v{version}"));
-        fs::create_dir_all(release.parent().expect("a release directory")).expect("the release directory");
+        let release = self
+          .vendor_root
+          .join(format!("api.github.com/repos/openai/codex/releases/tags/rust-v{version}"));
+        fs::create_dir_all(release.parent().expect("a release directory"))
+          .expect("the release directory");
         let digest = format!("sha256:{}", sha256_hex(&package));
         let listing = serde_json::json!({
           "tag_name": format!("rust-v{version}"),
@@ -1240,13 +1292,15 @@ impl World {
           "storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{version}"
         ));
         let binary = base.join(platform).join("claude");
-        fs::create_dir_all(binary.parent().expect("a platform directory")).expect("the platform directory");
+        fs::create_dir_all(binary.parent().expect("a platform directory"))
+          .expect("the platform directory");
         fs::write(&binary, &script).expect("the fake Claude binary");
         let manifest = serde_json::json!({
           "version": version,
           "platforms": {(platform): {"binary": "claude", "checksum": sha256_hex(&binary), "size": script.len()}},
         });
-        fs::write(base.join("manifest.json"), manifest.to_string()).expect("the fake Claude manifest");
+        fs::write(base.join("manifest.json"), manifest.to_string())
+          .expect("the fake Claude manifest");
       }
       other => panic!("the fake vendor publishes no {other}"),
     }
@@ -1262,7 +1316,11 @@ impl World {
       format!("{}:/usr/local/bin:/usr/bin:/bin", self.remote_home.join(".local/bin").display()),
     );
     let mut command = harness::command("bash", &env);
-    command.arg(self.repo.join("dev/improve/remote-runner.sh")).args(["--member-cli", kind, version]);
+    command.arg(self.repo.join("dev/improve/remote-runner.sh")).args([
+      "--member-cli",
+      kind,
+      version,
+    ]);
     command
   }
 
@@ -1331,12 +1389,19 @@ impl World {
     let mut env = Env::new();
     env.insert(
       "PATH".to_string(),
-      format!("{}:{}:/usr/local/bin:/usr/bin:/bin", self.trim_bin().display(), self.sandbox.bin().display()),
+      format!(
+        "{}:{}:/usr/local/bin:/usr/bin:/bin",
+        self.trim_bin().display(),
+        self.sandbox.bin().display()
+      ),
     );
     env.insert("HOME".to_string(), self.local_home.display().to_string());
     env.insert("TMPDIR".to_string(), self.sandbox.dir("local-tmp").display().to_string());
     // The list writer's pack directory: a direct run of inflight-files.sh writes its local-only commits' packs here.
-    env.insert("INFLIGHT_LOCAL_ONLY_DIR".to_string(), self.sandbox.dir("local-only").display().to_string());
+    env.insert(
+      "INFLIGHT_LOCAL_ONLY_DIR".to_string(),
+      self.sandbox.dir("local-only").display().to_string(),
+    );
     env.insert("CHARLIEBOT_HOME".to_string(), self.profile_home.display().to_string());
     env.insert("CHARLIEBOT_SESSION_ID".to_string(), SESSION_ID.to_string());
     env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), RUN_TOKEN.to_string());
@@ -1368,7 +1433,10 @@ impl World {
     env.insert("FAKE_CLAUDE_ARGV".to_string(), self.claude_argv.display().to_string());
     env.insert("FAKE_CLAUDE_ENV".to_string(), self.claude_env.display().to_string());
     env.insert("FAKE_CLAUDE_INFLIGHT".to_string(), self.claude_inflight.display().to_string());
-    env.insert("FAKE_CLAUDE_INFLIGHT_NOTICES".to_string(), self.claude_inflight_notices.display().to_string());
+    env.insert(
+      "FAKE_CLAUDE_INFLIGHT_NOTICES".to_string(),
+      self.claude_inflight_notices.display().to_string(),
+    );
     env.insert("FAKE_CODEX_ENV".to_string(), self.codex_env.display().to_string());
     env.insert("FAKE_CODEX_ARGV".to_string(), self.codex_argv.display().to_string());
     env.insert("FAKE_CODEX_AUTH".to_string(), self.codex_auth.display().to_string());
@@ -1506,7 +1574,9 @@ impl World {
     for tool in ["systemd-run", "systemctl"] {
       harness::write_executable(
         &local_bin.join(tool),
-        format!("#!/usr/bin/env bash\nexport XDG_RUNTIME_DIR=/run/user/$(id -u)\nexec /usr/bin/{tool} \"$@\"\n"),
+        format!(
+          "#!/usr/bin/env bash\nexport XDG_RUNTIME_DIR=/run/user/$(id -u)\nexec /usr/bin/{tool} \"$@\"\n"
+        ),
       );
     }
     let evidence = self.evidence_dir();
@@ -1539,7 +1609,10 @@ impl World {
 
   /// The probe answer that the round's environment named, as the round's agent read it from that file.
   pub fn claude_probe_answer(&self) -> String {
-    fs::read_to_string(&self.claude_probe).expect("the fake claude copied the probe answer").trim_end().to_string()
+    fs::read_to_string(&self.claude_probe)
+      .expect("the fake claude copied the probe answer")
+      .trim_end()
+      .to_string()
   }
 
   /// Whether the improve host's fake `charliebot backend run` ran at all.
@@ -1553,7 +1626,10 @@ impl World {
 
   /// The working directory that the review ran in.
   pub fn review_directory_received(&self) -> String {
-    fs::read_to_string(&self.review_cwd).expect("the fake review recorded its directory").trim_end().to_string()
+    fs::read_to_string(&self.review_cwd)
+      .expect("the fake review recorded its directory")
+      .trim_end()
+      .to_string()
   }
 
   /// The digest of each variable that the review's environment holds, by name. A value is never in the record.
@@ -1644,27 +1720,63 @@ impl World {
     let launch = self.remote_home.join("improve/launch").join(launch_id);
     fs::create_dir_all(launch.join("review")).expect("the launch's review directory");
     fs::create_dir_all(launch.join("probe")).expect("the launch's probe directory");
-    harness::copy_file(&self.repo.join("dev/improve/member_kinds.txt"), &launch.join("member_kinds.txt"));
-    harness::copy_file(&self.repo.join("dev/improve/clone-check.sh"), &launch.join("clone-check.sh"));
+    harness::copy_file(
+      &self.repo.join("dev/improve/member_kinds.txt"),
+      &launch.join("member_kinds.txt"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/clone-check.sh"),
+      &launch.join("clone-check.sh"),
+    );
     harness::copy_file(&self.repo.join("dev/improve/side-env.sh"), &launch.join("side-env.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/profile-home.sh"), &launch.join("profile-home.sh"));
-    fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n")).expect("the launch's repository");
-    harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/trial-serve-units.sh"), &launch.join("trial-serve-units.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/round-tmpdir.sh"), &launch.join("round-tmpdir.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/round-memory.sh"), &launch.join("round-memory.sh"));
-    harness::copy_file(&self.repo.join("dev/improve/round-merge.sh"), &launch.join("round-merge.sh"));
+    harness::copy_file(
+      &self.repo.join("dev/improve/github-repo.sh"),
+      &launch.join("github-repo.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/profile-home.sh"),
+      &launch.join("profile-home.sh"),
+    );
+    fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n"))
+      .expect("the launch's repository");
+    harness::copy_file(
+      &self.repo.join("dev/improve/codex-skill-roots.sh"),
+      &launch.join("codex-skill-roots.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/target-cache.sh"),
+      &launch.join("target-cache.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/trial-serve-units.sh"),
+      &launch.join("trial-serve-units.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-tmpdir.sh"),
+      &launch.join("round-tmpdir.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-cgroup.sh"),
+      &launch.join("round-cgroup.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-memory.sh"),
+      &launch.join("round-memory.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-merge.sh"),
+      &launch.join("round-merge.sh"),
+    );
     harness::copy_file(&self.repo.join("dev/improve/commit-bin.sh"), &launch.join("commit-bin.sh"));
     fs::write(launch.join("enable-round-merge"), "1\n").expect("the launch's round-merge switch");
     harness::copy_file(&self.resolve_answer, &launch.join("review/option.json"));
     harness::copy_file(&self.probe_answer, &launch.join("probe/option.json"));
     // The launcher names the revision of the kit and of the skills the runner fetches, which is the commit its charliebot
     // is built from.
-    fs::write(launch.join("kit-revision"), format!("{}\n", self.commit)).expect("the launch's kit revision");
-    fs::write(launch.join("skills-revision"), format!("{}\n", self.commit)).expect("the launch's skills revision");
+    fs::write(launch.join("kit-revision"), format!("{}\n", self.commit))
+      .expect("the launch's kit revision");
+    fs::write(launch.join("skills-revision"), format!("{}\n", self.commit))
+      .expect("the launch's skills revision");
     launch
   }
 
@@ -1708,7 +1820,8 @@ impl World {
 
   /// A git command in `cwd` with the fixture identity, for building remote clones.
   pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
-    let extra: Env = IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    let extra: Env =
+      IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
     git(&self.sandbox, &extra, cwd, args)
   }
 }
@@ -1721,7 +1834,11 @@ impl Default for World {
 
 /// The lines of a fake command's record of its arguments, one argument per line.
 fn record_lines(path: &Path) -> Vec<String> {
-  fs::read_to_string(path).expect("the fake command recorded its arguments").lines().map(str::to_string).collect()
+  fs::read_to_string(path)
+    .expect("the fake command recorded its arguments")
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 /// The lines of a fake command's record, or none when the command has not run.

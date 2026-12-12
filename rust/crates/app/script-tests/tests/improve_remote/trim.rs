@@ -47,7 +47,9 @@ fn run_trim_with(world: &World, launch_id: &str, extra: &[(&str, String)]) -> ha
 
 /// The free-space line that the trim logs before or after its steps, for `free` MiB against `floor`.
 fn free_space_log(when: &str, free: u64, floor: u64) -> String {
-  format!("improve runner: target floor: free space {when} the trim: free={free}MiB floor={floor}MiB")
+  format!(
+    "improve runner: target floor: free space {when} the trim: free={free}MiB floor={floor}MiB"
+  )
 }
 
 /// The free-space floor of `dev/improve/target-cache.sh` in MiB. The script's constant is read, so the trim tests
@@ -62,7 +64,10 @@ fn trim_floor_mib() -> u64 {
     .output()
     .expect("bash reads the trim's floor");
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-  String::from_utf8(output.stdout).expect("the floor is text").parse().expect("the floor is a whole number of MiB")
+  String::from_utf8(output.stdout)
+    .expect("the floor is text")
+    .parse()
+    .expect("the floor is a whole number of MiB")
 }
 
 /// Writes a direction's cache: the debug and release profiles of the direction's own target tree, and a second target
@@ -76,13 +81,17 @@ fn write_target_cache(world: &World, direction: &str) -> PathBuf {
   fs::create_dir_all(target.join("debug/incremental")).expect("the incremental cache");
   fs::create_dir_all(target.join("debug/deps")).expect("the debug dependencies");
   fs::create_dir_all(target.join("release/deps")).expect("the release dependencies");
-  fs::create_dir_all(target.join("after/debug/incremental")).expect("the nested tree's incremental cache");
+  fs::create_dir_all(target.join("after/debug/incremental"))
+    .expect("the nested tree's incremental cache");
   fs::create_dir_all(target.join("after/debug/deps")).expect("the nested tree's dependencies");
-  fs::write(target.join("debug/incremental/session.o"), "incremental").expect("the incremental object");
+  fs::write(target.join("debug/incremental/session.o"), "incremental")
+    .expect("the incremental object");
   fs::write(target.join("debug/deps/libcached.rlib"), "debug").expect("the debug product");
   fs::write(target.join("release/deps/libcached.rlib"), "release").expect("the release product");
-  fs::write(target.join("after/debug/incremental/session.o"), "incremental").expect("the nested incremental object");
-  fs::write(target.join("after/debug/deps/libcached.rlib"), "after").expect("the nested tree's product");
+  fs::write(target.join("after/debug/incremental/session.o"), "incremental")
+    .expect("the nested incremental object");
+  fs::write(target.join("after/debug/deps/libcached.rlib"), "after")
+    .expect("the nested tree's product");
   target
 }
 
@@ -96,8 +105,9 @@ fn a_round_cache_stays_under_its_cap_and_discards_incremental_data_before_the_ta
   let under_cap = run_trim(&world, "20261127T090000Z-1-401", "100000", "1048576");
   assert_eq!(under_cap.code, 0, "{}", under_cap.describe());
   assert!(
-    stderr(&under_cap)
-      .contains("improve runner: target cache: before=100000MiB action=none after=100000MiB cap=131072MiB"),
+    stderr(&under_cap).contains(
+      "improve runner: target cache: before=100000MiB action=none after=100000MiB cap=131072MiB"
+    ),
     "{}",
     under_cap.describe()
   );
@@ -118,7 +128,11 @@ fn a_round_cache_stays_under_its_cap_and_discards_incremental_data_before_the_ta
   assert!(!target.join("after/debug/incremental").exists(), "{}", incremental_only.describe());
   assert!(target.join("debug/deps/libcached.rlib").is_file(), "{}", incremental_only.describe());
   assert!(target.join("release/deps/libcached.rlib").is_file(), "{}", incremental_only.describe());
-  assert!(target.join("after/debug/deps/libcached.rlib").is_file(), "{}", incremental_only.describe());
+  assert!(
+    target.join("after/debug/deps/libcached.rlib").is_file(),
+    "{}",
+    incremental_only.describe()
+  );
 
   let target = write_target_cache(&world, TRIM_DIRECTION);
   let whole_target = run_trim(&world, "20261127T090000Z-1-403", "131073,131073", "1048576");
@@ -170,7 +184,8 @@ fn a_round_below_the_free_space_floor_removes_its_incremental_data_first() {
   // data goes, and the free space reads a quarter of the floor above it.
   let below = floor - floor / 4;
   let above = floor + floor / 4;
-  let run = run_trim(&world, "20261127T090000Z-1-412", "20000", &format!("{below},{below},{above}"));
+  let run =
+    run_trim(&world, "20261127T090000Z-1-412", "20000", &format!("{below},{below},{above}"));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(stderr(&run).contains(&free_space_log("before", below, floor)), "{}", run.describe());
   assert!(stderr(&run).contains(&free_space_log("after", above, floor)), "{}", run.describe());
@@ -227,7 +242,11 @@ fn a_round_below_the_floor_removes_every_idle_cache_it_may_trim_and_stops_before
   let text = stderr(&run);
   assert!(text.contains(&free_space_log("before", below, floor)), "{}", run.describe());
   assert!(text.contains(&free_space_log("after", deepest, floor)), "{}", run.describe());
-  assert!(text.contains("improve runner: target floor: keeps the cache of ux: its round runs"), "{}", run.describe());
+  assert!(
+    text.contains("improve runner: target floor: keeps the cache of ux: its round runs"),
+    "{}",
+    run.describe()
+  );
   assert!(
     text.contains(&format!(
       "improve runner: target floor: removed the target directory of decoupling: free={deepest}MiB floor={floor}MiB"
@@ -240,12 +259,28 @@ fn a_round_below_the_floor_removes_every_idle_cache_it_may_trim_and_stops_before
      cache that may be trimmed is removed",
     cache_root(&world).display(),
   );
-  assert!(text.contains(&stop), "the stop does not name the free space and the floor: {}", run.describe());
+  assert!(
+    text.contains(&stop),
+    "the stop does not name the free space and the floor: {}",
+    run.describe()
+  );
   assert!(!target.exists(), "{}", run.describe());
   assert!(!idle.exists(), "the idle cache of decoupling stayed: {}", run.describe());
-  assert!(running.join("debug/deps/libcached.rlib").is_file(), "the cache of a running round went: {}", run.describe());
-  assert!(unlisted.join("debug/deps/libcached.rlib").is_file(), "an unlisted entry went: {}", run.describe());
-  assert!(!world.sandbox.root().join("scope-env.txt").exists(), "the round started its agent: {}", run.describe());
+  assert!(
+    running.join("debug/deps/libcached.rlib").is_file(),
+    "the cache of a running round went: {}",
+    run.describe()
+  );
+  assert!(
+    unlisted.join("debug/deps/libcached.rlib").is_file(),
+    "an unlisted entry went: {}",
+    run.describe()
+  );
+  assert!(
+    !world.sandbox.root().join("scope-env.txt").exists(),
+    "the round started its agent: {}",
+    run.describe()
+  );
 }
 
 /// Below the floor, a trim whose projected free space stays below the floor removes nothing: the direction's own cache
@@ -266,7 +301,10 @@ fn a_round_whose_projected_free_space_stays_below_the_floor_removes_no_cache() {
   let run = run_trim_with(
     &world,
     "20261127T090000Z-1-420",
-    &[("FAKE_DU_BY_NAME", "ux=139000,decoupling=5000".to_string()), ("FAKE_DF_MIB", below.to_string())],
+    &[
+      ("FAKE_DU_BY_NAME", "ux=139000,decoupling=5000".to_string()),
+      ("FAKE_DF_MIB", below.to_string()),
+    ],
   );
   stop_live_round(&mut leader);
   assert_eq!(run.code, 1, "{}", run.describe());
@@ -285,14 +323,19 @@ fn a_round_whose_projected_free_space_stays_below_the_floor_removes_no_cache() {
       assert!(cache.join(file).is_file(), "{} went: {}", cache.display(), run.describe());
     }
   }
-  assert!(!world.sandbox.root().join("scope-env.txt").exists(), "the round started its agent: {}", run.describe());
+  assert!(
+    !world.sandbox.root().join("scope-env.txt").exists(),
+    "the round started its agent: {}",
+    run.describe()
+  );
 }
 
 /// Below the floor, the round takes the largest idle cache first, and inside it the incremental data before the whole
 /// directory. The removal stops at the first reading at or above the floor, so the smaller idle caches stay.
 #[test]
 #[ignore = "integration"]
-fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incremental_data_before_its_directory() {
+fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incremental_data_before_its_directory()
+ {
   let world = World::new();
   let target = write_target_cache(&world, TRIM_DIRECTION);
   let largest = write_target_cache(&world, "decoupling");
@@ -307,7 +350,10 @@ fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incrementa
     "20261127T090000Z-1-416",
     &[
       ("FAKE_DU_BY_NAME", "decoupling=139000,ux=40000,perf=1500".to_string()),
-      ("FAKE_DF_MIB", format!("{below},{below},{below},{below},{},{}", floor - floor / 8, floor + floor / 2)),
+      (
+        "FAKE_DF_MIB",
+        format!("{below},{below},{below},{below},{},{}", floor - floor / 8, floor + floor / 2),
+      ),
     ],
   );
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -318,10 +364,22 @@ fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incrementa
   let directory = text
     .find("improve runner: target floor: removed the target directory of decoupling:")
     .unwrap_or_else(|| panic!("no directory removal of decoupling: {}", run.describe()));
-  assert!(incremental < directory, "the directory went before the incremental data: {}", run.describe());
+  assert!(
+    incremental < directory,
+    "the directory went before the incremental data: {}",
+    run.describe()
+  );
   assert!(!largest.exists(), "{}", run.describe());
-  assert!(!text.contains("of ux"), "the middle cache was trimmed after the floor was met: {}", run.describe());
-  assert!(!text.contains("of perf"), "the smallest cache was trimmed after the floor was met: {}", run.describe());
+  assert!(
+    !text.contains("of ux"),
+    "the middle cache was trimmed after the floor was met: {}",
+    run.describe()
+  );
+  assert!(
+    !text.contains("of perf"),
+    "the smallest cache was trimmed after the floor was met: {}",
+    run.describe()
+  );
   assert!(middle.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());
   assert!(smallest.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());
   assert!(!target.exists(), "{}", run.describe());
@@ -344,15 +402,24 @@ fn an_active_scope_keeps_its_directions_cache_below_the_floor() {
   let run = run_trim_with(
     &world,
     "20261127T090000Z-1-417",
-    &[("FAKE_DF_MIB", format!("{below},{below},{below},{below}")), ("FAKE_SCOPE_STATE", "active".to_string())],
+    &[
+      ("FAKE_DF_MIB", format!("{below},{below},{below},{below}")),
+      ("FAKE_SCOPE_STATE", "active".to_string()),
+    ],
   );
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
-    stderr(&run).contains("target floor: keeps the cache of decoupling: its scope improve-decoupling.scope is active"),
+    stderr(&run).contains(
+      "target floor: keeps the cache of decoupling: its scope improve-decoupling.scope is active"
+    ),
     "{}",
     run.describe()
   );
-  assert!(idle.join("debug/deps/libcached.rlib").is_file(), "the cache of an active scope went: {}", run.describe());
+  assert!(
+    idle.join("debug/deps/libcached.rlib").is_file(),
+    "the cache of an active scope went: {}",
+    run.describe()
+  );
 }
 
 /// A direction whose scope state cannot be read counts as in use: its cache stays, and the round stops below the floor.
@@ -366,12 +433,16 @@ fn an_unreadable_scope_state_keeps_its_directions_cache_below_the_floor() {
   let run = run_trim_with(
     &world,
     "20261127T090000Z-1-419",
-    &[("FAKE_DF_MIB", format!("{below},{below},{below},{below}")), ("FAKE_SCOPE_STATE", "unreadable".to_string())],
+    &[
+      ("FAKE_DF_MIB", format!("{below},{below},{below},{below}")),
+      ("FAKE_SCOPE_STATE", "unreadable".to_string()),
+    ],
   );
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
-    stderr(&run)
-      .contains("target floor: keeps the cache of decoupling: the state of its scope improve-decoupling.scope"),
+    stderr(&run).contains(
+      "target floor: keeps the cache of decoupling: the state of its scope improve-decoupling.scope"
+    ),
     "{}",
     run.describe()
   );
@@ -409,13 +480,23 @@ fn a_round_trim_waits_for_the_target_cache_lock_before_it_reads_or_removes_anyth
   );
   let round = std::thread::spawn(move || harness::run(&mut command));
   std::thread::sleep(std::time::Duration::from_secs(1));
-  assert!(!trim_log(&world, launch_id).exists(), "the trim read the cache while another trim held the lock");
-  assert!(target.join("debug/incremental/session.o").is_file(), "the trim removed the cache while the lock was held");
+  assert!(
+    !trim_log(&world, launch_id).exists(),
+    "the trim read the cache while another trim held the lock"
+  );
+  assert!(
+    target.join("debug/incremental/session.o").is_file(),
+    "the trim removed the cache while the lock was held"
+  );
   let released = holder.wait().expect("the lock holder ends");
   assert!(released.success(), "the lock holder failed");
   let run = round.join().expect("the round's thread");
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(trim_log(&world, launch_id).is_file(), "the trim never read the cache: {}", run.describe());
+  assert!(
+    trim_log(&world, launch_id).is_file(),
+    "the trim never read the cache: {}",
+    run.describe()
+  );
 }
 
 /// The trim reads the cache and the free space only after the round's `started` marker, so a signal during the trim
@@ -427,13 +508,21 @@ fn a_round_trims_its_cache_only_after_its_started_marker() {
   let launch_id = "20261127T090000Z-1-414";
   let target = write_target_cache(&world, TRIM_DIRECTION);
   let floor = trim_floor_mib();
-  let run = run_trim(&world, launch_id, "131073,100000", &format!("{},{}", floor - floor / 4, floor + floor / 4));
+  let run = run_trim(
+    &world,
+    launch_id,
+    "131073,100000",
+    &format!("{},{}", floor - floor / 4, floor + floor / 4),
+  );
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!target.join("debug/incremental").exists(), "{}", run.describe());
   assert!(!target.join("after/debug/incremental").exists(), "{}", run.describe());
   let log = fs::read_to_string(trim_log(&world, launch_id)).expect("the trim's log");
   assert!(log.lines().count() >= 3, "the trim read too little:\n{log}");
-  assert!(log.lines().all(|line| line.ends_with(" started")), "the trim ran before the started marker:\n{log}");
+  assert!(
+    log.lines().all(|line| line.ends_with(" started")),
+    "the trim ran before the started marker:\n{log}"
+  );
 }
 
 /// The agent-reachable `round-cargo.sh` never removes the cache: a `clean` exits 2 before cargo runs, and a build reads
@@ -467,24 +556,46 @@ fn the_agent_reachable_round_cargo_never_trims_the_target() {
   env.insert("FAKE_DU_CALLS".to_string(), trim_dir.join("du-calls").display().to_string());
   env.insert("FAKE_DF_CALLS".to_string(), trim_dir.join("df-calls").display().to_string());
   env.insert("FAKE_TRIM_LOG".to_string(), trim_dir.join("log").display().to_string());
-  env.insert("FAKE_STARTED_MARKER".to_string(), world.sandbox.root().join("no-marker").display().to_string());
+  env.insert(
+    "FAKE_STARTED_MARKER".to_string(),
+    world.sandbox.root().join("no-marker").display().to_string(),
+  );
   env.insert("FAKE_DU_MIB".to_string(), "131073,131073".to_string());
   env.insert("FAKE_DF_MIB".to_string(), "1000".to_string());
   let mut clean = harness::command(&helper, &env);
   clean.current_dir(&clone).arg("clean");
   let refused = harness::run(&mut clean);
   assert_eq!(refused.code, 2, "round-cargo clean did not exit 2: {}", refused.stderr);
-  assert!(refused.stderr.contains("refuses cargo clean"), "round-cargo clean named no reason: {}", refused.stderr);
+  assert!(
+    refused.stderr.contains("refuses cargo clean"),
+    "round-cargo clean named no reason: {}",
+    refused.stderr
+  );
   assert!(!cargo_env.exists(), "round-cargo clean started cargo");
   let mut build = harness::command(&helper, &env);
   build.current_dir(&clone).args(["check", "--workspace", "--locked"]);
   let _ = harness::run(&mut build);
   assert!(!trim_dir.join("du-calls").exists(), "a round-cargo call read the cache's size");
   assert!(!trim_dir.join("df-calls").exists(), "a round-cargo call read the free space");
-  assert!(target.join("debug/incremental/session.o").is_file(), "a round-cargo call removed incremental data");
-  assert!(target.join("after/debug/incremental/session.o").is_file(), "a round-cargo call removed incremental data");
-  assert!(target.join("debug/deps/libcached.rlib").is_file(), "a round-cargo call removed the cache");
-  assert!(target.join("release/deps/libcached.rlib").is_file(), "a round-cargo call removed the cache");
-  assert!(target.join("after/debug/deps/libcached.rlib").is_file(), "a round-cargo call removed the cache");
+  assert!(
+    target.join("debug/incremental/session.o").is_file(),
+    "a round-cargo call removed incremental data"
+  );
+  assert!(
+    target.join("after/debug/incremental/session.o").is_file(),
+    "a round-cargo call removed incremental data"
+  );
+  assert!(
+    target.join("debug/deps/libcached.rlib").is_file(),
+    "a round-cargo call removed the cache"
+  );
+  assert!(
+    target.join("release/deps/libcached.rlib").is_file(),
+    "a round-cargo call removed the cache"
+  );
+  assert!(
+    target.join("after/debug/deps/libcached.rlib").is_file(),
+    "a round-cargo call removed the cache"
+  );
   assert!(cargo_log.is_file(), "the build did not run cargo");
 }

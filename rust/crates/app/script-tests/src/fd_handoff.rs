@@ -33,7 +33,10 @@ pub fn send(stream: &UnixStream, descriptor: BorrowedFd<'_>) -> io::Result<()> {
       return Err(io::Error::last_os_error());
     }
     if sent != payload.len() as isize {
-      return Err(io::Error::new(ErrorKind::WriteZero, "descriptor handoff payload was incomplete"));
+      return Err(io::Error::new(
+        ErrorKind::WriteZero,
+        "descriptor handoff payload was incomplete",
+      ));
     }
   }
   Ok(())
@@ -59,7 +62,10 @@ pub fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
     return Err(io::Error::new(ErrorKind::InvalidData, "descriptor handoff payload was invalid"));
   }
   if message.msg_flags & libc::MSG_CTRUNC != 0 {
-    return Err(io::Error::new(ErrorKind::InvalidData, "descriptor handoff control message was truncated"));
+    return Err(io::Error::new(
+      ErrorKind::InvalidData,
+      "descriptor handoff control message was truncated",
+    ));
   }
   // SAFETY: recvmsg filled the aligned control buffer with the single SCM_RIGHTS header sent by `send`.
   let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
@@ -69,7 +75,10 @@ pub fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
     || unsafe { (*header).cmsg_type != libc::SCM_RIGHTS }
     || unsafe { (*header).cmsg_len < libc::CMSG_LEN(size_of::<libc::c_int>() as _) as usize }
   {
-    return Err(io::Error::new(ErrorKind::InvalidData, "descriptor handoff control message was invalid"));
+    return Err(io::Error::new(
+      ErrorKind::InvalidData,
+      "descriptor handoff control message was invalid",
+    ));
   }
   // SAFETY: The validated SCM_RIGHTS header contains one installed file descriptor.
   let raw_fd = unsafe { ptr::read_unaligned(libc::CMSG_DATA(header).cast::<libc::c_int>()) };

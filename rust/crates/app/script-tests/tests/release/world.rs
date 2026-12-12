@@ -64,33 +64,52 @@ impl World {
     let artifact = sandbox.dir("artifact");
     let runtime = sandbox.dir("runtime");
     let home = sandbox.dir("home");
-    harness::copy_file(&harness::repo_root().join("scripts/release.sh"), &scripts.join("release.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release.sh"),
+      &scripts.join("release.sh"),
+    );
     // release.sh sources the host release lock, the required-check gate and the caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
-    harness::copy_file(&harness::repo_root().join("scripts/release/lock.sh"), &scripts.join("release/lock.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release/lock.sh"),
+      &scripts.join("release/lock.sh"),
+    );
     harness::copy_file(
       &harness::repo_root().join("scripts/release/required-checks.sh"),
       &scripts.join("release/required-checks.sh"),
     );
-    harness::copy_file(&harness::repo_root().join("scripts/release/executor.sh"), &scripts.join("release/executor.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release/executor.sh"),
+      &scripts.join("release/executor.sh"),
+    );
     // The units stage installs the commit's units, read from this repository's commit object.
     harness::copy_file(
       &harness::repo_root().join("scripts/install-slice-units.sh"),
       &scripts.join("install-slice-units.sh"),
     );
-    harness::copy_file(&harness::repo_root().join("scripts/systemd-user.sh"), &scripts.join("systemd-user.sh"));
+    harness::copy_file(
+      &harness::repo_root().join("scripts/systemd-user.sh"),
+      &scripts.join("systemd-user.sh"),
+    );
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the unit directory");
-    for unit in fs::read_dir(harness::repo_root().join("scripts/systemd")).expect("the unit files") {
+    for unit in fs::read_dir(harness::repo_root().join("scripts/systemd")).expect("the unit files")
+    {
       let unit = unit.expect("a unit file");
       harness::copy_file(&unit.path(), &systemd.join(unit.file_name()));
     }
     fs::write(repo.join("README.md"), "release test\n").expect("the README");
     // The commit's required list is the repository's own, so the gate reads the same eight names that CI reports.
     fs::create_dir(repo.join("dev")).expect("the dev directory");
-    harness::copy_file(&harness::repo_root().join("dev/required-checks.txt"), &repo.join("dev/required-checks.txt"));
+    harness::copy_file(
+      &harness::repo_root().join("dev/required-checks.txt"),
+      &repo.join("dev/required-checks.txt"),
+    );
     // The user manager is never touched: its reload lands in the unit-calls log beside the sandbox.
-    sandbox.stub("systemctl", "printf '%s\\t%s\\n' \"${DBUS_SESSION_BUS_ADDRESS-}\" \"$*\" >> \"$UNIT_CALLS\"\n");
+    sandbox.stub(
+      "systemctl",
+      "printf '%s\\t%s\\n' \"${DBUS_SESSION_BUS_ADDRESS-}\" \"$*\" >> \"$UNIT_CALLS\"\n",
+    );
 
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
@@ -98,8 +117,14 @@ impl World {
     env.insert("RELEASE_CHECK_POLL_SECS".to_string(), "0".to_string());
     let tmp = sandbox.dir("tmp");
     env.insert("TMPDIR".to_string(), tmp.display().to_string());
-    env.insert("UNIT_CALLS".to_string(), sandbox.root().join("unit-calls.log").display().to_string());
-    env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".to_string(), sandbox.dir("user-units").display().to_string());
+    env.insert(
+      "UNIT_CALLS".to_string(),
+      sandbox.root().join("unit-calls.log").display().to_string(),
+    );
+    env.insert(
+      "CHARLIEBOT_SYSTEMD_USER_DIR".to_string(),
+      sandbox.dir("user-units").display().to_string(),
+    );
     env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
     for (name, value) in git_identity("release-test") {
@@ -118,16 +143,21 @@ impl World {
     install_artifacts(&artifact);
     let gh = sandbox.bin().join("gh");
     harness::copy_file(&stub_file("gh"), &gh);
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("make the gh stub executable");
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))
+      .expect("make the gh stub executable");
     fs::create_dir(releases.join("prior")).expect("the prior release");
     symlink("prior", releases.join("current")).expect("the current link");
 
     env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
     env.insert("CHARLIEBOT_RELEASE_LOG_DIR".to_string(), logs.display().to_string());
     // The host release lock lives under the sandbox, never beside the user's home.
-    env.insert("CHARLIEBOT_RELEASE_LOCK".to_string(), sandbox.root().join("release.lock").display().to_string());
+    env.insert(
+      "CHARLIEBOT_RELEASE_LOCK".to_string(),
+      sandbox.root().join("release.lock").display().to_string(),
+    );
 
-    let world = Self { sandbox, repo, releases, logs, artifact, runtime, tmp, on_main, off_main, env };
+    let world =
+      Self { sandbox, repo, releases, logs, artifact, runtime, tmp, on_main, off_main, env };
     world.write_gh(&world.gh_defaults());
     world
   }
@@ -141,7 +171,10 @@ impl World {
   /// release-build job green, every required check green on the commit, and a passing artifact download.
   pub fn gh_defaults(&self) -> GhBehavior {
     let mut jobs = BTreeMap::new();
-    jobs.insert("7".to_string(), json!([{"name": "release-build", "conclusion": "success"}]).to_string());
+    jobs.insert(
+      "7".to_string(),
+      json!([{"name": "release-build", "conclusion": "success"}]).to_string(),
+    );
     GhBehavior {
       auth: true,
       runs: json!([{
@@ -154,7 +187,10 @@ impl World {
       runs_error: None,
       jobs,
       check_runs: vec![check_runs_json(
-        required_check_names().iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect(),
+        required_check_names()
+          .iter()
+          .map(|name| synthetic_check(name, "completed", Some("success")))
+          .collect(),
       )],
       check_runs_error: None,
       download_ok: true,
@@ -166,25 +202,32 @@ impl World {
   pub fn write_gh(&self, behavior: &GhBehavior) {
     let dir = self.bin().join("gh_behavior");
     fs::create_dir_all(&dir).expect("the gh behavior directory");
-    fs::write(dir.join("auth"), if behavior.auth { "1\n" } else { "0\n" }).expect("the auth answer");
+    fs::write(dir.join("auth"), if behavior.auth { "1\n" } else { "0\n" })
+      .expect("the auth answer");
     fs::write(dir.join("slug"), format!("{SLUG}\n")).expect("the slug answer");
     fs::write(dir.join("runs"), format!("{}\n", behavior.runs)).expect("the runs answer");
     // An empty file means the run list succeeds.
-    let runs_error = behavior.runs_error.as_deref().map(|message| format!("{message}\n")).unwrap_or_default();
+    let runs_error =
+      behavior.runs_error.as_deref().map(|message| format!("{message}\n")).unwrap_or_default();
     fs::write(dir.join("runs_error"), runs_error).expect("the run list error answer");
     for (id, jobs) in &behavior.jobs {
-      fs::write(dir.join(format!("jobs-{id}")), format!("{{\"jobs\": {jobs}}}\n")).expect("a jobs answer");
+      fs::write(dir.join(format!("jobs-{id}")), format!("{{\"jobs\": {jobs}}}\n"))
+        .expect("a jobs answer");
     }
-    let check_runs_error = behavior.check_runs_error.as_deref().map(|message| format!("{message}\n"));
-    fs::write(dir.join("check_runs_error"), check_runs_error.unwrap_or_default()).expect("the check-run error answer");
+    let check_runs_error =
+      behavior.check_runs_error.as_deref().map(|message| format!("{message}\n"));
+    fs::write(dir.join("check_runs_error"), check_runs_error.unwrap_or_default())
+      .expect("the check-run error answer");
     for (index, answer) in behavior.check_runs.iter().enumerate() {
-      fs::write(dir.join(format!("check_runs_{}", index + 1)), format!("{answer}\n")).expect("a check-run answer");
+      fs::write(dir.join(format!("check_runs_{}", index + 1)), format!("{answer}\n"))
+        .expect("a check-run answer");
     }
     if let Some(last) = behavior.check_runs.last() {
       fs::write(dir.join("check_runs"), format!("{last}\n")).expect("the check-run answer");
     }
     fs::write(dir.join("api_calls"), "0\n").expect("the API call count");
-    fs::write(dir.join("download_ok"), if behavior.download_ok { "1\n" } else { "0\n" }).expect("the download answer");
+    fs::write(dir.join("download_ok"), if behavior.download_ok { "1\n" } else { "0\n" })
+      .expect("the download answer");
     fs::write(dir.join("artifact_dir"), format!("{}\n", behavior.artifact_dir.display()))
       .expect("the artifact directory answer");
   }
@@ -224,9 +267,9 @@ impl World {
   /// The entries under this world's TMPDIR: the artifact temporary directories the script creates and removes.
   pub fn artifact_temp_entries(&self) -> Vec<String> {
     match fs::read_dir(&self.tmp) {
-      Ok(entries) => {
-        entries.map(|entry| entry.expect("a tmp entry").file_name().into_string().expect("a name")).collect()
-      }
+      Ok(entries) => entries
+        .map(|entry| entry.expect("a tmp entry").file_name().into_string().expect("a name"))
+        .collect(),
       Err(_) => Vec::new(),
     }
   }
@@ -239,9 +282,9 @@ impl World {
   /// Whether an install's temporary directory survives under the release root.
   pub fn has_temporary_release(&self) -> bool {
     let prefix = format!(".{}.", self.on_main);
-    fs::read_dir(&self.releases)
-      .expect("the release root")
-      .any(|entry| entry.expect("a release entry").file_name().to_string_lossy().starts_with(&prefix))
+    fs::read_dir(&self.releases).expect("the release root").any(|entry| {
+      entry.expect("a release entry").file_name().to_string_lossy().starts_with(&prefix)
+    })
   }
 
   /// A version directory named `commit` whose install time is `installed_at`, in Unix seconds. The prune reads
@@ -299,7 +342,8 @@ pub fn check_runs_json(checks: Vec<serde_json::Value>) -> String {
 }
 
 fn install_artifacts(artifact: &Path) {
-  let binaries = [("charliebot", "fake CLI binary\n"), ("charliebot-server", "fake server binary\n")];
+  let binaries =
+    [("charliebot", "fake CLI binary\n"), ("charliebot-server", "fake server binary\n")];
   let mut checksums = String::new();
   for (name, contents) in binaries {
     let binary = artifact.join(name);

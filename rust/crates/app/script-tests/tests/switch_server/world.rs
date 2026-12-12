@@ -72,8 +72,11 @@ const KILLED_SWITCH_READBACK: &str = "2025-01-01 00:00:02.000";
 const KILLED_SWITCH_SERVER_LAUNCH: &str = "2025-01-01 00:00:04.000";
 
 /// The three backends each build registers, with their type and whether that build lets them re-attach.
-const BACKENDS_OF_BUILDS: [(&str, &str, bool); 3] =
-  [("opencode", "opencode", false), ("antigravity", "antigravity", false), ("claude_code", "cc-claude", true)];
+const BACKENDS_OF_BUILDS: [(&str, &str, bool); 3] = [
+  ("opencode", "opencode", false),
+  ("antigravity", "antigravity", false),
+  ("claude_code", "cc-claude", true),
+];
 
 /// The backends that the test config names, with the types the scan maps them to, and the probe call the check
 /// sessions read.
@@ -82,7 +85,9 @@ const BACKEND_OPTIONS: &str = "backends:\n  calls:\n    probe: claude-opus\n  op
 /// The fake agents slice cgroup the weight-controller check reads, at the path the switch derives on the host.
 fn world_agents_slice(cgroups: &Path) -> PathBuf {
   let uid = u32::from(getuid());
-  cgroups.join(format!("user.slice/user-{uid}.slice/user@{uid}.service/charliebot.slice/charliebot-agents.slice"))
+  cgroups.join(format!(
+    "user.slice/user-{uid}.slice/user@{uid}.service/charliebot.slice/charliebot-agents.slice"
+  ))
 }
 
 /// The switch world's `systemctl`: the manager preflight, the harness stub's show answers and the `daemon-reload` the
@@ -174,8 +179,11 @@ impl World {
     let git_vars = git_env(&sandbox);
     // The root filesystem is a partition of one disk, as on the live host. The counters do not move, so the
     // preflight's sampler sees a quiet disk unless a test injects its own.
-    fs::write(&diskstats, "8 0 sda 100 0 1000 0 0 0 0 0 0 0 0\n8 1 sda1 100 0 1000 0 0 0 0 0 0 0 0\n")
-      .expect("the fake diskstats");
+    fs::write(
+      &diskstats,
+      "8 0 sda 100 0 1000 0 0 0 0 0 0 0 0\n8 1 sda1 100 0 1000 0 0 0 0 0 0 0 0\n",
+    )
+    .expect("the fake diskstats");
     fs::write(&mountinfo, "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard\n")
       .expect("the fake mountinfo");
 
@@ -205,11 +213,15 @@ impl World {
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
-    copy_repo_file("scripts/switch/delegation-removal.sh", &scripts.join("switch/delegation-removal.sh"));
+    copy_repo_file(
+      "scripts/switch/delegation-removal.sh",
+      &scripts.join("switch/delegation-removal.sh"),
+    );
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
-    for unit in fs::read_dir(harness::repo_root().join("scripts/systemd")).expect("the unit files") {
+    for unit in fs::read_dir(harness::repo_root().join("scripts/systemd")).expect("the unit files")
+    {
       let unit = unit.expect("a unit file");
       harness::copy_file(&unit.path(), &systemd.join(unit.file_name()));
     }
@@ -257,19 +269,24 @@ impl World {
     // text in the unit directory.
     let slice = clone.join("scripts/systemd/charliebot-agents.slice");
     let slice_text = fs::read_to_string(&slice).expect("the agents slice");
-    fs::write(&slice, format!("{slice_text}# the new release's text\n")).expect("the new agents slice");
+    fs::write(&slice, format!("{slice_text}# the new release's text\n"))
+      .expect("the new agents slice");
     git(&git_vars, &clone, &["add", "rust", "scripts"]);
     git(&git_vars, &clone, &["commit", "-q", "-m", "new release"]);
     let new_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
 
     // This target has its own older installer name. Its switch must use the installer in the target tree.
-    fs::rename(clone.join("scripts/install-slice-units.sh"), clone.join("scripts/legacy-install-slice-units.sh"))
-      .expect("the target's installer");
+    fs::rename(
+      clone.join("scripts/install-slice-units.sh"),
+      clone.join("scripts/legacy-install-slice-units.sh"),
+    )
+    .expect("the target's installer");
     let target_switch = clone.join("scripts/switch-server.sh");
     let script = fs::read_to_string(&target_switch).expect("the target switch");
     fs::write(
       &target_switch,
-      script.replace("$SCRIPT_DIR/install-slice-units.sh", "$SCRIPT_DIR/legacy-install-slice-units.sh"),
+      script
+        .replace("$SCRIPT_DIR/install-slice-units.sh", "$SCRIPT_DIR/legacy-install-slice-units.sh"),
     )
     .expect("the target switch's installer name");
     git(&git_vars, &clone, &["add", "scripts"]);
@@ -279,7 +296,11 @@ impl World {
     let clone_text = clone.display().to_string();
     let origin = sandbox.root().join("origin.git");
     let origin_text = origin.display().to_string();
-    git(&git_vars, sandbox.root(), &["clone", "-q", "--bare", clone_text.as_str(), origin_text.as_str()]);
+    git(
+      &git_vars,
+      sandbox.root(),
+      &["clone", "-q", "--bare", clone_text.as_str(), origin_text.as_str()],
+    );
     git(&git_vars, &clone, &["remote", "add", "origin", origin_text.as_str()]);
     git(&git_vars, &clone, &["checkout", "-q", old_sha.as_str()]);
     let step_sha = step_target_sha();
@@ -298,14 +319,17 @@ impl World {
     // The launcher's slice preflight and its systemd-run scope, without the host's user manager. The switch world's
     // systemctl also serves the daemon-reload the slice-unit install runs, and records it (see `reload_records`).
     sandbox.install_systemd_stubs();
-    sandbox
-      .stub("systemctl", &SWITCH_SYSTEMCTL.replace("{memory_max}", &harness::memtotal_percent_bytes(80).to_string()));
+    sandbox.stub(
+      "systemctl",
+      &SWITCH_SYSTEMCTL.replace("{memory_max}", &harness::memtotal_percent_bytes(80).to_string()),
+    );
     // A healthy host for the weight-controller check: the agents slice carries every controller a switched-on
     // session-weight switch needs, io included, as it does once setup-io-share.sh has delegated io. The path mirrors
     // the host's, under the fake cgroup root.
     let agents_slice = world_agents_slice(&cgroups);
     fs::create_dir_all(&agents_slice).expect("the fake agents slice cgroup");
-    fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n").expect("the fake controllers");
+    fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n")
+      .expect("the fake controllers");
     let (reservation, port_listener) =
       port_reservation::reserve_port().expect("a reserved port for the fake release server");
     let port = port_listener.local_addr().expect("the fake release server's address").port();
@@ -322,9 +346,15 @@ impl World {
     env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".to_string(), logs.display().to_string());
     // The host release lock lives under the sandbox, never beside the user's home.
-    env.insert("CHARLIEBOT_RELEASE_LOCK".to_string(), sandbox.root().join("release.lock").display().to_string());
+    env.insert(
+      "CHARLIEBOT_RELEASE_LOCK".to_string(),
+      sandbox.root().join("release.lock").display().to_string(),
+    );
     // The slice units install into the sandbox, never into the user running the tests.
-    env.insert("CHARLIEBOT_SYSTEMD_USER_DIR".to_string(), sandbox.dir("user-units").display().to_string());
+    env.insert(
+      "CHARLIEBOT_SYSTEMD_USER_DIR".to_string(),
+      sandbox.dir("user-units").display().to_string(),
+    );
     env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
     // A long TMPDIR puts the sandbox's private TMUX_TMPDIR past the 108-byte unix socket path limit.
@@ -389,7 +419,11 @@ impl World {
     if !path.exists() {
       return Vec::new();
     }
-    fs::read_to_string(&path).expect("read the systemctl records").lines().map(String::from).collect()
+    fs::read_to_string(&path)
+      .expect("read the systemctl records")
+      .lines()
+      .map(String::from)
+      .collect()
   }
 
   /// The directory the slice units install into, which the environment redirected into the sandbox.
@@ -400,7 +434,8 @@ impl World {
   /// The agents slice's fake `cgroup.controllers`, rewritten.
   pub fn write_agents_controllers(&self, controllers: &str) {
     let path = world_agents_slice(&self.cgroups);
-    fs::write(path.join("cgroup.controllers"), format!("{controllers}\n")).expect("the fake controllers");
+    fs::write(path.join("cgroup.controllers"), format!("{controllers}\n"))
+      .expect("the fake controllers");
   }
 
   /// The home config rewritten with the two session-weight switches set to `cpu` and `io`, keeping the rest.
@@ -435,7 +470,8 @@ impl World {
 
   /// The pid of the switch process that the systemd-run stub started last. A test waits for it to end.
   pub fn switch_unit_pid(&self) -> u32 {
-    let text = fs::read_to_string(self.sandbox.bin().join("switch-unit.pid")).expect("the switch unit's pid");
+    let text = fs::read_to_string(self.sandbox.bin().join("switch-unit.pid"))
+      .expect("the switch unit's pid");
     text.trim().parse().expect("the switch unit's pid is a number")
   }
 
@@ -487,13 +523,25 @@ impl World {
 
   /// [`World::switch_forward`] with `live` as the shell command standing in for the live capture step, so a test can
   /// make the capture fail and read the exit.
-  pub fn switch_forward_with(&self, run_pid: u32, launch_output: &str, delegation: &str, live: &str) -> Run {
+  pub fn switch_forward_with(
+    &self,
+    run_pid: u32,
+    launch_output: &str,
+    delegation: &str,
+    live: &str,
+  ) -> Run {
     self.forward_to(&self.rust_sha, run_pid, launch_output, delegation, Capture::Stub(live), &[])
   }
 
   /// The forward path to `target`, a commit above the old release, with the switch's own capture step. The target
   /// release's CLI resolves only `known_view`, so a View line that names another view fails its capture.
-  pub fn switch_forward_capturing(&self, target: &str, run_pid: u32, launch_output: &str, known_view: &str) -> Run {
+  pub fn switch_forward_capturing(
+    &self,
+    target: &str,
+    run_pid: u32,
+    launch_output: &str,
+    known_view: &str,
+  ) -> Run {
     self.forward_to(target, run_pid, launch_output, ":", Capture::Real { known_view }, &[])
   }
 
@@ -510,7 +558,14 @@ impl World {
   ) -> Run {
     self.sandbox.stub("node", "mkdir -p \"$(dirname \"$6\")\" && printf 'png\\n' > \"$6\"\n");
     let _server = self.stand_in_server(target);
-    self.forward_to(target, run_pid, launch_output, ":", Capture::Real { known_view: known_views }, extra_env)
+    self.forward_to(
+      target,
+      run_pid,
+      launch_output,
+      ":",
+      Capture::Real { known_view: known_views },
+      extra_env,
+    )
   }
 
   /// The forward path from the scan to the exit with the old server's real stop, so the switch's second read runs
@@ -518,18 +573,34 @@ impl World {
   /// first scan stands for the reads between the scan and the stop: it puts `gap_record`, the record of run `gap_run`,
   /// into the home, so that run starts in the gap. The switch's log and its runs file sit beside each other in the log
   /// directory.
-  pub fn switch_forward_with_gap_run(&self, gap_run: &str, gap_record: &Path, launch_output: &str) -> Run {
+  pub fn switch_forward_with_gap_run(
+    &self,
+    gap_run: &str,
+    gap_record: &Path,
+    launch_output: &str,
+  ) -> Run {
     self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::BeforeRescan)
   }
 
   /// [`World::switch_forward_with_gap_run`] with the record landing during the second read, on its first registration
   /// read. That read is the one the re-scan spends its time in, so this is a run that starts while the re-scan is
   /// listing the home.
-  pub fn switch_forward_with_run_during_rescan(&self, gap_run: &str, gap_record: &Path, launch_output: &str) -> Run {
+  pub fn switch_forward_with_run_during_rescan(
+    &self,
+    gap_run: &str,
+    gap_record: &Path,
+    launch_output: &str,
+  ) -> Run {
     self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::DuringRescan)
   }
 
-  fn switch_forward_with_gap(&self, gap_run: &str, gap_record: &Path, launch_output: &str, start: GapStart) -> Run {
+  fn switch_forward_with_gap(
+    &self,
+    gap_run: &str,
+    gap_record: &Path,
+    launch_output: &str,
+    start: GapStart,
+  ) -> Run {
     let (launch_log, work) = self.launch_files(launch_output);
     let gap_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(gap_run);
     let mut env = self.env.clone();
@@ -556,7 +627,10 @@ impl World {
     env.insert("GAP_DIR".to_string(), gap_dir.display().to_string());
     env.insert("GAP_RECORD".to_string(), gap_record.display().to_string());
     env.insert("RESTORED".to_string(), self.root().join("restored").display().to_string());
-    env.insert("SYSTEMCTL_RECORDS".to_string(), self.sandbox.bin().join("systemctl.records").display().to_string());
+    env.insert(
+      "SYSTEMCTL_RECORDS".to_string(),
+      self.sandbox.bin().join("systemctl.records").display().to_string(),
+    );
     env.insert("NEW_LOG".to_string(), launch_log.display().to_string());
     env.insert("NEW_OFFSET".to_string(), "0".to_string());
     env.insert("WORK".to_string(), work.display().to_string());
@@ -659,7 +733,10 @@ switch_forward
     // The preflight reads the access key from the home's credentials; the forward path here starts below it.
     env.insert("KEY".to_string(), ACCESS_KEY.to_string());
     env.insert("DELEGATION".to_string(), delegation.to_string());
-    env.insert("SYSTEMCTL_RECORDS".to_string(), self.sandbox.bin().join("systemctl.records").display().to_string());
+    env.insert(
+      "SYSTEMCTL_RECORDS".to_string(),
+      self.sandbox.bin().join("systemctl.records").display().to_string(),
+    );
     for (key, value) in extra_env {
       env.insert((*key).to_string(), (*value).to_string());
     }
@@ -740,7 +817,8 @@ switch_forward
   /// access-key read. The stage makes no capture unless a View line lies in that range.
   pub fn live_capture_on_release_without_access_key(&self, old: &str, target: &str) -> Run {
     let release = self.prepare_release("");
-    fs::write(release.join("predates-access-key"), "").expect("the marker of the release that predates the read");
+    fs::write(release.join("predates-access-key"), "")
+      .expect("the marker of the release that predates the read");
     self.run_capture_stage(&release, old, target, self.port, None)
   }
 
@@ -750,7 +828,12 @@ switch_forward
   /// the exported `live-capture.sh`: the real `node` runs the page capture, and Chrome is a stand-in that records its
   /// arguments and fails. Returns the launcher's run and the arguments Chrome was launched with, empty when the capture
   /// never reached Chrome.
-  pub fn export_and_capture(&self, old: &str, target: &str, known_views: &str) -> (Run, Vec<String>) {
+  pub fn export_and_capture(
+    &self,
+    old: &str,
+    target: &str,
+    known_views: &str,
+  ) -> (Run, Vec<String>) {
     let release = self.prepare_release(known_views);
     let tmp = self.root().join("tmp");
     fs::create_dir_all(&tmp).expect("the temporary directory");
@@ -775,7 +858,11 @@ switch_forward
       .args(["rust", target]);
     let run = harness::run(&mut command);
     let arguments = if recorded.exists() {
-      fs::read_to_string(&recorded).expect("the Chrome arguments").lines().map(str::to_string).collect()
+      fs::read_to_string(&recorded)
+        .expect("the Chrome arguments")
+        .lines()
+        .map(str::to_string)
+        .collect()
     } else {
       Vec::new()
     };
@@ -790,12 +877,20 @@ switch_forward
     charliebot_shell_harness::write_executable(&cli, CAPTURE_CLI_STUB);
     fs::write(release.join("known-views.txt"), known_views).expect("the known views");
     let (width, height) = desktop_size();
-    fs::write(release.join("screenshot-sizes.txt"), format!("{width}x{height}\n")).expect("the sizes the stub reports");
+    fs::write(release.join("screenshot-sizes.txt"), format!("{width}x{height}\n"))
+      .expect("the sizes the stub reports");
     release
   }
 
   /// One run of `scripts/live-capture.sh` for the commits from `old` to `target`, against the server on `port`.
-  fn run_capture_stage(&self, release: &Path, old: &str, target: &str, port: u16, run_token: Option<&str>) -> Run {
+  fn run_capture_stage(
+    &self,
+    release: &Path,
+    old: &str,
+    target: &str,
+    port: u16,
+    run_token: Option<&str>,
+  ) -> Run {
     let mut env = self.env.clone();
     env.insert("CHARLIEBOT_REPO_ROOT".to_string(), self.clone.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".to_string(), self.root().join("logs").display().to_string());
@@ -843,7 +938,8 @@ switch_forward
   pub fn probe_turn(&self, behavior: &[(&str, Value)]) -> (Run, Vec<String>) {
     let server = self.start_fake_server(behavior);
     let env = self.check_env();
-    let snippet = format!("source \"$1\" rust {} && {CHOOSE_HELPER} && probe_turn", step_target_sha());
+    let snippet =
+      format!("source \"$1\" rust {} && {CHOOSE_HELPER} && probe_turn", step_target_sha());
     let mut command = harness::command("bash", &env);
     command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch());
     let run = harness::run(&mut command);
@@ -873,7 +969,8 @@ switch_forward
     let shims = self.root().join("listing-bin");
     fs::create_dir_all(&shims).expect("the listing directory");
     let tail = self.root().join("listing-tail");
-    fs::write(&tail, stand_in_entries(&self.root().join("stand-ins"), tail_entries)).expect("the stand-in listing");
+    fs::write(&tail, stand_in_entries(&self.root().join("stand-ins"), tail_entries))
+      .expect("the stand-in listing");
     write_executable(&shims.join("git"), listing_git(&real_git(), &tail, keep_clone_listing));
     let mut env = self.check_env();
     let path = env.get("PATH").cloned().expect("PATH is set");
@@ -887,9 +984,14 @@ switch_forward
     // the old release's commit, so the check puts it on main first.
     self.git(&self.clone, &["checkout", "-q", "main"]);
     let server = self.start_fake_server(behavior);
-    let snippet = format!(r#"source "$1" rust "$2" && {CHOOSE_HELPER} && REPO_ROOT="$3" && delegation_check"#);
+    let snippet =
+      format!(r#"source "$1" rust "$2" && {CHOOSE_HELPER} && REPO_ROOT="$3" && delegation_check"#);
     let mut command = harness::command("bash", &env);
-    command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(&self.clone);
+    command
+      .args(["-c", snippet.as_str(), "bash"])
+      .arg(repo_switch())
+      .arg(step_target_sha())
+      .arg(&self.clone);
     let run = harness::run(&mut command);
     (run, server.calls())
   }
@@ -916,7 +1018,11 @@ switch_forward
   /// One stand-in release server started like [`World::start_fake_server`], waiting until `ready` holds, for up
   /// to 10 seconds. The `FakeServer` guard exists from the moment the process starts, so a panic in the wait
   /// stops the process on unwind.
-  pub fn start_fake_server_when(&self, behavior: &[(&str, Value)], ready: impl Fn(&Self) -> bool) -> FakeServer {
+  pub fn start_fake_server_when(
+    &self,
+    behavior: &[(&str, Value)],
+    ready: impl Fn(&Self) -> bool,
+  ) -> FakeServer {
     let dir = self.root().join("server");
     fs::create_dir_all(&dir).expect("the server directory");
     let binary = dir.join("charliebot-server");
@@ -964,13 +1070,30 @@ switch_forward
 
   /// The switch's preflight like [`World::stubbed_preflight`], with `prepend` run after the stubs and before the
   /// preflight: the disk tests install their sampler there.
-  pub fn stubbed_preflight_with(&self, running_impl: &str, mode: &str, target_sha: &str, prepend: &str) -> Run {
+  pub fn stubbed_preflight_with(
+    &self,
+    running_impl: &str,
+    mode: &str,
+    target_sha: &str,
+    prepend: &str,
+  ) -> Run {
     self.stubbed_preflight_flags(running_impl, mode, target_sha, prepend, &[])
   }
 
   /// The switch's preflight with `--approve-unaccounted-runs`, the flag that the user's approval of a restart passes.
-  pub fn stubbed_preflight_approved(&self, running_impl: &str, mode: &str, target_sha: &str) -> Run {
-    self.stubbed_preflight_flags(running_impl, mode, target_sha, "", &["--approve-unaccounted-runs"])
+  pub fn stubbed_preflight_approved(
+    &self,
+    running_impl: &str,
+    mode: &str,
+    target_sha: &str,
+  ) -> Run {
+    self.stubbed_preflight_flags(
+      running_impl,
+      mode,
+      target_sha,
+      "",
+      &["--approve-unaccounted-runs"],
+    )
   }
 
   /// The switch's preflight like [`World::stubbed_preflight_with`], with the switch's own `flags` on its command line.
@@ -1019,8 +1142,11 @@ preflight
   pub fn write_session_cgroup(&self, name: &str, rbytes: u64) {
     let dir = self.cgroups.join(name);
     fs::create_dir_all(&dir).expect("the session cgroup");
-    fs::write(dir.join("io.stat"), format!("8:0 rbytes={rbytes} wbytes=0 rios=1 wios=0 dbytes=0 dios=0\n"))
-      .expect("the fake io.stat");
+    fs::write(
+      dir.join("io.stat"),
+      format!("8:0 rbytes={rbytes} wbytes=0 rios=1 wios=0 dbytes=0 dios=0\n"),
+    )
+    .expect("the fake io.stat");
     fs::write(dir.join("cgroup.controllers"), "cpu memory pids\n").expect("the fake controllers");
     fs::write(dir.join("cgroup.procs"), "").expect("the fake cgroup procs");
   }
@@ -1029,7 +1155,8 @@ preflight
   pub fn write_session_cgroup_without_io(&self, name: &str, controllers: &str, pids: &[u32]) {
     let dir = self.cgroups.join(name);
     fs::create_dir_all(&dir).expect("the session cgroup");
-    fs::write(dir.join("cgroup.controllers"), format!("{controllers}\n")).expect("the fake controllers");
+    fs::write(dir.join("cgroup.controllers"), format!("{controllers}\n"))
+      .expect("the fake controllers");
     let procs: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
     fs::write(dir.join("cgroup.procs"), procs).expect("the fake cgroup procs");
   }
@@ -1053,7 +1180,10 @@ preflight
   /// One mode of the home helper without the exit-code assertion, for the tests that read a refusal.
   pub fn home_helper_unchecked(&self, mode: &str) -> Run {
     let scan_impl = if mode == "scan" { format!(" rust {}", self.old_sha) } else { String::new() };
-    let script = format!("source \"$1\" rust {} && REPO_ROOT=\"$3\" && home_helper \"$2\"{scan_impl}", self.rust_sha);
+    let script = format!(
+      "source \"$1\" rust {} && REPO_ROOT=\"$3\" && home_helper \"$2\"{scan_impl}",
+      self.rust_sha
+    );
     let mut command = harness::command("bash", &self.env);
     command.args(["-c", script.as_str(), "bash"]).arg(repo_switch()).arg(mode).arg(&self.clone);
     harness::run(&mut command)
@@ -1062,7 +1192,8 @@ preflight
   /// The live lines of a real scan of the home, recorded while the runs' processes still ran.
   pub fn scanned_runs_file(&self) -> PathBuf {
     let scan = self.home_helper("scan");
-    let lines: Vec<String> = scan.stdout.lines().filter(|line| line.starts_with("live\t")).map(String::from).collect();
+    let lines: Vec<String> =
+      scan.stdout.lines().filter(|line| line.starts_with("live\t")).map(String::from).collect();
     self.runs_file(&lines)
   }
 
@@ -1077,7 +1208,12 @@ preflight
   /// The pid of a sleeping process started as a live run's process, in a process group of its own.
   pub fn spawn_live(&mut self) -> u32 {
     let mut command = harness::command("sleep", &self.env);
-    command.arg("300").process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+      .arg("300")
+      .process_group(0)
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
     let child = harness::spawn(&mut command);
     let pid = child.id();
     self.live.push(child);
@@ -1109,7 +1245,10 @@ preflight
   pub fn seed_prior_switch_stopped_at(&self, stop: &str, readback: &[&str], runs: &[&str]) {
     let mut lines = self.prior_switch_start_and_stop(stop);
     lines.extend(readback.iter().map(|line| format!("{PRIOR_SWITCH_READBACK} switch: {line}")));
-    lines.push(format!("{PRIOR_SWITCH_END} switch: SWITCH COMPLETE: rust {} serves port {}", self.rust_sha, self.port));
+    lines.push(format!(
+      "{PRIOR_SWITCH_END} switch: SWITCH COMPLETE: rust {} serves port {}",
+      self.rust_sha, self.port
+    ));
     self.write_prior_switch(&lines, runs);
   }
 
@@ -1134,7 +1273,10 @@ preflight
         "{PRIOR_SWITCH_START} switch: preflight passed: rust {} -> rust {}; clone at {}",
         self.old_sha, self.rust_sha, self.old_sha
       ),
-      format!("{stop} switch: stopping the old server, pid 1 (rust {}): SIGTERM, 60s budget", self.old_sha),
+      format!(
+        "{stop} switch: stopping the old server, pid 1 (rust {}): SIGTERM, 60s budget",
+        self.old_sha
+      ),
     ]
   }
 
@@ -1142,7 +1284,8 @@ preflight
     self.remove_switch_records();
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(self.logs.join(PRIOR_SWITCH_LOG), text).expect("the prior switch log");
-    let runs_text: String = runs.iter().map(|run| format!("live\t{SESSION}\t{run}\tclaude-haiku\t1\t0\n")).collect();
+    let runs_text: String =
+      runs.iter().map(|run| format!("live\t{SESSION}\t{run}\tclaude-haiku\t1\t0\n")).collect();
     fs::write(self.logs.join(PRIOR_SWITCH_RUNS), runs_text).expect("the prior switch runs file");
   }
 
@@ -1167,7 +1310,8 @@ preflight
   /// launcher line, then a record line for each of `records`. The log is named for the launch's second, and a launch in
   /// that second appends to the same log, as the launcher's `tee -a` does.
   pub fn seed_server_log_launched_at(&self, launch: &str, records: &[(&str, &str)]) {
-    let name = format!("server_{}_{}.log", launch[..10].replace('-', ""), launch[11..19].replace(':', ""));
+    let name =
+      format!("server_{}_{}.log", launch[..10].replace('-', ""), launch[11..19].replace(':', ""));
     let lines: String = records
       .iter()
       .map(|(event, run)| {
@@ -1177,8 +1321,14 @@ preflight
         )
       })
       .collect();
-    let mut file = OpenOptions::new().create(true).append(true).open(self.logs.join(name)).expect("the server log");
-    file.write_all(format!("{launch} launcher: implementation=rust\n{lines}").as_bytes()).expect("the server log");
+    let mut file = OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(self.logs.join(name))
+      .expect("the server log");
+    file
+      .write_all(format!("{launch} launcher: implementation=rust\n{lines}").as_bytes())
+      .expect("the server log");
   }
 
   /// A Run record whose process is alive, as the server left it before a restart.
@@ -1199,7 +1349,10 @@ preflight
     record.insert("kind".to_string(), json!("work"));
     record.insert("pid".to_string(), json!(pid));
     record.insert("pid_start".to_string(), json!(pid_start(pid)));
-    record.insert("started_at".to_string(), json!(Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false)));
+    record.insert(
+      "started_at".to_string(),
+      json!(Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false)),
+    );
     record.insert("ended_at".to_string(), Value::Null);
     if let Some(backend) = backend {
       record.insert("backend".to_string(), json!(backend));
@@ -1213,7 +1366,8 @@ preflight
   /// running build that the scan reads.
   pub fn start_release(&mut self) {
     let listener = self.take_port_listener().expect("the release server listener is still held");
-    let mut command = harness::command(self.releases.join(&self.old_sha).join("charliebot-server"), &self.env);
+    let mut command =
+      harness::command(self.releases.join(&self.old_sha).join("charliebot-server"), &self.env);
     command
       .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
@@ -1246,8 +1400,10 @@ preflight
     let handoff = self.take_port_listener().map(|listener| {
       // The handoff socket is in Linux's abstract namespace, so it names no file. A unix socket path holds 107 bytes,
       // and the sandbox root under a checkout's TMPDIR, the path this socket would sit in, is longer than that.
-      let name =
-        format!("charliebot-handoff-{}", self.sandbox.root().file_name().unwrap_or_default().to_string_lossy());
+      let name = format!(
+        "charliebot-handoff-{}",
+        self.sandbox.root().file_name().unwrap_or_default().to_string_lossy()
+      );
       let address = SocketAddr::from_abstract_name(&name).expect("the handoff socket name");
       let server = UnixListener::bind_addr(&address).expect("the server listener handoff socket");
       server.set_nonblocking(true).expect("the handoff socket is nonblocking");
@@ -1291,7 +1447,13 @@ preflight
     }
     wait_until(|| self.latest_log().contains("server_ready"), Duration::from_secs(30));
     let pids = self.listener_pids();
-    assert_eq!(pids.len(), 1, "expected the launcher to leave one server on port {}: {}", self.port, self.latest_log());
+    assert_eq!(
+      pids.len(),
+      1,
+      "expected the launcher to leave one server on port {}: {}",
+      self.port,
+      self.latest_log()
+    );
   }
 
   /// The newest server log, which the launcher's symlink names.
@@ -1316,7 +1478,8 @@ preflight
 
   /// Whether the one listener on the port runs the binary of the `sha` release.
   pub fn serves_release(&self, sha: &str) -> bool {
-    let binary = self.releases.join(sha).join("charliebot-server").canonicalize().expect("the release binary");
+    let binary =
+      self.releases.join(sha).join("charliebot-server").canonicalize().expect("the release binary");
     let pids = self.listener_pids();
     assert_eq!(pids.len(), 1, "expected one listener on port {}, found {pids:?}", self.port);
     let pid = pids.first().expect("one listener");
@@ -1343,7 +1506,10 @@ preflight
 
   /// Nothing changed: `current` names the old release, the clone is where it was, and the old server answers.
   pub fn assert_untouched(&self) {
-    assert_eq!(fs::read_link(self.releases.join("current")).expect("current"), PathBuf::from(&self.old_sha));
+    assert_eq!(
+      fs::read_link(self.releases.join("current")).expect("current"),
+      PathBuf::from(&self.old_sha)
+    );
     assert_eq!(self.git(&self.clone, &["rev-parse", "HEAD"]), self.old_sha);
     assert!(self.serves_release(&self.old_sha), "the old release does not serve");
     assert_eq!(self.version_status(), 200);
@@ -1360,9 +1526,18 @@ preflight
     let unit = Regex::new(r"^charliebot-server-\d{8}_\d{6}-\d+$").expect("the unit pattern");
     for record in server {
       assert!(unit.is_match(&record.unit_name), "unit name {}", record.unit_name);
-      assert!(record.arguments.contains(&format!("--unit={}", record.unit_name)), "{}", record.unit_name);
-      assert!(record.arguments.iter().any(|argument| argument == "--slice=charliebot.slice"), "{}", record.unit_name);
-      let limit = record.arguments.iter().position(|argument| argument == "-p").expect("the -p argument");
+      assert!(
+        record.arguments.contains(&format!("--unit={}", record.unit_name)),
+        "{}",
+        record.unit_name
+      );
+      assert!(
+        record.arguments.iter().any(|argument| argument == "--slice=charliebot.slice"),
+        "{}",
+        record.unit_name
+      );
+      let limit =
+        record.arguments.iter().position(|argument| argument == "-p").expect("the -p argument");
       assert_eq!(record.arguments[limit + 1], "MemorySwapMax=0", "{}", record.unit_name);
     }
   }
@@ -1398,7 +1573,8 @@ preflight
 
   /// The event log of a run whose last rate-limit record rejects it: the quota end that stopped the run.
   pub fn seed_quota_rejection(&self, run_id: &str) {
-    let events = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("events.jsonl");
+    let events =
+      self.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("events.jsonl");
     let allowed = json!({
       "type": "rate_limit_event",
       "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour"},
@@ -1489,7 +1665,10 @@ impl Drop for World {
   fn drop(&mut self) {
     // The server may never have started, so kill-server can fail. The socket file goes either way.
     let mut command = harness::command("tmux", &self.env);
-    command.args(["-L", self.socket.as_str(), "kill-server"]).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+      .args(["-L", self.socket.as_str(), "kill-server"])
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
     if let Err(error) = command.status() {
       eprintln!("cannot run tmux kill-server: {error}");
     }
@@ -1642,14 +1821,22 @@ pub fn record_outcome(home: &Path, run_id: &str, outcome: &str) {
     "outcome": outcome,
   });
   let path = home.join("sessions").join(SESSION).join("data/chat_events.jsonl");
-  let mut events = OpenOptions::new().create(true).append(true).open(&path).expect("the chat events");
+  let mut events =
+    OpenOptions::new().create(true).append(true).open(&path).expect("the chat events");
   writeln!(events, "{event}").expect("append the chat event");
 }
 
 /// Field 22 of /proc/<pid>/stat: the start time that pins one process instance.
 pub fn pid_start(pid: u32) -> String {
   let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process stat");
-  stat.rsplit_once(')').expect("a stat line").1.split_whitespace().nth(19).expect("the start time").to_string()
+  stat
+    .rsplit_once(')')
+    .expect("a stat line")
+    .1
+    .split_whitespace()
+    .nth(19)
+    .expect("the start time")
+    .to_string()
 }
 
 /// A wait on `condition` until it holds, failing the test once `timeout` has passed.
@@ -1667,7 +1854,8 @@ pub fn write_behavior(dir: &Path, overrides: &[(&str, Value)]) {
   for (name, value) in overrides {
     behavior.insert((*name).to_string(), value.clone());
   }
-  fs::write(dir.join("behavior.json"), Value::Object(behavior).to_string()).expect("the behavior file");
+  fs::write(dir.join("behavior.json"), Value::Object(behavior).to_string())
+    .expect("the behavior file");
 }
 
 fn behavior_defaults() -> Map<String, Value> {
@@ -1736,7 +1924,13 @@ fn write_checksums(release: &Path) {
 }
 
 /// One backend's registration written in the layout that build has, with its `restart_reattach` declaration.
-fn write_registration(clone: &Path, module: &str, backend_type: &str, enabled: bool, layout: Layout) {
+fn write_registration(
+  clone: &Path,
+  module: &str,
+  backend_type: &str,
+  enabled: bool,
+  layout: Layout,
+) {
   let path = registration_path(clone, module, layout);
   fs::create_dir_all(path.parent().expect("a parent")).expect("the registration directory");
   let text = format!(
@@ -1751,10 +1945,16 @@ fn remove_registration(clone: &Path, module: &str, layout: Layout) {
 
 fn registration_path(clone: &Path, module: &str, layout: Layout) -> PathBuf {
   match layout {
-    Layout::Pre => clone.join("rust/crates/charliebot-agents/src/backends").join(module).join("mod.rs"),
-    Layout::Old => clone.join("rust/crates/runtime/agents/src/backends").join(module).join("mod.rs"),
+    Layout::Pre => {
+      clone.join("rust/crates/charliebot-agents/src/backends").join(module).join("mod.rs")
+    }
+    Layout::Old => {
+      clone.join("rust/crates/runtime/agents/src/backends").join(module).join("mod.rs")
+    }
     Layout::Split => clone.join("rust/crates/backends").join(module).join("src/lib.rs"),
-    Layout::Merged => clone.join("rust/crates/backends/all/src/drivers").join(module).join("mod.rs"),
+    Layout::Merged => {
+      clone.join("rust/crates/backends/all/src/drivers").join(module).join("mod.rs")
+    }
   }
 }
 
@@ -1775,7 +1975,10 @@ const STAND_IN_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 fn stand_in_entries(dir: &Path, count: usize) -> String {
   (0..count)
     .map(|index| {
-      format!("worktree {}/{index:05}\nHEAD {STAND_IN_HEAD}\nbranch refs/heads/stand-in-{index:05}\n\n", dir.display())
+      format!(
+        "worktree {}/{index:05}\nHEAD {STAND_IN_HEAD}\nbranch refs/heads/stand-in-{index:05}\n\n",
+        dir.display()
+      )
     })
     .collect()
 }
@@ -1784,8 +1987,11 @@ fn stand_in_entries(dir: &Path, count: usize) -> String {
 /// `keep_clone_listing`), then the entries in `tail`. Its status is that of `cat`, so a grep that quits early kills the
 /// writer with SIGPIPE, as it killed git on the recorded switches. Every other call runs the real git.
 fn listing_git(real: &Path, tail: &Path, keep_clone_listing: bool) -> String {
-  let clone_listing =
-    if keep_clone_listing { format!("'{}' \"$@\" || exit $?\n  ", real.display()) } else { String::new() };
+  let clone_listing = if keep_clone_listing {
+    format!("'{}' \"$@\" || exit $?\n  ", real.display())
+  } else {
+    String::new()
+  };
   format!(
     "#!/bin/sh\n\
      if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = list ] && [ \"$5\" = --porcelain ]; then\n  \
@@ -1825,7 +2031,10 @@ fn gap_git(real: &Path) -> String {
 /// The git this host runs, found on the PATH the tests inherit.
 fn real_git() -> PathBuf {
   let path = std::env::var_os("PATH").expect("PATH is set");
-  std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).expect("git on PATH")
+  std::env::split_paths(&path)
+    .map(|dir| dir.join("git"))
+    .find(|git| git.is_file())
+    .expect("git on PATH")
 }
 
 /// One file of the repository copied into the test's tree, keeping its mode.

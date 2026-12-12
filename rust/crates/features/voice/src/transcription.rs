@@ -21,11 +21,12 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::audio::{AudioQueue, SAMPLE_RATE};
+use crate::openai_realtime;
 
-const WS_CLIENT_CLOSE_TIMEOUT: Duration = Duration::from_millis(1_000);
+pub(crate) const WS_CLIENT_CLOSE_TIMEOUT: Duration = Duration::from_millis(1_000);
 const GEMINI_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const AUDIO_LEAD_CAP_SECONDS: f64 = 4.0;
-const AUDIO_BYTES_PER_SECOND: f64 = SAMPLE_RATE as f64 * 2.0;
+pub(crate) const AUDIO_BYTES_PER_SECOND: f64 = SAMPLE_RATE as f64 * 2.0;
 
 #[derive(Debug)]
 pub(crate) enum TranscriptionError {
@@ -57,9 +58,10 @@ pub(crate) struct TranscriptEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BackendKind {
+pub(crate) enum BackendKind {
   Gemini,
   Muse,
+  OpenAiRealtime,
 }
 
 /// One transcription protocol the feature speaks, with its capability bits.
@@ -77,6 +79,7 @@ pub(crate) struct BackendSpec {
 pub(crate) const BACKENDS: &[BackendSpec] = &[
   BackendSpec { id: "gemini", live_partials: true, kind: BackendKind::Gemini },
   BackendSpec { id: "muse", live_partials: true, kind: BackendKind::Muse },
+  BackendSpec { id: "openai_realtime", live_partials: true, kind: BackendKind::OpenAiRealtime },
 ];
 
 /// The protocol a `voice.backends` key names, or `None` when no protocol has that name.
@@ -118,10 +121,12 @@ pub(crate) struct BackendEntry {
   /// The protocol the entry's id names. The id selects it when the entry is parsed; no config key holds it.
   #[serde(skip)]
   pub(crate) protocol: &'static BackendSpec,
-  /// The model id the session asks the service for: `setup.model` for Gemini and `model` in the handshake for Muse.
+  /// The model id the session asks the service for: `setup.model` for Gemini, `model` in the handshake for Muse, and
+  /// the `?model=` query for openai_realtime.
   pub(crate) model: String,
   /// The websocket URL the session connects to. Gemini gets `?key=<token>` appended to it. Muse gets the URL as
-  /// written and receives the token in its handshake.
+  /// written and receives the token in its handshake. openai_realtime gets `?model=<model>` appended and the token
+  /// in its `Authorization` header.
   pub(crate) endpoint: String,
   /// The `section.field` in `credentials.yaml` that holds the token the session sends. While that value is unset, the
   /// voice menu lists the backend as unavailable with the reason `needs section.field`.
@@ -134,7 +139,7 @@ fn needed_credential(credential: &CredentialRef) -> String {
 }
 
 /// The refusal for a credential that is unset when a session starts.
-fn missing_credential(credential: &CredentialRef) -> String {
+pub(crate) fn missing_credential(credential: &CredentialRef) -> String {
   format!("{}.{} is not set in credentials.yaml", credential.section, credential.field)
 }
 
@@ -178,11 +183,11 @@ fn spec_of(kind: BackendKind) -> &'static BackendSpec {
 
 pub(crate) struct Backend {
   spec: &'static BackendSpec,
-  model: String,
-  endpoint: String,
-  credential: CredentialRef,
-  token: Option<String>,
-  clock: Arc<dyn Clock>,
+  pub(crate) model: String,
+  pub(crate) endpoint: String,
+  pub(crate) credential: CredentialRef,
+  pub(crate) token: Option<String>,
+  pub(crate) clock: Arc<dyn Clock>,
   #[cfg(test)]
   muse_audio_bytes_per_second: f64,
 }
@@ -219,7 +224,7 @@ impl Backend {
   }
 
   #[cfg(test)]
-  fn for_test(
+  pub(crate) fn for_test(
     kind: BackendKind,
     model: &str,
     token: &str,
@@ -331,6 +336,7 @@ impl Backend {
         )
         .await
       }
+      BackendKind::OpenAiRealtime => openai_realtime::transcribe(self, audio, &mut cancelled, events).await,
     }
   }
 }
@@ -340,7 +346,7 @@ pub(crate) trait Clock: Send + Sync {
   fn sleep<'a>(&'a self, seconds: f64) -> BoxFuture<'a, ()>;
 }
 
-struct EventLoopClock;
+pub(crate) struct EventLoopClock;
 
 impl Clock for EventLoopClock {
   fn monotonic(&self) -> f64 {
@@ -746,11 +752,11 @@ fn dumps_default(value: &Value) -> String {
   text_repr::json_dumps(value, &DEFAULT_JSON)
 }
 
-fn parse_json(raw: &str) -> Result<Value, String> {
+pub(crate) fn parse_json(raw: &str) -> Result<Value, String> {
   serde_json::from_str(raw).map_err(|error| error.to_string())
 }
 
-fn message_text(message: Message) -> Result<String, TranscriptionError> {
+pub(crate) fn message_text(message: Message) -> Result<String, TranscriptionError> {
   match message {
     Message::Text(text) => Ok(text),
     Message::Binary(bytes) => String::from_utf8(bytes).map_err(|error| TranscriptionError::Failure(error.to_string())),
@@ -761,7 +767,9 @@ fn message_text(message: Message) -> Result<String, TranscriptionError> {
   }
 }
 
-fn receive_result(incoming: Option<Result<Message, ws_client::Error>>) -> Result<Option<Message>, TranscriptionError> {
+pub(crate) fn receive_result(
+  incoming: Option<Result<Message, ws_client::Error>>,
+) -> Result<Option<Message>, TranscriptionError> {
   match incoming {
     Some(Ok(Message::Close(frame))) => match close_error(frame.as_ref()) {
       Some(error) => Err(error),
@@ -787,7 +795,7 @@ fn close_error(frame: Option<&CloseFrame>) -> Option<TranscriptionError> {
   }
 }
 
-async fn emit(
+pub(crate) async fn emit(
   events: &UnboundedSender<TranscriptEvent>,
   kind: TranscriptKind,
   text: String,
@@ -810,16 +818,16 @@ async fn audio_or_cancel(audio: &AudioQueue, cancelled: &mut watch::Receiver<boo
   }
 }
 
-struct AudioPacer {
+pub(crate) struct AudioPacer {
   audio: Arc<AudioQueue>,
   config: AudioPacerConfig,
   started_at: Option<f64>,
   sent_bytes: usize,
 }
 
-struct AudioPacerConfig {
-  clock: Arc<dyn Clock>,
-  bytes_per_second: f64,
+pub(crate) struct AudioPacerConfig {
+  pub(crate) clock: Arc<dyn Clock>,
+  pub(crate) bytes_per_second: f64,
 }
 
 struct GeminiSessionConfig {
@@ -830,11 +838,11 @@ struct GeminiSessionConfig {
 }
 
 impl AudioPacer {
-  fn new(audio: Arc<AudioQueue>, config: AudioPacerConfig) -> Self {
+  pub(crate) fn new(audio: Arc<AudioQueue>, config: AudioPacerConfig) -> Self {
     Self { audio, config, started_at: None, sent_bytes: 0 }
   }
 
-  async fn next_audio(&mut self, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
+  pub(crate) async fn next_audio(&mut self, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
     let chunk = audio_or_cancel(&self.audio, cancelled).await?;
     let started_at = *self.started_at.get_or_insert_with(|| self.config.clock.monotonic());
     let target = started_at + (self.sent_bytes as f64 / self.config.bytes_per_second - AUDIO_LEAD_CAP_SECONDS).max(0.0);
@@ -848,20 +856,20 @@ impl AudioPacer {
     if *cancelled.borrow() { None } else { Some(chunk) }
   }
 
-  fn mark_sent(&mut self, bytes: usize) {
+  pub(crate) fn mark_sent(&mut self, bytes: usize) {
     self.sent_bytes += bytes;
     self.audio.mark_sent(bytes);
   }
 }
 
-async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
   if *cancelled.borrow() {
     return;
   }
   let _ = cancelled.changed().await;
 }
 
-async fn abort_sender_task(task: JoinHandle<Result<(), String>>) -> Result<(), TranscriptionError> {
+pub(crate) async fn abort_sender_task(task: JoinHandle<Result<(), String>>) -> Result<(), TranscriptionError> {
   task.abort();
   match task.await {
     Ok(Ok(())) => Ok(()),
@@ -871,7 +879,10 @@ async fn abort_sender_task(task: JoinHandle<Result<(), String>>) -> Result<(), T
   }
 }
 
-async fn close_sender(sender: &Sender, result: Result<(), TranscriptionError>) -> Result<(), TranscriptionError> {
+pub(crate) async fn close_sender(
+  sender: &Sender,
+  result: Result<(), TranscriptionError>,
+) -> Result<(), TranscriptionError> {
   let close = match sender.close().await {
     Ok(()) | Err(ws_client::Error::ConnectionClosed { .. }) => Ok(()),
     Err(ws_client::Error::Protocol(message))
@@ -914,7 +925,7 @@ fn is_cjk(char: char) -> bool {
   .any(|(low, high)| (*low..=*high).contains(&code))
 }
 
-fn normalize_transcript(text: String) -> String {
+pub(crate) fn normalize_transcript(text: String) -> String {
   let source: Vec<char> = text.chars().collect();
   let mut compact = Vec::with_capacity(source.len());
   let indexed_source = source.iter().copied().enumerate();
@@ -1436,6 +1447,7 @@ mod tests {
       let reply = match backend_kind {
         BackendKind::Gemini => r#"{"setupComplete":{}}"#,
         BackendKind::Muse => r#"{"type":"sessionStarted"}"#,
+        BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
       };
       socket.send(ServerMessage::Text(reply.into())).await.expect("send the session reply");
       if matches!(backend_kind, BackendKind::Gemini) {
@@ -1452,6 +1464,7 @@ mod tests {
       BackendKind::Muse => {
         Backend::muse_for_test("synthetic-token", &endpoint, Arc::new(EventLoopClock), AUDIO_BYTES_PER_SECOND)
       }
+      BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
     };
     let audio = AudioQueue::new();
     assert!(audio.put(vec![0, 0]).await);

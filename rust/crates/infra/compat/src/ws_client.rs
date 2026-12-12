@@ -10,6 +10,7 @@
 //! | A peer closes with a normal or an error close frame | `received {received}; then sent {sent}` or `sent {sent}; then received {received}` |
 //! | An incoming message exceeds `max_size` | `sent 1009 (message too big) frame with {size} bytes exceeds limit of {max_size} bytes; no close frame received` |
 //! | A keepalive ping receives no pong before `ping_timeout` | `sent 1011 (internal error) keepalive ping timeout; no close frame received` |
+//! | A request header that HTTP cannot carry | `header {name}: {reason}`, which never shows the value |
 
 use std::fmt::{self, Display, Formatter};
 use std::future::pending;
@@ -20,7 +21,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures_util::{SinkExt, Stream, StreamExt};
-use http::{Response, Uri};
+use http::{Request, Response};
 use reqwest::Url;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -30,7 +31,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{CapacityError, Error as TungsteniteError};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{
@@ -40,6 +40,7 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub use crate::http_client::Settings;
 use crate::transport::ProxySettings;
+use crate::ws_request::opening_request;
 
 /// The client defaults used when a call site omits an option.
 pub const WEBSOCKETS_16_DEFAULTS: Options = Options {
@@ -85,6 +86,7 @@ pub enum Error {
   InvalidProxy(String, String),
   InvalidProxyMessage(String),
   InvalidProxyStatus(u16),
+  InvalidRequest(String),
   InvalidStatus(u16),
   OpenTimeout,
   Settings(String),
@@ -106,6 +108,7 @@ impl Display for Error {
       Error::Settings(message) | Error::Tls(message) | Error::Io(message) | Error::Protocol(message) => {
         formatter.write_str(message)
       }
+      Error::InvalidRequest(message) => formatter.write_str(message),
       Error::ConnectionClosed { received, sent, received_then_sent } => match (received, sent) {
         (None, None) => formatter.write_str("no close frame received or sent"),
         (None, Some(sent)) => write!(formatter, "sent {sent}; no close frame received"),
@@ -245,6 +248,16 @@ impl Scheme {
 ///
 /// The handshake omits `User-Agent` and offers no `permessage-deflate`.
 pub async fn connect(url: &str, options: &Options, settings: &Settings) -> Result<(Sender, Receiver), Error> {
+  connect_with_headers(url, &[], options, settings).await
+}
+
+/// Connect like [`connect`], and send each `(name, value)` pair of `headers` with the opening request.
+pub async fn connect_with_headers(
+  url: &str,
+  headers: &[(&str, &str)],
+  options: &Options,
+  settings: &Settings,
+) -> Result<(Sender, Receiver), Error> {
   let target = Url::parse(url).map_err(|error| Error::InvalidUri(url.to_string(), error.to_string()))?;
   let scheme = Scheme::from_url(&target, url)?;
   let host = target
@@ -261,7 +274,8 @@ pub async fn connect(url: &str, options: &Options, settings: &Settings) -> Resul
   } else {
     None
   };
-  let open = connect_opening_handshake(target, host, port, proxy, options.max_size, settings, scheme);
+  let request = opening_request(&target, headers).map_err(Error::InvalidRequest)?;
+  let open = connect_opening_handshake(request, host, port, proxy, options.max_size, settings, scheme);
   let (socket, _) = match options.open_timeout {
     Some(open_timeout) => timeout(open_timeout, open).await.map_err(|_| Error::OpenTimeout)??,
     None => open.await?,
@@ -281,7 +295,7 @@ trait AsyncIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncIo for T {}
 
 async fn connect_opening_handshake(
-  target: Url,
+  request: Request<()>,
   host: String,
   port: u16,
   proxy: Option<ProxySettings>,
@@ -301,12 +315,6 @@ async fn connect_opening_handshake(
     Some(proxy) => connect_via_proxy(proxy, &host, port, tls.as_ref(), scheme).await?,
     None => connect_direct(&host, port, scheme, tls.as_ref()).await?,
   };
-  let request = target
-    .as_str()
-    .parse::<Uri>()
-    .map_err(|error| Error::InvalidUri(target.to_string(), error.to_string()))?
-    .into_client_request()
-    .map_err(map_tungstenite_error)?;
   let config = WebSocketConfig::default().max_message_size(max_size).max_frame_size(max_size);
   client_async_with_config(request, stream, Some(config)).await.map_err(map_tungstenite_error)
 }

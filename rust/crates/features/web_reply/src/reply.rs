@@ -216,7 +216,7 @@ pub async fn unread_reply(
   }
   let digest = reply_sha256(text);
   let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
-  let round = match reply_rounds::round_of(&records).map_err(WebReplyError::Failed)? {
+  let round = match reply_rounds::round_of(&records) {
     Round::Post { findings } => return Ok(json!({ "unread": false, "remaining_findings": findings })),
     Round::Read { round } => round,
   };
@@ -628,30 +628,30 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_checked_reply_gets_one_sendback_even_after_its_text_changes() {
+  async fn a_revised_reply_in_the_same_run_counts_toward_the_run_reply_rounds() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     let run_id = "reply-run";
     let first_text = "已完成部署。";
     let revised_text = "部署已经完成。";
     let findings = vec!["deployment name is unclear".to_string()];
+    let answer = "(1) CODES: none\n(2) unclear";
 
-    record_reply_check(
-      &home.features,
-      &sid,
-      first_text,
-      "probe",
-      &findings,
-      Some("(1) CODES: none\n(2) unclear"),
-      Some(run_id),
-    )
-    .await
-    .expect("the failed cold read is recorded");
+    record_reply_check(&home.features, &sid, first_text, "probe", &findings, Some(answer), Some(run_id))
+      .await
+      .expect("the failed cold read is recorded");
     let request_id = "checked-reply";
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
-      .expect("the revised submission reads the existing attempt");
+      .expect("the revised submission is read in round two");
+    assert_eq!(unread, json!({"unread": true, "code_findings": [], "round": 2}));
+    record_reply_check(&home.features, &sid, revised_text, "probe", &findings, Some(answer), Some(run_id))
+      .await
+      .expect("the second cold read is recorded");
 
+    let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
+      .await
+      .expect("the third submission carries the recorded findings");
     assert_eq!(unread["unread"], json!(false));
     assert_eq!(unread["remaining_findings"], json!(findings));
 

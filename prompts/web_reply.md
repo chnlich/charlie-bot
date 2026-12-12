@@ -64,8 +64,9 @@ Web replies show in the For-you view; the session status is the Status Block of 
   when an active row settles a reversible question under Action Boundaries in `prompts/master.md`, apply that rule
   directly.
 - When the reply links a page whose settled block holds a choice, state the count of those choices and link the block
-  (`#settled` on the page URL). Name each other default or chosen option, the matching `T<id>` with its gloss (Naming
-  in `prompts/master.md`) when a precedent applies, and how the user undoes the choice, in the reader's own everyday words in the web reply and not a fixed reply phrase.
+  (`#settled` on the page URL). Name each other default or option the agent chose for the user, the matching `T<id>`
+  with its gloss (Naming in `prompts/master.md`) when a precedent applies, and how the user undoes the choice, in the
+  reader's own everyday words in the web reply and not a fixed reply phrase.
 - A request for the user's decision leads with the problem or goal, then what each answer changes, then the procedure. A
   Waiting on you `text` opens with that problem or goal; its `context` gives what each answer changes, what the line does
   now, and why the decision comes now.

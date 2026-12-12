@@ -57,7 +57,8 @@ pub const OPENING: &str = "opening";
 pub enum RefusalRule {
   /// The answer is recorded for the page gate, which holds a share once a single read lists a code.
   RecordForGate,
-  /// Findings hold the first submission; a second submission posts without a server-side refusal.
+  /// Findings hold the first and the second submission. The third submission posts with its findings recorded, and the
+  /// round limit lives in the web reply's `reply_rounds`.
   HoldOnFindings,
   /// The answer is recorded and the command refuses to store until the record exists.
   RequireRecord,

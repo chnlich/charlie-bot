@@ -66,7 +66,7 @@ You are reading one web reply to a user cold. The piped input is the reply text,
   - CLI flags or switch names;
   - raw file paths or file lists.
   List each such detail; write none when there is none.
-(6) Quote each whole sentence of the reply that reads as rule or system wording rather than a colleague's speech: it holds a phrase that a colleague would not say, such as a literal translation of an English rule term, or it tells the user to send a fixed phrase to trigger an action. Question (2) judges single terms; this question judges the whole sentence. Write none when every sentence reads as a colleague's speech.
+(6) Quote each whole sentence of the reply that reads as rule or system wording rather than a colleague's speech: it holds a phrase that a colleague would not say, such as a literal translation of an English rule term; it tells the user to send a fixed phrase to trigger an action; or it offers to undo or change a decision that the reply words as the user's own, or a step the agent took on the user's explicit instruction. A choice that the reply words as the agent's own is not quoted, even when the sentence offers to change it. Question (2) judges single terms; this question judges the whole sentence. Write none when every sentence reads as a colleague's speech or offers no such change.
 <!-- section: now_system_prompt -->
 You are a careful cold reader. Read the status line cold.
 <!-- section: now_questions -->

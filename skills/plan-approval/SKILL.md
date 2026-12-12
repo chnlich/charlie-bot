@@ -23,8 +23,9 @@ user-invocable: false
 Action Boundaries in `prompts/master.md` and the host's resident memory entries in `$CHARLIEBOT_HOME/memory` set the
 approval boundary of each step.
 The user takes off each high-consequence step before it runs.
-The agent tree carries out each reversible step and design choice directly, and states what changed and how to undo
-it in the session reply or report.
+The agent tree carries out each reversible step and design choice that it settles for the user directly, and states
+what changed and how to undo it in the session reply or report. A decision the user made, and a step the agent took on
+the user's explicit instruction, get no undo statement.
 The line's approver answers the reading on each understanding page that waits (Understanding section)
 before work builds on it.
 The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
@@ -245,6 +246,7 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
 - At completion or at a blocking failure, account for every approval-object term as delivered or deviated.
   Write each deviation as a retroactive Trade-off (approved term, what landed, and one-line reason), accepted by
   default or reverted on a new delegation when requested.
-- For each reading below the reading threshold and each design choice made on a recommendation, name the alternative
-  and the reply that switches to it.
-- State how to undo each delivered change.
+- For each reading below the reading threshold and each design choice that the agent made for the user on its
+  recommendation, name the alternative and the reply that switches to it. A choice the user picked gets none.
+- State how to undo each delivered change that the agent chose itself. A change the user approved or instructed gets no
+  undo statement.

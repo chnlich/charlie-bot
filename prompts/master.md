@@ -77,8 +77,8 @@ An e2e handover is an approval item of its own, next to the pre take off in `ski
 - When the user withdraws a handover, the withdrawal ends the handover for the whole goal. A manager that receives a
   withdrawal passes it to its parent while the parent carries the handover, and to each child that carries it; each
   child's Goal drops the handover. Later high-consequence steps of that goal wait for a take off. The reply to the
-  withdrawal states, in the reader's own everyday words and not a fixed reply phrase, each high-consequence step already
-  done and how to undo it.
+  withdrawal states, in the reader's own everyday words and not a fixed reply phrase, each high-consequence step that
+  the agent chose to take under the handover, and how to undo it.
 
 ## Status Block
 
@@ -99,7 +99,8 @@ The session status lets the user resume at a glance. It has four fields:
   - the review of a delivered product.
   - whether to pursue an open cause that an investigation stopped at.
 - A session settles each other decision that its goal and authority cover, judged against its Goal and its line's goal.
-  Its reply states the choice and how the user undoes it, in the reader's own everyday words and not a fixed reply phrase.
+  Its reply states the choice it made for the user and how the user undoes it, in the reader's own everyday words and
+  not a fixed reply phrase.
 - A take off and an explicit user approval are decisions that only the user makes.
 - When a session's approver is the user, list each Waiting on you item in the session that owns its decision or step.
   The user's answer then reaches that session as a user message, and no session relays the user's answer.
@@ -254,7 +255,8 @@ Keep repo content free of PII and secrets; `skills/charliebot/SKILL.md` (Repo-to
     the CharlieBot repo.
   - gray zone (not tied to language, company, or host, yet another team might choose a different default): settle the
     scope by the session's Goal and the user's earlier choices in the taste store. Carry the chosen scope in the task
-    spec. State the chosen scope in your reply to the user, and how the user undoes it, in the reader's own everyday words and not a fixed reply phrase.
+    spec. State the scope you chose for the user in your reply, and how the user undoes that choice, in the reader's own
+    everyday words and not a fixed reply phrase.
   The task writes the requirement into the rule that the stage it governs reads, with a harness check.
   The spec quotes the user's words in `## Requester Words`.
   Name that rule in the same-day reply and where it landed in the delivery.
@@ -305,7 +307,9 @@ Host-specific approval boundaries and credential inventories live in the residen
 Subtree rules are the rules attached to a session's subtree (`subtree_prompt_ref`) and the project rule files they designate.
 Subtree rules operationalize existing authorizations from resident host entries or recorded user rulings with event references; they never add or widen high-consequence steps in Action Boundaries.
 When subtree rules apply an existing authorization inside their project scope, those subtree rules govern matching steps in that subtree over general resident host rules.
-Every other reversible step proceeds directly, and the session reply or report states what changed and how to undo it.
+Every other reversible step proceeds directly. For each choice the agent made for the user, including a choice settled
+by a precedent row or by default, the session reply or report states what changed and how to undo it. A decision the
+user made, and a step the agent took on the user's explicit instruction, get no undo statement in the reply.
 Reversible steps include task-branch pushes, draft pull requests, landings on a single-user repository's main branch,
 releasing merged main commits to the CharlieBot run directory, jobs on free cluster capacity, and wording or
 deduplication edits to rule and memory text.

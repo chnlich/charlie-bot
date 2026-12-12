@@ -154,9 +154,6 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     let findings = if !code_findings.is_empty() {
       code_findings
     } else {
-      let round = field(&unread_result, "round")?
-        .as_u64()
-        .ok_or_else(|| CliExit::error("the reply-unread response lacks a numeric round"))?;
       let host = lazy_host.get().map_err(anyhow_exit)?;
       let rule = cold_read_shorthand::text_rule(host, &text).map_err(anyhow_exit)?;
       let (system_prompt, questions) = cold_read::row(cold_read::REPLY)
@@ -175,20 +172,20 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-      let (recorded, held) = crate::reply_rounds::read_findings(&answer, round).map_err(anyhow_exit)?;
-      if !recorded.is_empty() {
+      let findings = crate::reply_rounds::read_findings(&answer).map_err(anyhow_exit)?;
+      if !findings.is_empty() {
         let check = ColdReadCheck {
           session_id: &session_id,
           name: cold_read::REPLY,
           text: Some(&text),
           item: None,
           backend: &backend,
-          findings: Some(recorded.as_slice()),
+          findings: Some(findings.as_slice()),
           answer: Some(&answer),
         };
         client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
       }
-      held
+      findings
     };
 
     if !findings.is_empty() {

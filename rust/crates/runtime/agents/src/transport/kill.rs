@@ -2,6 +2,7 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::proc_identity;
+use charliebot_core::proc_identity::PidStatError;
 use std::future::Future;
 use std::io;
 use std::time::Duration;
@@ -11,6 +12,8 @@ use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::{self, Pid};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 
 use super::identity::{self, ProcessIdentity};
 
@@ -51,7 +54,7 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
   let expected_start = identity.pid_start.as_deref().context("process identity has no pinned start time")?;
   let stat = match identity::try_read_pid_stat(identity.pid) {
     Ok(stat) => stat,
-    Err(charliebot_core::proc_identity::PidStatError::Unreadable(error)) if proc_identity::is_process_gone(&error) => {
+    Err(PidStatError::Unreadable(error)) if proc_identity::is_process_gone(&error) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
       return Ok(false);
     }
@@ -103,8 +106,8 @@ pub async fn kill_group_escalating_for_identity(
   if !is_alive() || !kill_process_group_for_identity(identity, Signal::SIGTERM)? {
     return Ok(false);
   }
-  let deadline = tokio::time::Instant::now() + KILL_ESCALATION_GRACE;
-  while is_alive() && tokio::time::Instant::now() < deadline {
+  let deadline = Instant::now() + KILL_ESCALATION_GRACE;
+  while is_alive() && Instant::now() < deadline {
     tokio::time::sleep(KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
@@ -119,8 +122,8 @@ where
   F: FnMut() -> bool,
 {
   kill_process_group(pid, Signal::SIGTERM);
-  let deadline = tokio::time::Instant::now() + KILL_ESCALATION_GRACE;
-  while is_alive() && tokio::time::Instant::now() < deadline {
+  let deadline = Instant::now() + KILL_ESCALATION_GRACE;
+  while is_alive() && Instant::now() < deadline {
     tokio::time::sleep(KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
@@ -134,7 +137,7 @@ pub async fn wait_or_kill_group<F, T, U>(
   timeout: Option<Duration>,
   pid: u32,
   stderr_task: JoinHandle<U>,
-) -> Result<T, tokio::time::error::Elapsed>
+) -> Result<T, Elapsed>
 where
   F: Future<Output = T>,
 {

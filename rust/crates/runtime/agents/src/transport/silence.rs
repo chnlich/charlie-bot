@@ -14,7 +14,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_services::backend::{ServeTransport, TransportKind};
+use nix::sys::signal::Signal;
 use rusqlite::{Connection, OpenFlags};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -79,8 +80,8 @@ fn silence_limit(_raw_log: &Path) -> Duration {
 #[derive(Debug)]
 pub struct SilentTurnError(pub String);
 
-impl fmt::Display for SilentTurnError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for SilentTurnError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     formatter.write_str(&self.0)
   }
 }
@@ -374,7 +375,7 @@ pub async fn terminate_silent_turn(
   if !is_alive() {
     return Ok(serve.is_some());
   }
-  if !super::kill::kill_process_group_for_identity(identity, nix::sys::signal::Signal::SIGTERM)? {
+  if !super::kill::kill_process_group_for_identity(identity, Signal::SIGTERM)? {
     return Ok(false);
   }
   let deadline = tokio::time::Instant::now() + super::kill::KILL_ESCALATION_GRACE;
@@ -382,7 +383,7 @@ pub async fn terminate_silent_turn(
     tokio::time::sleep(super::kill::KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
-    super::kill::kill_process_group_for_identity(identity, nix::sys::signal::Signal::SIGKILL)?;
+    super::kill::kill_process_group_for_identity(identity, Signal::SIGKILL)?;
   }
   Ok(true)
 }

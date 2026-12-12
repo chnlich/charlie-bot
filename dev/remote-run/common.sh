@@ -162,15 +162,19 @@ remote_run_resolve_root() {
   fi
 }
 
-# The remote tree takes the sync root's name, so the name must be safe for a remote path.
+# The remote tree is named for the sync root's basename, a dash, and the first 12 hex digits of the SHA-256 of the owner
+# record its claim writes (`host=<caller>` and `root=<sync root>`). The digest makes the name a function of the owner
+# key: two directories with one basename, or one directory on two caller hosts, get two trees, and a leftover tree
+# under a bare basename is never a run's name.
 remote_run_tree_name() {
-  local tree_name
-  tree_name=$(basename -- "$REMOTE_RUN_WORKTREE_ROOT")
-  if [[ ! "$tree_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    printf 'preflight: directory name is not safe for a remote path: %s\n' "$tree_name" >&2
+  local base_name digest
+  base_name=$(basename -- "$REMOTE_RUN_WORKTREE_ROOT")
+  if [[ ! "$base_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf 'preflight: directory name is not safe for a remote path: %s\n' "$base_name" >&2
     return 2
   fi
-  REMOTE_RUN_TREE_NAME=$tree_name
+  digest=$(printf 'host=%s\nroot=%s\n' "$REMOTE_RUN_CALLER_HOST" "$REMOTE_RUN_WORKTREE_ROOT" | sha256sum)
+  REMOTE_RUN_TREE_NAME="$base_name-${digest:0:12}"
 }
 
 remote_run_has_python_project() {

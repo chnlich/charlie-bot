@@ -4,7 +4,8 @@
 //! unset. It starts every run with a connectivity check; a Tailscale login link exits 86, other failures and the
 //! time limit exit 87. The exit 86 stop text names the `/host-auth` page. After the check, the command's exit code
 //! comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a non-zero code. Owner
-//! records identify the caller host and local root. A tree whose current
+//! records identify the caller host and local root, and a tree's name is its basename plus a digest of that record, so
+//! two local directories with one basename get two trees. A tree whose current
 //! record names a gone root, or a live root of a closed task, takes the gone-root removal unless an untracked or
 //! uncommitted entry has no identical copy in the local root; a kept tree is logged with its reason. The checked entry
 //! listing must still match when the sweep removes the tree. Every other tree, including one with a path-only legacy
@@ -521,6 +522,14 @@ fn owner_record(host: &str, root: &Path) -> String {
   format!("host={host}\nroot={}\n", root.display())
 }
 
+/// The build host tree name that the runner gives `project` on the caller host `host-a`: its basename, a dash, and the
+/// first 12 hex digits of the SHA-256 of the owner record the claim writes.
+fn tree_name(project: &Path) -> String {
+  let root = fs::canonicalize(project).expect("canonicalize the project");
+  let digest = sha256_digest(owner_record("host-a", &root).as_bytes());
+  format!("{}-{}", project.file_name().expect("the project has a name").to_string_lossy(), &digest[..12])
+}
+
 fn set_tree_old(tree: &Path) {
   fn collect(path: &Path, paths: &mut Vec<PathBuf>) {
     paths.push(path.to_path_buf());
@@ -704,24 +713,25 @@ fn a_same_name_tree_whose_recorded_directory_is_gone_is_removed_and_the_run_succ
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  let stale_tree = base.join("trees/project");
+  let name = tree_name(&project);
+  let stale_tree = base.join("trees").join(&name);
   std::fs::create_dir_all(&stale_tree).expect("the stale tree");
   std::fs::write(stale_tree.join("leftover.txt"), "stale\n").expect("the stale tree file");
   make_git_repo(&stale_tree);
   let gone_owner = sandbox.root().join("gone-owner/src");
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &gone_owner))
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &gone_owner))
     .expect("the stale owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("sweep: removed build host tree project because its recorded local directory is gone"),
+    run.stderr.contains(&format!("sweep: removed build host tree {name} because its recorded local directory is gone")),
     "{}",
     run.describe()
   );
-  assert!(!base.join("trees/project/leftover.txt").exists(), "the stale tree survived the sweep: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners/project")).expect("the new owner record");
+  assert!(!stale_tree.join("leftover.txt").exists(), "the stale tree survived the sweep: {}", run.describe());
+  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the new owner record");
   assert_eq!(record, owner_record("host-a", &project), "the run did not record the current owner");
 }
 
@@ -1656,7 +1666,8 @@ fn a_record_less_aged_tree_of_the_current_name_is_removed_and_the_run_succeeds()
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  let remote_tree = base.join("trees/project");
+  let name = tree_name(&project);
+  let remote_tree = base.join("trees").join(&name);
   std::fs::create_dir_all(&remote_tree).expect("the record-less tree");
   std::fs::write(remote_tree.join("leftover.txt"), "stale\n").expect("the record-less tree file");
   set_tree_old(&remote_tree);
@@ -1667,14 +1678,16 @@ fn a_record_less_aged_tree_of_the_current_name_is_removed_and_the_run_succeeds()
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("sweep: removed build host tree project because it was last used more than 1 days ago"),
+    run
+      .stderr
+      .contains(&format!("sweep: removed build host tree {name} because it was last used more than 1 days ago")),
     "{}",
     run.describe()
   );
-  assert!(!base.join("trees/project/leftover.txt").exists(), "the record-less tree survived: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners/project")).expect("the reclaimed owner record");
+  assert!(!remote_tree.join("leftover.txt").exists(), "the record-less tree survived: {}", run.describe());
+  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
   assert_eq!(record, owner_record("host-a", &project), "{}", run.describe());
-  let last_use = fs::read_to_string(base.join("tree-last-use/project")).expect("the last-use record");
+  let last_use = fs::read_to_string(base.join("tree-last-use").join(&name)).expect("the last-use record");
   assert!(last_use.trim().parse::<u64>().expect("the last-use epoch") + 60 >= now_epoch(), "{}", run.describe());
 }
 
@@ -1750,14 +1763,15 @@ fn a_missing_tree_with_a_live_local_root_is_recreated_by_the_next_sync() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &project)).expect("the owner record");
+  let name = tree_name(&project);
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &project)).expect("the owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("dropped the owner record of build host tree project"), "{}", run.describe());
-  assert!(base.join("trees/project").is_dir(), "the sync did not recreate the tree: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners/project")).expect("the owner record");
+  assert!(run.stderr.contains(&format!("dropped the owner record of build host tree {name}")), "{}", run.describe());
+  assert!(base.join("trees").join(&name).is_dir(), "the sync did not recreate the tree: {}", run.describe());
+  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the owner record");
   assert_eq!(record, owner_record("host-a", &project), "the sync did not reclaim the name: {}", run.describe());
 }
 
@@ -1826,18 +1840,19 @@ fn a_tree_and_record_removed_after_the_listing_allow_the_current_sync_to_reclaim
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::create_dir_all(base.join("trees/project")).expect("the stale tree");
+  let name = tree_name(&project);
+  std::fs::create_dir_all(base.join("trees").join(&name)).expect("the stale tree");
   let gone_owner = sandbox.root().join("gone-owner");
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &gone_owner))
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &gone_owner))
     .expect("the stale owner record");
   let mut env = fake_build_home_env(&sandbox);
-  env.insert("FAKE_VANISH_OWNER".to_string(), "project".to_string());
+  env.insert("FAKE_VANISH_OWNER".to_string(), name.clone());
 
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(base.join("trees/project").is_dir(), "the run did not recreate the tree: {}", run.describe());
-  let record = fs::read_to_string(base.join("tree-owners/project")).expect("the reclaimed owner record");
+  assert!(base.join("trees").join(&name).is_dir(), "the run did not recreate the tree: {}", run.describe());
+  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the reclaimed owner record");
   assert_eq!(record, owner_record("host-a", &project), "the run did not reclaim the name: {}", run.describe());
 }
 
@@ -1897,9 +1912,10 @@ fn a_claim_whose_tree_cannot_be_created_leaves_no_owner_record() {
   let run = run_with_fake_build_home(&sandbox, &project);
   std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o700)).expect("restore the trees directory");
 
+  let name = tree_name(&project);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(!base.join("tree-owners/project").exists(), "a failed claim left its owner record: {}", run.describe());
-  assert!(!base.join("trees/project").exists(), "a failed claim created its tree: {}", run.describe());
+  assert!(!base.join("tree-owners").join(&name).exists(), "a failed claim left its owner record: {}", run.describe());
+  assert!(!base.join("trees").join(&name).exists(), "a failed claim created its tree: {}", run.describe());
 }
 
 /// An upload that fails after its claim keeps the claimed tree and its owner record together.
@@ -1918,19 +1934,20 @@ fn a_failed_upload_keeps_the_claimed_tree_with_its_owner_record() {
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 23, "{}", run.describe());
-  assert!(base.join("trees/project").is_dir(), "the claimed tree is missing: {}", run.describe());
+  let name = tree_name(&project);
+  assert!(base.join("trees").join(&name).is_dir(), "the claimed tree is missing: {}", run.describe());
   assert!(
     ssh_log(&sandbox)
-      .contains("--rsync-path=flock -n -x -- \"$HOME/scripts/remote-run/tree-locks/project.lock\" rsync"),
+      .contains(&format!("--rsync-path=flock -n -x -- \"$HOME/scripts/remote-run/tree-locks/{name}.lock\" rsync")),
     "the upload did not use the claimed tree's activity lock: {}",
     run.describe()
   );
-  let record = fs::read_to_string(base.join("tree-owners/project")).expect("the owner record");
+  let record = fs::read_to_string(base.join("tree-owners").join(&name)).expect("the owner record");
   assert_eq!(record, owner_record("host-a", &project), "{}", run.describe());
 }
 
-/// Two live local directories must never share one build-host tree: the same-name refusal holds
-/// while the recorded owner directory exists.
+/// A tree whose record names another local directory keeps the refusal while that directory exists. The runner names a
+/// tree by its record's content, so this state needs a record written at the run's own name.
 #[test]
 #[ignore = "integration"]
 fn a_same_name_tree_whose_recorded_directory_exists_keeps_the_refusal() {
@@ -1940,16 +1957,55 @@ fn a_same_name_tree_whose_recorded_directory_exists_keeps_the_refusal() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::create_dir_all(base.join("trees/project")).expect("the remote tree");
+  let name = tree_name(&project);
+  std::fs::create_dir_all(base.join("trees").join(&name)).expect("the remote tree");
   let live_owner = sandbox.dir("other-root");
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &live_owner)).expect("the live owner record");
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &live_owner))
+    .expect("the live owner record");
 
   let run = run_with_fake_build_home(&sandbox, &project);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("belongs to local directory"), "{}", run.describe());
   assert!(!run.stderr.contains("sweep: removed"), "the live tree was swept: {}", run.describe());
-  assert!(base.join("trees/project").exists(), "the live tree was removed: {}", run.describe());
+  assert!(base.join("trees").join(&name).exists(), "the live tree was removed: {}", run.describe());
+}
+
+/// A tree an earlier runner left under the bare basename, with no owner record, does not block a run: the run's tree
+/// has its own name, so both directories named `web` get their own trees and neither run is refused.
+#[test]
+#[ignore = "integration"]
+fn two_directories_with_one_basename_get_distinct_trees_past_an_ownerless_leftover() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let leftover = base.join("trees/web");
+  std::fs::create_dir_all(&leftover).expect("the ownerless leftover");
+  std::fs::write(leftover.join("leftover.txt"), "stale\n").expect("the leftover file");
+  let first = sandbox.root().join("first/web");
+  let second = sandbox.root().join("second/web");
+  for directory in [&first, &second] {
+    std::fs::create_dir_all(directory).expect("the project directory");
+    std::fs::write(directory.join("file.txt"), "content\n").expect("the project file");
+  }
+  let env = fake_build_home_env(&sandbox);
+
+  let first_run = run_runner(&env, &first, &["echo", "remote"]);
+  let second_run = run_runner(&env, &second, &["echo", "remote"]);
+
+  assert_eq!(first_run.code, 0, "{}", first_run.describe());
+  assert_eq!(second_run.code, 0, "{}", second_run.describe());
+  let first_name = tree_name(&first);
+  let second_name = tree_name(&second);
+  assert_ne!(first_name, second_name, "two directories named web share one tree name");
+  for (name, directory) in [(&first_name, &first), (&second_name, &second)] {
+    assert!(base.join("trees").join(name).is_dir(), "no tree for {}: {}", name, first_run.describe());
+    let record = fs::read_to_string(base.join("tree-owners").join(name)).expect("the owner record");
+    assert_eq!(record, owner_record("host-a", directory), "{}", first_run.describe());
+  }
+  assert!(leftover.join("leftover.txt").exists(), "the run touched the ownerless leftover: {}", first_run.describe());
 }
 
 /// An upload checks that no process or run holds the tree first.
@@ -1962,8 +2018,10 @@ fn a_sync_checks_the_existing_tree_before_uploading_replacements() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::create_dir_all(base.join("trees/project")).expect("the existing remote tree");
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &project)).expect("the current owner record");
+  let name = tree_name(&project);
+  std::fs::create_dir_all(base.join("trees").join(&name)).expect("the existing remote tree");
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &project))
+    .expect("the current owner record");
   let mut env = fake_build_home_env(&sandbox);
   env.insert("FAKE_SYNC_CHECK_SUCCESS".to_string(), "1".to_string());
 
@@ -1972,8 +2030,10 @@ fn a_sync_checks_the_existing_tree_before_uploading_replacements() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = ssh_log(&sandbox);
   let check_index = log.lines().position(|line| line.contains("--check-tree")).expect("tree check call");
-  let upload_index =
-    log.lines().position(|line| line.starts_with("rsync ") && line.contains("trees/project/")).expect("tree upload");
+  let upload_index = log
+    .lines()
+    .position(|line| line.starts_with("rsync ") && line.contains(&format!("trees/{name}/")))
+    .expect("tree upload");
   assert!(check_index < upload_index, "the upload ran before the tree check: {log}");
   assert!(!log.contains("--stop-tree"), "the sync still invokes a process-stopping mode: {log}");
 }
@@ -1987,18 +2047,26 @@ fn a_failed_sync_tree_check_keeps_the_tree_and_skips_upload() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  let remote_tree = base.join("trees/project");
+  let name = tree_name(&project);
+  let remote_tree = base.join("trees").join(&name);
   std::fs::create_dir_all(&remote_tree).expect("the existing remote tree");
-  std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &project)).expect("the current owner record");
+  std::fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &project))
+    .expect("the current owner record");
   let mut env = fake_build_home_env(&sandbox);
   env.insert("FAKE_SYNC_CHECK_FAIL".to_string(), "1".to_string());
 
   let run = run_runner(&env, &project, &["echo", "remote"]);
 
   assert_eq!(run.code, 23, "{}", run.describe());
-  assert!(run.stderr.contains("failed to check build host tree project before replacing it"), "{}", run.describe());
+  assert!(
+    run.stderr.contains(&format!("failed to check build host tree {name} before replacing it")),
+    "{}",
+    run.describe()
+  );
   assert!(remote_tree.exists(), "the tree was removed after its pre-sync check failed: {}", run.describe());
-  assert!(!ssh_log(&sandbox).lines().any(|line| line.starts_with("rsync ") && line.contains("trees/project/")));
+  assert!(
+    !ssh_log(&sandbox).lines().any(|line| line.starts_with("rsync ") && line.contains(&format!("trees/{name}/")))
+  );
 }
 
 /// The local work guard's refusal for `tool`, with the environment `env`.
@@ -2323,7 +2391,7 @@ fn a_run_that_names_origin_main_gives_its_build_tree_the_merge_base_as_the_base(
   fs::write(project.join("file.txt"), "changed\n").expect("change the project file");
   git_stdout(&project, &["commit", "-q", "-am", "change"]);
   let base_tree_spec = format!("{merge_base}^{{tree}}");
-  let tree = base.join("trees/project");
+  let tree = base.join("trees").join(tree_name(&project));
   let env = fake_build_home_env(&sandbox);
 
   let run = run_runner(&env, &project, &["dev/check-key-file-growth.sh", "origin/main"]);

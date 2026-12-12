@@ -80,6 +80,12 @@ Print the usage without touching anything with `dev/remote-run/run.sh --help` (o
 config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` or `--sweep` with
 more arguments, exits 2 with the usage on stderr, also before those steps.
 
+A tree name is the sync root's basename, a dash, and the first 12 hex digits of the SHA-256 of the owner record
+(`host=<caller hostname>` and `root=<local absolute path>`). Two directories with one basename therefore get two trees.
+A tree an earlier runner left under a bare basename is no run's name, so it cannot block a run; the sweep removes it by
+age once it is clean, as before. A tree that has a run's own name but no owner record still refuses the claim, because
+the runner cannot tell whose it is.
+
 The build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
 synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>`,
 `tree-last-use/<tree name>` for the epoch second of the tree's last sync or run, `tree-owners.lock` for the lock
